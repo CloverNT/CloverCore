@@ -2,60 +2,174 @@
 #include <CloverNT/API/Reflect/Reflect.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/AlkaBindings.hpp>
 
-#include <array>
-#include <cctype>
+#include <Alka/Ts/Generator.hpp>
+
+#include <algorithm>
 #include <concepts>
 #include <cstddef>
-#include <cstdint>
 #include <format>
 #include <fstream>
 #include <ios>
-#include <map>
+#include <limits>
 #include <print>
-#include <span>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <tuple>
 #include <type_traits>
 #include <typeindex>
 #include <typeinfo>
-#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <variant>
-#include <vector>
 
-#include <Alka/Ts/Generator.hpp>
+template <>
+struct Alka::TsTypeName<CloverNT::Reflect::ByteBuffer> {
+    static auto get(const TsNameRegistry& reg) -> TsType {
+        return Detail::tsBytesName(reg);
+    }
+};
+
+template <>
+struct Alka::TsTypeName<CloverNT::Reflect::ByteView> {
+    static auto get(const TsNameRegistry& reg) -> TsType {
+        return Detail::tsBytesName(reg);
+    }
+};
+
+template <CloverNT::Reflect::TypedScalarElement U>
+struct Alka::TsTypeName<CloverNT::Reflect::TypedBuffer<U>> {
+    static auto get(const TsNameRegistry&) -> TsType {
+        return {.mText = std::string(CloverNT::Reflect::TypedBuffer<U>::kTsTypeName)};
+    }
+};
+
+template <CloverNT::Reflect::TypedScalarElement U>
+struct Alka::TsTypeName<CloverNT::Reflect::TypedView<U>> {
+    static auto get(const TsNameRegistry&) -> TsType {
+        return {.mText = std::string(CloverNT::Reflect::TypedView<U>::kTsTypeName)};
+    }
+};
+
+template <>
+struct Alka::TsTypeName<CloverNT::Reflect::BridgeValue> {
+    static auto get(const TsNameRegistry&) -> TsType {
+        return {.mText = "unknown"};
+    }
+};
+
+template <>
+struct Alka::TsTypeName<CloverNT::Reflect::ObjectRef> {
+    static auto get(const TsNameRegistry&) -> TsType {
+        return {.mText = "Record<string, unknown>"};
+    }
+};
+
+template <>
+struct Alka::TsTypeName<CloverNT::Reflect::BridgeCallable> {
+    static auto get(const TsNameRegistry&) -> TsType {
+        return {.mText = "(...args: unknown[]) => unknown"};
+    }
+};
+
+template <class R, class... Args>
+struct Alka::TsTypeName<CloverNT::Reflect::Callable<R(Args...)>> {
+    static auto get(const TsNameRegistry& reg) -> TsType {
+        return Detail::tsCallableName<R, Args...>(reg);
+    }
+};
+
+template <class T>
+struct Alka::TsTypeName<CloverNT::Reflect::Async<T>> {
+    static auto get(const TsNameRegistry& reg) -> TsType {
+        return {.mText = "Promise<" + Detail::tsNameOf<T>(reg).mText + ">"};
+    }
+};
+
+template <class T>
+struct Alka::TsTypeName<CloverNT::Reflect::Borrowed<T>> {
+    static auto get(const TsNameRegistry& reg) -> TsType {
+        return Detail::tsNameOf<std::remove_const_t<T>>(reg);
+    }
+};
+
+template <class I>
+struct Alka::TsTypeName<CloverNT::Reflect::Proxy<I>> {
+    static auto get(const TsNameRegistry& reg) -> TsType {
+        return Detail::tsNameOf<I>(reg);
+    }
+};
+
+template <class T>
+    requires CloverNT::Reflect::ReflectedClassType<T> && (!Alka::BoundClass<T>) && (!Alka::BoundRecord<T>)
+struct Alka::TsTypeName<T> {
+    static auto get(const TsNameRegistry& reg) -> TsType {
+        return {.mText = reg.refer(typeid(T), CloverNT::Reflect::Detail::reflectedClassName<T>())};
+    }
+};
+
+template <class T>
+    requires((CloverNT::Reflect::ReflectedAggregate<T> || CloverNT::Reflect::ReflectedInterfaceType<T>) &&
+             !Alka::BoundClass<T> && !Alka::BoundRecord<T> && !std::same_as<T, std::monostate>)
+struct Alka::TsTypeName<T> {
+    static auto get(const TsNameRegistry& reg) -> TsType {
+        return {.mText = reg.refer(typeid(T), CloverNT::Reflect::shortTypeNameOf<T>.view())};
+    }
+};
 
 namespace {
 
 using BuiltinTopics = CloverNT::Event::Events::All;
 
-[[nodiscard]] auto stripModuleWrapper(const std::string& dts) -> std::string {
-    const auto open = dts.find("declare module");
+template <Alka::BoundModule Mod>
+[[nodiscard]] auto unwrapAmbientModule(const std::string& dts) -> std::string {
+    const std::string header = std::format("declare module \"{}\" {{", Alka::modulePathOf<Mod>());
+    const auto        open   = dts.find(header);
     if (open == std::string::npos) {
         return dts;
     }
-    const auto braceOpen  = dts.find('{', open);
+    const auto braceOpen  = open + header.size() - 1;
     const auto braceClose = dts.rfind('}');
-    if (braceOpen == std::string::npos || braceClose == std::string::npos || braceClose <= braceOpen) {
+    if (braceClose == std::string::npos || braceClose <= braceOpen) {
         return dts;
     }
-    std::string       out  = dts.substr(0, open);
-    const std::string body = dts.substr(braceOpen + 1, braceClose - braceOpen - 1);
-    for (std::size_t start = 0; start < body.size();) {
-        const auto        nl    = body.find('\n', start);
-        const std::string line  = body.substr(start, nl == std::string::npos ? std::string::npos : nl - start);
-        std::size_t       strip = 0;
-        while (strip < 4 && strip < line.size() && line[strip] == ' ') {
-            ++strip;
+
+    std::string_view body{dts.data() + braceOpen + 1, braceClose - braceOpen - 1};
+    if (!body.empty() && body.front() == '\n') {
+        body.remove_prefix(1);
+    }
+
+    std::size_t minIndent = (std::numeric_limits<std::size_t>::max)();
+    for (std::size_t pos = 0; pos < body.size();) {
+        const auto       nl   = body.find('\n', pos);
+        std::string_view line = body.substr(pos, nl == std::string_view::npos ? std::string_view::npos : nl - pos);
+        std::size_t      lead = 0;
+        while (lead < line.size() && line[lead] == ' ') {
+            ++lead;
         }
-        out += line.substr(strip);
-        out += '\n';
-        if (nl == std::string::npos) {
+        if (lead < line.size() && line[lead] != '\r') {
+            minIndent = (std::min) (minIndent, lead);
+        }
+        if (nl == std::string_view::npos) {
             break;
         }
-        start = nl + 1;
+        pos = nl + 1;
+    }
+    if (minIndent == (std::numeric_limits<std::size_t>::max)()) {
+        minIndent = 0;
+    }
+
+    std::string out = dts.substr(0, open);
+    for (std::size_t pos = 0; pos < body.size();) {
+        const auto       nl    = body.find('\n', pos);
+        std::string_view line  = body.substr(pos, nl == std::string_view::npos ? std::string_view::npos : nl - pos);
+        const auto       strip = (std::min) (minIndent, line.find_first_not_of(' '));
+        out.append(strip == std::string_view::npos ? std::string_view{} : line.substr(strip));
+        out += '\n';
+        if (nl == std::string_view::npos) {
+            break;
+        }
+        pos = nl + 1;
     }
     return out;
 }
@@ -87,187 +201,89 @@ consteval bool isMutableBuiltinPayload() {
 }
 
 template <class T>
-struct IsStdSpan : std::false_type {};
-
-template <class U, std::size_t E>
-struct IsStdSpan<std::span<U, E>> : std::true_type {
-    using Element = std::remove_cv_t<U>;
-};
-
-template <class T>
-struct IsByteSpan : std::false_type {};
-
-template <std::size_t E>
-struct IsByteSpan<std::span<std::uint8_t, E>> : std::true_type {};
-
-template <std::size_t E>
-struct IsByteSpan<std::span<const std::uint8_t, E>> : std::true_type {};
-
-template <class T>
-struct IsStdVector : std::false_type {};
-
-template <class U, class A>
-struct IsStdVector<std::vector<U, A>> : std::true_type {
-    using Element = U;
-};
-
-template <class T>
-struct IsStdArray : std::false_type {};
-
-template <class U, std::size_t N>
-struct IsStdArray<std::array<U, N>> : std::true_type {
-    using Element = U;
-};
-
-template <class T>
-struct IsStringKeyedMap : std::false_type {};
-
-template <class V, class C, class A>
-struct IsStringKeyedMap<std::map<std::string, V, C, A>> : std::true_type {
-    using Value = V;
-};
-
-template <class V, class H, class E, class A>
-struct IsStringKeyedMap<std::unordered_map<std::string, V, H, E, A>> : std::true_type {
-    using Value = V;
-};
-
-template <class T>
-struct IsStdPair : std::false_type {};
-
-template <class A, class B>
-struct IsStdPair<std::pair<A, B>> : std::true_type {
-    using First  = A;
-    using Second = B;
-};
-
-template <class T>
-struct IsStdTuple : std::false_type {};
-
-template <class... Ts>
-struct IsStdTuple<std::tuple<Ts...>> : std::true_type {};
-
-template <class T>
-struct IsStdVariant : std::false_type {};
-
-template <class... Ts>
-struct IsStdVariant<std::variant<Ts...>> : std::true_type {};
-
-template <class T>
-struct IsBorrowed : std::false_type {};
-
-template <class U>
-struct IsBorrowed<CloverNT::Reflect::Borrowed<U>> : std::true_type {
-    using Inner = std::remove_const_t<U>;
-};
-
-template <class T>
-struct IsTypedCallable : std::false_type {};
-
-template <class R, class... Args>
-struct IsTypedCallable<CloverNT::Reflect::Callable<R(Args...)>> : std::true_type {
-    using Return    = R;
-    using ArgsTuple = std::tuple<Args...>;
-};
-
-template <class T>
-[[nodiscard]] auto resolveEventTsType(const Alka::TsNameRegistry& reg) -> std::string;
-
-template <class Tuple, std::size_t... Is>
-[[nodiscard]] auto formatCallableParams(const Alka::TsNameRegistry& reg, std::index_sequence<Is...>) -> std::string {
-    std::string out;
-    (
-            [&] {
-                if (!out.empty()) {
-                    out += ", ";
-                }
-                out += std::format("arg{}: {}", Is, resolveEventTsType<std::tuple_element_t<Is, Tuple>>(reg));
-            }(),
-            ...);
-    return out;
+[[nodiscard]] auto renderTsType(const Alka::TsNameRegistry& reg) -> std::string {
+    const Alka::TsType t = Alka::Detail::tsNameOf<std::remove_cvref_t<T>>(reg);
+    return t.mOptionalLike ? t.mText + " | undefined" : t.mText;
 }
 
 template <class T>
-[[nodiscard]] auto resolveEventTsType(const Alka::TsNameRegistry& reg) -> std::string {
-    using Clean = std::remove_cvref_t<T>;
-    if constexpr (std::is_void_v<Clean>) {
-        return "void";
-    } else if constexpr (std::same_as<Clean, std::vector<std::uint8_t>> || IsByteSpan<Clean>::value) {
-        return "Uint8Array";
-    } else if constexpr (std::same_as<Clean, CloverNT::Reflect::BridgeValue>) {
-        return "unknown";
-    } else if constexpr (std::same_as<Clean, CloverNT::Reflect::ObjectRef>) {
-        return "Record<string, unknown>";
-    } else if constexpr (std::same_as<Clean, CloverNT::Reflect::BridgeCallable>) {
-        return "(...args: unknown[]) => unknown";
-    } else if constexpr (IsTypedCallable<Clean>::value) {
-        using ArgsTuple = IsTypedCallable<Clean>::ArgsTuple;
-        const Alka::TsNameRegistry::FlipScope flip(reg);
-        const std::string                     params =
-                formatCallableParams<ArgsTuple>(reg, std::make_index_sequence<std::tuple_size_v<ArgsTuple>>{});
-        return std::format("({}) => {}", params, resolveEventTsType<typename IsTypedCallable<Clean>::Return>(reg));
-    } else if constexpr (CloverNT::Reflect::Detail::IsAsync<Clean>::value) {
-        return std::format("Promise<{}>",
-                           resolveEventTsType<typename CloverNT::Reflect::Detail::IsAsync<Clean>::ValueType>(reg));
-    } else if constexpr (IsBorrowed<Clean>::value) {
-        return resolveEventTsType<typename IsBorrowed<Clean>::Inner>(reg);
-    } else if constexpr (CloverNT::Reflect::Detail::IsOptional<Clean>::value) {
-        return resolveEventTsType<typename Clean::value_type>(reg) + " | undefined";
-    } else if constexpr (IsStdVector<Clean>::value) {
-        return Alka::Detail::parenthesizeCompound(resolveEventTsType<typename IsStdVector<Clean>::Element>(reg)) + "[]";
-    } else if constexpr (IsStdSpan<Clean>::value) {
-        return Alka::Detail::parenthesizeCompound(resolveEventTsType<typename IsStdSpan<Clean>::Element>(reg)) + "[]";
-    } else if constexpr (IsStdArray<Clean>::value) {
-        return Alka::Detail::parenthesizeCompound(resolveEventTsType<typename IsStdArray<Clean>::Element>(reg)) + "[]";
-    } else if constexpr (IsStringKeyedMap<Clean>::value) {
-        return std::format("Record<string, {}>", resolveEventTsType<typename IsStringKeyedMap<Clean>::Value>(reg));
-    } else if constexpr (IsStdPair<Clean>::value) {
-        return std::format("[{}, {}]",
-                           resolveEventTsType<typename IsStdPair<Clean>::First>(reg),
-                           resolveEventTsType<typename IsStdPair<Clean>::Second>(reg));
-    } else if constexpr (IsStdTuple<Clean>::value) {
-        return [&]<std::size_t... Is>(std::index_sequence<Is...>) {
-            std::string elems;
-            (
-                    [&] {
-                        if (!elems.empty()) {
-                            elems += ", ";
-                        }
-                        elems += resolveEventTsType<std::tuple_element_t<Is, Clean>>(reg);
-                    }(),
-                    ...);
-            return "[" + elems + "]";
-        }(std::make_index_sequence<std::tuple_size_v<Clean>>{});
-    } else if constexpr (IsStdVariant<Clean>::value) {
-        return [&]<std::size_t... Is>(std::index_sequence<Is...>) {
-            std::string alts;
-            (
-                    [&] {
-                        if (!alts.empty()) {
-                            alts += " | ";
-                        }
-                        alts += resolveEventTsType<std::variant_alternative_t<Is, Clean>>(reg);
-                    }(),
-                    ...);
-            return alts;
-        }(std::make_index_sequence<std::variant_size_v<Clean>>{});
-    } else if constexpr (Alka::TsNameable<Clean>) {
-        if (reg.find(typeid(Clean)) != nullptr) {
-            return reg.refer(typeid(Clean), CloverNT::Reflect::shortTypeNameOf<Clean>.view());
-        }
-        return Alka::TsTypeName<Clean>::get(reg).mText;
-    } else if constexpr (CloverNT::Reflect::ReflectedAggregate<Clean> || CloverNT::Reflect::ReflectedClassType<Clean>) {
-        return reg.refer(typeid(Clean), CloverNT::Reflect::shortTypeNameOf<Clean>.view());
-    } else if constexpr (std::is_enum_v<Clean>) {
-        if (reg.find(typeid(Clean)) != nullptr) {
-            return reg.refer(typeid(Clean), CloverNT::Reflect::shortTypeNameOf<Clean>.view());
-        }
-        return "number";
-    } else {
-        static_assert(!sizeof(Clean),
-                      "GenCloverntDts: unsupported C++ type in built-in EventTopic; ensure it is reflectable or bound");
-        return "unknown";
-    }
+struct IsTuplePayload : std::false_type {};
+
+template <class... Ts>
+struct IsTuplePayload<std::tuple<Ts...>> : std::true_type {};
+
+template <class T>
+struct IsVariantType : std::false_type {};
+
+template <class... Ts>
+struct IsVariantType<std::variant<Ts...>> : std::true_type {};
+
+template <class T>
+struct CallableDependencies {
+    static constexpr bool isCallable = false;
+};
+
+template <class R, class... Args>
+struct CallableDependencies<CloverNT::Reflect::Callable<R(Args...)>> {
+    static constexpr bool isCallable = true;
+    using Return                     = R;
+    using ArgsTuple                  = std::tuple<Args...>;
+};
+
+template <class R, class... Args>
+struct CallableDependencies<std::function<R(Args...)>> {
+    static constexpr bool isCallable = true;
+    using Return                     = R;
+    using ArgsTuple                  = std::tuple<Args...>;
+};
+
+template <class R, class... Args>
+struct CallableDependencies<Alka::Function<R(Args...)>> {
+    static constexpr bool isCallable = true;
+    using Return                     = R;
+    using ArgsTuple                  = std::tuple<Args...>;
+};
+
+template <class T>
+void ensureReflectedTypesEmitted(Alka::TsNameRegistry&                reg,
+                                 std::unordered_set<std::type_index>& emitted,
+                                 std::string&                         extraDecls);
+
+template <class ArgsTuple>
+void ensureTupleTypesEmitted(Alka::TsNameRegistry&                reg,
+                             std::unordered_set<std::type_index>& emitted,
+                             std::string&                         extraDecls) {
+    [&]<std::size_t... Is>(std::index_sequence<Is...>) {
+        (ensureReflectedTypesEmitted<std::tuple_element_t<Is, ArgsTuple>>(reg, emitted, extraDecls), ...);
+    }(std::make_index_sequence<std::tuple_size_v<ArgsTuple>>{});
+}
+
+template <class ArgsTuple>
+[[nodiscard]] auto formatReflectedParamList(const Alka::TsNameRegistry& reg) -> std::string {
+    constexpr std::size_t kArity = std::tuple_size_v<ArgsTuple>;
+    constexpr std::size_t kMinArity =
+            CloverNT::Reflect::Detail::countMinArgs<ArgsTuple>(std::make_index_sequence<kArity>{});
+    const Alka::TsNameRegistry::FlipScope flip(reg);
+
+    std::string out = "(";
+    [&]<std::size_t... Is>(std::index_sequence<Is...>) {
+        (
+                [&] {
+                    if constexpr (Is > 0) {
+                        out += ", ";
+                    }
+                    using ParamT            = std::remove_cvref_t<std::tuple_element_t<Is, ArgsTuple>>;
+                    const Alka::TsType t    = Alka::Detail::tsNameOf<ParamT>(reg);
+                    constexpr bool     kOpt = Is >= kMinArity;
+                    out += std::format("arg{}{}: {}", Is, kOpt ? "?" : "", t.mText);
+                    if (!kOpt && t.mOptionalLike) {
+                        out += " | undefined";
+                    }
+                }(),
+                ...);
+    }(std::make_index_sequence<kArity>{});
+    out += ")";
+    return out;
 }
 
 template <class T>
@@ -275,40 +291,78 @@ void ensureReflectedTypesEmitted(Alka::TsNameRegistry&                reg,
                                  std::unordered_set<std::type_index>& emitted,
                                  std::string&                         extraDecls) {
     using Clean = std::remove_cvref_t<T>;
-    if constexpr (std::is_void_v<Clean> || std::same_as<Clean, std::vector<std::uint8_t>> || IsByteSpan<Clean>::value) {
+    if constexpr (std::is_void_v<Clean> || std::is_arithmetic_v<Clean> || std::same_as<Clean, std::nullptr_t> ||
+                  std::same_as<Clean, std::monostate> || std::convertible_to<Clean, std::string_view> ||
+                  std::same_as<Clean, CloverNT::Reflect::ByteBuffer> ||
+                  std::same_as<Clean, CloverNT::Reflect::ByteView> ||
+                  std::same_as<Clean, CloverNT::Reflect::BridgeValue> ||
+                  std::same_as<Clean, CloverNT::Reflect::ObjectRef> ||
+                  std::same_as<Clean, CloverNT::Reflect::BridgeCallable>) {
         return;
-    } else if constexpr (IsTypedCallable<Clean>::value) {
-        ensureReflectedTypesEmitted<typename IsTypedCallable<Clean>::Return>(reg, emitted, extraDecls);
-        using ArgsTuple = IsTypedCallable<Clean>::ArgsTuple;
-        [&]<std::size_t... Is>(std::index_sequence<Is...>) {
-            (ensureReflectedTypesEmitted<std::tuple_element_t<Is, ArgsTuple>>(reg, emitted, extraDecls), ...);
-        }(std::make_index_sequence<std::tuple_size_v<ArgsTuple>>{});
+    } else if constexpr (CallableDependencies<Clean>::isCallable) {
+        ensureReflectedTypesEmitted<typename CallableDependencies<Clean>::Return>(reg, emitted, extraDecls);
+        ensureTupleTypesEmitted<typename CallableDependencies<Clean>::ArgsTuple>(reg, emitted, extraDecls);
     } else if constexpr (CloverNT::Reflect::Detail::IsAsync<Clean>::value) {
         ensureReflectedTypesEmitted<typename CloverNT::Reflect::Detail::IsAsync<Clean>::ValueType>(
                 reg, emitted, extraDecls);
-    } else if constexpr (IsBorrowed<Clean>::value) {
-        ensureReflectedTypesEmitted<typename IsBorrowed<Clean>::Inner>(reg, emitted, extraDecls);
+    } else if constexpr (CloverNT::Reflect::Detail::IsExpected<Clean>::value) {
+        ensureReflectedTypesEmitted<typename CloverNT::Reflect::Detail::IsExpected<Clean>::ValueType>(
+                reg, emitted, extraDecls);
     } else if constexpr (CloverNT::Reflect::Detail::IsOptional<Clean>::value) {
         ensureReflectedTypesEmitted<typename Clean::value_type>(reg, emitted, extraDecls);
-    } else if constexpr (IsStdVector<Clean>::value) {
-        ensureReflectedTypesEmitted<typename IsStdVector<Clean>::Element>(reg, emitted, extraDecls);
-    } else if constexpr (IsStdSpan<Clean>::value) {
-        ensureReflectedTypesEmitted<typename IsStdSpan<Clean>::Element>(reg, emitted, extraDecls);
-    } else if constexpr (IsStdArray<Clean>::value) {
-        ensureReflectedTypesEmitted<typename IsStdArray<Clean>::Element>(reg, emitted, extraDecls);
-    } else if constexpr (IsStringKeyedMap<Clean>::value) {
-        ensureReflectedTypesEmitted<typename IsStringKeyedMap<Clean>::Value>(reg, emitted, extraDecls);
-    } else if constexpr (IsStdPair<Clean>::value) {
-        ensureReflectedTypesEmitted<typename IsStdPair<Clean>::First>(reg, emitted, extraDecls);
-        ensureReflectedTypesEmitted<typename IsStdPair<Clean>::Second>(reg, emitted, extraDecls);
-    } else if constexpr (IsStdTuple<Clean>::value) {
-        [&]<std::size_t... Is>(std::index_sequence<Is...>) {
-            (ensureReflectedTypesEmitted<std::tuple_element_t<Is, Clean>>(reg, emitted, extraDecls), ...);
-        }(std::make_index_sequence<std::tuple_size_v<Clean>>{});
-    } else if constexpr (IsStdVariant<Clean>::value) {
+    } else if constexpr (requires { typename Clean::element_type; } && !std::ranges::input_range<Clean>) {
+        ensureReflectedTypesEmitted<typename Clean::element_type>(reg, emitted, extraDecls);
+    } else if constexpr (std::is_pointer_v<Clean>) {
+        ensureReflectedTypesEmitted<std::remove_pointer_t<Clean>>(reg, emitted, extraDecls);
+    } else if constexpr (requires { typename CloverNT::Reflect::Proxy<Clean>; } && false) {
+    } else if constexpr (
+            requires(const Clean& p) { p.object(); } && requires { ensureReflectedTypesEmitted<Clean>; } &&
+            !Alka::BoundClass<Clean> && !Alka::BoundRecord<Clean> && !CloverNT::Reflect::ReflectedClassType<Clean> &&
+            !CloverNT::Reflect::ReflectedAggregate<Clean> && !CloverNT::Reflect::ReflectedInterfaceType<Clean>) {
+        [&]<class Inner>(const CloverNT::Reflect::Proxy<Inner>*) {
+            ensureReflectedTypesEmitted<Inner>(reg, emitted, extraDecls);
+        }(static_cast<const Clean*>(nullptr));
+    } else if constexpr (requires(const Clean& b) { b.get(); } && !Alka::BoundClass<Clean> &&
+                         !Alka::BoundRecord<Clean> && !CloverNT::Reflect::ReflectedClassType<Clean> &&
+                         !CloverNT::Reflect::ReflectedAggregate<Clean> &&
+                         !CloverNT::Reflect::ReflectedInterfaceType<Clean> && !std::ranges::input_range<Clean>) {
+        if constexpr (requires {
+                          []<class U>(const CloverNT::Reflect::Borrowed<U>*) {}(static_cast<const Clean*>(nullptr));
+                      }) {
+            [&]<class U>(const CloverNT::Reflect::Borrowed<U>*) {
+                ensureReflectedTypesEmitted<std::remove_const_t<U>>(reg, emitted, extraDecls);
+            }(static_cast<const Clean*>(nullptr));
+        }
+    } else if constexpr (IsVariantType<Clean>::value) {
         [&]<std::size_t... Is>(std::index_sequence<Is...>) {
             (ensureReflectedTypesEmitted<std::variant_alternative_t<Is, Clean>>(reg, emitted, extraDecls), ...);
         }(std::make_index_sequence<std::variant_size_v<Clean>>{});
+    } else if constexpr (std::ranges::input_range<Clean> && !Alka::BoundClass<Clean> && !Alka::BoundRecord<Clean>) {
+        if constexpr (requires {
+                          typename Clean::key_type;
+                          typename Clean::mapped_type;
+                      }) {
+            ensureReflectedTypesEmitted<typename Clean::key_type>(reg, emitted, extraDecls);
+            ensureReflectedTypesEmitted<typename Clean::mapped_type>(reg, emitted, extraDecls);
+        } else {
+            ensureReflectedTypesEmitted<std::ranges::range_value_t<Clean>>(reg, emitted, extraDecls);
+        }
+    } else if constexpr (requires { typename std::tuple_size<Clean>::type; } && !Alka::BoundClass<Clean> &&
+                         !Alka::BoundRecord<Clean>) {
+        ensureTupleTypesEmitted<Clean>(reg, emitted, extraDecls);
+    } else if constexpr (Alka::Enum<Clean>) {
+        if (reg.find(typeid(Clean)) != nullptr || !emitted.insert(std::type_index(typeid(Clean))).second) {
+            return;
+        }
+        const std::string shortName{CloverNT::Reflect::shortTypeNameOf<Clean>.view()};
+        reg.add(typeid(Clean), reg.mCurrentModule, shortName);
+        std::string decl = std::format("export enum {} {{\n", shortName);
+        for (const auto& entry: Alka::enumEntriesOf<Clean>) {
+            const auto raw = static_cast<long long>(static_cast<std::underlying_type_t<Clean>>(entry.mValue));
+            decl += std::format("    {} = {},\n", entry.mName, raw);
+        }
+        decl += "}\n";
+        extraDecls += decl;
     } else if constexpr (CloverNT::Reflect::ReflectedAggregate<Clean>) {
         if (reg.find(typeid(Clean)) != nullptr || !emitted.insert(std::type_index(typeid(Clean))).second) {
             return;
@@ -316,10 +370,10 @@ void ensureReflectedTypesEmitted(Alka::TsNameRegistry&                reg,
         const std::string shortName{CloverNT::Reflect::shortTypeNameOf<Clean>.view()};
         reg.add(typeid(Clean), reg.mCurrentModule, shortName);
 
-        Clean                 dummy{};
-        [[maybe_unused]] auto refs = CloverNT::Reflect::tieAggregate(dummy);
+        using TieTuple = decltype(CloverNT::Reflect::tieAggregate(std::declval<Clean&>()));
         [&]<std::size_t... Is>(std::index_sequence<Is...>) {
-            (ensureReflectedTypesEmitted<std::remove_cvref_t<decltype(std::get<Is>(refs))>>(reg, emitted, extraDecls),
+            (ensureReflectedTypesEmitted<std::remove_cvref_t<std::tuple_element_t<Is, TieTuple>>>(
+                     reg, emitted, extraDecls),
              ...);
         }(std::make_index_sequence<CloverNT::Reflect::aggregateArity<Clean>>{});
 
@@ -329,16 +383,10 @@ void ensureReflectedTypesEmitted(Alka::TsNameRegistry&                reg,
         [&]<std::size_t... Is>(std::index_sequence<Is...>) {
             (
                     [&] {
-                        using FieldT              = std::remove_cvref_t<decltype(std::get<Is>(refs))>;
+                        using FieldT                  = std::remove_cvref_t<std::tuple_element_t<Is, TieTuple>>;
                         constexpr auto kFieldName = CloverNT::Reflect::aggregateFieldName<Clean, Is>;
-                        if constexpr (CloverNT::Reflect::Detail::IsOptional<FieldT>::value) {
-                            decl += std::format("{}{}?: {};\n",
-                                                prefix,
-                                                kFieldName,
-                                                resolveEventTsType<typename FieldT::value_type>(reg));
-                        } else {
-                            decl += std::format("{}{}: {};\n", prefix, kFieldName, resolveEventTsType<FieldT>(reg));
-                        }
+                        const Alka::TsType t          = Alka::Detail::tsNameOf<FieldT>(reg);
+                        decl += std::format("{}{}{}: {};\n", prefix, kFieldName, t.mOptionalLike ? "?" : "", t.mText);
                     }(),
                     ...);
         }(std::make_index_sequence<CloverNT::Reflect::aggregateArity<Clean>>{});
@@ -348,35 +396,220 @@ void ensureReflectedTypesEmitted(Alka::TsNameRegistry&                reg,
         if (reg.find(typeid(Clean)) != nullptr || !emitted.insert(std::type_index(typeid(Clean))).second) {
             return;
         }
-        const std::string shortName{CloverNT::Reflect::shortTypeNameOf<Clean>.view()};
-        reg.add(typeid(Clean), reg.mCurrentModule, shortName);
-        extraDecls += std::format("export class {} {{\n    [key: string]: unknown;\n}}\n", shortName);
+        const std::string className{CloverNT::Reflect::Detail::reflectedClassName<Clean>()};
+        reg.add(typeid(Clean), reg.mCurrentModule, className);
+
+        using Base = CloverNT::Reflect::Detail::BaseClassOf<Clean>::Type;
+        if constexpr (!std::is_void_v<Base>) {
+            ensureReflectedTypesEmitted<Base>(reg, emitted, extraDecls);
+        }
+
+        if constexpr (requires { CloverNT::Reflect::Class<Clean>::members; }) {
+            std::apply(
+                    [&](const auto&... descs) {
+                        (
+                                [&]<class D0>(const D0&) {
+                                    using D = std::remove_cvref_t<D0>;
+                                    if constexpr (D::kind == CloverNT::Reflect::MemberDescKind::Ctor) {
+                                        ensureTupleTypesEmitted<typename D::ArgsTuple>(reg, emitted, extraDecls);
+                                    } else if constexpr (D::kind == CloverNT::Reflect::MemberDescKind::Field) {
+                                        using Traits = CloverNT::Reflect::FieldPointerTraits<
+                                                std::remove_cvref_t<decltype(D::pointer)>>;
+                                        ensureReflectedTypesEmitted<typename Traits::FieldType>(
+                                                reg, emitted, extraDecls);
+                                    } else if constexpr (D::kind == CloverNT::Reflect::MemberDescKind::Accessor) {
+                                        using Traits = CloverNT::Reflect::MemberFunctionPointerTraits<
+                                                std::remove_cvref_t<decltype(D::getter)>>;
+                                        using ValT = CloverNT::Reflect::Detail::IsExpected<
+                                                typename Traits::ReturnType>::ValueType;
+                                        ensureReflectedTypesEmitted<ValT>(reg, emitted, extraDecls);
+                                    } else if constexpr (D::kind == CloverNT::Reflect::MemberDescKind::Method) {
+                                        using Traits = CloverNT::Reflect::MemberFunctionPointerTraits<
+                                                std::remove_cvref_t<decltype(D::pointer)>>;
+                                        using RetT = CloverNT::Reflect::Detail::IsExpected<
+                                                typename Traits::ReturnType>::ValueType;
+                                        ensureReflectedTypesEmitted<RetT>(reg, emitted, extraDecls);
+                                        ensureTupleTypesEmitted<typename Traits::ArgsTuple>(reg, emitted, extraDecls);
+                                    } else if constexpr (D::kind == CloverNT::Reflect::MemberDescKind::Overload) {
+                                        [&]<CloverNT::Reflect::FixedString Name, auto... Ptrs>(
+                                                const CloverNT::Reflect::OverloadDesc<Name, Ptrs...>&) {
+                                            (
+                                                    [&] {
+                                                        using Traits = CloverNT::Reflect::MemberFunctionPointerTraits<
+                                                                std::remove_cvref_t<decltype(Ptrs)>>;
+                                                        using RetT = CloverNT::Reflect::Detail::IsExpected<
+                                                                typename Traits::ReturnType>::ValueType;
+                                                        ensureReflectedTypesEmitted<RetT>(reg, emitted, extraDecls);
+                                                        ensureTupleTypesEmitted<typename Traits::ArgsTuple>(
+                                                                reg, emitted, extraDecls);
+                                                    }(),
+                                                    ...);
+                                        }(D{});
+                                    }
+                                }(descs),
+                                ...);
+                    },
+                    CloverNT::Reflect::Class<Clean>::members);
+        }
+
+        std::string header = std::format("export class {}", className);
+        if constexpr (!std::is_void_v<Base>) {
+            header += " extends " + renderTsType<Base>(reg);
+        }
+        header += " {\n";
+        std::string decl = std::move(header);
+
+        if constexpr (requires { CloverNT::Reflect::Class<Clean>::members; }) {
+            std::apply(
+                    [&](const auto&... descs) {
+                        (
+                                [&]<class D0>(const D0&) {
+                                    using D = std::remove_cvref_t<D0>;
+                                    if constexpr (D::kind == CloverNT::Reflect::MemberDescKind::Ctor) {
+                                        decl += std::format("    constructor{};\n",
+                                                            formatReflectedParamList<typename D::ArgsTuple>(reg));
+                                    } else if constexpr (D::kind == CloverNT::Reflect::MemberDescKind::Field) {
+                                        using Traits = CloverNT::Reflect::FieldPointerTraits<
+                                                std::remove_cvref_t<decltype(D::pointer)>>;
+                                        using ValT           = std::remove_cvref_t<typename Traits::FieldType>;
+                                        const Alka::TsType t = Alka::Detail::tsNameOf<ValT>(reg);
+                                        decl += std::format("    {}{}{}: {};\n",
+                                                            D::isReadonly ? "readonly " : "",
+                                                            D::name,
+                                                            t.mOptionalLike ? "?" : "",
+                                                            t.mText);
+                                    } else if constexpr (D::kind == CloverNT::Reflect::MemberDescKind::Accessor) {
+                                        using Traits = CloverNT::Reflect::MemberFunctionPointerTraits<
+                                                std::remove_cvref_t<decltype(D::getter)>>;
+                                        using ValT = std::remove_cvref_t<typename CloverNT::Reflect::Detail::IsExpected<
+                                                typename Traits::ReturnType>::ValueType>;
+                                        const Alka::TsType t = Alka::Detail::tsNameOf<ValT>(reg);
+                                        decl += std::format("    {}{}{}: {};\n",
+                                                            D::isReadonly ? "readonly " : "",
+                                                            D::name,
+                                                            t.mOptionalLike ? "?" : "",
+                                                            t.mText);
+                                    } else if constexpr (D::kind == CloverNT::Reflect::MemberDescKind::Method) {
+                                        using Traits = CloverNT::Reflect::MemberFunctionPointerTraits<
+                                                std::remove_cvref_t<decltype(D::pointer)>>;
+                                        using RetT = std::remove_cvref_t<typename CloverNT::Reflect::Detail::IsExpected<
+                                                typename Traits::ReturnType>::ValueType>;
+                                        decl += std::format("    {}{}: {};\n",
+                                                            D::name,
+                                                            formatReflectedParamList<typename Traits::ArgsTuple>(reg),
+                                                            renderTsType<RetT>(reg));
+                                    } else if constexpr (D::kind == CloverNT::Reflect::MemberDescKind::Overload) {
+                                        [&]<CloverNT::Reflect::FixedString Name, auto... Ptrs>(
+                                                const CloverNT::Reflect::OverloadDesc<Name, Ptrs...>&) {
+                                            (
+                                                    [&] {
+                                                        using Traits = CloverNT::Reflect::MemberFunctionPointerTraits<
+                                                                std::remove_cvref_t<decltype(Ptrs)>>;
+                                                        using RetT = std::remove_cvref_t<
+                                                                typename CloverNT::Reflect::Detail::IsExpected<
+                                                                        typename Traits::ReturnType>::ValueType>;
+                                                        decl += std::format(
+                                                                "    {}{}: {};\n",
+                                                                D::name,
+                                                                formatReflectedParamList<typename Traits::ArgsTuple>(
+                                                                        reg),
+                                                                renderTsType<RetT>(reg));
+                                                    }(),
+                                                    ...);
+                                        }(D{});
+                                    }
+                                }(descs),
+                                ...);
+                    },
+                    CloverNT::Reflect::Class<Clean>::members);
+        }
+        decl += "}\n";
+        extraDecls += decl;
+    } else if constexpr (CloverNT::Reflect::ReflectedInterfaceType<Clean>) {
+        if (reg.find(typeid(Clean)) != nullptr || !emitted.insert(std::type_index(typeid(Clean))).second) {
+            return;
+        }
+        const std::string ifaceName{CloverNT::Reflect::shortTypeNameOf<Clean>.view()};
+        reg.add(typeid(Clean), reg.mCurrentModule, ifaceName);
+
+        if constexpr (requires { CloverNT::Reflect::Interface<Clean>::members; }) {
+            std::apply(
+                    [&](const auto&... descs) {
+                        (
+                                [&]<class D0>(const D0&) {
+                                    using D = std::remove_cvref_t<D0>;
+                                    if constexpr (D::kind == CloverNT::Reflect::MemberDescKind::Field) {
+                                        using Traits = CloverNT::Reflect::FieldPointerTraits<
+                                                std::remove_cvref_t<decltype(D::pointer)>>;
+                                        ensureReflectedTypesEmitted<typename Traits::FieldType>(
+                                                reg, emitted, extraDecls);
+                                    } else if constexpr (D::kind == CloverNT::Reflect::MemberDescKind::Method) {
+                                        using Traits = CloverNT::Reflect::MemberFunctionPointerTraits<
+                                                std::remove_cvref_t<decltype(D::pointer)>>;
+                                        ensureReflectedTypesEmitted<typename Traits::ReturnType>(
+                                                reg, emitted, extraDecls);
+                                        ensureTupleTypesEmitted<typename Traits::ArgsTuple>(reg, emitted, extraDecls);
+                                    }
+                                }(descs),
+                                ...);
+                    },
+                    CloverNT::Reflect::Interface<Clean>::members);
+        }
+
+        std::string decl = std::format("export interface {} {{\n", ifaceName);
+        if constexpr (requires { CloverNT::Reflect::Interface<Clean>::members; }) {
+            std::apply(
+                    [&](const auto&... descs) {
+                        (
+                                [&]<class D0>(const D0&) {
+                                    using D = std::remove_cvref_t<D0>;
+                                    if constexpr (D::kind == CloverNT::Reflect::MemberDescKind::Field) {
+                                        using Traits = CloverNT::Reflect::FieldPointerTraits<
+                                                std::remove_cvref_t<decltype(D::pointer)>>;
+                                        using ValT           = std::remove_cvref_t<typename Traits::FieldType>;
+                                        const Alka::TsType t = Alka::Detail::tsNameOf<ValT>(reg);
+                                        decl += std::format("    {}{}{}: {};\n",
+                                                            D::isReadonly ? "readonly " : "",
+                                                            D::name,
+                                                            t.mOptionalLike ? "?" : "",
+                                                            t.mText);
+                                    } else if constexpr (D::kind == CloverNT::Reflect::MemberDescKind::Method) {
+                                        using Traits = CloverNT::Reflect::MemberFunctionPointerTraits<
+                                                std::remove_cvref_t<decltype(D::pointer)>>;
+                                        decl += std::format("    {}{}: {};\n",
+                                                            D::name,
+                                                            formatReflectedParamList<typename Traits::ArgsTuple>(reg),
+                                                            renderTsType<typename Traits::ReturnType>(reg));
+                                    }
+                                }(descs),
+                                ...);
+                    },
+                    CloverNT::Reflect::Interface<Clean>::members);
+        }
+        decl += "}\n";
+        extraDecls += decl;
     }
 }
 
-[[nodiscard]] auto inferPayloadParamName(const std::string_view shortTypeName) -> std::string {
-    if (shortTypeName.ends_with("Packet")) {
-        return "packet";
-    }
-    if (shortTypeName.ends_with("Info")) {
-        return "info";
-    }
-    if (shortTypeName.empty() || !std::isalpha(static_cast<unsigned char>(shortTypeName.front()))) {
-        return "payload";
-    }
-    std::string out{shortTypeName};
-    for (std::size_t i = 0; i < out.size() && std::isupper(static_cast<unsigned char>(out[i])); ++i) {
-        if (i > 0 && i + 1 < out.size() && std::islower(static_cast<unsigned char>(out[i + 1]))) {
-            break;
-        }
-        out[i] = static_cast<char>(std::tolower(static_cast<unsigned char>(out[i])));
-    }
-    for (const char ch: out) {
-        if (!(std::isalnum(static_cast<unsigned char>(ch)) || ch == '_')) {
+template <class Topic>
+[[nodiscard]] auto topicPayloadParamName() -> std::string {
+    if constexpr (requires {
+                      { Topic::paramName } -> std::convertible_to<std::string_view>;
+                  }) {
+        return std::string(Topic::paramName);
+    } else {
+        using Payload              = Topic::Payload;
+        constexpr auto kShort      = CloverNT::Reflect::shortTypeNameOf<Payload>.view();
+        const auto     recased     = Alka::Detail::recase(kShort, false);
+        const auto     recasedView = recased.view();
+        if (recasedView.empty() || Alka::Detail::isDigitAscii(recasedView.front()) ||
+            !std::ranges::all_of(recasedView, [](const char ch) {
+                return Alka::Detail::isAlnumAscii(ch) || ch == '_' || ch == '$';
+            })) {
             return "payload";
         }
+        return std::string(recasedView);
     }
-    return out;
 }
 
 template <class Topic>
@@ -385,7 +618,7 @@ template <class Topic>
     std::string argsTuple;
     if constexpr (std::is_void_v<Payload>) {
         argsTuple = "[]";
-    } else if constexpr (IsStdTuple<Payload>::value) {
+    } else if constexpr (IsTuplePayload<Payload>::value) {
         argsTuple = [&]<std::size_t... Is>(std::index_sequence<Is...>) {
             std::string elems;
             (
@@ -394,14 +627,13 @@ template <class Topic>
                             elems += ", ";
                         }
                         using Elem = std::tuple_element_t<Is, Payload>;
-                        elems += std::format("arg{}: {}", Is, resolveEventTsType<Elem>(reg));
+                        elems += std::format("arg{}: {}", Is, renderTsType<Elem>(reg));
                     }(),
                     ...);
             return "[" + elems + "]";
         }(std::make_index_sequence<std::tuple_size_v<Payload>>{});
     } else {
-        const std::string paramName = inferPayloadParamName(CloverNT::Reflect::shortTypeNameOf<Payload>.view());
-        argsTuple                   = std::format("[{}: {}]", paramName, resolveEventTsType<Payload>(reg));
+        argsTuple = std::format("[{}: {}]", topicPayloadParamName<Topic>(), renderTsType<Payload>(reg));
     }
     return std::format("    \"{}\": {{ args: {}; cancellable: {}; mutable: {} }};\n",
                        Topic::topic,
@@ -428,6 +660,7 @@ template <class Topic>
 
     std::string out;
     if (!extraDecls.empty()) {
+        out += '\n';
         out += extraDecls;
     }
     out += "\n/**\n * Built-in event topic specifications.\n */\n";
@@ -447,8 +680,9 @@ int main(const int argc, char** argv) {
         std::println("usage: {} <output.d.ts>", argv[0]);
         return 2;
     }
+    using CloverntMod = CloverNT::Core::Modules::bridge::CloverntModule;
     const Alka::TsGenOptions options{.mStyle = Alka::TsStyle::EsModule};
-    std::string dts = stripModuleWrapper(Alka::generateDts<CloverNT::Core::Modules::bridge::CloverntModule>(options));
+    std::string              dts = unwrapAmbientModule<CloverntMod>(Alka::generateDts<CloverntMod>(options));
     dts += generateBuiltinEventSpecsDts();
 
     std::ofstream out(argv[1], std::ios::binary);

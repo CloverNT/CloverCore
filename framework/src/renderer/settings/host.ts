@@ -102,7 +102,9 @@ export class SettingsHost {
         }
         if (!this.windowWidthEnsured) {
             this.windowWidthEnsured = true;
-            void invoke(Channel.EnsureWindowSize);
+            void invoke(Channel.EnsureWindowSize).catch((error: unknown) => {
+                console.warn("[CloverNT UI] failed to ensure settings window width:", error);
+            });
         }
     }
 

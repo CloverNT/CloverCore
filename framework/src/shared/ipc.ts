@@ -24,6 +24,12 @@ export const Channel = {
     PluginsChanged: "clovernt:ui:plugins-changed",
     GuardChanged: "clovernt:ui:guard-changed",
     FontsChanged: "clovernt:ui:fonts-changed",
+    // Cross-plugin / mixed-plugin C++ <-> JS Bridge gateway
+    BridgeInvoke: "clovernt:bridge:invoke",
+    BridgeInvokeWire: "clovernt:bridge:invoke-wire",
+    BridgeSubscribe: "clovernt:bridge:subscribe",
+    BridgeUnsubscribe: "clovernt:bridge:unsubscribe",
+    BridgeStreamBatch: "clovernt:bridge:stream-batch",
     // Handled by the native runtime.
     Log: "clovernt:log",
     RendererEntries: "clovernt:renderer-entries",
@@ -79,6 +85,10 @@ export interface InvokeMap {
     [Channel.GetFonts]: { args: []; result: FontSettings };
     [Channel.SetFonts]: { args: [Partial<CloverFontSettings>]; result: FontSettings };
     [Channel.ListSystemFonts]: { args: []; result: SystemFontFamily[] };
+    [Channel.BridgeInvoke]: { args: [targetPlugin: string, name: string, callArgs: unknown[]]; result: unknown };
+    [Channel.BridgeInvokeWire]: { args: [targetPlugin: string, name: string, frame: Uint8Array]; result: Uint8Array };
+    [Channel.BridgeSubscribe]: { args: [targetPlugin: string, name: string]; result: number };
+    [Channel.BridgeUnsubscribe]: { args: [subId: number]; result: boolean };
     [Channel.RendererEntries]: { args: []; result: RendererEntry[] };
 }
 
@@ -88,4 +98,5 @@ export interface EventMap {
     [Channel.PluginsChanged]: [];
     [Channel.GuardChanged]: [lockedMask: number | null];
     [Channel.FontsChanged]: [fonts: FontSettings];
+    [Channel.BridgeStreamBatch]: [subId: number, batch: unknown[]];
 }

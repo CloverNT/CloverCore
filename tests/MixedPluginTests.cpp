@@ -1,0 +1,450 @@
+#include <CloverNT/API/Plugin/JsPlugin.hpp>
+#include <CloverNT/API/Plugin/Manifest.hpp>
+#include <CloverNT/API/Plugin/MixedPlugin.hpp>
+#include <CloverNT/API/Plugin/NativePlugin.hpp>
+#include <CloverNT/API/Plugin/Plugin.hpp>
+#include <CloverNT/API/Plugin/PluginLoader.hpp>
+#include <CloverNT/API/Utils/System.hpp>
+#include <CloverNT/Core/Modules/PluginRuntime/PluginResolver.hpp>
+#include <CloverNT/Core/Plugin/PluginOwner.hpp>
+
+#include <atomic>
+#include <chrono>
+#include <cstddef>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace {
+
+int gAssertions = 0;
+
+void checkImpl(const bool cond, const char* expr, const char* file, const int line) {
+    ++gAssertions;
+    if (!cond) {
+        std::cerr << "[FAIL] " << file << ":" << line << " assertion failed: " << expr << "\n";
+        throw std::runtime_error(std::string("Assertion failed: ") + expr);
+    }
+}
+
+#define CHECK(expr) checkImpl(static_cast<bool>(expr), #expr, __FILE__, __LINE__)
+
+struct TempDir {
+    std::filesystem::path path;
+
+    explicit TempDir(const std::string_view prefix) {
+        static std::atomic counter{0};
+        const auto         stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        path = std::filesystem::temp_directory_path() /
+               (std::string(prefix) + "-" + std::to_string(stamp) + "-" + std::to_string(++counter));
+        std::filesystem::create_directories(path);
+    }
+
+    ~TempDir() {
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+    }
+};
+
+auto writePluginManifest(std::filesystem::path const& root,
+                         const std::string_view       dirName,
+                         const std::string_view       jsonText) -> std::filesystem::path {
+    const auto dir = root / dirName;
+    std::filesystem::create_directories(dir);
+    std::ofstream out(dir / "clover.json", std::ios::binary);
+    out << jsonText;
+    out.close();
+    return dir;
+}
+
+auto otherPlatformName() -> std::string_view {
+    return CloverNT::Utils::System::GetCurrentPlatformName() == "windows" ? "linux" : "windows";
+}
+
+void testOwnerKeyRegistryAndLifetime() {
+    using namespace CloverNT::Plugin;
+
+    CHECK(Detail::makeUnitOwnerKey("DemoMixed", "core") == "DemoMixed#core");
+    CHECK(Detail::logicalNameOf("DemoMixed#core") == "DemoMixed");
+    CHECK(Detail::logicalNameOf("Standalone") == "Standalone");
+
+    Manifest m;
+    m.name = "DemoMixed";
+    m.type = "native";
+
+    {
+        const auto unit = std::make_shared<Plugin>(m, true);
+        CHECK(unit->name() == "DemoMixed");
+        CHECK(Detail::ownerKeyOf(*unit) == "DemoMixed");
+
+        Detail::setOwnerKey(unit.get(), Detail::makeUnitOwnerKey("DemoMixed", "core"));
+        CHECK(Detail::ownerKeyOf(*unit) == "DemoMixed#core");
+        CHECK(Detail::logicalNameOf(Detail::ownerKeyOf(*unit)) == "DemoMixed");
+
+        Detail::setOwnerKey(unit.get(), {});
+        CHECK(Detail::ownerKeyOf(*unit) == "DemoMixed");
+
+        Detail::setOwnerKey(unit.get(), "DemoMixed#core2");
+        CHECK(Detail::ownerKeyOf(*unit) == "DemoMixed#core2");
+    }
+
+    alignas(Plugin) unsigned char storage[sizeof(Plugin)]{};
+    auto*                         first = new (storage) Plugin(m, true);
+    Detail::setOwnerKey(first, "DemoMixed#ephemeral");
+    CHECK(Detail::ownerKeyOf(*first) == "DemoMixed#ephemeral");
+    first->~Plugin();
+
+    Manifest m2;
+    m2.name      = "ReusedSlot";
+    m2.type      = "js";
+    auto* second = new (storage) Plugin(m2, true);
+    CHECK(Detail::ownerKeyOf(*second) == "ReusedSlot");
+    second->~Plugin();
+}
+
+void testPluginLoaderUnitProtocol() {
+    using namespace CloverNT;
+    using namespace CloverNT::Plugin;
+
+    class LegacyLoader final : public PluginLoader {
+    public:
+        [[nodiscard]] auto id() const -> std::string_view override {
+            return "legacy";
+        }
+        [[nodiscard]] auto load(std::string_view) -> Expected<void> override {
+            return {};
+        }
+        [[nodiscard]] auto unload(std::string_view) -> Expected<void> override {
+            return {};
+        }
+        [[nodiscard]] auto reload(std::string_view) -> Expected<void> override {
+            return {};
+        }
+    };
+
+    class SubAwareLoader final : public PluginLoader {
+    public:
+        std::vector<std::string> events;
+
+        [[nodiscard]] auto id() const -> std::string_view override {
+            return "sub-aware";
+        }
+        [[nodiscard]] auto load(std::string_view) -> Expected<void> override {
+            return {};
+        }
+        [[nodiscard]] auto unload(std::string_view) -> Expected<void> override {
+            return {};
+        }
+        [[nodiscard]] auto reload(std::string_view) -> Expected<void> override {
+            return {};
+        }
+        [[nodiscard]] bool supportsSubPlugin() const noexcept override {
+            return true;
+        }
+        [[nodiscard]] auto loadUnit(PluginUnitDescriptor const& unit) -> Expected<void> override {
+            events.push_back("load:" + unit.ownerKey + ":" + unit.extraInfo.at("customFlag"));
+            return {};
+        }
+        [[nodiscard]] auto unloadUnit(PluginUnitDescriptor const& unit) -> Expected<void> override {
+            events.push_back("unload:" + unit.ownerKey);
+            return {};
+        }
+    };
+
+    PluginUnitDescriptor desc{
+            .pluginName    = "Hybrid",
+            .unitId        = "py",
+            .ownerKey      = "Hybrid#py",
+            .type          = "sub-aware",
+            .directory     = "plugins/Hybrid",
+            .entry         = "scripts/init.py",
+            .preloadEntry  = std::nullopt,
+            .rendererEntry = std::nullopt,
+            .platform      = "any",
+            .extraInfo     = {{"customFlag", "enabled"}},
+    };
+
+    LegacyLoader legacy;
+    CHECK(!legacy.supportsSubPlugin());
+    const auto legacyLoad = legacy.loadUnit(desc);
+    CHECK(!legacyLoad.has_value());
+    CHECK(legacyLoad.error().code == static_cast<int>(CommonErrorCode::Unsupported));
+    const auto legacyUnload = legacy.unloadUnit(desc);
+    CHECK(!legacyUnload.has_value());
+    const auto legacyReload = legacy.reloadUnit(desc);
+    CHECK(!legacyReload.has_value());
+
+    SubAwareLoader subAware;
+    CHECK(subAware.supportsSubPlugin());
+    CHECK(subAware.loadUnit(desc).has_value());
+    CHECK(subAware.reloadUnit(desc).has_value());
+    CHECK(subAware.events.size() == 3);
+    CHECK(subAware.events[0] == "load:Hybrid#py:enabled");
+    CHECK(subAware.events[1] == "unload:Hybrid#py");
+    CHECK(subAware.events[2] == "load:Hybrid#py:enabled");
+}
+
+void testMixedManifestParsingAndValidation() {
+    using namespace CloverNT;
+    using namespace CloverNT::Core::Modules;
+
+    TempDir    temp("clover-mixed-tests");
+    const auto curPlat   = std::string(Utils::System::GetCurrentPlatformName());
+    const auto otherPlat = std::string(otherPlatformName());
+
+    const auto validDir = writePluginManifest(temp.path, "SampleMixed", std::string(R"({
+                "name": "SampleMixed",
+                "type": "mixed",
+                "version": "1.2.3",
+                "author": "Tester",
+                "description": "Composite plugin",
+                "dependencies": { "BaseLib": "1.0.0" },
+                "plugins": [
+                    {
+                        "id": "core",
+                        "type": "native",
+                        "entry": "bin/core.dll",
+                        "platform": ")") + curPlat + R"("
+                    },
+                    {
+                        "id": "other-os",
+                        "type": "native",
+                        "entry": "bin/core.so",
+                        "platform": ")" + otherPlat + R"("
+                    },
+                    {
+                        "type": "js",
+                        "entry": "dist/main.js",
+                        "preloadEntry": "dist/preload.js",
+                        "rendererEntry": "dist/renderer.js"
+                    },
+                    {
+                        "id": "ext",
+                        "type": "python-loader",
+                        "entry": "py/entry.py",
+                        "extraInfo": { "venv": "default" },
+                        "inlineTag": "v2"
+                    }
+                ]
+            })");
+
+    const auto parsed = Resolver::loadParsedManifest(validDir);
+    CHECK(parsed.has_value());
+    CHECK(parsed->manifest.name == "SampleMixed");
+    CHECK(parsed->manifest.type == "mixed");
+    CHECK(parsed->manifest.entry.empty());
+    CHECK(!parsed->manifest.preloadEntry.has_value());
+    CHECK(!parsed->manifest.rendererEntry.has_value());
+    CHECK(parsed->subPlugins.size() == 3); // "other-os" filtered out on current platform
+
+    CHECK(parsed->subPlugins[0].id == "core");
+    CHECK(parsed->subPlugins[0].type == "native");
+    CHECK(parsed->subPlugins[0].entry == "bin/core.dll");
+
+    CHECK(parsed->subPlugins[1].id == "unit2");
+    CHECK(parsed->subPlugins[1].type == "js");
+    CHECK(parsed->subPlugins[1].entry == "dist/main.js");
+    CHECK(parsed->subPlugins[1].preloadEntry == std::optional<std::string>{"dist/preload.js"});
+    CHECK(parsed->subPlugins[1].rendererEntry == std::optional<std::string>{"dist/renderer.js"});
+
+    CHECK(parsed->subPlugins[2].id == "ext");
+    CHECK(parsed->subPlugins[2].type == "python-loader");
+    CHECK(parsed->subPlugins[2].extraInfo.at("venv") == "default");
+    CHECK(parsed->subPlugins[2].extraInfo.at("inlineTag") == "v2");
+
+    const auto expectInvalid = [&](const std::string_view folder, const std::string_view jsonText) {
+        const auto dir = writePluginManifest(temp.path, folder, jsonText);
+        const auto res = Resolver::loadParsedManifest(dir);
+        CHECK(!res.has_value());
+    };
+
+    // Empty plugins array
+    expectInvalid("EmptyMixed", R"({"name":"EmptyMixed","type":"mixed","plugins":[]})");
+    // Missing plugins array
+    expectInvalid("NoUnitsMixed", R"({"name":"NoUnitsMixed","type":"mixed"})");
+    // Top-level entry on mixed
+    expectInvalid(
+            "TopEntryMixed",
+            R"({"name":"TopEntryMixed","type":"mixed","entry":"main.js","plugins":[{"type":"js","entry":"a.js"}]})");
+    // Top-level rendererEntry on mixed
+    expectInvalid(
+            "TopRendererMixed",
+            R"({"name":"TopRendererMixed","type":"mixed","rendererEntry":"r.js","plugins":[{"type":"js","entry":"a.js"}]})");
+    // Non-mixed plugin declaring plugins array
+    expectInvalid("JsWithUnits",
+                  R"({"name":"JsWithUnits","type":"js","entry":"main.js","plugins":[{"type":"js","entry":"a.js"}]})");
+    // '#' in plugin name
+    expectInvalid("Bad#Plugin", R"({"name":"Bad#Plugin","type":"js","entry":"main.js"})");
+    // Duplicate unit id
+    expectInvalid("DupUnitId", R"({
+        "name":"DupUnitId","type":"mixed",
+        "plugins":[
+            {"id":"dup","type":"js","entry":"a.js"},
+            {"id":"dup","type":"js","entry":"b.js"}
+        ]
+    })");
+    // Collision between explicit id and auto-generated unit1
+    expectInvalid("AutoIdCollision", R"({
+        "name":"AutoIdCollision","type":"mixed",
+        "plugins":[
+            {"id":"unit1","type":"js","entry":"a.js"},
+            {"type":"js","entry":"b.js"}
+        ]
+    })");
+    // Invalid '#' or ':' in unit id
+    expectInvalid("HashUnitId", R"({
+        "name":"HashUnitId","type":"mixed",
+        "plugins":[{"id":"a#b","type":"js","entry":"a.js"}]
+    })");
+    // Nested mixed unit forbidden
+    expectInvalid("NestedMixed", R"({
+        "name":"NestedMixed","type":"mixed",
+        "plugins":[{"id":"sub","type":"mixed","entry":"a.js"}]
+    })");
+    // Reserved category name as unit type forbidden
+    expectInvalid("ReservedTypeUnit", R"({
+        "name":"ReservedTypeUnit","type":"mixed",
+        "plugins":[{"id":"sub","type":"cloverjs","entry":"a.js"}]
+    })");
+    // Native unit without entry
+    expectInvalid("NativeNoEntry", R"({
+        "name":"NativeNoEntry","type":"mixed",
+        "plugins":[{"id":"core","type":"native"}]
+    })");
+    // JS unit without any of entry / preloadEntry / rendererEntry
+    expectInvalid("JsNoEntries", R"({
+        "name":"JsNoEntries","type":"mixed",
+        "plugins":[{"id":"ui","type":"js"}]
+    })");
+    // Path traversal in unit entry
+    expectInvalid("TraversalUnit", R"({
+        "name":"TraversalUnit","type":"mixed",
+        "plugins":[{"id":"ui","type":"js","entry":"../outside.js"}]
+    })");
+    // Path traversal in rendererEntry
+    expectInvalid("TraversalRenderer", R"({
+        "name":"TraversalRenderer","type":"mixed",
+        "plugins":[{"id":"ui","type":"js","rendererEntry":"../../evil.js"}]
+    })");
+}
+
+void testResolveLoadSetWithMixedPlatformUnits() {
+    using namespace CloverNT;
+    using namespace CloverNT::Core::Modules;
+
+    TempDir    temp("clover-mixed-resolve");
+    const auto curPlat   = std::string(Utils::System::GetCurrentPlatformName());
+    const auto otherPlat = std::string(otherPlatformName());
+
+    const auto baseDir = writePluginManifest(
+            temp.path, "BaseDep", R"({"name":"BaseDep","type":"js","version":"1.0.0","entry":"index.js"})");
+    const auto activeMixedDir        = writePluginManifest(temp.path,
+                                                           "ActiveMixed",
+                                                           std::string(R"({
+                "name":"ActiveMixed",
+                "type":"mixed",
+                "version":"1.0.0",
+                "dependencies":{"BaseDep":"1.0.0"},
+                "plugins":[
+                    {"id":"ui","type":"js","rendererEntry":"ui.js","platform":")") +
+                                                                   curPlat + R"("}
+                ]
+            })");
+    const auto emptyPlatformMixedDir = writePluginManifest(temp.path,
+                                                           "ForeignOnlyMixed",
+                                                           std::string(R"({
+                "name":"ForeignOnlyMixed",
+                "type":"mixed",
+                "version":"1.0.0",
+                "plugins":[
+                    {"id":"core","type":"native","entry":"libforeign.so","platform":")") +
+                                                                   otherPlat + R"("}
+                ]
+            })");
+
+    const auto baseParsed    = Resolver::loadParsedManifest(baseDir);
+    const auto activeParsed  = Resolver::loadParsedManifest(activeMixedDir);
+    const auto foreignParsed = Resolver::loadParsedManifest(emptyPlatformMixedDir);
+    CHECK(baseParsed.has_value());
+    CHECK(activeParsed.has_value());
+    CHECK(foreignParsed.has_value());
+    CHECK(foreignParsed->subPlugins.empty());
+
+    Resolver::ManifestMap manifests;
+    manifests.emplace(
+            std::string(Resolver::CorePluginName),
+            PluginRuntime::ManifestEntry{.manifest = Resolver::makeCoreManifest(), .directory = {}, .subPlugins = {}});
+    manifests.emplace(
+            "BaseDep",
+            PluginRuntime::ManifestEntry{.manifest = baseParsed->manifest, .directory = baseDir, .subPlugins = {}});
+    manifests.emplace("ActiveMixed",
+                      PluginRuntime::ManifestEntry{.manifest   = activeParsed->manifest,
+                                                   .directory  = activeMixedDir,
+                                                   .subPlugins = activeParsed->subPlugins});
+    manifests.emplace("ForeignOnlyMixed",
+                      PluginRuntime::ManifestEntry{.manifest   = foreignParsed->manifest,
+                                                   .directory  = emptyPlatformMixedDir,
+                                                   .subPlugins = foreignParsed->subPlugins});
+
+    const auto [selected, log] = Resolver::resolveLoadSet(manifests);
+    CHECK(selected.contains("CloverCore"));
+    CHECK(selected.contains("BaseDep"));
+    CHECK(selected.contains("ActiveMixed"));
+    CHECK(!selected.contains("ForeignOnlyMixed"));
+
+    const auto order = Resolver::sortLoadOrder(manifests, selected);
+    CHECK(order.has_value());
+    std::size_t baseIdx   = 0;
+    std::size_t activeIdx = 0;
+    for (std::size_t i = 0; i < order->size(); ++i) {
+        if ((*order)[i] == "BaseDep") {
+            baseIdx = i;
+        } else if ((*order)[i] == "ActiveMixed") {
+            activeIdx = i;
+        }
+    }
+    CHECK(baseIdx < activeIdx);
+}
+
+void testMixedPluginContainerBasics() {
+    using namespace CloverNT::Plugin;
+
+    Manifest m;
+    m.name = "ContainerCheck";
+    m.type = "mixed";
+
+    const MixedPlugin mixed(m, "plugins/ContainerCheck", true);
+    CHECK(mixed.name() == "ContainerCheck");
+    CHECK(mixed.type() == "mixed");
+    CHECK(mixed.isUnloadable());
+    CHECK(mixed.directory() == std::filesystem::path("plugins/ContainerCheck"));
+    CHECK(mixed.subPlugins().empty());
+    CHECK(mixed.nativeUnits().empty());
+    CHECK(mixed.jsUnits().empty());
+}
+
+} // namespace
+
+int main() {
+    try {
+        testOwnerKeyRegistryAndLifetime();
+        testPluginLoaderUnitProtocol();
+        testMixedManifestParsingAndValidation();
+        testResolveLoadSetWithMixedPlatformUnits();
+        testMixedPluginContainerBasics();
+
+        std::cout << "[PASS] CloverPluginTests passed all " << gAssertions << " assertions.\n";
+        return 0;
+    } catch (const std::exception& ex) {
+        std::cerr << "[FATAL] " << ex.what() << "\n";
+        return 1;
+    }
+}

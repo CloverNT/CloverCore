@@ -1,24 +1,20 @@
 #include <CloverNT/API/Events/BuiltInEvents.hpp>
 #include <CloverNT/API/Events/EventBus.hpp>
 #include <CloverNT/API/Events/Subscription.hpp>
-#include <CloverNT/API/Exception.hpp>
 #include <CloverNT/API/Logger.hpp>
 #include <CloverNT/API/Memory/Hook.hpp>
 #include <CloverNT/API/Plugin/PluginManager.hpp>
-#include <CloverNT/Core/Platform/DelayLoadCompat.hpp>
+#include <CloverNT/API/Shim/Shim.hpp>
 #include <CloverNT/Core/Platform/NodeEnvironmentGate.hpp>
+#include <CloverNT/Core/Utils/System.hpp>
 
-#include <cstdint>
-#include <cstring>
 #include <exception>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string_view>
-#include <type_traits>
 #include <utility>
 
-#include <delayimp.h>
 #include <windows.h>
 
 namespace CloverNT::Core::Platform {
@@ -34,54 +30,18 @@ namespace {
                                               node::EmbedderPreloadCallback);
     using StrSig  = v8::MaybeLocal<v8::Value>(node::Environment*, std::string_view, node::EmbedderPreloadCallback);
 
+    constexpr std::string_view kLoadEnvExecSig =
+            "node::LoadEnvironment(node::Environment*, "
+            "std::function<v8::MaybeLocal<v8::Value>(node::StartExecutionCallbackInfo const&)>, "
+            "std::function<void(node::Environment*, v8::Local<v8::Value>, v8::Local<v8::Value>)>)";
+
+    constexpr std::string_view kLoadEnvStrSig =
+            "node::LoadEnvironment(node::Environment*, "
+            "std::basic_string_view<char, std::char_traits<char>>, "
+            "std::function<void(node::Environment*, v8::Local<v8::Value>, v8::Local<v8::Value>)>)";
+
     [[nodiscard]] bool isModuleLoaded(const wchar_t* name) {
         return GetModuleHandleW(name) != nullptr;
-    }
-
-    [[nodiscard]] bool bindDelayImports(const char* moduleName) {
-        const HRESULT hr = __HrLoadAllImportsForDll(moduleName);
-        failFastOnMissingDelayImports(moduleName);
-        return SUCCEEDED(hr);
-    }
-
-    template <class Fn>
-        requires std::is_pointer_v<Fn> && std::is_function_v<std::remove_pointer_t<Fn>>
-    [[nodiscard]] auto resolveImportThunk(const Fn importTarget) -> Fn {
-#if defined(CloverNT_ARCH_X64)
-        try {
-            return guardSeh([&]() -> Fn {
-                const auto* code = reinterpret_cast<const std::uint8_t*>(importTarget);
-                if (code == nullptr) {
-                    return importTarget;
-                }
-                if (code[0] == 0xE9) {
-                    std::int32_t rel = 0;
-                    std::memcpy(&rel, code + 1, sizeof(rel));
-                    code = code + 5 + rel;
-                }
-                if (code[0] == 0xFF && code[1] == 0x25) {
-                    std::int32_t displacement = 0;
-                    std::memcpy(&displacement, code + 2, sizeof(displacement));
-                    const auto* slot = code + 6 + displacement;
-                    return *reinterpret_cast<Fn const*>(slot);
-                }
-                if (code[0] == 0x48 && code[1] == 0x8D && code[2] == 0x05) {
-                    std::int32_t displacement = 0;
-                    std::memcpy(&displacement, code + 3, sizeof(displacement));
-                    const auto* slot     = code + 7 + displacement; // &__imp_<sym>
-                    const auto  resolved = *reinterpret_cast<Fn const*>(slot);
-                    if (resolved != nullptr && reinterpret_cast<const std::uint8_t*>(resolved) != code) {
-                        return resolved;
-                    }
-                }
-                return importTarget;
-            });
-        } catch (const StructuredException&) {
-            return importTarget;
-        }
-#else
-        return importTarget;
-#endif
     }
 
 } // namespace
@@ -142,26 +102,37 @@ private:
         if (!isModuleLoaded(L"QQNT.dll")) {
             return;
         }
-        if (!bindDelayImports("QQNT.dll")) {
-            logger().error("NodeEnvironmentGate: failed to resolve QQNT.dll delay imports");
+        const auto bound = Shim::bindModule(Utils::System::GetCurrentModuleHandle(), {.moduleLabel = "CloverCore"});
+        if (!bound) {
+            logger().error("NodeEnvironmentGate: failed to bind CloverCore V8/Node imports ({}); JS runtime disabled",
+                           bound.error().message);
             return;
         }
 
-        const auto execFn = resolveImportThunk(static_cast<ExecSig*>(&node::LoadEnvironment));
-        const auto strFn  = resolveImportThunk(static_cast<StrSig*>(&node::LoadEnvironment));
-        bool       any    = false;
-        const auto owner  = Plugin::PluginManager::getPlugin("CloverCore");
-        if (auto hook = Memory::Hook::Inline::create(execFn, &Impl::detourLoadEnvExec, {.owner = owner}); hook) {
-            mExecHook.emplace(std::move(hook).value());
-            any = true;
-        } else {
-            logger().error("NodeEnvironmentGate: failed to hook LoadEnvironment(exec): {}", hook.error().message);
+        auto* const execFn = Shim::resolve<ExecSig*>(kLoadEnvExecSig);
+        auto* const strFn  = Shim::resolve<StrSig*>(kLoadEnvStrSig);
+        if (execFn == nullptr && strFn == nullptr) {
+            logger().error("NodeEnvironmentGate: node::LoadEnvironment not found in QQNT.dll; JS runtime disabled");
+            return;
         }
-        if (auto hook = Memory::Hook::Inline::create(strFn, &Impl::detourLoadEnvStr, {.owner = owner}); hook) {
-            mStrHook.emplace(std::move(hook).value());
-            any = true;
-        } else {
-            logger().error("NodeEnvironmentGate: failed to hook LoadEnvironment(str): {}", hook.error().message);
+
+        bool       any   = false;
+        const auto owner = Plugin::PluginManager::getPlugin("CloverCore");
+        if (execFn != nullptr) {
+            if (auto hook = Memory::Hook::Inline::create(execFn, &Impl::detourLoadEnvExec, {.owner = owner}); hook) {
+                mExecHook.emplace(std::move(hook).value());
+                any = true;
+            } else {
+                logger().error("NodeEnvironmentGate: failed to hook LoadEnvironment(exec): {}", hook.error().message);
+            }
+        }
+        if (strFn != nullptr) {
+            if (auto hook = Memory::Hook::Inline::create(strFn, &Impl::detourLoadEnvStr, {.owner = owner}); hook) {
+                mStrHook.emplace(std::move(hook).value());
+                any = true;
+            } else {
+                logger().error("NodeEnvironmentGate: failed to hook LoadEnvironment(str): {}", hook.error().message);
+            }
         }
 
         if (any) {

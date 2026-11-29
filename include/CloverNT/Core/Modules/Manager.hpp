@@ -1,5 +1,4 @@
 #pragma once
-
 #include <CloverNT/API/Expected.hpp>
 #include <CloverNT/Core/Modules/ModuleBase.hpp>
 
@@ -54,7 +53,7 @@ public:
         bool        enabled{};
     };
 
-    static auto getInstance() -> Manager&;
+    [[nodiscard]] static auto getInstance() -> Manager&;
 
     [[nodiscard]] auto initialize() -> Expected<bool>;
     [[nodiscard]] auto destroy() -> Expected<void>;
@@ -149,7 +148,7 @@ public:
     [[nodiscard]] auto unloadModule(std::string_view name) -> Expected<void>;
 
     template <typename T>
-    auto getModule() const -> std::shared_ptr<T> {
+    [[nodiscard]] auto getModule() const -> std::shared_ptr<T> {
         std::lock_guard lock(mMutex);
         auto const      info = const_cast<Manager*>(this)->findInfoLocked(std::type_index(typeid(T)));
         if (!info) {

@@ -49,9 +49,9 @@ private:
 
 class CloverNT_API Exception : public std::exception {
 public:
-    explicit Exception(std::string   message,
-                       ErrorCategory category = ErrorCategory::General,
-                       std::int32_t  code     = static_cast<std::int32_t>(CommonErrorCode::OperationFailed));
+    explicit Exception(const std::string& message,
+                       ErrorCategory      category = ErrorCategory::General,
+                       std::int32_t       code     = static_cast<std::int32_t>(CommonErrorCode::OperationFailed));
 
     explicit Exception(Error error);
 
@@ -206,7 +206,7 @@ namespace detail {
                     auto* ctx = static_cast<Ctx*>(self);
                     ctx->out.emplace(ctx->fn());
                 }
-            } ctx{fn, result};
+            } ctx{.fn = fn, .out = result};
             if (!tryFn(&Ctx::run, &ctx, record)) {
                 throwStructured(record);
             }

@@ -1,5 +1,4 @@
 #pragma once
-
 #include <CloverNT/API/Events/BuiltInEvents.hpp>
 #include <CloverNT/API/Events/EventTopic.hpp>
 #include <CloverNT/API/Events/Listener.hpp>
@@ -81,15 +80,26 @@ namespace Detail {
         static constexpr bool        kHasCtx  = !std::is_void_v<ContextParam>;
         static constexpr bool        kMutates = hasAnyMutablePayloadRef<PayloadTuple>();
 
-        CppCallbackSlot(SubscriptionId                           id,
-                        EventPriority                            priority,
-                        bool                                     once,
+        CppCallbackSlot(const SubscriptionId                     id,
+                        const EventPriority                      priority,
+                        const bool                               once,
                         std::string                              ownerPlugin,
                         std::shared_ptr<Reflect::PluginActivity> activity,
                         Fn                                       fn)
             : ListenerSlot(id, priority, once, std::move(ownerPlugin), std::move(activity)), mFn(std::move(fn)) {}
 
         void dispatch(EventInvocation& inv) override {
+            if constexpr (kMutates) {
+                if (priority() == EventPriority::Monitor) {
+                    reportListenerDispatchError(
+                            inv.topic(),
+                            ownerPlugin(),
+                            Reflect::bridgeError(Reflect::BridgeErrorCode::ReadonlyViolation,
+                                                 "monitor listeners cannot mutate event arguments on '" +
+                                                         std::string(inv.topic()) + "'"));
+                    return;
+                }
+            }
             if (canUseNativeFastPath(inv, std::make_index_sequence<kArity>{})) {
                 invokeFastPath(inv, std::make_index_sequence<kArity>{});
                 if constexpr (kMutates) {
@@ -322,7 +332,7 @@ public:
         static_assert(!Detail::hasAnyMutablePayloadRef<typename Split::PayloadTuple>(),
                       "Monitor listeners are strictly read-only; take `const Payload&` or `Payload` by value");
         if constexpr (Split::kHasContext) {
-            static_assert(!std::same_as<std::remove_cvref_t<typename Split::ContextParam>, InterceptEventContext<true>>,
+            static_assert(std::same_as<std::remove_cvref_t<typename Split::ContextParam>, ReadOnlyEventContext>,
                           "Monitor listeners cannot cancel events; take `const ReadOnlyEventContext&` instead");
         }
         if constexpr (!std::is_void_v<typename Topic::Payload> && Split::kPayloadArity == 1) {
@@ -400,8 +410,8 @@ public:
         if (priority == EventPriority::Monitor) {
             using Split = Detail::SplitCallbackParams<typename Traits::ArgsTuple>;
             if constexpr (Detail::hasAnyMutablePayloadRef<typename Split::PayloadTuple>() ||
-                          (Split::kHasContext && std::same_as<std::remove_cvref_t<typename Split::ContextParam>,
-                                                              InterceptEventContext<true>>) ) {
+                          (Split::kHasContext &&
+                           !std::same_as<std::remove_cvref_t<typename Split::ContextParam>, ReadOnlyEventContext>) ) {
                 return Reflect::bridgeUnexpected(Reflect::BridgeErrorCode::ReadonlyViolation,
                                                  "monitor listeners cannot mutate event arguments or cancel events");
             }
@@ -426,8 +436,8 @@ public:
         if (priority == EventPriority::Monitor) {
             using Split = Detail::SplitCallbackParams<typename Traits::ArgsTuple>;
             if constexpr (Detail::hasAnyMutablePayloadRef<typename Split::PayloadTuple>() ||
-                          (Split::kHasContext && std::same_as<std::remove_cvref_t<typename Split::ContextParam>,
-                                                              InterceptEventContext<true>>) ) {
+                          (Split::kHasContext &&
+                           !std::same_as<std::remove_cvref_t<typename Split::ContextParam>, ReadOnlyEventContext>) ) {
                 return Reflect::bridgeUnexpected(Reflect::BridgeErrorCode::ReadonlyViolation,
                                                  "monitor listeners cannot mutate event arguments or cancel events");
             }
@@ -451,7 +461,7 @@ public:
         static_assert(!Detail::hasAnyMutablePayloadRef<typename Split::PayloadTuple>(),
                       "Monitor listeners are strictly read-only; take `const T&` or `T` by value");
         if constexpr (Split::kHasContext) {
-            static_assert(!std::same_as<std::remove_cvref_t<typename Split::ContextParam>, InterceptEventContext<true>>,
+            static_assert(std::same_as<std::remove_cvref_t<typename Split::ContextParam>, ReadOnlyEventContext>,
                           "Monitor listeners cannot cancel events; take `const ReadOnlyEventContext&` instead");
         }
         return subscribeImpl(topic,
@@ -528,8 +538,8 @@ private:
         }
         if (priority == EventPriority::Monitor) {
             if constexpr (Detail::hasAnyMutablePayloadRef<typename Split::PayloadTuple>() ||
-                          (Split::kHasContext && std::same_as<std::remove_cvref_t<typename Split::ContextParam>,
-                                                              InterceptEventContext<true>>) ) {
+                          (Split::kHasContext &&
+                           !std::same_as<std::remove_cvref_t<typename Split::ContextParam>, ReadOnlyEventContext>) ) {
                 return Reflect::bridgeUnexpected(Reflect::BridgeErrorCode::ReadonlyViolation,
                                                  "monitor listeners cannot mutate event arguments or cancel events");
             }
@@ -544,7 +554,7 @@ private:
     }
 
     template <class Callback>
-    [[nodiscard]] static auto subscribeImpl(std::string_view       rawTopic,
+    [[nodiscard]] static auto subscribeImpl(const std::string_view rawTopic,
                                             Callback&&             callback,
                                             EventPriority          priority,
                                             bool                   once,
@@ -574,7 +584,7 @@ private:
     }
 
     template <Detail::IsEventTopic Topic, class PayloadRef>
-    static auto emitKernelPayload(PayloadRef&& payload, KernelPublishToken token) -> Expected<bool> {
+    static auto emitKernelPayload(PayloadRef&& payload, const KernelPublishToken token) -> Expected<bool> {
         std::array<NativeArg, 1> nativeArgs{Detail::makeNativeArg(std::forward<PayloadRef>(payload))};
 
         auto materialize = [&payload](Reflect::MarshalContext& ctx) -> Expected<std::vector<Reflect::BridgeValue>> {
@@ -589,8 +599,8 @@ private:
 
         EventInvocation::WriteBackFn writeBack;
         if constexpr (Topic::isMutable) {
-            writeBack = [&payload](std::span<const Reflect::BridgeValue> updated,
-                                   Reflect::MarshalContext&              ctx) -> Expected<void> {
+            writeBack = [&payload](const std::span<const Reflect::BridgeValue> updated,
+                                   Reflect::MarshalContext&                    ctx) -> Expected<void> {
                 if (updated.empty()) {
                     return {};
                 }

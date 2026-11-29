@@ -1,6 +1,6 @@
-import type {PacketApi} from "../clovernt.gen";
+import type {Bridge, PacketApi} from "../clovernt.gen";
 import type {CloverLogger} from "../shared/log";
-import type {CloverFontsApi, CloverRuntimeApi} from "../shared/public";
+import type {CloverFontsApi, CloverRendererBridgeApi, CloverRuntimeApi} from "../shared/public";
 import type {CloverUiApi} from "../shared/settings";
 import type {CloverEvents} from "./events";
 import type {LoadedPlugin, LoaderConfig} from "./plugin";
@@ -20,6 +20,7 @@ export interface MainCloverApi {
     readonly plugins: LoadedPlugin[];
     readonly deasync: Deasync;
     readonly events: CloverEvents;
+    readonly bridge: Bridge;
     readonly packet: PacketApi;
 
     log(scope: string): CloverLogger;
@@ -43,6 +44,8 @@ export interface RendererCloverApi {
     readonly runtime: CloverRuntimeApi;
 
     readonly fonts: CloverFontsApi;
+
+    readonly bridge: CloverRendererBridgeApi;
 
     log(scope: string): CloverLogger;
 

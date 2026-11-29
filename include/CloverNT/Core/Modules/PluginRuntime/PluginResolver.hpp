@@ -1,5 +1,4 @@
 #pragma once
-
 #include <CloverNT/API/Expected.hpp>
 #include <CloverNT/API/Plugin/Manifest.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime.hpp>
@@ -25,10 +24,17 @@ struct LoadSet {
     std::string log;
 };
 
+struct ParsedManifest {
+    Plugin::Manifest                          manifest;
+    std::vector<PluginRuntime::SubPluginSpec> subPlugins;
+};
+
 [[nodiscard]] bool versionMatches(Plugin::Manifest const& real, std::optional<Plugin::Version> const& required);
 [[nodiscard]] bool supportsPlatform(Plugin::Manifest const& manifest);
+[[nodiscard]] bool supportsPlatform(std::optional<std::string> const& platform);
 [[nodiscard]] bool manifestDependsOn(Plugin::Manifest const& manifest, std::string_view dependencyName);
 
+[[nodiscard]] auto loadParsedManifest(std::filesystem::path const& directory) -> Expected<ParsedManifest>;
 [[nodiscard]] auto loadManifest(std::filesystem::path const& directory) -> Expected<Plugin::Manifest>;
 [[nodiscard]] auto makeCoreManifest() -> Plugin::Manifest;
 

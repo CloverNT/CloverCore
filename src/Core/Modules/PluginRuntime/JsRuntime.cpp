@@ -1,6 +1,9 @@
+#include <CloverNT/API/Bridge/Bridge.hpp>
 #include <CloverNT/API/Events/EventBus.hpp>
 #include <CloverNT/API/Plugin/JsPlugin.hpp>
 #include <CloverNT/API/Plugin/PluginManager.hpp>
+#include <CloverNT/Core/Modules/BridgeRuntime.hpp>
+#include <CloverNT/Core/Modules/Manager.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/AlkaBindings.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/Binding.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/Electron.hpp>
@@ -9,6 +12,7 @@
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/Support.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/JsRuntimeState.hpp>
 #include <CloverNT/Core/Platform/NodeEnvironment.hpp>
+#include <CloverNT/Core/Plugin/PluginOwner.hpp>
 
 #include <atomic>
 #include <cstddef>
@@ -107,6 +111,11 @@ bool JsRuntime::State::isAttached() const {
     return mIsolate != nullptr && !mDetaching;
 }
 
+bool JsRuntime::State::isElectronReady() const noexcept {
+    std::lock_guard lock(mMutex);
+    return mAttached && mIsolate != nullptr && !mDetaching && mElectronReady;
+}
+
 bool JsRuntime::State::isOnMainThread() const noexcept {
     const uv_thread_t self = uv_thread_self();
     return uv_thread_equal(&self, &mMainThread) != 0;
@@ -186,7 +195,19 @@ void JsRuntime::State::attach(node::Environment*           env,
         }
     }
 
+    bridge::installReflectBufferAllocator(isolate);
     bridge::ensureAlkaClasses(isolate);
+
+    if (auto br = Manager::getInstance().getModule<BridgeRuntime>()) {
+        auto* const      selfCell = mSelfCell;
+        Alka::Dispatcher disp     = mAlkaDispatcher;
+        br->setJsThreadDispatcher(
+                [disp](std::function<void()> task) mutable -> bool { return disp.post(std::move(task)); },
+                [selfCell]() noexcept -> bool {
+                    const auto* live = selfCell != nullptr ? selfCell->state.load(std::memory_order_acquire) : nullptr;
+                    return live != nullptr && live->isOnMainThread();
+                });
+    }
 
     node::AddLinkedBinding(env, "clovernt", &bridge::LinkedBinding::registerBinding, mSelfCell);
 
@@ -322,8 +343,13 @@ void JsRuntime::State::abandonHandlesOffThread() noexcept {
         mAttached = false;
     }
 
+    if (auto br = Manager::getInstance().getModule<BridgeRuntime>()) {
+        br->clearRendererStreamSink();
+        br->clearJsThreadDispatcher();
+    }
     clearAllJsSubscriptions();
     for (const auto& name: pluginNames) {
+        (void) Bridge::Bridge::clearPlugin(name);
         (void) CloverNT::Event::EventBus::clearPlugin(name);
     }
     for (const auto& id: loaderIds) {
@@ -391,12 +417,13 @@ auto JsRuntime::State::enqueue(std::shared_ptr<Plugin::JsPlugin> plugin) -> Expe
     if (!plugin) {
         return jsError("JS plugin is null", CommonErrorCode::InvalidArgument);
     }
+    const auto      key = Plugin::Detail::ownerKeyOf(*plugin);
     std::lock_guard lock(mMutex);
     if (mDetaching) {
         return jsError("JS runtime is detaching", CommonErrorCode::Inactive);
     }
     for (auto& existing: mQueue) {
-        if (existing && existing->name() == plugin->name()) {
+        if (existing && Plugin::Detail::ownerKeyOf(*existing) == key) {
             existing = std::move(plugin);
             return {};
         }
@@ -407,7 +434,7 @@ auto JsRuntime::State::enqueue(std::shared_ptr<Plugin::JsPlugin> plugin) -> Expe
 
 void JsRuntime::State::forget(const std::string_view name) {
     std::lock_guard lock(mMutex);
-    std::erase_if(mQueue, [&](auto const& plugin) { return plugin && plugin->name() == name; });
+    std::erase_if(mQueue, [&](auto const& plugin) { return plugin && Plugin::Detail::ownerKeyOf(*plugin) == name; });
 }
 
 auto JsRuntime::State::loadPlugin(const std::string_view name) -> Expected<void> {
@@ -418,6 +445,12 @@ auto JsRuntime::State::unloadPlugin(const std::string_view name) -> Expected<voi
 }
 auto JsRuntime::State::reloadPlugin(const std::string_view name) -> Expected<void> {
     return runLifecycle(LifecycleOp::Reload, name);
+}
+void JsRuntime::State::requestReloadWindows() {
+    (void) runOnMainThread([this]() -> Expected<void> {
+        reloadAllWindows();
+        return {};
+    });
 }
 
 void JsRuntime::State::detachState() {
@@ -434,10 +467,16 @@ void JsRuntime::State::detachState() {
     }
 
     for (const auto& name: std::views::reverse(remainingPlugins)) {
-        (void) bridge::PluginLifecycle::unload(*this, name);
+        if (auto unloaded = bridge::PluginLifecycle::unload(*this, name); !unloaded) {
+            logger().warn("Failed to unload JS plugin '{}' during runtime detach: {}", name, unloaded.error().message);
+        }
     }
     for (const auto& id: loaderIds) {
-        (void) Plugin::PluginManager::unregisterLoader(id);
+        if (auto unregistered = Plugin::PluginManager::unregisterLoader(id); !unregistered) {
+            logger().warn("Failed to unregister JS plugin loader '{}' during runtime detach: {}",
+                          id,
+                          unregistered.error().message);
+        }
     }
 
     std::lock_guard lock(mMutex);
@@ -449,6 +488,10 @@ void JsRuntime::State::detachState() {
     if (mAlkaDispatcher) {
         mAlkaDispatcher.setActivityHook({});
         mAlkaDispatcher.setWakeup({});
+    }
+    if (auto br = Manager::getInstance().getModule<BridgeRuntime>()) {
+        br->clearRendererStreamSink();
+        br->clearJsThreadDispatcher();
     }
     clearAllJsSubscriptions();
 
@@ -534,6 +577,10 @@ void JsRuntime::State::detachState() {
             cb->load.Reset();
             cb->unload.Reset();
             cb->reload.Reset();
+            cb->loadUnit.Reset();
+            cb->unloadUnit.Reset();
+            cb->reloadUnit.Reset();
+            cb->supportsSubPlugin = false;
         }
     }
     mLoaders.clear();
@@ -618,6 +665,48 @@ auto JsRuntime::State::callHandler(const v8::Global<v8::Function>& handler, cons
     return jsError(message.empty() ? "lifecycle handler failed" : message, CommonErrorCode::CallbackFailed);
 }
 
+auto JsRuntime::State::callUnitHandler(const v8::Global<v8::Function>&     handler,
+                                       Plugin::PluginUnitDescriptor const& unit) const -> Expected<void> {
+    v8::Isolate* isolate = mIsolate;
+    if (isolate == nullptr || handler.IsEmpty()) {
+        return jsError("JS unit lifecycle handler is not available", CommonErrorCode::Inactive);
+    }
+    const v8::Isolate::Scope isolateScope(isolate);
+    const v8::HandleScope    handleScope(isolate);
+    const auto               context = mContext.Get(isolate);
+    const v8::Context::Scope contextScope(context);
+    const v8::TryCatch       tryCatch(isolate);
+
+    Alka::ConvertCtx     cx{isolate, context};
+    v8::Local<v8::Value> args[] = {Alka::toJs(cx, bridge::PluginUnitDescriptorDto::fromNative(unit))};
+    v8::Local<v8::Value> resultValue;
+    if (!handler.Get(isolate)->Call(context, context->Global(), 1, args).ToLocal(&resultValue)) {
+        if (tryCatch.HasCaught()) {
+            logger().error("Sub-plugin '{}' lifecycle handler threw: {}",
+                           unit.ownerKey,
+                           describeException(isolate, context, tryCatch));
+        }
+        return jsError(extractExceptionMessage(isolate, context, tryCatch), CommonErrorCode::CallbackFailed);
+    }
+    if (!resultValue->IsObject()) {
+        return {};
+    }
+    const auto           resultObject = resultValue.As<v8::Object>();
+    v8::Local<v8::Value> okValue;
+    const bool ok = resultObject->Get(context, v8::String::NewFromUtf8Literal(isolate, "ok")).ToLocal(&okValue) &&
+                    okValue->BooleanValue(isolate);
+    if (ok) {
+        return {};
+    }
+    std::string          message;
+    v8::Local<v8::Value> errorValue;
+    if (resultObject->Get(context, v8::String::NewFromUtf8Literal(isolate, "error")).ToLocal(&errorValue) &&
+        !errorValue->IsUndefined() && !errorValue->IsNull()) {
+        message = extractValueErrorMessage(isolate, context, errorValue);
+    }
+    return jsError(message.empty() ? "unit lifecycle handler failed" : message, CommonErrorCode::CallbackFailed);
+}
+
 auto JsRuntime::State::dispatchLifecycle(const LifecycleOp op, const std::string_view name) -> Expected<void> {
     switch (op) {
     case LifecycleOp::Load: {
@@ -625,7 +714,7 @@ auto JsRuntime::State::dispatchLifecycle(const LifecycleOp op, const std::string
         {
             std::lock_guard lock(mMutex);
             for (auto const& queued: mQueue) {
-                if (queued && queued->name() == name) {
+                if (queued && Plugin::Detail::ownerKeyOf(*queued) == name) {
                     plugin = queued;
                     break;
                 }
@@ -644,7 +733,7 @@ auto JsRuntime::State::dispatchLifecycle(const LifecycleOp op, const std::string
     return jsError("unknown lifecycle operation");
 }
 
-auto JsRuntime::State::runLifecycle(const LifecycleOp op, const std::string_view name) -> Expected<void> {
+auto JsRuntime::State::runOnMainThread(std::function<Expected<void>()> action) const -> Expected<void> {
     v8::Isolate* isolate = nullptr;
     {
         std::lock_guard lock(mMutex);
@@ -655,10 +744,10 @@ auto JsRuntime::State::runLifecycle(const LifecycleOp op, const std::string_view
     }
     if (isOnMainThread()) {
         const v8::Isolate::Scope isolateScope(isolate);
-        return dispatchLifecycle(op, name);
+        return action();
     }
 
-    PendingOp pending{.kind = op, .name = std::string(name), .promise = {}};
+    PendingOp pending{.action = std::move(action), .promise = {}};
     auto      future = pending.promise.get_future();
     {
         std::lock_guard lock(mMutex);
@@ -669,9 +758,20 @@ auto JsRuntime::State::runLifecycle(const LifecycleOp op, const std::string_view
             std::lock_guard queueLock(mLifecycleQueueMutex);
             mLifecycleQueue.push_back(std::move(pending));
         }
-        uv_async_send(mLifecycleAsync);
+        if (const int rc = uv_async_send(mLifecycleAsync); rc != 0) {
+            std::lock_guard queueLock(mLifecycleQueueMutex);
+            if (!mLifecycleQueue.empty()) {
+                mLifecycleQueue.pop_back();
+            }
+            return jsError(std::string("failed to signal JS thread: ") + uv_strerror(rc),
+                           CommonErrorCode::OperationFailed);
+        }
     }
     return future.get();
+}
+
+auto JsRuntime::State::runLifecycle(const LifecycleOp op, const std::string_view name) -> Expected<void> {
+    return runOnMainThread([this, op, key = std::string(name)] { return dispatchLifecycle(op, key); });
 }
 
 void JsRuntime::State::onLifecycleAsync(uv_async_t* handle) {
@@ -696,10 +796,10 @@ void JsRuntime::State::onLifecycleAsync(uv_async_t* handle) {
     v8::Isolate::Scope isolateScope(isolate);
     v8::HandleScope    handleScope(isolate);
 
-    for (auto& [kind, name, promise]: ops) {
+    for (auto& [action, promise]: ops) {
         Expected<void> outcome;
         try {
-            outcome = self->dispatchLifecycle(kind, name);
+            outcome = action ? action() : jsError("empty lifecycle action");
         } catch (const std::exception& exception) {
             logger().error("JsRuntime lifecycle dispatch faulted: {}", exception.what());
             outcome = jsError(std::string("lifecycle dispatch faulted: ") + exception.what(),
@@ -723,26 +823,40 @@ void JsRuntime::State::drainLifecycleQueue(const Expected<void>& reason) {
     }
 }
 
-void JsRuntime::State::registerLoaderCallbacks(std::string id, const v8::Local<v8::Object> config) {
+bool JsRuntime::State::registerLoaderCallbacks(std::string id, const bridge::PluginLoaderConfigDto& config) {
     v8::Isolate* isolate = mIsolate;
     if (isolate == nullptr) {
-        return;
+        return false;
     }
-    const auto context   = isolate->GetCurrentContext();
     auto       callbacks = std::make_shared<LoaderCallbacks>();
-    const auto store     = [&](const char* key, v8::Global<v8::Function>& slot) {
-        v8::Local<v8::Value> value;
-        if (config->Get(context, v8::String::NewFromUtf8(isolate, key).ToLocalChecked()).ToLocal(&value) &&
-            value->IsFunction()) {
-            slot.Reset(isolate, value.As<v8::Function>());
+    const auto store     = [&](const auto& fn, v8::Global<v8::Function>& slot) {
+        if (fn.valid() && fn.belongsTo(isolate)) {
+            const auto local = fn.local(isolate);
+            if (!local.IsEmpty() && local->IsFunction()) {
+                slot.Reset(isolate, local.template As<v8::Function>());
+            }
         }
     };
-    store("load", callbacks->load);
-    store("unload", callbacks->unload);
-    store("reload", callbacks->reload);
+    store(config.load, callbacks->load);
+    store(config.unload, callbacks->unload);
+    store(config.reload, callbacks->reload);
+    if (config.loadUnit) {
+        store(*config.loadUnit, callbacks->loadUnit);
+    }
+    if (config.unloadUnit) {
+        store(*config.unloadUnit, callbacks->unloadUnit);
+    }
+    if (config.reloadUnit) {
+        store(*config.reloadUnit, callbacks->reloadUnit);
+    }
+    callbacks->supportsSubPlugin = !callbacks->loadUnit.IsEmpty() && !callbacks->unloadUnit.IsEmpty();
 
     std::lock_guard lock(mMutex);
-    mLoaders[std::move(id)] = std::move(callbacks);
+    if (mLoaders.contains(id)) {
+        return false;
+    }
+    mLoaders.emplace(std::move(id), std::move(callbacks));
+    return true;
 }
 
 void JsRuntime::State::unregisterLoaderCallbacks(const std::string_view id) {
@@ -755,31 +869,63 @@ void JsRuntime::State::unregisterLoaderCallbacks(const std::string_view id) {
     }
 }
 
+bool JsRuntime::State::loaderSupportsSubPlugin(const std::string_view id) const noexcept {
+    std::lock_guard lock(mMutex);
+    const auto      it = mLoaders.find(id);
+    return it != mLoaders.end() && it->second != nullptr && it->second->supportsSubPlugin;
+}
+
 auto JsRuntime::State::loaderLifecycle(const std::string_view id,
                                        const LifecycleOp      op,
                                        const std::string_view name) const -> Expected<void> {
-    {
-        std::lock_guard lock(mMutex);
-        if (mIsolate == nullptr) {
-            return jsError("JS runtime is not attached", CommonErrorCode::Inactive);
+    return runOnMainThread([this, loaderId = std::string(id), op, pluginName = std::string(name)]() -> Expected<void> {
+        std::shared_ptr<LoaderCallbacks> cb;
+        {
+            std::lock_guard lock(mMutex);
+            const auto      it = mLoaders.find(loaderId);
+            if (it == mLoaders.end() || !it->second) {
+                return jsError("loader not registered: " + loaderId, CommonErrorCode::NotFound);
+            }
+            cb = it->second;
         }
-    }
-    if (!isOnMainThread()) {
-        return jsError("loader lifecycle must run on the JS main thread", CommonErrorCode::Inactive);
-    }
-    std::shared_ptr<LoaderCallbacks> cb;
-    {
-        std::lock_guard lock(mMutex);
-        const auto      it = mLoaders.find(id);
-        if (it == mLoaders.end() || !it->second) {
-            return jsError("loader not registered: " + std::string(id), CommonErrorCode::NotFound);
+        const v8::Global<v8::Function>& handler = op == LifecycleOp::Load     ? cb->load
+                                                  : op == LifecycleOp::Unload ? cb->unload
+                                                                              : cb->reload;
+        return callHandler(handler, pluginName);
+    });
+}
+
+auto JsRuntime::State::loaderUnitLifecycle(const std::string_view              id,
+                                           const LifecycleOp                   op,
+                                           Plugin::PluginUnitDescriptor const& unit) const -> Expected<void> {
+    return runOnMainThread([this, loaderId = std::string(id), op, desc = unit]() -> Expected<void> {
+        std::shared_ptr<LoaderCallbacks> cb;
+        {
+            std::lock_guard lock(mMutex);
+            const auto      it = mLoaders.find(loaderId);
+            if (it == mLoaders.end() || !it->second) {
+                return jsError("loader not registered: " + loaderId, CommonErrorCode::NotFound);
+            }
+            if (!it->second->supportsSubPlugin) {
+                return jsError("loader '" + loaderId + "' does not support mixed sub-plugins",
+                               CommonErrorCode::Unsupported);
+            }
+            cb = it->second;
         }
-        cb = it->second;
-    }
-    const v8::Global<v8::Function>& handler = op == LifecycleOp::Load     ? cb->load
-                                              : op == LifecycleOp::Unload ? cb->unload
-                                                                          : cb->reload;
-    return callHandler(handler, name);
+        if (op == LifecycleOp::Load) {
+            return callUnitHandler(cb->loadUnit, desc);
+        }
+        if (op == LifecycleOp::Unload) {
+            return callUnitHandler(cb->unloadUnit, desc);
+        }
+        if (!cb->reloadUnit.IsEmpty()) {
+            return callUnitHandler(cb->reloadUnit, desc);
+        }
+        if (auto unloaded = callUnitHandler(cb->unloadUnit, desc); !unloaded) {
+            return unloaded;
+        }
+        return callUnitHandler(cb->loadUnit, desc);
+    });
 }
 
 int JsRuntime::State::runEventLoopOnce() const {
@@ -888,6 +1034,9 @@ void JsRuntime::State::tickCallback() {
     if (!mProcessTickCallback.IsEmpty()) {
         const v8::TryCatch tryCatch(isolate);
         (void) mProcessTickCallback.Get(isolate)->Call(context, context->Global(), 0, nullptr);
+        if (tryCatch.HasCaught()) {
+            logger().warn("process._tickCallback failed: {}", describeException(isolate, context, tryCatch));
+        }
     }
 }
 
@@ -913,6 +1062,9 @@ void JsRuntime::State::unregisterPreloadOn(const v8::Local<v8::Context> context,
     v8::Isolate*       isolate = v8::Isolate::GetCurrent();
     const v8::TryCatch tryCatch(isolate);
     invokeMethod(context, session, "unregisterPreloadScript", {v8Str(isolate, id)});
+    if (tryCatch.HasCaught()) {
+        logger().warn("unregisterPreloadScript({}) failed: {}", id, describeException(isolate, context, tryCatch));
+    }
 }
 
 void JsRuntime::State::reloadAllWindows() const {
@@ -973,12 +1125,11 @@ std::shared_ptr<Logger> JsRuntime::State::resolveLogger(const std::string& scope
 }
 
 std::shared_ptr<Logger> JsRuntime::State::resolveRendererLogger(const std::string& scope) {
-    constexpr std::size_t maxScopes = 256;
-    std::string           resolved  = scope;
+    std::string resolved = scope;
     {
         std::lock_guard lock(mLoggerMutex);
         if (!mRendererScopes.contains(scope)) {
-            if (mRendererScopes.size() < maxScopes) {
+            if (constexpr std::size_t maxScopes = 256; mRendererScopes.size() < maxScopes) {
                 mRendererScopes.insert(scope);
             } else {
                 resolved = "renderer";
@@ -1006,6 +1157,14 @@ auto JsRuntime::enqueue(std::shared_ptr<Plugin::JsPlugin> plugin) const -> Expec
 
 void JsRuntime::forget(const std::string_view name) const {
     mState->forget(name);
+}
+
+bool JsRuntime::isReady() const noexcept {
+    return mState->isElectronReady();
+}
+
+void JsRuntime::reloadWindows() const {
+    mState->requestReloadWindows();
 }
 
 auto JsRuntime::loadPlugin(const std::string_view name) const -> Expected<void> {

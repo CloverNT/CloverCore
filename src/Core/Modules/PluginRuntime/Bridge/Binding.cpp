@@ -1,8 +1,11 @@
 #include <CloverNT/API/Nt/Packet.hpp>
 #include <CloverNT/API/Plugin/JsPlugin.hpp>
 #include <CloverNT/API/Plugin/PluginManager.hpp>
+#include <CloverNT/Core/Modules/BridgeRuntime.hpp>
+#include <CloverNT/Core/Modules/Manager.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/AlkaBindings.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/Binding.hpp>
+#include <CloverNT/Core/Modules/PluginRuntime/Bridge/ReflectBridge.hpp>
 #include <CloverNT/Runtime/Kernel.hpp>
 #include <CloverNT/Runtime/Nt.h>
 
@@ -18,13 +21,13 @@
 #include <utility>
 
 #if defined(_MSC_VER)
-#define CLOVER_GUARD_NOINLINE __declspec(noinline)
+    #define CLOVER_GUARD_NOINLINE __declspec(noinline)
 #else
-#define CLOVER_GUARD_NOINLINE __attribute__((noinline))
+    #define CLOVER_GUARD_NOINLINE __attribute__((noinline))
 #endif
 
 #ifndef CLOVERNT_VERSION_FULL
-#define CLOVERNT_VERSION_FULL "0.0.0-unknown"
+    #define CLOVERNT_VERSION_FULL "0.0.0-unknown"
 #endif
 
 namespace CloverNT::Core::Modules::bridge {
@@ -148,26 +151,25 @@ void LinkedBinding::getGuardLocked(const v8::FunctionCallbackInfo<v8::Value>& ar
 }
 
 void LinkedBinding::setGuardLocked(const v8::FunctionCallbackInfo<v8::Value>& args) {
-    guardedCallback(args,
-                    [&] {
-                        v8::Isolate*     isolate = args.GetIsolate();
-                        const auto       context = isolate->GetCurrentContext();
-                        Alka::ConvertCtx cx{isolate, context};
+    guardedCallback(args, [&] {
+        v8::Isolate*     isolate = args.GetIsolate();
+        const auto       context = isolate->GetCurrentContext();
+        Alka::ConvertCtx cx{isolate, context};
 
-                        const Alka::Promise<GuardSetResultDto> promise(cx);
-                        if (!promise.valid()) {
-                            return;
-                        }
-                        args.GetReturnValue().Set(Alka::toJs(cx, promise));
+        const Alka::Promise<GuardSetResultDto> promise(cx);
+        if (!promise.valid()) {
+            return;
+        }
+        args.GetReturnValue().Set(Alka::toJs(cx, promise));
 
-                        const auto*    state    = stateOf(args);
-                        const uint32_t families = args.Length() > 0 ? args[0]->Uint32Value(context).FromMaybe(0u) : 0u;
-                        const CloverBool locked = args.Length() > 1 && args[1]->BooleanValue(isolate) ? 1 : 0;
+        const auto*      state    = stateOf(args);
+        const uint32_t   families = args.Length() > 0 ? args[0]->Uint32Value(context).FromMaybe(0u) : 0u;
+        const CloverBool locked   = args.Length() > 1 && args[1]->BooleanValue(isolate) ? 1 : 0;
 
-                        if (state == nullptr || !state->isAttached()) {
-                            (void) promise.resolve(makeGuardSetResultDto(kGuardStatusUnavailable, currentGuardMask()));
-                            return;
-                        }
+        if (state == nullptr || !state->isAttached()) {
+            (void) promise.resolve(makeGuardSetResultDto(kGuardStatusUnavailable, currentGuardMask()));
+            return;
+        }
 
         auto settler = promise.settler();
         try {
@@ -181,13 +183,237 @@ void LinkedBinding::setGuardLocked(const v8::FunctionCallbackInfo<v8::Value>& ar
     });
 }
 
+void LinkedBinding::bridgeInvoke(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    guardedCallback(args, [&] {
+        v8::Isolate* const isolate = args.GetIsolate();
+        const auto         context = isolate->GetCurrentContext();
+        if (args.Length() < 2 || !args[0]->IsString() || !args[1]->IsString()) {
+            isolate->ThrowException(v8::Exception::TypeError(
+                    v8Str(isolate, "bridgeInvoke expects (targetPlugin: string, name: string, args?: unknown[])")));
+            return;
+        }
+        auto br = Manager::getInstance().getModule<BridgeRuntime>();
+        if (!br) {
+            isolate->ThrowException(v8::Exception::Error(v8Str(isolate, "BridgeRuntime is not available")));
+            return;
+        }
+
+        const std::string targetPlugin = toUtf8(isolate, args[0]);
+        const std::string name         = toUtf8(isolate, args[1]);
+
+        bool       needsSnapshot = false;
+        const auto schema        = br->lookupRendererRpcSchema(targetPlugin, name, &needsSnapshot);
+
+        std::vector<Reflect::BridgeValue> packed;
+        Reflect::BridgeAsync              asyncState;
+        if (args.Length() >= 3 && args[2]->IsArray()) {
+            const auto        arr = args[2].As<v8::Array>();
+            const std::size_t len = arr->Length();
+            packed.reserve(len);
+            for (std::size_t i = 0; i < len; ++i) {
+                v8::Local<v8::Value> elem;
+                if (!arr->Get(context, static_cast<std::uint32_t>(i)).ToLocal(&elem)) {
+                    elem = v8::Undefined(isolate);
+                }
+                const Reflect::TypeSchema* paramSchema =
+                        schema != nullptr && i < schema->paramTypes.size() ? schema->paramTypes[i] : nullptr;
+                auto converted = paramSchema != nullptr || needsSnapshot
+                                         ? bridgeValueFromV8WithSchema(
+                                                   isolate, context, elem, paramSchema, nullptr, needsSnapshot)
+                                         : bridgeValueFromV8(isolate, context, elem, nullptr);
+                if (!converted) {
+                    asyncState = std::make_shared<Reflect::BridgeAsyncState>();
+                    asyncState->reject(
+                            Reflect::prependErrorPath(std::move(converted).error(), "arg[" + std::to_string(i) + "]"));
+                    break;
+                }
+                packed.push_back(std::move(*converted));
+            }
+        }
+
+        if (!asyncState) {
+            asyncState = br->invokeFromRenderer(targetPlugin, name, std::move(packed));
+        }
+
+        auto jsPromise = bridgeValueToV8(isolate, context, Reflect::BridgeValue{std::move(asyncState)});
+        if (!jsPromise) {
+            isolate->ThrowException(v8::Exception::Error(v8Str(isolate, jsPromise.error().message)));
+            return;
+        }
+        args.GetReturnValue().Set(*jsPromise);
+    });
+}
+
+void LinkedBinding::bridgeInvokeWire(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    guardedCallback(args, [&] {
+        v8::Isolate* const isolate = args.GetIsolate();
+        const auto         context = isolate->GetCurrentContext();
+        if (args.Length() < 3 || !args[0]->IsString() || !args[1]->IsString() ||
+            (!args[2]->IsArrayBufferView() && !args[2]->IsArrayBuffer())) {
+            isolate->ThrowException(v8::Exception::TypeError(v8Str(
+                    isolate, "bridgeInvokeWire expects (targetPlugin: string, name: string, frame: Uint8Array)")));
+            return;
+        }
+        const auto br = Manager::getInstance().getModule<BridgeRuntime>();
+        if (!br) {
+            isolate->ThrowException(v8::Exception::Error(v8Str(isolate, "BridgeRuntime is not available")));
+            return;
+        }
+
+        const std::string         targetPlugin = toUtf8(isolate, args[0]);
+        const std::string         name         = toUtf8(isolate, args[1]);
+        std::vector<std::uint8_t> frame;
+        if (args[2]->IsArrayBufferView()) {
+            const auto abv = args[2].As<v8::ArrayBufferView>();
+            frame.resize(abv->ByteLength());
+            if (!frame.empty()) {
+                abv->CopyContents(frame.data(), frame.size());
+            }
+        } else {
+            const auto ab    = args[2].As<v8::ArrayBuffer>();
+            const auto store = ab->GetBackingStore();
+            if (store && store->Data() != nullptr && ab->ByteLength() > 0) {
+                const auto* ptr = static_cast<const std::uint8_t*>(store->Data());
+                frame.assign(ptr, ptr + ab->ByteLength());
+            }
+        }
+
+        auto asyncState = br->invokeWireFromRenderer(targetPlugin, name, std::move(frame));
+        auto jsPromise  = bridgeValueToV8(isolate, context, Reflect::BridgeValue{std::move(asyncState)});
+        if (!jsPromise) {
+            isolate->ThrowException(v8::Exception::Error(v8Str(isolate, jsPromise.error().message)));
+            return;
+        }
+        args.GetReturnValue().Set(*jsPromise);
+    });
+}
+
+void LinkedBinding::bridgeSubscribe(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    guardedCallback(args, [&] {
+        v8::Isolate* const isolate = args.GetIsolate();
+        if (args.Length() < 2 || !args[0]->IsString() || !args[1]->IsString()) {
+            isolate->ThrowException(v8::Exception::TypeError(
+                    v8Str(isolate, "bridgeSubscribe expects (targetPlugin: string, name: string)")));
+            return;
+        }
+        const auto br = Manager::getInstance().getModule<BridgeRuntime>();
+        if (!br) {
+            isolate->ThrowException(v8::Exception::Error(v8Str(isolate, "BridgeRuntime is not available")));
+            return;
+        }
+        const std::string targetPlugin = toUtf8(isolate, args[0]);
+        const std::string name         = toUtf8(isolate, args[1]);
+        const auto        subId        = br->subscribeFromRenderer(targetPlugin, name);
+        if (!subId) {
+            isolate->ThrowException(v8::Exception::Error(v8Str(isolate, subId.error().message)));
+            return;
+        }
+        args.GetReturnValue().Set(v8::Number::New(isolate, static_cast<double>(*subId)));
+    });
+}
+
+void LinkedBinding::bridgeUnsubscribe(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    guardedCallback(args, [&] {
+        v8::Isolate* const isolate = args.GetIsolate();
+        const auto         context = isolate->GetCurrentContext();
+        if (args.Length() < 1 || !args[0]->IsNumber()) {
+            args.GetReturnValue().Set(false);
+            return;
+        }
+        const double rawId = args[0]->NumberValue(context).FromMaybe(0.0);
+        if (!(rawId > 0.0)) {
+            args.GetReturnValue().Set(false);
+            return;
+        }
+        const auto br = Manager::getInstance().getModule<BridgeRuntime>();
+        if (!br) {
+            args.GetReturnValue().Set(false);
+            return;
+        }
+        args.GetReturnValue().Set(br->unsubscribeFromRenderer(static_cast<Bridge::BridgeHandleId>(rawId)));
+    });
+}
+
+void LinkedBinding::setBridgeStreamSink(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    guardedCallback(args, [&] {
+        const auto* state = stateOf(args);
+        const auto  br    = Manager::getInstance().getModule<BridgeRuntime>();
+        if (state == nullptr || !br) {
+            return;
+        }
+        v8::Isolate* const isolate = args.GetIsolate();
+        const auto         context = isolate->GetCurrentContext();
+        if (args.Length() < 1 || args[0]->IsNullOrUndefined()) {
+            br->clearRendererStreamSink();
+            return;
+        }
+        if (!args[0]->IsFunction()) {
+            isolate->ThrowException(
+                    v8::Exception::TypeError(v8Str(isolate, "setBridgeStreamSink expects a function or null")));
+            return;
+        }
+        auto*            cell = state->selfCell();
+        Alka::ConvertCtx cx{isolate, context};
+        Alka::Value      sinkFn{cx, args[0]};
+        br->setRendererStreamSink(
+                [cell, sink = std::move(sinkFn)](const Bridge::BridgeHandleId                         subId,
+                                                 const std::span<const Bridge::Detail::StreamItemPtr> batch) mutable {
+                    if (!sink.valid() || batch.empty()) {
+                        return;
+                    }
+                    auto* const live = cell != nullptr ? cell->state.load(std::memory_order_acquire) : nullptr;
+                    if (live == nullptr || !live->isAttached() || !live->isOnMainThread()) {
+                        return;
+                    }
+                    v8::Isolate* const callIsolate = live->mIsolate;
+                    if (callIsolate == nullptr) {
+                        return;
+                    }
+                    const v8::Isolate::Scope isolateScope(callIsolate);
+                    const v8::HandleScope    handleScope(callIsolate);
+                    const auto               callCtx = live->mContext.Get(callIsolate);
+                    const v8::Context::Scope contextScope(callCtx);
+                    if (!sink.valid() || !sink.belongsTo(callIsolate)) {
+                        return;
+                    }
+                    const auto fnVal = sink.local(callIsolate);
+                    if (fnVal.IsEmpty() || !fnVal->IsFunction()) {
+                        return;
+                    }
+                    std::vector<v8::Local<v8::Value>> jsItems;
+                    jsItems.reserve(batch.size());
+                    for (const auto& itemPtr: batch) {
+                        if (!itemPtr) {
+                            continue;
+                        }
+                        auto bv = itemPtr->ensureBridgeValue();
+                        if (!bv) {
+                            continue;
+                        }
+                        if (auto jsVal = bridgeValueToV8(callIsolate, callCtx, **bv); jsVal) {
+                            jsItems.push_back(*jsVal);
+                        }
+                    }
+                    if (jsItems.empty()) {
+                        return;
+                    }
+                    const v8::TryCatch   tryCatch(callIsolate);
+                    v8::Local<v8::Value> argv[2]{
+                            v8::Number::New(callIsolate, static_cast<double>(subId)),
+                            v8::Array::New(callIsolate, jsItems.data(), jsItems.size()),
+                    };
+                    (void) fnVal.As<v8::Function>()->Call(callCtx, v8::Undefined(callIsolate), 2, argv);
+                });
+    });
+}
+
 void LinkedBinding::registerBinding(const v8::Local<v8::Object>  exports,
                                     const v8::Local<v8::Value>   module,
                                     const v8::Local<v8::Context> context,
                                     void*                        priv) {
     try {
         (void) module;
-        auto*           cell    = static_cast<JsRuntime::State::SelfCell*>(priv);
+        const auto*     cell    = static_cast<JsRuntime::State::SelfCell*>(priv);
         auto*           state   = cell != nullptr ? cell->state.load(std::memory_order_acquire) : nullptr;
         v8::Isolate*    isolate = v8::Isolate::GetCurrent();
         v8::HandleScope scope(isolate);
@@ -213,6 +439,14 @@ void LinkedBinding::registerBinding(const v8::Local<v8::Object>  exports,
         setProp(context, exports, "runEventLoopOnce", makeFn(context, &LinkedBinding::runEventLoopOnce, external));
         setProp(context, exports, "getGuardLocked", makeFn(context, &LinkedBinding::getGuardLocked, external));
         setProp(context, exports, "setGuardLocked", makeFn(context, &LinkedBinding::setGuardLocked, external));
+        setProp(context, exports, "bridgeInvoke", makeFn(context, &LinkedBinding::bridgeInvoke, external));
+        setProp(context, exports, "bridgeInvokeWire", makeFn(context, &LinkedBinding::bridgeInvokeWire, external));
+        setProp(context, exports, "bridgeSubscribe", makeFn(context, &LinkedBinding::bridgeSubscribe, external));
+        setProp(context, exports, "bridgeUnsubscribe", makeFn(context, &LinkedBinding::bridgeUnsubscribe, external));
+        setProp(context,
+                exports,
+                "setBridgeStreamSink",
+                makeFn(context, &LinkedBinding::setBridgeStreamSink, external));
         setProp(context, exports, "pluginManager", PluginManager::instance(*state, context));
     } catch (const std::exception& exception) {
         JsRuntime::State::logger().error("clovernt linked binding registration failed: {}", exception.what());
@@ -310,63 +544,58 @@ void Deasync::awaitOnErr(const v8::FunctionCallbackInfo<v8::Value>& args) {
 }
 
 void Deasync::await(const v8::FunctionCallbackInfo<v8::Value>& args) {
-    guardedCallback(args,
-                    [&] {
-                        auto* state = stateOf(args);
-                        if (state == nullptr) {
-                            return;
-                        }
-                        v8::Isolate* isolate = args.GetIsolate();
-                        const auto   context = isolate->GetCurrentContext();
+    guardedCallback(args, [&] {
+        auto* state = stateOf(args);
+        if (state == nullptr) {
+            return;
+        }
+        v8::Isolate* isolate = args.GetIsolate();
+        const auto   context = isolate->GetCurrentContext();
 
-                        const auto                 st     = std::make_shared<AwaitState>();
-                        auto*                      holder = new std::shared_ptr(st);
-                        const auto                 ext    = v8::External::New(isolate, holder);
-                        const v8::Local<v8::Value> input =
-                                args.Length() > 0 ? args[0] : v8::Undefined(isolate).As<v8::Value>();
-                        v8::Local<v8::Promise::Resolver> resolver;
-                        if (!v8::Promise::Resolver::New(context).ToLocal(&resolver)) {
-                            delete holder;
-                            return;
-                        }
-                        if (resolver->Resolve(context, input).IsNothing()) {
-                            delete holder;
-                            return;
-                        }
-                        if (const auto promise = resolver->GetPromise();
-                            promise->Then(context,
-                                          makeFn(context, &Deasync::awaitOnOk, ext),
-                                          makeFn(context, &Deasync::awaitOnErr, ext))
-                                    .IsEmpty()) {
-                            delete holder;
-                            return;
-                        }
+        const auto                       st     = std::make_shared<AwaitState>();
+        auto*                            holder = new std::shared_ptr(st);
+        const auto                       ext    = v8::External::New(isolate, holder);
+        const v8::Local<v8::Value>       input  = args.Length() > 0 ? args[0] : v8::Undefined(isolate).As<v8::Value>();
+        v8::Local<v8::Promise::Resolver> resolver;
+        if (!v8::Promise::Resolver::New(context).ToLocal(&resolver)) {
+            delete holder;
+            return;
+        }
+        if (resolver->Resolve(context, input).IsNothing()) {
+            delete holder;
+            return;
+        }
+        if (const auto promise = resolver->GetPromise(); promise->Then(context,
+                                                                       makeFn(context, &Deasync::awaitOnOk, ext),
+                                                                       makeFn(context, &Deasync::awaitOnErr, ext))
+                                                                 .IsEmpty()) {
+            delete holder;
+            return;
+        }
 
-                        while (!st->done) {
-                            if (!state->isAttached()) {
-                                isolate->ThrowException(
-                                        v8::Exception::Error(v8Str(isolate, "deasync.await: JS runtime detached")));
-                                return;
-                            }
-                            state->tickCallback();
-                            if (!st->done) {
-                                if (state->runEventLoopOnce() == 0 && !st->done) {
-                                    isolate->ThrowException(
-                                            v8::Exception::Error(v8Str(isolate,
+        while (!st->done) {
+            if (!state->isAttached()) {
+                isolate->ThrowException(v8::Exception::Error(v8Str(isolate, "deasync.await: JS runtime detached")));
+                return;
+            }
+            state->tickCallback();
+            if (!st->done) {
+                if (state->runEventLoopOnce() == 0 && !st->done) {
+                    isolate->ThrowException(v8::Exception::Error(v8Str(isolate,
                                                                        "deasync.await: promise never settled and event "
                                                                        "loop has no active handles")));
-                                    return;
-                                }
-                            }
-                        }
-                        if (st->failed) {
-                            isolate->ThrowException(st->error.IsEmpty() ? v8::Undefined(isolate).As<v8::Value>()
-                                                                        : st->error.Get(isolate));
-                            return;
-                        }
-                        args.GetReturnValue().Set(st->value.IsEmpty() ? v8::Undefined(isolate).As<v8::Value>()
-                                                                      : st->value.Get(isolate));
-                    });
+                    return;
+                }
+            }
+        }
+        if (st->failed) {
+            isolate->ThrowException(st->error.IsEmpty() ? v8::Undefined(isolate).As<v8::Value>()
+                                                        : st->error.Get(isolate));
+            return;
+        }
+        args.GetReturnValue().Set(st->value.IsEmpty() ? v8::Undefined(isolate).As<v8::Value>()
+                                                      : st->value.Get(isolate));
+    });
 }
 
 void Clovernt::install(JsRuntime::State& state) {
@@ -394,6 +623,7 @@ auto Clovernt::create(JsRuntime::State& state, const v8::Local<v8::Context> cont
     (void) clover->SetNativeDataProperty(context, v8Str(isolate, "plugins"), &pluginsGetter, nullptr, ext);
     setProp(context, clover, "deasync", Deasync::create(state, context));
     setProp(context, clover, "events", mintEvents(context, state, "CloverCore"));
+    setProp(context, clover, "bridge", mintBridge(context, state, "CloverCore"));
     setProp(context, clover, "packet", mintPacket(context, state));
     setProp(context, clover, "loadPlugin", makeFn(context, &Clovernt::load, ext));
     setProp(context, clover, "unloadPlugin", makeFn(context, &Clovernt::unload, ext));
@@ -460,22 +690,25 @@ void Clovernt::registerLoader(const v8::FunctionCallbackInfo<v8::Value>& args) {
             args.GetReturnValue().Set(false);
             return;
         }
-        v8::Isolate* isolate = args.GetIsolate();
-        const auto   context = isolate->GetCurrentContext();
-        const auto   config  = args[0].As<v8::Object>();
-        const auto   idValue = getProp(context, config, "id");
-        if (idValue.IsEmpty() || !idValue->IsString()) {
+        v8::Isolate*     isolate = args.GetIsolate();
+        const auto       context = isolate->GetCurrentContext();
+        Alka::ConvertCtx cx{isolate, context};
+        const auto       parsed = Alka::fromJs<PluginLoaderConfigDto>(cx, args[0]);
+        if (!parsed || parsed->id.empty()) {
             args.GetReturnValue().Set(false);
             return;
         }
-        const std::string id = toUtf8(isolate, idValue);
-        if (const auto result =
-                    Plugin::PluginManager::registerLoader(std::make_shared<JsPluginLoader>(state->selfCell(), id));
+        if (!state->registerLoaderCallbacks(parsed->id, *parsed)) {
+            args.GetReturnValue().Set(false);
+            return;
+        }
+        if (const auto result = Plugin::PluginManager::registerLoader(
+                    std::make_shared<JsPluginLoader>(state->selfCell(), parsed->id));
             !result) {
+            state->unregisterLoaderCallbacks(parsed->id);
             args.GetReturnValue().Set(false);
             return;
         }
-        state->registerLoaderCallbacks(id, config);
         args.GetReturnValue().Set(true);
     });
 }

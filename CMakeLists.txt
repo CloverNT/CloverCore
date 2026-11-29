@@ -48,6 +48,7 @@ if (NOT WIN32)
 endif ()
 include(cmake/Libc++.cmake)
 include(cmake/QQNTSdk.cmake)
+include(cmake/Shim.cmake)
 use_libcxx_globally()
 
 # workaround
@@ -119,8 +120,18 @@ set(CLOVER_API_SOURCES
         $<$<PLATFORM_ID:Linux>:src/API/Utils/System.Linux.cpp>
 )
 
+set(CLOVER_SHIM_SOURCES
+        src/Core/Shim/Registry.cpp
+        src/Core/Shim/BuiltinRules.cpp
+        $<$<PLATFORM_ID:Windows>:src/Core/Shim/Binder.Windows.cpp>
+        $<$<PLATFORM_ID:Linux>:src/Core/Shim/Binder.Linux.cpp>
+)
+
 set(CLOVER_CORE_SOURCES
+        ${CLOVER_SHIM_SOURCES}
+        src/Core/Reflect/Buffer.cpp
         src/Core/Modules/EventRuntime.cpp
+        src/Core/Modules/BridgeRuntime.cpp
         src/Core/Modules/HookRuntime.cpp
         src/Core/Modules/Manager.cpp
         src/Core/Modules/PluginRuntime/PluginRuntime.cpp
@@ -136,12 +147,12 @@ set(CLOVER_CORE_SOURCES
         src/Core/Platform/DllEventSource.cpp
         src/Core/Platform/NodeEnvironmentGate.cpp
         $<$<PLATFORM_ID:Windows>:src/Core/Platform/NodeEnvironmentGate.Windows.cpp>
-        $<$<PLATFORM_ID:Windows>:src/Core/Platform/DelayLoadCompat.Windows.cpp>
         $<$<PLATFORM_ID:Linux>:src/Core/Platform/NodeEnvironmentGate.Linux.cpp>
         $<$<PLATFORM_ID:Windows>:src/Core/Platform/NativeImage.Windows.cpp>
         $<$<PLATFORM_ID:Linux>:src/Core/Platform/NativeImage.Linux.cpp>
         src/Core/Memory/Memory.cpp
         src/Core/Plugin/JsPlugin.cpp
+        src/Core/Plugin/MixedPlugin.cpp
         src/Core/Plugin/NativePlugin.cpp
         src/Core/Plugin/Plugin.cpp
         src/Core/Plugin/PluginBase.cpp
@@ -167,11 +178,11 @@ target_compile_definitions(CloverCore
 target_link_libraries(CloverCore PRIVATE
         libhat Mortis nlohmann_json::nlohmann_json QQNT::QQNT Alka::Alka CloverNT::Runtime)
 if (WIN32)
-    target_link_libraries(CloverCore PRIVATE delayimp dbghelp)
-    target_link_options(CloverCore PRIVATE /DELAYLOAD:QQNT.dll)
+    target_link_libraries(CloverCore PRIVATE dbghelp)
 else ()
     target_link_libraries(CloverCore PRIVATE dl)
 endif ()
+clovernt_target_enable_shim(CloverCore)
 set_target_properties(CloverCore PROPERTIES
         PREFIX "" # libCloverCore.so -> CloverCore.so
         C_VISIBILITY_PRESET hidden
@@ -211,8 +222,11 @@ if (CLOVERNT_BUILD_TESTS)
     enable_testing()
     add_executable(CloverEventTests
             tests/EventAndReflectTests.cpp
+            src/Core/Reflect/Buffer.cpp
             src/Core/Modules/EventRuntime.cpp
             src/Core/Modules/Manager.cpp
+            src/Core/Plugin/Plugin.cpp
+            src/Core/Plugin/Version.cpp
             ${CLOVER_API_SOURCES})
     target_link_libraries(CloverEventTests PRIVATE CloverNT::Runtime)
     if (WIN32)
@@ -226,4 +240,68 @@ if (CLOVERNT_BUILD_TESTS)
             ${CloverNT_SYSTEM_MACRO}
             ${CloverNT_ARCH_MACRO})
     add_test(NAME CloverEventTests COMMAND CloverEventTests)
+
+    add_executable(CloverBridgeTests
+            tests/BridgeAndTransportTests.cpp
+            src/Core/Reflect/Buffer.cpp
+            src/Core/Modules/EventRuntime.cpp
+            src/Core/Modules/BridgeRuntime.cpp
+            src/Core/Modules/Manager.cpp
+            src/Core/Plugin/Plugin.cpp
+            src/Core/Plugin/Version.cpp
+            ${CLOVER_API_SOURCES})
+    target_link_libraries(CloverBridgeTests PRIVATE CloverNT::Runtime)
+    if (WIN32)
+        target_link_libraries(CloverBridgeTests PRIVATE dbghelp)
+    else ()
+        target_link_libraries(CloverBridgeTests PRIVATE dl)
+    endif ()
+    target_compile_definitions(CloverBridgeTests PRIVATE
+            CloverNT_API_STATIC
+            $<$<CONFIG:Debug>:CloverNT_DEBUG>
+            ${CloverNT_SYSTEM_MACRO}
+            ${CloverNT_ARCH_MACRO})
+    add_test(NAME CloverBridgeTests COMMAND CloverBridgeTests)
+
+    add_executable(CloverPluginTests
+            tests/MixedPluginTests.cpp
+            src/Core/Modules/PluginRuntime/PluginResolver.cpp
+            src/Core/Plugin/JsPlugin.cpp
+            src/Core/Plugin/MixedPlugin.cpp
+            src/Core/Plugin/NativePlugin.cpp
+            src/Core/Plugin/Plugin.cpp
+            src/Core/Plugin/Version.cpp
+            ${CLOVER_API_SOURCES})
+    target_link_libraries(CloverPluginTests PRIVATE nlohmann_json::nlohmann_json CloverNT::Runtime)
+    if (WIN32)
+        target_link_libraries(CloverPluginTests PRIVATE dbghelp)
+    else ()
+        target_link_libraries(CloverPluginTests PRIVATE dl)
+    endif ()
+    target_compile_definitions(CloverPluginTests PRIVATE
+            CloverNT_API_STATIC
+            $<$<CONFIG:Debug>:CloverNT_DEBUG>
+            ${CloverNT_SYSTEM_MACRO}
+            ${CloverNT_ARCH_MACRO})
+    add_test(NAME CloverPluginTests COMMAND CloverPluginTests)
+
+    add_executable(CloverShimTests
+            tests/ShimTests.cpp
+            ${CLOVER_SHIM_SOURCES}
+            ${CLOVER_API_SOURCES})
+    target_include_directories(CloverShimTests PRIVATE
+            $<TARGET_PROPERTY:QQNT::QQNT,INTERFACE_INCLUDE_DIRECTORIES>)
+    target_link_libraries(CloverShimTests PRIVATE Mortis CloverNT::Runtime)
+    if (WIN32)
+        target_link_libraries(CloverShimTests PRIVATE delayimp dbghelp)
+    else ()
+        target_link_libraries(CloverShimTests PRIVATE dl)
+    endif ()
+    target_compile_definitions(CloverShimTests PRIVATE
+            CloverNT_API_STATIC
+            $<TARGET_PROPERTY:QQNT::QQNT,INTERFACE_COMPILE_DEFINITIONS>
+            $<$<CONFIG:Debug>:CloverNT_DEBUG>
+            ${CloverNT_SYSTEM_MACRO}
+            ${CloverNT_ARCH_MACRO})
+    add_test(NAME CloverShimTests COMMAND CloverShimTests)
 endif ()

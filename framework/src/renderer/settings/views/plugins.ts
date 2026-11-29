@@ -19,18 +19,19 @@ import {ACTION_FAILED, type PluginAction} from "../store";
 import {pageElement, type View, type ViewContext} from "./context";
 import {KIND_STYLE, kindLabel, pluginAvatar} from "./plugin-info";
 
-type PluginFilter = "all" | "loaded" | "unloaded" | "native" | "js" | "external";
+type PluginFilter = "all" | "loaded" | "unloaded" | "native" | "js" | "mixed" | "external";
 
 const FILTERS: Record<PluginFilter, { label: string; test: (plugin: PluginItem) => boolean }> = {
     all: {label: "全部", test: () => true},
     loaded: {label: "已启用", test: (p) => p.loaded},
     unloaded: {label: "未启用", test: (p) => !p.loaded},
     native: {label: "Native", test: (p) => p.kind === "native"},
-    js: {label: "JS", test: (p) => p.kind === "js"},
+    js: {label: "Javascript", test: (p) => p.kind === "js"},
+    mixed: {label: "Mixed", test: (p) => p.kind === "mixed"},
     external: {label: "外部加载器", test: (p) => p.kind === "external"},
 };
 
-const ENTRY_LABEL = {main: "Main", preload: "Preload", renderer: "Renderer"} as const;
+const ENTRY_LABEL = {native: "Native", main: "Main", preload: "Preload", renderer: "Renderer"} as const;
 
 const PENDING_LABEL: Record<PluginAction, string> = {load: "正在启用", unload: "正在停用", reload: "正在重载"};
 

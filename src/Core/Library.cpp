@@ -1,14 +1,18 @@
 #include <CloverNT/API/Exception.hpp>
 #include <CloverNT/API/Logger.hpp>
 #include <CloverNT/API/Macros.hpp>
+#include <CloverNT/API/Shim/Shim.hpp>
 #include <CloverNT/Core/Event/PacketBridge.hpp>
+#include <CloverNT/Core/Modules/BridgeRuntime.hpp>
 #include <CloverNT/Core/Modules/EventRuntime.hpp>
 #include <CloverNT/Core/Modules/HookRuntime.hpp>
 #include <CloverNT/Core/Modules/Manager.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime.hpp>
+#include <CloverNT/Core/Modules/PluginRuntime/Bridge/ReflectBridge.hpp>
 #include <CloverNT/Core/Platform/DllEventSource.hpp>
 #include <CloverNT/Core/Platform/NodeEnvironment.hpp>
 #include <CloverNT/Core/Platform/NodeEnvironmentGate.hpp>
+#include <CloverNT/Core/Utils/System.hpp>
 
 #include <exception>
 #include <memory>
@@ -25,6 +29,11 @@ namespace {
     auto registerDefaultModules(Modules::Manager& manager) -> Expected<void> {
         if (auto result =
                     manager.registerModule<Modules::EventRuntime>("EventRuntime", "Initialize CloverNT event bus.");
+            !result) {
+            return result;
+        }
+        if (auto result = manager.registerModule<Modules::BridgeRuntime>(
+                    "BridgeRuntime", "Manage CloverNT cross-language bridge, streams, and shared memory.");
             !result) {
             return result;
         }
@@ -45,6 +54,9 @@ namespace {
         if (auto result = manager.enableModule<Modules::EventRuntime>(); !result) {
             return result;
         }
+        if (auto result = manager.enableModule<Modules::BridgeRuntime>(); !result) {
+            return result;
+        }
         return manager.enableModule<Modules::HookRuntime>();
     }
 
@@ -52,6 +64,7 @@ namespace {
 
 void Load(const ModuleHandle) {
     try {
+        Shim::initialize();
         auto& manager     = Modules::Manager::getInstance();
         auto  initialized = manager.initialize();
         if (!initialized) {
@@ -79,6 +92,7 @@ void Load(const ModuleHandle) {
                 .onEnvironmentReady =
                         [](const Platform::EnvironmentContext& environment) {
                             Platform::NodeEnvironment::publish(environment);
+                            Modules::bridge::installReflectBufferAllocator(environment.isolate);
                             Event::startPacketBridge();
                             if (auto enabled = Modules::Manager::getInstance().enableAll(); !enabled) {
                                 logger().fatal("Failed to enable modules for the Node environment: {}",
@@ -91,7 +105,10 @@ void Load(const ModuleHandle) {
                             Event::stopPacketBridge();
                             Platform::NodeEnvironment::markStopped();
                             Platform::stopDllEventSource();
-                            (void) Modules::Manager::getInstance().destroy();
+                            if (auto destroyed = Modules::Manager::getInstance().destroy(); !destroyed) {
+                                logger().error("Failed to unload core modules on environment teardown: {}",
+                                               destroyed.error().message);
+                            }
                             Platform::NodeEnvironment::clear();
                         },
         });

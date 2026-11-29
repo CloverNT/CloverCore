@@ -1,6 +1,7 @@
 #pragma once
 #include <CloverNT/API/Events/Subscription.hpp>
 #include <CloverNT/API/Logger.hpp>
+#include <CloverNT/API/Plugin/PluginLoader.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/JsRuntime.hpp>
 
 #include <Alka/Runtime/Dispatcher.hpp>
@@ -31,6 +32,10 @@ class JsPlugin;
 
 namespace CloverNT::Core::Modules {
 
+namespace bridge {
+    struct PluginLoaderConfigDto;
+} // namespace bridge
+
 struct LoggerHandle {
     std::shared_ptr<Logger> logger;
 };
@@ -53,6 +58,7 @@ struct JsRuntime::State {
     }
 
     [[nodiscard]] bool isAttached() const;
+    [[nodiscard]] bool isElectronReady() const noexcept;
     [[nodiscard]] bool isOnMainThread() const noexcept;
     void               attach(node::Environment*     env,
                               v8::Isolate*           isolate,
@@ -66,13 +72,17 @@ struct JsRuntime::State {
     [[nodiscard]] auto loadPlugin(std::string_view name) -> Expected<void>;
     [[nodiscard]] auto unloadPlugin(std::string_view name) -> Expected<void>;
     [[nodiscard]] auto reloadPlugin(std::string_view name) -> Expected<void>;
+    void               requestReloadWindows();
 
     void               detachState();
     void               abandonHandlesOffThread() noexcept;
     [[nodiscard]] auto callHandler(const v8::Global<v8::Function>& handler, std::string_view name) const
             -> Expected<void>;
+    [[nodiscard]] auto callUnitHandler(const v8::Global<v8::Function>&     handler,
+                                       Plugin::PluginUnitDescriptor const& unit) const -> Expected<void>;
     [[nodiscard]] auto dispatchLifecycle(LifecycleOp op, std::string_view name) -> Expected<void>;
     [[nodiscard]] auto runLifecycle(LifecycleOp op, std::string_view name) -> Expected<void>;
+    [[nodiscard]] auto runOnMainThread(std::function<Expected<void>()> action) const -> Expected<void>;
     static void        onLifecycleAsync(uv_async_t* handle);
     void               drainLifecycleQueue(const Expected<void>& reason);
 
@@ -82,10 +92,14 @@ struct JsRuntime::State {
     void        untrackJsSubscription(CloverNT::Event::SubscriptionId id) noexcept;
     void        clearAllJsSubscriptions() noexcept;
 
-    void               registerLoaderCallbacks(std::string id, v8::Local<v8::Object> config);
+    [[nodiscard]] bool registerLoaderCallbacks(std::string id, const bridge::PluginLoaderConfigDto& config);
     void               unregisterLoaderCallbacks(std::string_view id);
+    [[nodiscard]] bool loaderSupportsSubPlugin(std::string_view id) const noexcept;
     [[nodiscard]] auto loaderLifecycle(std::string_view id, LifecycleOp op, std::string_view name) const
             -> Expected<void>;
+    [[nodiscard]] auto loaderUnitLifecycle(std::string_view                    id,
+                                           LifecycleOp                         op,
+                                           Plugin::PluginUnitDescriptor const& unit) const -> Expected<void>;
 
     [[nodiscard]] int  runEventLoopOnce() const;
     [[nodiscard]] auto requireModule(v8::Local<v8::Context> context, const std::string& path) const
@@ -161,11 +175,12 @@ struct JsRuntime::State {
         v8::Global<v8::Function> fn; // CallFn (onUnload / returned dispose)
     };
     struct JsPluginRecord {
-        std::string                          name;
+        std::string                          key;  // ownerKey, e.g. "Foo#ui" or "Foo"
+        std::string                          name; // logical plugin name, e.g. "Foo"
         std::optional<std::filesystem::path> mainPath;
         std::optional<std::filesystem::path> preloadPath;
         std::optional<std::filesystem::path> rendererPath;
-        std::string                          preloadId; // "clovernt:<name>"
+        std::string                          preloadId; // "clovernt:<key>"
         std::vector<std::string>             cacheKeys;
         std::vector<Disposer>                disposers;    // run LIFO on unload
         v8::Global<v8::Function>             onUnload;     // object-form {onLoad,onUnload}
@@ -185,6 +200,10 @@ struct JsRuntime::State {
         v8::Global<v8::Function> load;
         v8::Global<v8::Function> unload;
         v8::Global<v8::Function> reload;
+        v8::Global<v8::Function> loadUnit;
+        v8::Global<v8::Function> unloadUnit;
+        v8::Global<v8::Function> reloadUnit;
+        bool                     supportsSubPlugin{false};
     };
     std::map<std::string, std::shared_ptr<LoaderCallbacks>, std::less<>> mLoaders;
 
@@ -193,12 +212,11 @@ struct JsRuntime::State {
     bool        mAsyncInited{};
 
     struct PendingOp {
-        LifecycleOp                  kind;
-        std::string                  name;
-        std::promise<Expected<void>> promise;
+        std::function<Expected<void>()> action;
+        std::promise<Expected<void>>    promise;
     };
-    std::mutex             mLifecycleQueueMutex;
-    std::vector<PendingOp> mLifecycleQueue;
+    mutable std::mutex             mLifecycleQueueMutex;
+    mutable std::vector<PendingOp> mLifecycleQueue;
 
     uv_async_t*                                         mAlkaAsync{};
     bool                                                mAlkaAsyncInited{};

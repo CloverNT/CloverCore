@@ -1,10 +1,13 @@
+#include <CloverNT/API/Bridge/Bridge.hpp>
 #include <CloverNT/API/Events/EventBus.hpp>
 #include <CloverNT/API/Exception.hpp>
 #include <CloverNT/API/Logger.hpp>
 #include <CloverNT/API/Plugin/JsPlugin.hpp>
+#include <CloverNT/API/Plugin/MixedPlugin.hpp>
 #include <CloverNT/API/Plugin/NativePlugin.hpp>
 #include <CloverNT/API/Plugin/PluginLoader.hpp>
 #include <CloverNT/API/Plugin/PluginManager.hpp>
+#include <CloverNT/API/Shim/Shim.hpp>
 #include <CloverNT/API/Utils/System.hpp>
 #include <CloverNT/Core/Modules/HookRuntime.hpp>
 #include <CloverNT/Core/Modules/Manager.hpp>
@@ -13,6 +16,7 @@
 #include <CloverNT/Core/Modules/PluginRuntime/PluginResolver.hpp>
 #include <CloverNT/Core/Platform/NativeImage.hpp>
 #include <CloverNT/Core/Platform/NodeEnvironment.hpp>
+#include <CloverNT/Core/Plugin/PluginOwner.hpp>
 #include <CloverNT/Core/Utils/System.hpp>
 #include <CloverNT/Runtime/Kernel.h>
 
@@ -85,7 +89,18 @@ namespace {
         if (type == "js") {
             return "cloverjs";
         }
+        if (type == "mixed") {
+            return "clovermixed";
+        }
         return type; // e.g. "core"
+    }
+
+    constexpr bool isBuiltinCategory(const std::string_view category) noexcept {
+        return category == "clover" || category == "cloverjs" || category == "clovermixed";
+    }
+
+    constexpr bool isReservedLoaderId(const std::string_view id) noexcept {
+        return id == "raw" || id == "native" || id == "js" || id == "mixed" || isBuiltinCategory(id);
     }
 
     void logError(std::string const& message) {
@@ -126,6 +141,18 @@ namespace {
         });
     }
 
+    auto validateNativeEntry(std::string const& relative, std::filesystem::path const& directory)
+            -> Expected<std::filesystem::path> {
+        const auto entryPath = (directory / relative).lexically_normal();
+        if (std::error_code ec; relative.empty() || std::filesystem::path(relative).is_absolute() ||
+                                !Utils::System::IsPathInside(entryPath, directory) ||
+                                !std::filesystem::is_regular_file(entryPath, ec) || ec) {
+            return unexpected(
+                    makeError(ErrorCategory::Plugin, CommonErrorCode::NotFound, "invalid entry path: " + relative));
+        }
+        return entryPath;
+    }
+
     auto makeJsPlugin(Plugin::Manifest manifest, std::filesystem::path const& pluginDirectory)
             -> Expected<std::shared_ptr<Plugin::JsPlugin>> {
         const auto resolveEntry = [&](std::string const& relative) -> std::optional<std::filesystem::path> {
@@ -159,6 +186,50 @@ namespace {
         }
         return std::make_shared<Plugin::JsPlugin>(
                 std::move(manifest), pluginDirectory, mainEntry, preloadEntry, rendererEntry);
+    }
+
+    auto makeUnitManifest(Plugin::Manifest const& rootManifest, Core::Modules::PluginRuntime::SubPluginSpec const& spec)
+            -> Plugin::Manifest {
+        Plugin::Manifest unit = rootManifest;
+        unit.type             = spec.type;
+        unit.entry            = spec.entry;
+        unit.preloadEntry     = spec.preloadEntry;
+        unit.rendererEntry    = spec.rendererEntry;
+        unit.platform         = spec.platform;
+        for (auto const& [k, v]: spec.extraInfo) {
+            unit.extraInfo[k] = v;
+        }
+        return unit;
+    }
+
+    auto makeUnitDescriptor(const std::string_view                             pluginName,
+                            const std::string_view                             ownerKey,
+                            std::filesystem::path const&                       directory,
+                            Plugin::Manifest const&                            unitManifest,
+                            Core::Modules::PluginRuntime::SubPluginSpec const& spec) -> Plugin::PluginUnitDescriptor {
+        return Plugin::PluginUnitDescriptor{
+                .pluginName    = std::string(pluginName),
+                .unitId        = spec.id,
+                .ownerKey      = std::string(ownerKey),
+                .type          = spec.type,
+                .directory     = directory,
+                .entry         = spec.entry,
+                .preloadEntry  = spec.preloadEntry,
+                .rendererEntry = spec.rendererEntry,
+                .platform      = spec.platform,
+                .extraInfo     = unitManifest.extraInfo,
+        };
+    }
+
+    auto activePlatformUnits(std::vector<Core::Modules::PluginRuntime::SubPluginSpec> const& specs)
+            -> std::vector<Core::Modules::PluginRuntime::SubPluginSpec> {
+        std::vector<Core::Modules::PluginRuntime::SubPluginSpec> active;
+        for (auto const& spec: specs) {
+            if (Core::Modules::Resolver::supportsPlatform(spec.platform)) {
+                active.push_back(spec);
+            }
+        }
+        return active;
     }
 
     auto validateHotManifest(Plugin::Manifest const&                                                    manifest,
@@ -207,8 +278,8 @@ namespace {
             if (otherName == ignoreSelf || !otherPlugin || otherPlugin->state() != Plugin::PluginState::Loaded) {
                 continue;
             }
-            const auto conflictIt = otherPlugin->manifest().conflicts.find(manifest.name);
-            if (conflictIt != otherPlugin->manifest().conflicts.end() &&
+            if (const auto conflictIt = otherPlugin->manifest().conflicts.find(manifest.name);
+                conflictIt != otherPlugin->manifest().conflicts.end() &&
                 (!conflictIt->second || !manifest.version || Resolver::versionMatches(manifest, conflictIt->second))) {
                 return unexpected(
                         makeError(ErrorCategory::Plugin,
@@ -271,7 +342,113 @@ void PluginRuntime::LoadReporter::finish() {
     }
 }
 
+void PluginRuntime::settlePendingMixedBoot(std::string const& pluginName) {
+    std::shared_ptr<Plugin::MixedPlugin> loadedMixed;
+    std::shared_ptr<Plugin::MixedPlugin> failedMixed;
+    std::string                          failureReason;
+    {
+        std::lock_guard lock(mMutex);
+        const auto      it = mPendingMixed.find(pluginName);
+        if (it == mPendingMixed.end()) {
+            return;
+        }
+        if (it->second.failed) {
+            std::erase_if(mPendingExternal, [&](PendingExternal const& ext) { return ext.name == pluginName; });
+            it->second.remainingExternalUnits = 0;
+            if (it->second.remainingJsUnits > 0) {
+                return; // wait for queued JS units of this plugin in driveJsLoad to finish
+            }
+            failedMixed   = it->second.mixed;
+            failureReason = it->second.failureReason;
+            std::erase_if(mPendingMixedJsUnits, [&](auto const& pair) { return pair.second == pluginName; });
+            mPendingMixed.erase(it);
+        } else {
+            if (it->second.remainingJsUnits > 0 || it->second.remainingExternalUnits > 0) {
+                return;
+            }
+            std::string missingDep;
+            for (const auto& dep: it->second.mixed->manifest().dependencies | std::views::keys) {
+                if (const auto depIt = mLoadedPlugins.find(dep);
+                    depIt == mLoadedPlugins.end() || !depIt->second ||
+                    depIt->second->state() != Plugin::PluginState::Loaded) {
+                    missingDep = dep;
+                    break;
+                }
+            }
+            if (!missingDep.empty()) {
+                failedMixed   = it->second.mixed;
+                failureReason = "dependency '" + missingDep + "' is not loaded";
+            } else {
+                loadedMixed = it->second.mixed;
+                loadedMixed->setUnloadable(it->second.unloadable);
+                loadedMixed->setState(Plugin::PluginState::Loaded);
+            }
+            std::erase_if(mPendingMixedJsUnits, [&](auto const& pair) { return pair.second == pluginName; });
+            mPendingMixed.erase(it);
+        }
+    }
+
+    if (loadedMixed) {
+        mReporter.recordLoaded(pluginLabel(pluginName, loadedMixed->manifest().version));
+        return;
+    }
+    if (failedMixed) {
+        for (auto const& unit: std::views::reverse(failedMixed->mSubPlugins)) {
+            if (!unit || unit->state() != Plugin::PluginState::Loaded) {
+                continue;
+            }
+            const auto ownerKey = Plugin::Detail::ownerKeyOf(*unit);
+            if (auto torn = teardownUnit(unit, ownerKey, TeardownMode::BulkUnload); !torn) {
+                logger().warn("Rollback of failed mixed plugin '{}' unit '{}' reported errors: {}",
+                              pluginName,
+                              ownerKey,
+                              torn.error().message);
+            }
+        }
+        {
+            std::lock_guard lock(mMutex);
+            mLoadedPlugins.erase(pluginName);
+            std::erase(mLoadOrder, pluginName);
+            failedMixed->setState(Plugin::PluginState::Failed);
+        }
+        mReporter.recordFailed(pluginName, failureReason.empty() ? "sub-plugin failed to load" : failureReason);
+    }
+}
+
 void PluginRuntime::onJsPluginResult(const std::string_view name, const bool ok, const std::string_view error) {
+    std::string mixedParent;
+    {
+        std::lock_guard lock(mMutex);
+        if (const auto unitIt = mPendingMixedJsUnits.find(name); unitIt != mPendingMixedJsUnits.end()) {
+            mixedParent = unitIt->second;
+            mPendingMixedJsUnits.erase(unitIt);
+            if (const auto bootIt = mPendingMixed.find(mixedParent); bootIt != mPendingMixed.end()) {
+                for (auto const& unit: bootIt->second.mixed->mSubPlugins) {
+                    if (unit && Plugin::Detail::ownerKeyOf(*unit) == name) {
+                        unit->setState(ok ? Plugin::PluginState::Loaded : Plugin::PluginState::Failed);
+                        break;
+                    }
+                }
+                if (bootIt->second.remainingJsUnits > 0) {
+                    --bootIt->second.remainingJsUnits;
+                }
+                if (!ok) {
+                    bootIt->second.failed = true;
+                    if (bootIt->second.failureReason.empty()) {
+                        bootIt->second.failureReason = std::format("unit '{}' failed: {}", name, error);
+                    }
+                }
+            }
+        }
+    }
+    if (!mixedParent.empty()) {
+        if (!ok) {
+            mJs->forget(name);
+        }
+        settlePendingMixedBoot(mixedParent);
+        return;
+    }
+
     if (const auto plugin = getPlugin(name)) {
         if (ok) {
             plugin->setState(Plugin::PluginState::Loaded);
@@ -304,7 +481,7 @@ void PluginRuntime::onJsPluginsDone() {
 
 auto PluginRuntime::makePluginError(std::string message, const CommonErrorCode code) -> Error {
     logError(message);
-    return makeError(ErrorCategory::Plugin, code, std::move(message));
+    return makeError(ErrorCategory::Plugin, code, message);
 }
 
 auto PluginRuntime::lifecycleOperationName(const LifecycleOperation operation) noexcept -> std::string_view {
@@ -415,7 +592,8 @@ auto PluginRuntime::registerLoader(std::shared_ptr<Plugin::PluginLoader> loader)
         return unexpected(makePluginError("loader is null", CommonErrorCode::InvalidArgument));
     }
     const auto id = std::string(loader->id());
-    if (id.empty() || id == "clover" || id == "cloverjs" || id.find(':') != std::string::npos) {
+    if (id.empty() || isReservedLoaderId(id) || id.find(':') != std::string::npos ||
+        id.find(Plugin::Detail::kSubUnitSeparator) != std::string::npos) {
         return unexpected(makePluginError("invalid loader id: '" + id + "'", CommonErrorCode::InvalidArgument));
     }
     {
@@ -459,9 +637,8 @@ auto PluginRuntime::resolveRoute(const std::string_view name) const
 
     std::lock_guard lock(mMutex);
 
-    const bool prefixKnown =
-            !prefix.empty() && (prefix == "clover" || prefix == "cloverjs" || findLoaderLocked(prefix) != nullptr);
-    std::string pluginName = prefixKnown ? std::string(bare) : std::string(name);
+    const bool  prefixKnown = !prefix.empty() && (isBuiltinCategory(prefix) || findLoaderLocked(prefix) != nullptr);
+    std::string pluginName  = prefixKnown ? std::string(bare) : std::string(name);
 
     std::string category;
     if (const auto it = mManifests.find(pluginName); it != mManifests.end()) {
@@ -472,7 +649,7 @@ auto PluginRuntime::resolveRoute(const std::string_view name) const
         category = std::string(prefix); // unknown plugin: trust the explicit prefix
     }
 
-    if (category.empty() || category == "clover" || category == "cloverjs") {
+    if (category.empty() || isBuiltinCategory(category)) {
         return {nullptr, std::move(pluginName)};
     }
     return {findLoaderLocked(category), std::move(pluginName)};
@@ -534,6 +711,9 @@ auto PluginRuntime::initializeState() -> Expected<void> {
     mManifests.clear();
     mLoadOrder.clear();
     mPendingExternal.clear();
+    mPendingMixed.clear();
+    mPendingMixedJsUnits.clear();
+    mExternalUnits.clear();
     mConfiguredPluginsLoaded = false;
     mHasFailedUnload         = false;
 
@@ -546,7 +726,8 @@ auto PluginRuntime::initializeState() -> Expected<void> {
     corePlugin->setState(Plugin::PluginState::Loaded);
     mLoadedPlugins.emplace(coreManifest.name, corePlugin);
     mLoadOrder.emplace_back(coreManifest.name);
-    mManifests.emplace(coreManifest.name, ManifestEntry{coreManifest, mCoreDirectory});
+    mManifests.emplace(coreManifest.name,
+                       ManifestEntry{.manifest = coreManifest, .directory = mCoreDirectory, .subPlugins = {}});
 
     std::error_code ec;
     if (!std::filesystem::exists(mPluginsDirectory, ec)) {
@@ -571,12 +752,12 @@ auto PluginRuntime::initializeState() -> Expected<void> {
             continue;
         }
 
-        auto manifest = Resolver::loadManifest(entry.path());
-        if (!manifest) {
-            logError(entry.path().string() + ": " + manifest.error().message);
+        auto parsed = Resolver::loadParsedManifest(entry.path());
+        if (!parsed) {
+            logError(entry.path().string() + ": " + parsed.error().message);
             continue;
         }
-        auto manifestValue = std::move(manifest.value());
+        auto manifestValue = std::move(parsed->manifest);
         if (manifestValue.type == "raw") {
             continue;
         }
@@ -585,7 +766,8 @@ auto PluginRuntime::initializeState() -> Expected<void> {
             logError("duplicate plugin name: " + manifestName);
             continue;
         }
-        mManifests.emplace(std::move(manifestName), ManifestEntry{std::move(manifestValue), entry.path()});
+        mManifests.emplace(std::move(manifestName),
+                           ManifestEntry{std::move(manifestValue), entry.path(), std::move(parsed->subPlugins)});
     }
 
     mInitialized = true;
@@ -625,6 +807,9 @@ auto PluginRuntime::loadConfiguredPlugins() -> Expected<void> {
         mLoadOrder.clear();
         mLoadOrder.emplace_back(CorePluginName);
         mPendingExternal.clear();
+        mPendingMixed.clear();
+        mPendingMixedJsUnits.clear();
+        mExternalUnits.clear();
         mJsPending = 0;
     }
 
@@ -659,13 +844,20 @@ auto PluginRuntime::loadConfiguredPlugins() -> Expected<void> {
             continue;
         }
 
+        const auto activeSpecs =
+                manifest.type == "mixed" ? activePlatformUnits(entry.subPlugins) : std::vector<SubPluginSpec>{};
+        const bool requiresSyncDeps = manifest.type == "native" ||
+                                      (manifest.type == "mixed" && std::ranges::any_of(activeSpecs, [](auto const& s) {
+                                           return s.type == "native";
+                                       }));
+
         bool dependencyFailed = false;
         {
             std::lock_guard lock(mMutex);
             for (const auto& dependency: manifest.dependencies | std::views::keys) {
                 if (const auto depIt = mLoadedPlugins.find(dependency);
                     failed.contains(dependency) || depIt == mLoadedPlugins.end() || !depIt->second ||
-                    (manifest.type == "native" && depIt->second->state() != Plugin::PluginState::Loaded)) {
+                    (requiresSyncDeps && depIt->second->state() != Plugin::PluginState::Loaded)) {
                     dependencyFailed = true;
                     break;
                 }
@@ -685,6 +877,173 @@ auto PluginRuntime::loadConfiguredPlugins() -> Expected<void> {
             continue;
         }
 
+        if (manifest.type == "mixed") {
+            if (activeSpecs.empty()) {
+                continue;
+            }
+
+            struct PreparedJsUnit {
+                std::string                       ownerKey;
+                std::shared_ptr<Plugin::JsPlugin> plugin;
+            };
+            std::map<std::string, std::shared_ptr<Plugin::JsPlugin>, std::less<>> preparedJsById;
+            std::string                                                           prepError;
+            for (auto const& spec: activeSpecs) {
+                if (spec.type == "native") {
+                    if (auto validEntry = validateNativeEntry(spec.entry, pluginDirectory); !validEntry) {
+                        prepError = std::format("unit '{}': {}", spec.id, validEntry.error().message);
+                        break;
+                    }
+                } else if (spec.type == "js") {
+                    auto built = makeJsPlugin(makeUnitManifest(manifest, spec), pluginDirectory);
+                    if (!built) {
+                        prepError = std::format("unit '{}': {}", spec.id, built.error().message);
+                        break;
+                    }
+                    const auto ownerKey = Plugin::Detail::makeUnitOwnerKey(name, spec.id);
+                    Plugin::Detail::setOwnerKey(built.value().get(), ownerKey);
+                    preparedJsById.emplace(spec.id, std::move(built.value()));
+                }
+            }
+            if (!prepError.empty()) {
+                failed.emplace(name);
+                mReporter.recordFailed(name, prepError);
+                continue;
+            }
+
+            auto mixed = std::make_shared<Plugin::MixedPlugin>(manifest, pluginDirectory, /*unloadable*/ true);
+            mixed->setState(Plugin::PluginState::Loading);
+
+            bool        unloadable      = true;
+            std::string unitLoadFailure = {};
+            for (auto const& spec: activeSpecs) {
+                if (spec.type != "native") {
+                    continue;
+                }
+                const auto ownerKey = Plugin::Detail::makeUnitOwnerKey(name, spec.id);
+                auto       loaded   = loadNativeUnit(makeUnitManifest(manifest, spec), pluginDirectory, ownerKey);
+                if (!loaded) {
+                    unitLoadFailure = std::format("unit '{}': {}", spec.id, loaded.error().message);
+                    break;
+                }
+                loaded.value()->setState(Plugin::PluginState::Loaded);
+                unloadable = unloadable && loaded.value()->hasUnloadHandler();
+                mixed->mSubPlugins.push_back(loaded.value());
+            }
+            if (!unitLoadFailure.empty()) {
+                for (auto const& unit: std::views::reverse(mixed->mSubPlugins)) {
+                    if (unit && unit->state() == Plugin::PluginState::Loaded) {
+                        (void) teardownUnit(unit, Plugin::Detail::ownerKeyOf(*unit), TeardownMode::BulkUnload);
+                    }
+                }
+                mixed->setState(Plugin::PluginState::Failed);
+                failed.emplace(name);
+                mReporter.recordFailed(name, unitLoadFailure);
+                continue;
+            }
+
+            std::map<std::string, Plugin::PluginPtr, std::less<>> loadedNativeByKey;
+            for (auto const& unit: mixed->mSubPlugins) {
+                loadedNativeByKey.emplace(Plugin::Detail::ownerKeyOf(*unit), unit);
+            }
+            mixed->mSubPlugins.clear();
+
+            std::vector<PreparedJsUnit>  jsToSchedule;
+            std::vector<PendingExternal> extToQueue;
+            for (auto const& spec: activeSpecs) {
+                const auto ownerKey = Plugin::Detail::makeUnitOwnerKey(name, spec.id);
+                if (spec.type == "native") {
+                    mixed->mSubPlugins.push_back(loadedNativeByKey.at(ownerKey));
+                } else if (spec.type == "js") {
+                    auto jsUnit = preparedJsById.at(spec.id);
+                    jsUnit->setState(Plugin::PluginState::Loading);
+                    mixed->mSubPlugins.push_back(jsUnit);
+                    jsToSchedule.push_back(PreparedJsUnit{ownerKey, std::move(jsUnit)});
+                } else {
+                    auto unitManifest = makeUnitManifest(manifest, spec);
+                    auto extUnit      = std::make_shared<Plugin::Plugin>(unitManifest, /*unloadable*/ true);
+                    Plugin::Detail::setOwnerKey(extUnit.get(), ownerKey);
+                    extUnit->setState(Plugin::PluginState::Loading);
+                    mixed->mSubPlugins.push_back(extUnit);
+                    extToQueue.push_back(PendingExternal{
+                            .name       = name,
+                            .loaderId   = std::string(categoryOf(spec.type)),
+                            .directory  = pluginDirectory,
+                            .unit       = makeUnitDescriptor(name, ownerKey, pluginDirectory, unitManifest, spec),
+                            .unitPlugin = std::move(extUnit),
+                    });
+                }
+            }
+
+            if (jsToSchedule.empty() && extToQueue.empty()) {
+                mixed->setUnloadable(unloadable);
+                mixed->setState(Plugin::PluginState::Loaded);
+                {
+                    std::lock_guard lock(mMutex);
+                    mLoadedPlugins.emplace(name, mixed);
+                    mLoadOrder.emplace_back(name);
+                }
+                mReporter.recordLoaded(pluginLabel(name, mixed->manifest().version));
+                continue;
+            }
+
+            {
+                std::lock_guard lock(mMutex);
+                mLoadedPlugins.emplace(name, mixed);
+                mLoadOrder.emplace_back(name);
+                mPendingMixed.emplace(name,
+                                      PendingMixedBoot{
+                                              .mixed                  = mixed,
+                                              .remainingJsUnits       = jsToSchedule.size(),
+                                              .remainingExternalUnits = extToQueue.size(),
+                                              .unloadable             = unloadable,
+                                      });
+                for (auto const& item: jsToSchedule) {
+                    mPendingMixedJsUnits.emplace(item.ownerKey, name);
+                }
+                for (auto& extItem: extToQueue) {
+                    mPendingExternal.push_back(std::move(extItem));
+                }
+            }
+
+            std::string scheduleError;
+            std::size_t scheduledCount = 0;
+            for (const auto& [ownerKey, plugin]: jsToSchedule) {
+                if (auto scheduled = mJs->enqueue(plugin); scheduled) {
+                    std::lock_guard lock(mMutex);
+                    ++mJsPending;
+                    ++scheduledCount;
+                } else {
+                    scheduleError =
+                            std::format("unit '{}' failed to schedule: {}", ownerKey, scheduled.error().message);
+                    break;
+                }
+            }
+            if (!scheduleError.empty()) {
+                for (std::size_t i = 0; i < scheduledCount; ++i) {
+                    mJs->forget(jsToSchedule[i].ownerKey);
+                }
+                {
+                    std::lock_guard lock(mMutex);
+                    mJsPending -= static_cast<int>(scheduledCount);
+                    std::erase_if(mPendingMixedJsUnits, [&](auto const& pair) { return pair.second == name; });
+                    std::erase_if(mPendingExternal, [&](PendingExternal const& ext) { return ext.name == name; });
+                    mPendingMixed.erase(name);
+                    mLoadedPlugins.erase(name);
+                    std::erase(mLoadOrder, name);
+                }
+                for (auto const& unit: std::views::reverse(mixed->mSubPlugins)) {
+                    if (unit && unit->state() == Plugin::PluginState::Loaded) {
+                        (void) teardownUnit(unit, Plugin::Detail::ownerKeyOf(*unit), TeardownMode::BulkUnload);
+                    }
+                }
+                mixed->setState(Plugin::PluginState::Failed);
+                failed.emplace(name);
+                mReporter.recordFailed(name, scheduleError);
+            }
+            continue;
+        }
+
         if (manifest.type != "native" && manifest.type != "js") {
             auto plugin = std::make_shared<Plugin::Plugin>(std::move(manifest), /*unloadable*/ true);
             plugin->setState(Plugin::PluginState::Loading);
@@ -694,7 +1053,9 @@ auto PluginRuntime::loadConfiguredPlugins() -> Expected<void> {
                 mLoadOrder.emplace_back(plugin->name());
                 mPendingExternal.push_back(PendingExternal{std::string(plugin->name()),
                                                            std::string(categoryOf(plugin->manifest().type)),
-                                                           pluginDirectory});
+                                                           pluginDirectory,
+                                                           std::nullopt,
+                                                           nullptr});
             }
             continue;
         }
@@ -757,24 +1118,38 @@ auto PluginRuntime::loadConfiguredPlugins() -> Expected<void> {
     return {};
 }
 
-auto PluginRuntime::loadNativePlugin(Plugin::Manifest manifest, std::filesystem::path const& directory)
-        -> Expected<std::shared_ptr<Plugin::NativePlugin>> {
-    const auto entryPath = (directory / manifest.entry).lexically_normal();
-    if (std::error_code ec; std::filesystem::path(manifest.entry).is_absolute() ||
-                            !CloverNT::Utils::System::IsPathInside(entryPath, directory) ||
-                            !std::filesystem::is_regular_file(entryPath, ec) || ec) {
-        return unexpected(
-                makeError(ErrorCategory::Plugin, CommonErrorCode::NotFound, "invalid entry path: " + manifest.entry));
+auto PluginRuntime::loadNativeUnit(Plugin::Manifest             manifest,
+                                   std::filesystem::path const& directory,
+                                   const std::string_view ownerKey) -> Expected<std::shared_ptr<Plugin::NativePlugin>> {
+    auto validatedEntry = validateNativeEntry(manifest.entry, directory);
+    if (!validatedEntry) {
+        return unexpected(validatedEntry.error());
     }
+    const auto entryPath = std::move(validatedEntry.value());
 
-    const std::string name   = manifest.name;
-    auto              plugin = std::make_shared<Plugin::NativePlugin>(std::move(manifest), directory, entryPath);
+    const std::string name     = manifest.name;
+    const std::string ownerStr = std::string(ownerKey);
+    auto              plugin   = std::make_shared<Plugin::NativePlugin>(std::move(manifest), directory, entryPath);
+    if (ownerStr != name) {
+        Plugin::Detail::setOwnerKey(plugin.get(), ownerStr);
+    }
     plugin->setState(Plugin::PluginState::Loading);
 
     const auto fail = [&](const std::string& reason, const CommonErrorCode code) -> std::unexpected<Error> {
-        (void) plugin->mLibrary.close();
-        Platform::discardNativeImage(plugin->mImageDirectory);
-        plugin->mImageDirectory.clear();
+        if (plugin->mLibrary.isLoaded()) {
+            const auto* probe = reinterpret_cast<const void*>(plugin->mLoadCallback);
+            if (auto closed = plugin->mLibrary.close(); !closed) {
+                logger().warn("{} failed to free library after load failure: {}", ownerStr, closed.error().message);
+            } else if (probe != nullptr && Utils::System::GetModuleHandleOf(probe) != nullptr) {
+                logger().warn("{} library remains mapped after failed load; skipping image cleanup", ownerStr);
+            } else {
+                Platform::discardNativeImage(plugin->mImageDirectory);
+                plugin->mImageDirectory.clear();
+            }
+        } else {
+            Platform::discardNativeImage(plugin->mImageDirectory);
+            plugin->mImageDirectory.clear();
+        }
         plugin->setState(Plugin::PluginState::Failed);
         return unexpected(makeError(ErrorCategory::Plugin, code, reason));
     };
@@ -784,6 +1159,11 @@ auto PluginRuntime::loadNativePlugin(Plugin::Manifest manifest, std::filesystem:
         return fail("failed to load library: " + image.error().message, CommonErrorCode::OperationFailed);
     }
     plugin->mImageDirectory = std::move(image.value());
+
+    if (auto bound = Shim::bindModule(static_cast<ModuleHandle>(plugin->nativeHandle()), {.moduleLabel = ownerStr});
+        !bound) {
+        return fail("failed to bind V8/Node imports: " + bound.error().message, CommonErrorCode::Unsupported);
+    }
 
     auto loadCallback = plugin->mLibrary.getSymbol<Plugin::NativePlugin::Callback>("clovernt_plugin_load");
     if (!loadCallback) {
@@ -803,16 +1183,44 @@ auto PluginRuntime::loadNativePlugin(Plugin::Manifest manifest, std::filesystem:
         failure = "load callback threw an unknown exception";
     }
     if (!failure.empty()) {
+        std::vector<std::string> cleanupErrors;
         if (auto runtime = hookRuntime()) {
-            (void) runtime->get().clearPluginResources(name);
+            if (auto cleared = runtime->get().clearPluginResources(ownerStr); !cleared) {
+                appendError(cleanupErrors, "failed to clear plugin resources: " + cleared.error().message);
+            }
+        } else {
+            appendError(cleanupErrors, "resource runtime unavailable: " + runtime.error().message);
         }
-        (void) CloverNT::Event::EventBus::clearPlugin(name);
-        (void) CloverNT::Event::EventBus::waitPluginIdle(name);
+        if (auto clearedBridge = CloverNT::Bridge::Bridge::clearPlugin(ownerStr); !clearedBridge) {
+            appendError(cleanupErrors, "failed to clear plugin bridge: " + clearedBridge.error().message);
+        }
+        if (auto clearedEvents = CloverNT::Event::EventBus::clearPlugin(ownerStr); !clearedEvents) {
+            appendError(cleanupErrors, "failed to clear plugin events: " + clearedEvents.error().message);
+        }
+        if (auto idleBridge = CloverNT::Bridge::Bridge::waitPluginIdle(ownerStr); !idleBridge) {
+            appendError(cleanupErrors, "failed to wait for plugin bridge callbacks: " + idleBridge.error().message);
+        }
+        if (auto idle = CloverNT::Event::EventBus::waitPluginIdle(ownerStr); !idle) {
+            appendError(cleanupErrors, "failed to wait for plugin event listeners: " + idle.error().message);
+        }
+        if (!cleanupErrors.empty()) {
+            plugin->mLibrary.releaseWithoutClose();
+            plugin->setState(Plugin::PluginState::Failed);
+            const auto combined = failure + "; cleanup incomplete (" + joinErrors(cleanupErrors) + ")";
+            logger().warn("{} library close skipped after failed load: {}", ownerStr, joinErrors(cleanupErrors));
+            return unexpected(makeError(ErrorCategory::Plugin, CommonErrorCode::CallbackFailed, combined));
+        }
         return fail(failure, CommonErrorCode::CallbackFailed);
     }
 
     plugin->setUnloadable(plugin->hasUnloadHandler());
     return plugin;
+}
+
+auto PluginRuntime::loadNativePlugin(Plugin::Manifest manifest, std::filesystem::path const& directory)
+        -> Expected<std::shared_ptr<Plugin::NativePlugin>> {
+    const std::string name = manifest.name;
+    return loadNativeUnit(std::move(manifest), directory, name);
 }
 
 void PluginRuntime::commitNativePlugin(std::shared_ptr<Plugin::NativePlugin> const& plugin) {
@@ -821,7 +1229,7 @@ void PluginRuntime::commitNativePlugin(std::shared_ptr<Plugin::NativePlugin> con
     plugin->setState(Plugin::PluginState::Loaded);
     mLoadedPlugins.insert_or_assign(name, plugin);
     mLoadOrder.emplace_back(name);
-    mManifests.insert_or_assign(name, ManifestEntry{plugin->manifest(), plugin->directory()});
+    mManifests.insert_or_assign(name, ManifestEntry{plugin->manifest(), plugin->directory(), {}});
 }
 
 void PluginRuntime::drainPendingExternal() {
@@ -831,6 +1239,85 @@ void PluginRuntime::drainPendingExternal() {
         pending.swap(mPendingExternal);
     }
     for (auto const& item: pending) {
+        if (item.unit.has_value()) {
+            std::shared_ptr<Plugin::PluginLoader> loader;
+            std::shared_ptr<Plugin::Plugin>       plugin;
+            std::string                           missingDep;
+            bool                                  skipUnit = false;
+            {
+                std::lock_guard lock(mMutex);
+                const auto      bootIt = mPendingMixed.find(item.name);
+                if (bootIt == mPendingMixed.end() || bootIt->second.failed) {
+                    skipUnit = true;
+                } else {
+                    loader              = findLoaderLocked(item.loaderId);
+                    const auto pluginIt = mLoadedPlugins.find(item.name);
+                    plugin              = pluginIt == mLoadedPlugins.end() ? nullptr : pluginIt->second;
+                    if (plugin) {
+                        for (const auto& dep: plugin->manifest().dependencies | std::views::keys) {
+                            if (const auto depIt = mLoadedPlugins.find(dep);
+                                depIt == mLoadedPlugins.end() || !depIt->second ||
+                                depIt->second->state() != Plugin::PluginState::Loaded) {
+                                missingDep = dep;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if (skipUnit || !plugin) {
+                continue;
+            }
+            const auto failMixedUnit = [&](std::string reason) {
+                if (item.unitPlugin) {
+                    item.unitPlugin->setState(Plugin::PluginState::Failed);
+                }
+                {
+                    std::lock_guard lock(mMutex);
+                    if (const auto bootIt = mPendingMixed.find(item.name); bootIt != mPendingMixed.end()) {
+                        bootIt->second.failed = true;
+                        if (bootIt->second.failureReason.empty()) {
+                            bootIt->second.failureReason = std::move(reason);
+                        }
+                        if (bootIt->second.remainingExternalUnits > 0) {
+                            --bootIt->second.remainingExternalUnits;
+                        }
+                    }
+                }
+                settlePendingMixedBoot(item.name);
+            };
+            if (!missingDep.empty()) {
+                failMixedUnit("dependency '" + missingDep + "' is not loaded");
+                continue;
+            }
+            if (!loader) {
+                failMixedUnit("no loader registered for sub-plugin type '" + item.loaderId + "'");
+                continue;
+            }
+            if (!loader->supportsSubPlugin()) {
+                failMixedUnit("loader '" + item.loaderId + "' does not support mixed sub-plugins");
+                continue;
+            }
+            if (auto result = loader->loadUnit(*item.unit); !result) {
+                failMixedUnit(std::format("unit '{}' failed: {}", item.unit->ownerKey, result.error().message));
+                continue;
+            }
+            if (item.unitPlugin) {
+                item.unitPlugin->setState(Plugin::PluginState::Loaded);
+            }
+            {
+                std::lock_guard lock(mMutex);
+                mExternalUnits.insert_or_assign(item.unit->ownerKey, *item.unit);
+                if (const auto bootIt = mPendingMixed.find(item.name); bootIt != mPendingMixed.end()) {
+                    if (bootIt->second.remainingExternalUnits > 0) {
+                        --bootIt->second.remainingExternalUnits;
+                    }
+                }
+            }
+            settlePendingMixedBoot(item.name);
+            continue;
+        }
+
         std::shared_ptr<Plugin::PluginLoader> loader;
         std::shared_ptr<Plugin::Plugin>       plugin;
         {
@@ -855,8 +1342,8 @@ void PluginRuntime::drainPendingExternal() {
         {
             std::lock_guard lock(mMutex);
             for (const auto& dep: plugin->manifest().dependencies | std::views::keys) {
-                const auto depIt = mLoadedPlugins.find(dep);
-                if (depIt == mLoadedPlugins.end() || !depIt->second ||
+                if (const auto depIt = mLoadedPlugins.find(dep);
+                    depIt == mLoadedPlugins.end() || !depIt->second ||
                     depIt->second->state() != Plugin::PluginState::Loaded) {
                     missingDep = dep;
                     break;
@@ -911,11 +1398,11 @@ auto PluginRuntime::rescan() -> Expected<std::size_t> {
         if (std::error_code entryEc; !entry.is_directory(entryEc) || entryEc) {
             continue;
         }
-        auto manifest = Resolver::loadManifest(entry.path());
-        if (!manifest) {
+        auto parsed = Resolver::loadParsedManifest(entry.path());
+        if (!parsed) {
             continue;
         }
-        auto value = std::move(manifest.value());
+        auto value = std::move(parsed->manifest);
         if (value.type == "raw") {
             continue;
         }
@@ -924,7 +1411,8 @@ auto PluginRuntime::rescan() -> Expected<std::size_t> {
             continue; // already known from the initial scan or an earlier rescan
         }
         auto name = value.name;
-        mManifests.emplace(std::move(name), ManifestEntry{std::move(value), entry.path()});
+        mManifests.emplace(std::move(name),
+                           ManifestEntry{std::move(value), entry.path(), std::move(parsed->subPlugins)});
         discoveredAny = true;
     }
     if (!discoveredAny) {
@@ -959,7 +1447,7 @@ auto PluginRuntime::rescan() -> Expected<std::size_t> {
         }
         auto const& entry    = manifests.at(name);
         auto        manifest = entry.manifest;
-        if (manifest.type == "raw" || manifest.type == "native" || manifest.type == "js") {
+        if (manifest.type == "raw" || manifest.type == "native" || manifest.type == "js" || manifest.type == "mixed") {
             continue; // rescan only hot-loads external-type plugins via their registered loader
         }
 
@@ -993,8 +1481,11 @@ auto PluginRuntime::rescan() -> Expected<std::size_t> {
             std::lock_guard lock(mMutex);
             mLoadedPlugins.emplace(std::string(plugin->name()), plugin);
             mLoadOrder.emplace_back(plugin->name());
-            mPendingExternal.push_back(PendingExternal{
-                    std::string(plugin->name()), std::string(categoryOf(plugin->manifest().type)), pluginDirectory});
+            mPendingExternal.push_back(PendingExternal{.name       = std::string(plugin->name()),
+                                                       .loaderId   = std::string(categoryOf(plugin->manifest().type)),
+                                                       .directory  = pluginDirectory,
+                                                       .unit       = std::nullopt,
+                                                       .unitPlugin = nullptr});
         }
         ++queued;
     }
@@ -1014,44 +1505,55 @@ auto PluginRuntime::rescan() -> Expected<std::size_t> {
     return queued;
 }
 
-auto PluginRuntime::teardownPlugin(std::shared_ptr<Plugin::Plugin> const& plugin,
-                                   const TeardownMode                     mode) -> Expected<void> {
-    const bool recoverable   = mode == TeardownMode::HotUnload;
-    const bool finalShutdown = mode == TeardownMode::RuntimeShutdown || mode == TeardownMode::ProcessExit;
-    const std::string name(plugin->name());
-    const auto        native = std::dynamic_pointer_cast<Plugin::NativePlugin>(plugin);
+auto PluginRuntime::teardownUnit(std::shared_ptr<Plugin::Plugin> const& unit,
+                                 const std::string_view                 ownerKey,
+                                 const TeardownMode                     mode,
+                                 bool* const                            outCommitted) -> Expected<void> {
+    if (outCommitted != nullptr) {
+        *outCommitted = false;
+    }
+    const bool        recoverable   = mode == TeardownMode::HotUnload;
+    const bool        finalShutdown = mode == TeardownMode::RuntimeShutdown || mode == TeardownMode::ProcessExit;
+    const std::string ownerStr(ownerKey);
+    const auto        native = std::dynamic_pointer_cast<Plugin::NativePlugin>(unit);
+    const auto        js     = std::dynamic_pointer_cast<Plugin::JsPlugin>(unit);
 
     if (native && !finalShutdown && runsInModuleOf(reinterpret_cast<const void*>(native->mLoadCallback))) {
-        return unexpected(makePluginError(name + " cannot be unloaded while the calling thread is running its code",
+        return unexpected(makePluginError(ownerStr + " cannot be unloaded while the calling thread is running its code",
                                           CommonErrorCode::InvalidState));
     }
 
-    std::shared_ptr<Plugin::PluginLoader> externalLoader;
-    if (!native) {
-        if (const auto category = categoryOf(plugin->manifest().type); category != "clover" && category != "cloverjs") {
-            std::lock_guard lock(mMutex);
-            externalLoader = findLoaderLocked(category);
+    std::shared_ptr<Plugin::PluginLoader>       externalLoader;
+    std::optional<Plugin::PluginUnitDescriptor> unitDesc;
+    const auto                                  category      = categoryOf(unit->manifest().type);
+    const bool                                  isExternalCat = !isBuiltinCategory(category);
+    if (!native && !js && isExternalCat) {
+        std::lock_guard lock(mMutex);
+        externalLoader = findLoaderLocked(category);
+        if (const auto descIt = mExternalUnits.find(ownerStr); descIt != mExternalUnits.end()) {
+            unitDesc = descIt->second;
         }
     }
 
-    plugin->setState(Plugin::PluginState::Unloading);
+    const auto previousState = unit->state();
+    unit->setState(Plugin::PluginState::Unloading);
 
     auto runtime = hookRuntime();
     if (native && !runtime && recoverable) {
         std::lock_guard lock(mMutex);
-        plugin->setState(Plugin::PluginState::Loaded);
+        unit->setState(previousState);
         return unexpected(runtime.error());
     }
 
     bool suspended = true;
     if (native && runtime) {
-        if (auto result = runtime->get().suspendPluginResources(name); !result) {
+        if (auto result = runtime->get().suspendPluginResources(ownerStr); !result) {
             suspended = false;
             if (recoverable) {
                 std::lock_guard lock(mMutex);
-                plugin->setState(Plugin::PluginState::Loaded);
+                unit->setState(previousState);
                 return unexpected(
-                        makePluginError(name + " failed to suspend plugin resources: " + result.error().message));
+                        makePluginError(ownerStr + " failed to suspend plugin resources: " + result.error().message));
             }
         }
     }
@@ -1065,72 +1567,92 @@ auto PluginRuntime::teardownPlugin(std::shared_ptr<Plugin::Plugin> const& plugin
                 callbackOk = guardVeh([&] { return native->invokeUnloadHandler(); });
             } catch (const std::exception& e) {
                 callbackOk    = false;
-                callbackError = name + " unload callback threw: " + e.what();
+                callbackError = ownerStr + " unload callback threw: " + e.what();
             } catch (...) {
                 callbackOk = false;
             }
             if (!callbackOk && callbackError.empty()) {
-                callbackError = name + " unload callback failed";
+                callbackError = ownerStr + " unload callback failed";
             }
         } else if (!suspended) {
             callbackOk    = false;
-            callbackError = name + " unload callback skipped because resources could not be suspended";
+            callbackError = ownerStr + " unload callback skipped because resources could not be suspended";
         }
-    } else if (externalLoader) {
-        if (auto result = externalLoader->unload(name);
-            !result && result.error().code != static_cast<std::int32_t>(CommonErrorCode::Inactive)) {
-            callbackOk    = false;
-            callbackError = name + " unload failed: " + result.error().message;
+    } else if (isExternalCat) {
+        if (!externalLoader) {
+            if (recoverable) {
+                callbackOk    = false;
+                callbackError = ownerStr + " unload failed: loader '" + std::string(category) + "' is not registered";
+            }
+        } else {
+            auto result = unitDesc ? externalLoader->unloadUnit(*unitDesc) : externalLoader->unload(ownerStr);
+            if (!result && result.error().code != static_cast<std::int32_t>(CommonErrorCode::Inactive)) {
+                callbackOk    = false;
+                callbackError = ownerStr + " unload failed: " + result.error().message;
+            }
         }
     } else if (Platform::NodeEnvironment::isRunnable()) {
-        if (auto result = mJs->unloadPlugin(name);
+        if (auto result = mJs->unloadPlugin(ownerStr);
             !result && result.error().code != static_cast<std::int32_t>(CommonErrorCode::Inactive)) {
             callbackOk    = false;
-            callbackError = name + " unload failed: " + result.error().message;
+            callbackError = ownerStr + " unload failed: " + result.error().message;
         }
     }
 
     if (!callbackOk && recoverable) {
         std::string resumeError;
-        auto        restored = Plugin::PluginState::Loaded;
+        auto        restored = previousState;
         if (native && runtime && suspended) {
-            if (auto resumed = runtime->get().resumePluginResources(name); !resumed) {
+            if (auto resumed = runtime->get().resumePluginResources(ownerStr); !resumed) {
                 resumeError = " and resource resume failed: " + resumed.error().message;
                 restored    = Plugin::PluginState::Failed;
             }
         }
         {
             std::lock_guard lock(mMutex);
-            plugin->setState(restored);
+            unit->setState(restored);
         }
-        return unexpected(makePluginError((callbackError.empty() ? name + " unload callback failed" : callbackError) +
-                                                  resumeError,
-                                          CommonErrorCode::CallbackFailed));
+        return unexpected(makePluginError(
+                (callbackError.empty() ? ownerStr + " unload callback failed" : callbackError) + resumeError,
+                CommonErrorCode::CallbackFailed));
+    }
+
+    if (outCommitted != nullptr) {
+        *outCommitted = true;
     }
 
     std::vector<std::string> errors;
     if (!callbackOk) {
-        appendError(errors, callbackError.empty() ? name + " unload callback failed; forcing cleanup" : callbackError);
+        appendError(errors,
+                    callbackError.empty() ? ownerStr + " unload callback failed; forcing cleanup" : callbackError);
     }
 
     bool cleanupOk = callbackOk;
     if (native) {
         if (runtime) {
-            if (auto cleared = runtime->get().clearPluginResources(name); !cleared) {
-                appendError(errors, name + " failed to clear plugin resources: " + cleared.error().message);
+            if (auto cleared = runtime->get().clearPluginResources(ownerStr); !cleared) {
+                appendError(errors, ownerStr + " failed to clear plugin resources: " + cleared.error().message);
                 cleanupOk = false;
             }
         } else {
-            appendError(errors, name + " resource runtime unavailable during unload: " + runtime.error().message);
+            appendError(errors, ownerStr + " resource runtime unavailable during unload: " + runtime.error().message);
             cleanupOk = false;
         }
     }
-    if (auto clearedEvents = CloverNT::Event::EventBus::clearPlugin(name); !clearedEvents) {
-        appendError(errors, name + " failed to clear plugin events: " + clearedEvents.error().message);
+    if (auto clearedBridge = CloverNT::Bridge::Bridge::clearPlugin(ownerStr); !clearedBridge) {
+        appendError(errors, ownerStr + " failed to clear plugin bridge: " + clearedBridge.error().message);
         cleanupOk = false;
     }
-    if (auto idle = CloverNT::Event::EventBus::waitPluginIdle(name); !idle) {
-        appendError(errors, name + " failed to wait for plugin event listeners: " + idle.error().message);
+    if (auto clearedEvents = CloverNT::Event::EventBus::clearPlugin(ownerStr); !clearedEvents) {
+        appendError(errors, ownerStr + " failed to clear plugin events: " + clearedEvents.error().message);
+        cleanupOk = false;
+    }
+    if (auto idleBridge = CloverNT::Bridge::Bridge::waitPluginIdle(ownerStr); !idleBridge) {
+        appendError(errors, ownerStr + " failed to wait for plugin bridge callbacks: " + idleBridge.error().message);
+        cleanupOk = false;
+    }
+    if (auto idle = CloverNT::Event::EventBus::waitPluginIdle(ownerStr); !idle) {
+        appendError(errors, ownerStr + " failed to wait for plugin event listeners: " + idle.error().message);
         cleanupOk = false;
     }
 
@@ -1140,10 +1662,10 @@ auto PluginRuntime::teardownPlugin(std::shared_ptr<Plugin::Plugin> const& plugin
         } else if (cleanupOk) {
             const auto* probe = reinterpret_cast<const void*>(native->mLoadCallback);
             if (auto closed = native->mLibrary.close(); !closed) {
-                appendError(errors, name + " failed to free library: " + closed.error().message);
+                appendError(errors, ownerStr + " failed to free library: " + closed.error().message);
             } else if (Utils::System::GetModuleHandleOf(probe) != nullptr) {
                 appendError(errors,
-                            name + " library stays loaded after being freed; something else still references it");
+                            ownerStr + " library stays loaded after being freed; something else still references it");
             } else {
                 Platform::discardNativeImage(native->mImageDirectory);
                 native->mImageDirectory.clear();
@@ -1152,23 +1674,157 @@ auto PluginRuntime::teardownPlugin(std::shared_ptr<Plugin::Plugin> const& plugin
             native->mLibrary.releaseWithoutClose();
         } else {
             native->mLibrary.releaseWithoutClose();
-            appendError(errors, name + " library close skipped because plugin cleanup was incomplete");
+            appendError(errors, ownerStr + " library close skipped because plugin cleanup was incomplete");
         }
-    } else if (externalLoader) {
+    } else if (isExternalCat) {
+        std::lock_guard lock(mMutex);
+        mExternalUnits.erase(ownerStr);
     } else {
-        mJs->forget(name);
+        mJs->forget(ownerStr);
+    }
+
+    {
+        std::lock_guard lock(mMutex);
+        unit->setState(errors.empty() ? Plugin::PluginState::Unloaded : Plugin::PluginState::Failed);
+    }
+
+    if (!errors.empty()) {
+        return unexpected(makeError(ErrorCategory::Plugin,
+                                    CommonErrorCode::OperationFailed,
+                                    ownerStr + " unload cleanup failed: " + joinErrors(errors)));
+    }
+    return {};
+}
+
+auto PluginRuntime::teardownMixedPlugin(std::shared_ptr<Plugin::MixedPlugin> const& mixed, const TeardownMode mode)
+        -> Expected<void> {
+    const bool        recoverable   = mode == TeardownMode::HotUnload;
+    const bool        finalShutdown = mode == TeardownMode::RuntimeShutdown || mode == TeardownMode::ProcessExit;
+    const std::string name(mixed->name());
+
+    if (!finalShutdown) {
+        for (auto const& unit: mixed->mSubPlugins) {
+            const auto native = std::dynamic_pointer_cast<Plugin::NativePlugin>(unit);
+            if (native && unit->state() == Plugin::PluginState::Loaded &&
+                runsInModuleOf(reinterpret_cast<const void*>(native->mLoadCallback))) {
+                return unexpected(
+                        makePluginError(name + " cannot be unloaded while the calling thread is running its code",
+                                        CommonErrorCode::InvalidState));
+            }
+        }
+    }
+
+    if (recoverable) {
+        const bool hasNative = std::ranges::any_of(mixed->mSubPlugins, [](auto const& u) {
+            return std::dynamic_pointer_cast<Plugin::NativePlugin>(u) != nullptr;
+        });
+        if (hasNative) {
+            if (auto runtime = hookRuntime(); !runtime) {
+                return unexpected(runtime.error());
+            }
+        }
+        std::lock_guard lock(mMutex);
+        for (auto const& unit: mixed->mSubPlugins) {
+            if (!unit || unit->state() != Plugin::PluginState::Loaded) {
+                continue;
+            }
+            const auto category = categoryOf(unit->manifest().type);
+            if (!isBuiltinCategory(category) && findLoaderLocked(category) == nullptr) {
+                return unexpected(makePluginError(
+                        std::format("{} cannot be unloaded: loader '{}' is not registered", name, category),
+                        CommonErrorCode::NotFound));
+            }
+        }
+    }
+
+    const auto previousState = mixed->state();
+    mixed->setState(Plugin::PluginState::Unloading);
+
+    std::vector<std::string> errors;
+    bool                     anyUnitCommitted = false;
+    TeardownMode             effectiveMode    = mode;
+
+    for (auto const& unit: std::views::reverse(mixed->mSubPlugins)) {
+        if (!unit) {
+            continue;
+        }
+        const auto ownerKey  = Plugin::Detail::ownerKeyOf(*unit);
+        const auto unitState = unit->state();
+        if (unitState == Plugin::PluginState::Loading) {
+            if (std::dynamic_pointer_cast<Plugin::JsPlugin>(unit) != nullptr) {
+                mJs->forget(ownerKey);
+            } else {
+                std::lock_guard lock(mMutex);
+                mExternalUnits.erase(ownerKey);
+            }
+            unit->setState(Plugin::PluginState::Unloaded);
+            anyUnitCommitted = true;
+            continue;
+        }
+        if (unitState != Plugin::PluginState::Loaded && unitState != Plugin::PluginState::Failed) {
+            continue;
+        }
+
+        bool committed = false;
+        auto result    = teardownUnit(unit, ownerKey, effectiveMode, &committed);
+        if (committed) {
+            anyUnitCommitted = true;
+        }
+        if (!result) {
+            if (recoverable && !anyUnitCommitted) {
+                std::lock_guard lock(mMutex);
+                mixed->setState(unit->state() == Plugin::PluginState::Failed ? Plugin::PluginState::Failed
+                                                                             : previousState);
+                return unexpected(result.error());
+            }
+            appendError(errors, result.error().message);
+            if (effectiveMode == TeardownMode::HotUnload) {
+                effectiveMode = TeardownMode::BulkUnload;
+            }
+        }
+    }
+
+    {
+        std::lock_guard lock(mMutex);
+        std::erase_if(mPendingMixedJsUnits, [&](auto const& pair) { return pair.second == name; });
+        std::erase_if(mPendingExternal, [&](PendingExternal const& ext) { return ext.name == name; });
+        mPendingMixed.erase(name);
+        mLoadedPlugins.erase(name);
+        std::erase(mLoadOrder, name);
+        mixed->setState(errors.empty() ? Plugin::PluginState::Unloaded : Plugin::PluginState::Failed);
+    }
+
+    if (!errors.empty()) {
+        return unexpected(makeError(ErrorCategory::Plugin,
+                                    CommonErrorCode::OperationFailed,
+                                    name + " unload cleanup failed: " + joinErrors(errors)));
+    }
+    logInfo(name + (mode == TeardownMode::ProcessExit ? " stopped" : " unloaded"));
+    return {};
+}
+
+auto PluginRuntime::teardownPlugin(std::shared_ptr<Plugin::Plugin> const& plugin, const TeardownMode mode)
+        -> Expected<void> {
+    if (const auto mixed = std::dynamic_pointer_cast<Plugin::MixedPlugin>(plugin)) {
+        return teardownMixedPlugin(mixed, mode);
+    }
+
+    const std::string name(plugin->name());
+    const auto        native    = std::dynamic_pointer_cast<Plugin::NativePlugin>(plugin);
+    bool              committed = false;
+    auto              result    = teardownUnit(plugin, name, mode, &committed);
+    if (!committed) {
+        return result;
     }
 
     {
         std::lock_guard lock(mMutex);
         mLoadedPlugins.erase(name);
         std::erase(mLoadOrder, name);
-        plugin->setState(errors.empty() ? Plugin::PluginState::Unloaded : Plugin::PluginState::Failed);
     }
 
-    if (!errors.empty()) {
-        return unexpected(makeError(ErrorCategory::Plugin, CommonErrorCode::OperationFailed,
-                                    name + " unload cleanup failed: " + joinErrors(errors)));
+    if (!result) {
+        return result;
     }
     logInfo(name + (native && mode == TeardownMode::ProcessExit ? " stopped" : " unloaded"));
     return {};
@@ -1216,8 +1872,15 @@ auto PluginRuntime::unloadPlugin(const std::string_view name) -> Expected<void> 
             return unexpected(result.error());
         }
         std::vector<std::string> errors;
+        if (auto clearedBridge = CloverNT::Bridge::Bridge::clearPlugin(pluginName); !clearedBridge) {
+            appendError(errors, pluginName + " failed to clear plugin bridge: " + clearedBridge.error().message);
+        }
         if (auto clearedEvents = CloverNT::Event::EventBus::clearPlugin(pluginName); !clearedEvents) {
             appendError(errors, pluginName + " failed to clear plugin events: " + clearedEvents.error().message);
+        }
+        if (auto idleBridge = CloverNT::Bridge::Bridge::waitPluginIdle(pluginName); !idleBridge) {
+            appendError(errors,
+                        pluginName + " failed to wait for plugin bridge callbacks: " + idleBridge.error().message);
         }
         if (auto idle = CloverNT::Event::EventBus::waitPluginIdle(pluginName); !idle) {
             appendError(errors, pluginName + " failed to wait for plugin event listeners: " + idle.error().message);
@@ -1247,8 +1910,8 @@ auto PluginRuntime::unloadPlugin(const std::string_view name) -> Expected<void> 
         if (pluginName == CorePluginName || pluginIt->second->isBuiltin()) {
             return unexpected(makePluginError("CloverCore cannot be unloaded directly", CommonErrorCode::Unsupported));
         }
-        if (const auto currentState = pluginIt->second->state();
-            currentState != Plugin::PluginState::Loaded && currentState != Plugin::PluginState::Failed) {
+        const auto currentState = pluginIt->second->state();
+        if (currentState != Plugin::PluginState::Loaded && currentState != Plugin::PluginState::Failed) {
             return unexpected(
                     makePluginError(pluginName + " is not in a loaded or failed state", CommonErrorCode::InvalidState));
         }
@@ -1265,11 +1928,16 @@ auto PluginRuntime::unloadPlugin(const std::string_view name) -> Expected<void> 
 
         const auto native = std::dynamic_pointer_cast<Plugin::NativePlugin>(pluginIt->second);
         const auto js     = std::dynamic_pointer_cast<Plugin::JsPlugin>(pluginIt->second);
+        const auto mixed  = std::dynamic_pointer_cast<Plugin::MixedPlugin>(pluginIt->second);
         if (native && !native->hasUnloadHandler()) {
             return unexpected(
                     makePluginError(pluginName + " does not support hot unload", CommonErrorCode::Unsupported));
         }
-        if (!native && !js) {
+        if (mixed && !mixed->isUnloadable() && currentState != Plugin::PluginState::Failed) {
+            return unexpected(
+                    makePluginError(pluginName + " does not support hot unload", CommonErrorCode::Unsupported));
+        }
+        if (!native && !js && !mixed) {
             return unexpected(
                     makePluginError(pluginName + " does not support hot unload", CommonErrorCode::Unsupported));
         }
@@ -1330,6 +1998,7 @@ auto PluginRuntime::reloadPlugin(const std::string_view name) -> Expected<void> 
 
     std::shared_ptr<Plugin::JsPlugin>     js;
     std::shared_ptr<Plugin::NativePlugin> native;
+    std::shared_ptr<Plugin::MixedPlugin>  mixed;
     {
         std::lock_guard lock(mMutex);
         const auto      pluginIt = mLoadedPlugins.find(pluginName);
@@ -1341,8 +2010,9 @@ auto PluginRuntime::reloadPlugin(const std::string_view name) -> Expected<void> 
         }
         js     = std::dynamic_pointer_cast<Plugin::JsPlugin>(pluginIt->second);
         native = std::dynamic_pointer_cast<Plugin::NativePlugin>(pluginIt->second);
-        if (!js && !native) {
-            return unexpected(makePluginError(pluginName + " only JS and native plugins support reload",
+        mixed  = std::dynamic_pointer_cast<Plugin::MixedPlugin>(pluginIt->second);
+        if (!js && !native && !mixed) {
+            return unexpected(makePluginError(pluginName + " only JS, native, and mixed plugins support reload",
                                               CommonErrorCode::Unsupported));
         }
         if (pluginIt->second->state() != Plugin::PluginState::Loaded) {
@@ -1360,6 +2030,11 @@ auto PluginRuntime::reloadPlugin(const std::string_view name) -> Expected<void> 
                     makePluginError(pluginName + " does not support hot reload because it defines no unload()",
                                     CommonErrorCode::Unsupported));
         }
+        if (mixed && !mixed->isUnloadable()) {
+            return unexpected(makePluginError(
+                    pluginName + " does not support hot reload because a native sub-plugin defines no unload()",
+                    CommonErrorCode::Unsupported));
+        }
         if (js) {
             js->setState(Plugin::PluginState::Loading);
         }
@@ -1368,9 +2043,11 @@ auto PluginRuntime::reloadPlugin(const std::string_view name) -> Expected<void> 
     if (native) {
         return reloadNativePlugin(native);
     }
+    if (mixed) {
+        return reloadMixedPlugin(mixed);
+    }
 
-    auto result = mJs->reloadPlugin(pluginName);
-    if (!result) {
+    if (auto result = mJs->reloadPlugin(pluginName); !result) {
         {
             std::lock_guard lock(mMutex);
             js->setState(Plugin::PluginState::Failed);
@@ -1423,6 +2100,246 @@ auto PluginRuntime::reloadNativePlugin(std::shared_ptr<Plugin::NativePlugin> con
     return {};
 }
 
+auto PluginRuntime::loadMixedPlugin(const Plugin::Manifest&      manifest,
+                                    std::vector<SubPluginSpec>   subPlugins,
+                                    std::filesystem::path const& directory,
+                                    const bool                   silentLog,
+                                    bool* const                  outTouchesView) -> Expected<void> {
+    const std::string name        = manifest.name;
+    const auto        activeSpecs = activePlatformUnits(subPlugins);
+    if (activeSpecs.empty()) {
+        return unexpected(
+                makePluginError(name + " has no sub-plugins supporting this platform", CommonErrorCode::Unsupported));
+    }
+
+    std::map<std::string, std::shared_ptr<Plugin::JsPlugin>, std::less<>>     preparedJsById;
+    std::map<std::string, std::shared_ptr<Plugin::PluginLoader>, std::less<>> preparedLoadersById;
+    bool                                                                      touchesView = false;
+
+    for (auto const& spec: activeSpecs) {
+        if (spec.type == "native") {
+            if (auto validEntry = validateNativeEntry(spec.entry, directory); !validEntry) {
+                return unexpected(
+                        makePluginError(std::format("{} unit '{}': {}", name, spec.id, validEntry.error().message),
+                                        CommonErrorCode::NotFound));
+            }
+        } else if (spec.type == "js") {
+            if (!Platform::NodeEnvironment::isRunnable() || !mJs->isReady()) {
+                return unexpected(makePluginError(name + " cannot load JS sub-plugin before JS runtime is ready",
+                                                  CommonErrorCode::Inactive));
+            }
+            auto built = makeJsPlugin(makeUnitManifest(manifest, spec), directory);
+            if (!built) {
+                return unexpected(makePluginError(std::format("{} unit '{}': {}", name, spec.id, built.error().message),
+                                                  CommonErrorCode::NotFound));
+            }
+            const auto ownerKey = Plugin::Detail::makeUnitOwnerKey(name, spec.id);
+            Plugin::Detail::setOwnerKey(built.value().get(), ownerKey);
+            touchesView = touchesView || built.value()->preloadEntry().has_value() ||
+                          built.value()->rendererEntry().has_value();
+            preparedJsById.emplace(spec.id, std::move(built.value()));
+        } else {
+            const auto                            category = categoryOf(spec.type);
+            std::shared_ptr<Plugin::PluginLoader> loader;
+            {
+                std::lock_guard lock(mMutex);
+                loader = findLoaderLocked(category);
+            }
+            if (!loader) {
+                return unexpected(makePluginError(
+                        std::format("{} unit '{}': no loader registered for type '{}'", name, spec.id, category),
+                        CommonErrorCode::NotFound));
+            }
+            if (!loader->supportsSubPlugin()) {
+                return unexpected(
+                        makePluginError(std::format("{} unit '{}': loader '{}' does not support mixed sub-plugins",
+                                                    name,
+                                                    spec.id,
+                                                    category),
+                                        CommonErrorCode::Unsupported));
+            }
+            preparedLoadersById.emplace(spec.id, std::move(loader));
+        }
+    }
+
+    if (outTouchesView != nullptr) {
+        *outTouchesView = touchesView;
+    }
+
+    auto mixed = std::make_shared<Plugin::MixedPlugin>(manifest, directory, /*unloadable*/ true);
+    mixed->setState(Plugin::PluginState::Loading);
+    {
+        std::lock_guard lock(mMutex);
+        mLoadedPlugins.emplace(name, mixed);
+        mLoadOrder.emplace_back(name);
+    }
+
+    const auto rollback = [&](std::string const& reason, const CommonErrorCode code) -> Expected<void> {
+        for (auto const& unit: std::views::reverse(mixed->mSubPlugins)) {
+            if (unit && unit->state() == Plugin::PluginState::Loaded) {
+                (void) teardownUnit(unit, Plugin::Detail::ownerKeyOf(*unit), TeardownMode::BulkUnload);
+            }
+        }
+        {
+            std::lock_guard lock(mMutex);
+            mLoadedPlugins.erase(name);
+            std::erase(mLoadOrder, name);
+            mixed->setState(Plugin::PluginState::Failed);
+        }
+        return unexpected(makePluginError(reason, code));
+    };
+
+    bool unloadable = true;
+    for (auto const& spec: activeSpecs) {
+        const auto ownerKey = Plugin::Detail::makeUnitOwnerKey(name, spec.id);
+        if (spec.type == "native") {
+            auto loaded = loadNativeUnit(makeUnitManifest(manifest, spec), directory, ownerKey);
+            if (!loaded) {
+                return rollback(std::format("{} unit '{}' load failed: {}", name, spec.id, loaded.error().message),
+                                CommonErrorCode::CallbackFailed);
+            }
+            loaded.value()->setState(Plugin::PluginState::Loaded);
+            unloadable = unloadable && loaded.value()->hasUnloadHandler();
+            mixed->mSubPlugins.push_back(loaded.value());
+        } else if (spec.type == "js") {
+            auto jsUnit = preparedJsById.at(spec.id);
+            jsUnit->setState(Plugin::PluginState::Loading);
+            if (auto scheduled = mJs->enqueue(jsUnit); !scheduled) {
+                return rollback(
+                        std::format("{} unit '{}' failed to schedule: {}", name, spec.id, scheduled.error().message),
+                        CommonErrorCode::OperationFailed);
+            }
+            if (auto loaded = mJs->loadPlugin(ownerKey); !loaded) {
+                mJs->forget(ownerKey);
+                jsUnit->setState(Plugin::PluginState::Failed);
+                return rollback(std::format("{} unit '{}' load failed: {}", name, spec.id, loaded.error().message),
+                                CommonErrorCode::CallbackFailed);
+            }
+            jsUnit->setState(Plugin::PluginState::Loaded);
+            mixed->mSubPlugins.push_back(std::move(jsUnit));
+        } else {
+            auto        unitManifest = makeUnitManifest(manifest, spec);
+            auto        desc         = makeUnitDescriptor(name, ownerKey, directory, unitManifest, spec);
+            const auto& loader       = preparedLoadersById.at(spec.id);
+            if (auto loaded = loader->loadUnit(desc); !loaded) {
+                return rollback(std::format("{} unit '{}' load failed: {}", name, spec.id, loaded.error().message),
+                                CommonErrorCode::CallbackFailed);
+            }
+            auto extUnit = std::make_shared<Plugin::Plugin>(std::move(unitManifest), /*unloadable*/ true);
+            Plugin::Detail::setOwnerKey(extUnit.get(), ownerKey);
+            extUnit->setState(Plugin::PluginState::Loaded);
+            {
+                std::lock_guard lock(mMutex);
+                mExternalUnits.insert_or_assign(ownerKey, std::move(desc));
+            }
+            mixed->mSubPlugins.push_back(std::move(extUnit));
+        }
+    }
+
+    {
+        std::lock_guard lock(mMutex);
+        mixed->setUnloadable(unloadable);
+        mixed->setState(Plugin::PluginState::Loaded);
+        mManifests.insert_or_assign(name, ManifestEntry{mixed->manifest(), directory, std::move(subPlugins)});
+    }
+    if (!silentLog) {
+        logInfo("Loaded " + pluginLabel(name, mixed->manifest().version));
+    }
+    return {};
+}
+
+auto PluginRuntime::reloadMixedPlugin(std::shared_ptr<Plugin::MixedPlugin> const& plugin) -> Expected<void> {
+    const std::string name(plugin->name());
+    const auto        directory = plugin->directory();
+
+    auto parsed = Resolver::loadParsedManifest(directory);
+    if (!parsed) {
+        return unexpected(
+                makePluginError(name + " manifest error: " + parsed.error().message, CommonErrorCode::ParseFailed));
+    }
+    if (parsed->manifest.type != "mixed") {
+        return unexpected(makePluginError(name + " is no longer a mixed plugin; unload it and load it again",
+                                          CommonErrorCode::Unsupported));
+    }
+    if (parsed->manifest.name != name) {
+        return unexpected(makePluginError(std::format("{} manifest name changed to '{}'; unload it and load it again",
+                                                      name,
+                                                      parsed->manifest.name),
+                                          CommonErrorCode::Unsupported));
+    }
+    {
+        std::lock_guard lock(mMutex);
+        if (auto valid = validateHotManifest(parsed->manifest, mLoadedPlugins, name); !valid) {
+            return unexpected(valid.error());
+        }
+    }
+
+    const auto activeSpecs = activePlatformUnits(parsed->subPlugins);
+    if (activeSpecs.empty()) {
+        return unexpected(
+                makePluginError(name + " has no sub-plugins supporting this platform", CommonErrorCode::Unsupported));
+    }
+    for (auto const& spec: activeSpecs) {
+        if (spec.type == "native") {
+            if (auto validEntry = validateNativeEntry(spec.entry, directory); !validEntry) {
+                return unexpected(
+                        makePluginError(std::format("{} unit '{}': {}", name, spec.id, validEntry.error().message),
+                                        CommonErrorCode::NotFound));
+            }
+        } else if (spec.type == "js") {
+            if (!Platform::NodeEnvironment::isRunnable() || !mJs->isReady()) {
+                return unexpected(makePluginError(name + " cannot reload JS sub-plugin while JS runtime is not ready",
+                                                  CommonErrorCode::Inactive));
+            }
+            if (auto built = makeJsPlugin(makeUnitManifest(parsed->manifest, spec), directory); !built) {
+                return unexpected(makePluginError(std::format("{} unit '{}': {}", name, spec.id, built.error().message),
+                                                  CommonErrorCode::NotFound));
+            }
+        } else {
+            const auto                            category = categoryOf(spec.type);
+            std::shared_ptr<Plugin::PluginLoader> loader;
+            {
+                std::lock_guard lock(mMutex);
+                loader = findLoaderLocked(category);
+            }
+            if (!loader) {
+                return unexpected(makePluginError(
+                        std::format("{} unit '{}': no loader registered for type '{}'", name, spec.id, category),
+                        CommonErrorCode::NotFound));
+            }
+            if (!loader->supportsSubPlugin()) {
+                return unexpected(
+                        makePluginError(std::format("{} unit '{}': loader '{}' does not support mixed sub-plugins",
+                                                    name,
+                                                    spec.id,
+                                                    category),
+                                        CommonErrorCode::Unsupported));
+            }
+        }
+    }
+
+    const bool oldTouchesView = std::ranges::any_of(plugin->jsUnits(), [](auto const& jsUnit) {
+        return jsUnit->preloadEntry().has_value() || jsUnit->rendererEntry().has_value();
+    });
+
+    if (auto torn = teardownPlugin(plugin, TeardownMode::HotUnload); !torn) {
+        return unexpected(torn.error());
+    }
+
+    bool newTouchesView = false;
+    auto loaded = loadMixedPlugin(parsed->manifest, std::move(parsed->subPlugins), directory, true, &newTouchesView);
+    if ((oldTouchesView || newTouchesView) && Platform::NodeEnvironment::isRunnable() && mJs->isReady()) {
+        mJs->reloadWindows();
+    }
+    if (!loaded) {
+        return unexpected(
+                makePluginError(name + " reload failed and the plugin stays unloaded: " + loaded.error().message,
+                                CommonErrorCode::CallbackFailed));
+    }
+    logInfo(name + " reloaded");
+    return {};
+}
+
 auto PluginRuntime::loadPlugin(std::string_view name) -> Expected<void> {
     auto [externalLoader, pluginName] = resolveRoute(name);
     auto guard                        = LifecycleGuard::acquire(
@@ -1464,17 +2381,22 @@ auto PluginRuntime::loadPlugin(std::string_view name) -> Expected<void> {
     }
 
     if (pluginName.empty() || pluginName == "." || pluginName == ".." || pluginName.find('/') != std::string::npos ||
-        pluginName.find('\\') != std::string::npos || pluginName.find(':') != std::string::npos) {
+        pluginName.find('\\') != std::string::npos || pluginName.find(':') != std::string::npos ||
+        pluginName.find(Plugin::Detail::kSubUnitSeparator) != std::string::npos) {
         return unexpected(makePluginError("invalid plugin name: " + pluginName, CommonErrorCode::InvalidArgument));
     }
 
-    std::filesystem::path pluginsDirectory;
+    std::filesystem::path                pluginsDirectory;
+    std::optional<std::filesystem::path> knownDirectory;
     {
         std::lock_guard lock(mMutex);
         if (mLoadedPlugins.contains(pluginName)) {
             return unexpected(makePluginError(pluginName + " is already loaded", CommonErrorCode::AlreadyExists));
         }
         pluginsDirectory = mPluginsDirectory;
+        if (const auto it = mManifests.find(pluginName); it != mManifests.end()) {
+            knownDirectory = it->second.directory;
+        }
     }
 
     std::error_code directoryEc;
@@ -1483,21 +2405,22 @@ auto PluginRuntime::loadPlugin(std::string_view name) -> Expected<void> {
         return unexpected(makePluginError(pluginName + " invalid plugins directory: " + directoryEc.message(),
                                           CommonErrorCode::InvalidArgument));
     }
-    const auto pluginDirectory =
-            std::filesystem::absolute(normalizedPluginsDir / pluginName, directoryEc).lexically_normal();
+    const auto candidateDir    = knownDirectory ? *knownDirectory : (normalizedPluginsDir / pluginName);
+    const auto pluginDirectory = std::filesystem::absolute(candidateDir, directoryEc).lexically_normal();
     if (directoryEc || !CloverNT::Utils::System::IsPathInside(pluginDirectory, normalizedPluginsDir) ||
         pluginDirectory == normalizedPluginsDir) {
         return unexpected(
                 makePluginError(pluginName + " resolves outside plugins directory", CommonErrorCode::InvalidArgument));
     }
-    auto manifestResult = Resolver::loadManifest(pluginDirectory);
-    if (!manifestResult) {
-        return unexpected(makePluginError(pluginName + " manifest error: " + manifestResult.error().message,
+    auto parsedResult = Resolver::loadParsedManifest(pluginDirectory);
+    if (!parsedResult) {
+        return unexpected(makePluginError(pluginName + " manifest error: " + parsedResult.error().message,
                                           CommonErrorCode::ParseFailed));
     }
-    auto manifest = std::move(manifestResult.value());
-    if (manifest.type != "js" && manifest.type != "native") {
-        return unexpected(makePluginError(pluginName + " only JS and native plugins support hot load",
+    auto manifest   = std::move(parsedResult->manifest);
+    auto subPlugins = std::move(parsedResult->subPlugins);
+    if (manifest.type != "js" && manifest.type != "native" && manifest.type != "mixed") {
+        return unexpected(makePluginError(pluginName + " only JS, native, and mixed plugins support hot load",
                                           CommonErrorCode::Unsupported));
     }
 
@@ -1509,6 +2432,10 @@ auto PluginRuntime::loadPlugin(std::string_view name) -> Expected<void> {
         if (auto valid = validateHotManifest(manifest, mLoadedPlugins); !valid) {
             return unexpected(valid.error());
         }
+    }
+
+    if (manifest.type == "mixed") {
+        return loadMixedPlugin(manifest, std::move(subPlugins), pluginDirectory);
     }
 
     if (manifest.type == "native") {
@@ -1545,6 +2472,7 @@ auto PluginRuntime::loadPlugin(std::string_view name) -> Expected<void> {
         std::lock_guard lock(mMutex);
         if (result) {
             plugin->setState(Plugin::PluginState::Loaded);
+            mManifests.insert_or_assign(pluginName, ManifestEntry{plugin->manifest(), pluginDirectory, {}});
         } else {
             plugin->setState(Plugin::PluginState::Failed);
             mLoadedPlugins.erase(pluginName);
@@ -1583,7 +2511,7 @@ auto PluginRuntime::unloadForProcessExit() -> Expected<void> {
 }
 
 auto PluginRuntime::unloadLoadedPluginsImpl(const TeardownMode mode) -> Expected<void> {
-    const bool finalShutdown = mode == TeardownMode::RuntimeShutdown || mode == TeardownMode::ProcessExit;
+    const bool               finalShutdown = mode == TeardownMode::RuntimeShutdown || mode == TeardownMode::ProcessExit;
     std::vector<std::string> order;
     {
         std::lock_guard lock(mMutex);
@@ -1652,6 +2580,9 @@ auto PluginRuntime::clearState() -> Expected<void> {
         mManifests.clear();
         mLoadOrder.clear();
         mPendingExternal.clear();
+        mPendingMixed.clear();
+        mPendingMixedJsUnits.clear();
+        mExternalUnits.clear();
         mCoreDirectory.clear();
         mPluginsDirectory.clear();
         mConfiguredPluginsLoaded = false;

@@ -18,9 +18,13 @@
     --clovernt-ok-bg: rgba(21, 209, 115, 0.12);
     --clovernt-warn-bg: rgba(255, 179, 0, 0.18);
     --clovernt-error-bg: rgba(247, 76, 48, 0.1);
+    --clovernt-mixed-bg: rgba(0, 184, 212, 0.13);
+    --clovernt-mixed-fg: #008394;
 }
 :where(body[q-theme="dark"]) {
     --clovernt-ok-bg: rgba(21, 209, 115, 0.16);
     --clovernt-warn-bg: rgba(255, 179, 0, 0.16);
     --clovernt-error-bg: rgba(247, 76, 48, 0.16);
+    --clovernt-mixed-bg: rgba(38, 198, 218, 0.18);
+    --clovernt-mixed-fg: #4dd0e1;
 }

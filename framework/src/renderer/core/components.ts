@@ -60,14 +60,14 @@ export function toggleSwitch(options: {
     );
 }
 
-export type TagColor = "blue" | "grey" | "purple" | "orange" | Tone;
+export type TagColor = "blue" | "grey" | "purple" | "orange" | "mixed" | Tone;
 
 export type Tone = "ok" | "warn" | "error";
 
-const TONES: ReadonlySet<string> = new Set<Tone>(["ok", "warn", "error"]);
+const CUSTOM_TAGS: ReadonlySet<string> = new Set<TagColor>(["mixed", "ok", "warn", "error"]);
 
 export function tag(text: string, color: TagColor, title?: string): HTMLElement {
-    const modifier = TONES.has(color) ? `clovernt-tag--${color}` : `q-tag--${color}`;
+    const modifier = CUSTOM_TAGS.has(color) ? `clovernt-tag--${color}` : `q-tag--${color}`;
     return h("span", {class: `q-tag clovernt-tag ${modifier}`, title}, text);
 }
 

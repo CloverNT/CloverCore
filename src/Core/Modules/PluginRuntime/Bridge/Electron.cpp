@@ -4,6 +4,7 @@
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/Binding.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/Electron.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/Lifecycle.hpp>
+#include <CloverNT/Core/Plugin/PluginOwner.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -139,8 +140,8 @@ void ElectronRuntime::onModuleLoad(const v8::FunctionCallbackInfo<v8::Value>& ar
         }
         args.GetReturnValue().Set(exported);
 
-        auto* cell = cellVal->IsExternal()
-                             ? static_cast<JsRuntime::State::SelfCell*>(cellVal.As<v8::External>()->Value())
+        const auto* cell = cellVal->IsExternal()
+                                   ? static_cast<JsRuntime::State::SelfCell*>(cellVal.As<v8::External>()->Value())
                              : nullptr;
         auto* self = cell != nullptr ? cell->state.load(std::memory_order_acquire) : nullptr;
         if (self == nullptr || self->mElectronReady || args.Length() < 1 || !args[0]->IsString() ||
@@ -422,12 +423,13 @@ void ElectronRuntime::driveJsLoad(JsRuntime::State& state) {
         if (!plugin) {
             continue;
         }
-        auto result = PluginLifecycle::load(state, *plugin);
+        const auto unitKey = Plugin::Detail::ownerKeyOf(*plugin);
+        auto       result  = PluginLifecycle::load(state, *plugin);
         if (result.has_value() && (plugin->preloadEntry() || plugin->rendererEntry())) {
             state.reloadAllWindows();
         }
         if (state.mCallbacks.onPluginResult) {
-            state.mCallbacks.onPluginResult(plugin->name(),
+            state.mCallbacks.onPluginResult(unitKey,
                                             result.has_value(),
                                             result ? std::string_view{} : std::string_view{result.error().message});
         }

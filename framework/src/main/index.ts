@@ -3,6 +3,7 @@ import {Channel} from "../shared/ipc";
 import type {CloverLogger} from "../shared/log";
 import {readAboutAssets} from "./assets";
 import {loadBinding} from "./binding";
+import {installBridgeGateway} from "./bridge-gateway";
 import {handle} from "./ipc";
 import {collectPlugins, runPluginAction} from "./plugins";
 import {buildRuntimeInfo} from "./runtime-info";
@@ -14,6 +15,8 @@ import {broadcast, broadcastToAll, ensureSettingsWindowWidth} from "./windows";
 const binding = loadBinding();
 const logger = (globalThis as unknown as { clovernt: { log(scope: string): CloverLogger } }).clovernt.log("clovernt-ui");
 const uiSettings = settingsFile(binding.coreDir);
+
+installBridgeGateway(binding);
 
 handle(Channel.GetRuntimeInfo, () => buildRuntimeInfo(binding));
 handle(Channel.GetAboutAssets, () => readAboutAssets());

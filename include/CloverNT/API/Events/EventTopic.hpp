@@ -1,5 +1,4 @@
 #pragma once
-
 #include <CloverNT/API/Reflect/TypeId.hpp>
 
 #include <concepts>
@@ -20,13 +19,13 @@ struct DllEventSourceAccess;
 
 namespace CloverNT::Event {
 
-enum class EventPriority : std::uint8_t {
+enum class EventPriority : std::int8_t {
+    Monitor = -128,
     Lowest  = 0,
     Low     = 1,
     Normal  = 2,
     High    = 3,
     Highest = 4,
-    Monitor = 5,
 };
 
 enum class DeliveryMode : std::uint8_t {
@@ -36,12 +35,12 @@ enum class DeliveryMode : std::uint8_t {
 
 class ReadOnlyEventContext {
 public:
-    constexpr ReadOnlyEventContext(std::string_view topic,
-                                   std::string_view sourcePlugin,
-                                   EventPriority    priority,
-                                   DeliveryMode     delivery,
-                                   bool             cancellable,
-                                   const bool*      cancelledFlag) noexcept
+    constexpr ReadOnlyEventContext(const std::string_view topic,
+                                   const std::string_view sourcePlugin,
+                                   const EventPriority    priority,
+                                   const DeliveryMode     delivery,
+                                   const bool             cancellable,
+                                   const bool*            cancelledFlag) noexcept
         : mTopic(topic),
           mSourcePlugin(sourcePlugin),
           mPriority(priority),
@@ -66,7 +65,7 @@ public:
     }
 
     [[nodiscard]] constexpr bool isCancellable() const noexcept {
-        return mCancellable && mDelivery == DeliveryMode::Sync;
+        return mCancellable && mDelivery == DeliveryMode::Sync && mPriority != EventPriority::Monitor;
     }
 
     [[nodiscard]] constexpr bool isCancelled() const noexcept {
@@ -87,19 +86,19 @@ class InterceptEventContext : public ReadOnlyEventContext {
 public:
     using CancelCallback = bool (*)(void* state) noexcept;
 
-    constexpr InterceptEventContext(std::string_view topic,
-                                    std::string_view sourcePlugin,
-                                    EventPriority    priority,
-                                    DeliveryMode     delivery,
-                                    bool             cancellable,
-                                    const bool*      cancelledFlag,
-                                    CancelCallback   cancelFn    = nullptr,
-                                    void*            cancelState = nullptr) noexcept
+    constexpr InterceptEventContext(const std::string_view topic,
+                                    const std::string_view sourcePlugin,
+                                    const EventPriority    priority,
+                                    const DeliveryMode     delivery,
+                                    const bool             cancellable,
+                                    const bool*            cancelledFlag,
+                                    const CancelCallback   cancelFn    = nullptr,
+                                    void*                  cancelState = nullptr) noexcept
         : ReadOnlyEventContext(topic, sourcePlugin, priority, delivery, cancellable, cancelledFlag),
           mCancelFn(cancelFn),
           mCancelState(cancelState) {}
 
-    bool cancel() noexcept
+    [[nodiscard]] bool cancel() const noexcept
         requires Cancellable
     {
         if (!isCancellable() || mCancelFn == nullptr) {

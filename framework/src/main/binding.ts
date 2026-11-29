@@ -12,6 +12,16 @@ export interface CloverBinding {
     getGuardLocked(): number | null;
 
     setGuardLocked(families: number, locked: boolean): Promise<GuardSetResult>;
+
+    bridgeInvoke(targetPlugin: string, name: string, callArgs: unknown[]): Promise<unknown>;
+
+    bridgeInvokeWire(targetPlugin: string, name: string, frame: Uint8Array): Promise<Uint8Array>;
+
+    bridgeSubscribe(targetPlugin: string, name: string): number;
+
+    bridgeUnsubscribe(subId: number): boolean;
+
+    setBridgeStreamSink(sink: ((subId: number, batch: unknown[]) => void) | null): void;
 }
 
 export function loadBinding(): CloverBinding {

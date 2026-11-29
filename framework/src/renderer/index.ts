@@ -36,4 +36,6 @@ async function main(): Promise<void> {
     schedule();
 }
 
-void main();
+void main().catch((error: unknown) => {
+    console.error("[CloverNT UI] renderer initialization failed:", error);
+});

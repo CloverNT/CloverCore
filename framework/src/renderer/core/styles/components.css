@@ -78,6 +78,11 @@
     color: var(--feedback_error);
 }
 
+.clovernt-tag--mixed {
+    background-color: var(--clovernt-mixed-bg);
+    color: var(--clovernt-mixed-fg);
+}
+
 .clovernt-dot {
     width: 6px;
     height: 6px;
@@ -503,6 +508,11 @@
 .clovernt-avatar--js {
     background-color: var(--tag_sage_green_bg, var(--fill_standard_secondary));
     color: var(--tag_sage_green_text, var(--text_secondary));
+}
+
+.clovernt-avatar--mixed {
+    background-color: var(--clovernt-mixed-bg);
+    color: var(--clovernt-mixed-fg);
 }
 .clovernt-avatar--external {
     background-color: var(--tag_purple_bg);

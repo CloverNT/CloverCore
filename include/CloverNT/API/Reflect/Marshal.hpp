@@ -1,5 +1,4 @@
 #pragma once
-
 #include <CloverNT/API/Reflect/Aggregate.hpp>
 #include <CloverNT/API/Reflect/BridgeValue.hpp>
 #include <CloverNT/API/Reflect/Class.hpp>
@@ -964,6 +963,31 @@ namespace Detail {
         });
     }
 
+    template <class S>
+    [[nodiscard]] consteval auto fastScalarKindOf() noexcept -> FastScalarKind {
+        using CleanS = std::remove_cvref_t<S>;
+        if constexpr (std::is_void_v<CleanS>) {
+            return FastScalarKind::Void;
+        } else if constexpr (std::same_as<CleanS, bool>) {
+            return FastScalarKind::Bool;
+        } else if constexpr (std::floating_point<CleanS>) {
+            return FastScalarKind::Float64;
+        } else if constexpr (std::integral<CleanS> && !std::same_as<CleanS, char> && sizeof(CleanS) <= 4) {
+            return std::is_signed_v<CleanS> ? FastScalarKind::Int32 : FastScalarKind::Uint32;
+        } else {
+            return FastScalarKind::None;
+        }
+    }
+
+    template <class ArgsTuple, std::size_t... Is>
+    [[nodiscard]] consteval bool fastParamsCompatibleImpl(std::index_sequence<Is...>) noexcept {
+        return ((!(std::is_reference_v<std::tuple_element_t<Is, ArgsTuple>> &&
+                   !std::is_const_v<std::remove_reference_t<std::tuple_element_t<Is, ArgsTuple>>>) &&
+                 fastScalarKindOf<std::tuple_element_t<Is, ArgsTuple>>() != FastScalarKind::None &&
+                 fastScalarKindOf<std::tuple_element_t<Is, ArgsTuple>>() != FastScalarKind::Void) &&
+                ... && true);
+    }
+
     template <class C, class Desc>
     void appendClassMemberDesc(std::vector<PropertyDescriptor>& props,
                                std::vector<MethodDescriptor>&   methods,
@@ -1023,6 +1047,108 @@ namespace Detail {
             constexpr auto kFn = Desc::pointer;
             using Traits       = MemberFunctionPointerTraits<std::remove_cvref_t<decltype(kFn)>>;
             using ArgsTuple    = Traits::ArgsTuple;
+            using RetT         = std::remove_cv_t<typename Traits::ReturnType>;
+
+            auto fastDesc = []() -> FastMethodDescriptor {
+                constexpr FastScalarKind kRetKind = !std::is_reference_v<typename Traits::ReturnType>
+                                                            ? fastScalarKindOf<RetT>()
+                                                            : FastScalarKind::None;
+                if constexpr (constexpr std::size_t kArity = std::tuple_size_v<ArgsTuple>;
+                              kRetKind == FastScalarKind::None || kArity > 4) {
+                    return {};
+                } else {
+                    constexpr bool kParamsOk = fastParamsCompatibleImpl<ArgsTuple>(std::make_index_sequence<kArity>{});
+                    if constexpr (!kParamsOk) {
+                        return {};
+                    } else {
+                        FastMethodDescriptor fd{};
+                        fd.returnKind = kRetKind;
+                        fd.arity      = static_cast<std::uint8_t>(kArity);
+                        [&]<std::size_t... Is>(std::index_sequence<Is...>) {
+                            ((fd.paramKinds[Is] = fastScalarKindOf<std::tuple_element_t<Is, ArgsTuple>>()), ...);
+                        }(std::make_index_sequence<kArity>{});
+                        fd.invoke = +[](void*                 self,
+                                        const bool            isConstReceiver,
+                                        const FastScalarSlot* rawArgs) -> Expected<FastScalarSlot> {
+                            if constexpr (!Traits::isConst) {
+                                if (isConstReceiver) {
+                                    return bridgeUnexpected(BridgeErrorCode::ReadonlyViolation,
+                                                            "cannot call mutating method on read-only object");
+                                }
+                            }
+                            auto unpackSlot = []<class ParamT>(const FastScalarSlot& slot) -> Expected<ParamT> {
+                                using CleanP = std::remove_cvref_t<ParamT>;
+                                if constexpr (std::same_as<CleanP, bool>) {
+                                    return slot.b;
+                                } else if constexpr (std::floating_point<CleanP>) {
+                                    return static_cast<CleanP>(slot.f64);
+                                } else {
+                                    const double d = slot.f64;
+                                    if (!std::isfinite(d) || std::trunc(d) != d ||
+                                        d < static_cast<double>((std::numeric_limits<CleanP>::min)()) ||
+                                        d > static_cast<double>((std::numeric_limits<CleanP>::max)())) {
+                                        return bridgeUnexpected(BridgeErrorCode::IntegerOverflow,
+                                                                "fast call integer argument out of range");
+                                    }
+                                    return static_cast<CleanP>(d);
+                                }
+                            };
+                            try {
+                                return [&]<std::size_t... Is>(std::index_sequence<Is...>) -> Expected<FastScalarSlot> {
+                                    std::tuple<Expected<std::remove_cvref_t<std::tuple_element_t<Is, ArgsTuple>>>...>
+                                            converted{unpackSlot.template operator()<
+                                                    std::remove_cvref_t<std::tuple_element_t<Is, ArgsTuple>>>(
+                                                    rawArgs[Is])...};
+                                    std::optional<Error> argErr;
+                                    (
+                                            [&] {
+                                                if (!argErr && !std::get<Is>(converted)) {
+                                                    argErr = std::get<Is>(converted).error();
+                                                }
+                                            }(),
+                                            ...);
+                                    if (argErr) {
+                                        return unexpected(*argErr);
+                                    }
+                                    FastScalarSlot out{};
+                                    if constexpr (std::is_void_v<RetT>) {
+                                        if constexpr (Traits::isConst) {
+                                            (static_cast<const C*>(self)->*kFn)(*std::get<Is>(converted)...);
+                                        } else {
+                                            (static_cast<C*>(self)->*kFn)(*std::get<Is>(converted)...);
+                                        }
+                                    } else {
+                                        const auto r = [&] {
+                                            if constexpr (Traits::isConst) {
+                                                return (static_cast<const C*>(self)->*kFn)(*std::get<Is>(converted)...);
+                                            } else {
+                                                return (static_cast<C*>(self)->*kFn)(*std::get<Is>(converted)...);
+                                            }
+                                        }();
+                                        if constexpr (constexpr FastScalarKind kInnerRet = fastScalarKindOf<RetT>();
+                                                      kInnerRet == FastScalarKind::Bool) {
+                                            out.b = static_cast<bool>(r);
+                                        } else if constexpr (kInnerRet == FastScalarKind::Int32) {
+                                            out.i32 = static_cast<std::int32_t>(r);
+                                        } else if constexpr (kInnerRet == FastScalarKind::Uint32) {
+                                            out.u32 = static_cast<std::uint32_t>(r);
+                                        } else {
+                                            out.f64 = static_cast<double>(r);
+                                        }
+                                    }
+                                    return out;
+                                }(std::make_index_sequence<kArity>{});
+                            } catch (const std::exception& ex) {
+                                return bridgeUnexpected(BridgeErrorCode::ExecutionFailed, ex.what());
+                            } catch (...) {
+                                return bridgeUnexpected(BridgeErrorCode::ExecutionFailed, "unhandled C++ exception");
+                            }
+                        };
+                        return fd;
+                    }
+                }
+            }();
+
             methods.push_back(MethodDescriptor{
                     .name      = Desc::name,
                     .isConst   = Traits::isConst,
@@ -1030,6 +1156,7 @@ namespace Detail {
                     .maxArity  = std::tuple_size_v<ArgsTuple>,
                     .signature = callableSchemaOf<typename Traits::ReturnType, ArgsTuple>(),
                     .invoke    = &invokeSingleMemberMethod<C, kFn>,
+                    .fast      = fastDesc,
             });
         } else if constexpr (Desc::kind == MemberDescKind::Overload) {
             [&]<FixedString Name, auto... Ptrs>(const OverloadDesc<Name, Ptrs...>&) {
@@ -1396,6 +1523,13 @@ struct MarshalTraits<std::vector<std::uint8_t>> {
         if (const auto* bytes = std::get_if<BridgeValue::Bytes>(&v.data)) {
             return *bytes;
         }
+        if (const auto* typed = std::get_if<BridgeTypedBytes>(&v.data)) {
+            if (!typed->buffer.alive()) {
+                return bridgeUnexpected(BridgeErrorCode::BufferDetached, "buffer has been detached or revoked");
+            }
+            const auto span = typed->buffer.u8Span();
+            return std::vector<std::uint8_t>{span.begin(), span.end()};
+        }
         return bridgeUnexpected(BridgeErrorCode::TypeMismatch, "expected Uint8Array, got " + std::string(v.kindName()));
     }
 };
@@ -1414,21 +1548,202 @@ struct MarshalTraits<std::array<std::uint8_t, N>> {
     }
 
     static auto fromBridge(const BridgeValue& v, MarshalContext&) -> Expected<std::array<std::uint8_t, N>> {
-        const auto* bytes = std::get_if<BridgeValue::Bytes>(&v.data);
-        if (bytes == nullptr) {
+        std::span<const std::uint8_t> span;
+        if (const auto* bytes = std::get_if<BridgeValue::Bytes>(&v.data)) {
+            span = *bytes;
+        } else if (const auto* typed = std::get_if<BridgeTypedBytes>(&v.data)) {
+            if (!typed->buffer.alive()) {
+                return bridgeUnexpected(BridgeErrorCode::BufferDetached, "buffer has been detached or revoked");
+            }
+            span = typed->buffer.u8Span();
+        } else {
             return bridgeUnexpected(BridgeErrorCode::TypeMismatch,
                                     "expected Uint8Array[" + std::to_string(N) + "], got " + std::string(v.kindName()));
         }
-        if (bytes->size() != N) {
+        if (span.size() != N) {
             return bridgeUnexpected(BridgeErrorCode::ArityMismatch,
                                     "expected Uint8Array of length " + std::to_string(N) + ", got length " +
-                                            std::to_string(bytes->size()));
+                                            std::to_string(span.size()));
         }
         std::array<std::uint8_t, N> out{};
         for (std::size_t i = 0; i < N; ++i) {
-            out[i] = (*bytes)[i];
+            out[i] = span[i];
         }
         return out;
+    }
+};
+
+template <>
+struct MarshalTraits<ByteBuffer> {
+    static auto toBridge(const ByteBuffer& v, MarshalContext&) -> Expected<BridgeValue> {
+        if (!v.alive()) {
+            return bridgeUnexpected(BridgeErrorCode::BufferDetached, "buffer has been detached or revoked");
+        }
+        return BridgeValue{BridgeTypedBytes{
+                .buffer        = v,
+                .elementKind   = ScalarElementKind::Uint8,
+                .asArrayBuffer = v.isShared(),
+        }};
+    }
+
+    static auto fromBridge(const BridgeValue& v, MarshalContext&) -> Expected<ByteBuffer> {
+        if (const auto* typed = std::get_if<BridgeTypedBytes>(&v.data)) {
+            if (!typed->buffer.alive()) {
+                return bridgeUnexpected(BridgeErrorCode::BufferDetached, "buffer has been detached or revoked");
+            }
+            return typed->buffer;
+        }
+        if (const auto* bytes = std::get_if<BridgeValue::Bytes>(&v.data)) {
+            return ByteBuffer::copyOf(std::span{bytes->data(), bytes->size()});
+        }
+        return bridgeUnexpected(BridgeErrorCode::TypeMismatch,
+                                "expected Uint8Array or ArrayBuffer, got " + std::string(v.kindName()));
+    }
+};
+
+template <>
+struct MarshalTraits<ByteView> {
+    static auto toBridge(const ByteView& v, MarshalContext&) -> Expected<BridgeValue> {
+        auto s = v.span();
+        if (!s) {
+            return unexpected(std::move(s).error());
+        }
+        return BridgeValue{BridgeTypedBytes{
+                .buffer        = ByteBuffer::copyOf(*s),
+                .elementKind   = ScalarElementKind::Uint8,
+                .asArrayBuffer = false,
+        }};
+    }
+
+    static auto fromBridge(const BridgeValue& v, const MarshalContext& ctx) -> Expected<ByteView> {
+        if (const auto* typed = std::get_if<BridgeTypedBytes>(&v.data)) {
+            if (!typed->buffer.alive()) {
+                return bridgeUnexpected(BridgeErrorCode::BufferDetached, "buffer has been detached or revoked");
+            }
+            if (typed->buffer.block() && typed->buffer.block()->isUserResizable() && !typed->buffer.isShared()) {
+                return bridgeUnexpected(BridgeErrorCode::TypeMismatch,
+                                        "resizable ArrayBuffer cannot be borrowed as zero-copy ByteView");
+            }
+            std::shared_ptr<BorrowLease> subLease;
+            if (ctx.activeLease != nullptr) {
+                subLease = std::make_shared<BorrowLease>();
+                ctx.activeLease->addRevokeHook([subLease]() noexcept { subLease->revoke(); });
+            }
+            if (typed->buffer.block() && typed->buffer.block()->mode() == BufferBackingMode::ExternalOwned) {
+                if (const auto& leaseCopy = subLease) {
+                    typed->buffer.block()->addRevokeHook([leaseCopy]() noexcept { leaseCopy->revoke(); });
+                }
+            }
+            return ByteView{typed->buffer.data(), typed->buffer.size(), std::move(subLease)};
+        }
+        if (const auto* bytes = std::get_if<BridgeValue::Bytes>(&v.data)) {
+            std::shared_ptr<BorrowLease> subLease;
+            if (ctx.activeLease != nullptr) {
+                subLease = std::make_shared<BorrowLease>();
+                ctx.activeLease->addRevokeHook([subLease]() noexcept { subLease->revoke(); });
+            }
+            return ByteView{reinterpret_cast<const std::byte*>(bytes->data()), bytes->size(), std::move(subLease)};
+        }
+        return bridgeUnexpected(BridgeErrorCode::TypeMismatch,
+                                "expected Uint8Array or ArrayBuffer, got " + std::string(v.kindName()));
+    }
+};
+
+template <TypedScalarElement T>
+struct MarshalTraits<TypedBuffer<T>> {
+    static auto toBridge(const TypedBuffer<T>& v, MarshalContext&) -> Expected<BridgeValue> {
+        if (!v.alive()) {
+            return bridgeUnexpected(BridgeErrorCode::BufferDetached, "buffer has been detached or revoked");
+        }
+        return BridgeValue{BridgeTypedBytes{
+                .buffer        = v.bytes(),
+                .elementKind   = TypedBuffer<T>::kElementKind,
+                .asArrayBuffer = false,
+        }};
+    }
+
+    static auto fromBridge(const BridgeValue& v, MarshalContext&) -> Expected<TypedBuffer<T>> {
+        if (const auto* typed = std::get_if<BridgeTypedBytes>(&v.data)) {
+            if (!typed->asArrayBuffer && typed->elementKind != TypedBuffer<T>::kElementKind &&
+                !(TypedBuffer<T>::kElementKind == ScalarElementKind::Uint8 &&
+                  typed->elementKind == ScalarElementKind::Uint8)) {
+                return bridgeUnexpected(BridgeErrorCode::TypeMismatch,
+                                        "expected " + std::string(TypedBuffer<T>::kTsTypeName) + ", got " +
+                                                std::string(v.kindName()));
+            }
+            return TypedBuffer<T>::fromBytes(typed->buffer);
+        }
+        if constexpr (TypedBuffer<T>::kElementKind == ScalarElementKind::Uint8) {
+            if (const auto* bytes = std::get_if<BridgeValue::Bytes>(&v.data)) {
+                return TypedBuffer<T>::fromBytes(ByteBuffer::copyOf(std::span{bytes->data(), bytes->size()}));
+            }
+        }
+        return bridgeUnexpected(BridgeErrorCode::TypeMismatch,
+                                "expected " + std::string(TypedBuffer<T>::kTsTypeName) + ", got " +
+                                        std::string(v.kindName()));
+    }
+};
+
+template <TypedScalarElement T>
+struct MarshalTraits<TypedView<T>> {
+    static auto toBridge(const TypedView<T>& v, MarshalContext&) -> Expected<BridgeValue> {
+        auto s = v.span();
+        if (!s) {
+            return unexpected(std::move(s).error());
+        }
+        auto copied = TypedBuffer<std::remove_cv_t<T>>::copyOf(*s);
+        return BridgeValue{BridgeTypedBytes{
+                .buffer        = copied.bytes(),
+                .elementKind   = TypedView<T>::kElementKind,
+                .asArrayBuffer = false,
+        }};
+    }
+
+    static auto fromBridge(const BridgeValue& v, MarshalContext& ctx) -> Expected<TypedView<T>> {
+        if (const auto* typed = std::get_if<BridgeTypedBytes>(&v.data)) {
+            if (!typed->buffer.alive()) {
+                return bridgeUnexpected(BridgeErrorCode::BufferDetached, "buffer has been detached or revoked");
+            }
+            if (typed->buffer.block() && typed->buffer.block()->isUserResizable() && !typed->buffer.isShared()) {
+                return bridgeUnexpected(BridgeErrorCode::TypeMismatch,
+                                        "resizable ArrayBuffer cannot be borrowed as zero-copy TypedView");
+            }
+            if (!typed->asArrayBuffer && typed->elementKind != TypedView<T>::kElementKind) {
+                return bridgeUnexpected(BridgeErrorCode::TypeMismatch,
+                                        "expected " + std::string(TypedView<T>::kTsTypeName) + ", got " +
+                                                std::string(v.kindName()));
+            }
+            auto checked = TypedBuffer<const std::remove_cv_t<T>>::fromBytes(typed->buffer);
+            if (!checked) {
+                return unexpected(std::move(checked).error());
+            }
+            std::shared_ptr<BorrowLease> subLease;
+            if (ctx.activeLease != nullptr) {
+                subLease = std::make_shared<BorrowLease>();
+                ctx.activeLease->addRevokeHook([subLease]() noexcept { subLease->revoke(); });
+            }
+            if (typed->buffer.block() && typed->buffer.block()->mode() == BufferBackingMode::ExternalOwned &&
+                subLease) {
+                const auto& leaseCopy = subLease;
+                typed->buffer.block()->addRevokeHook([leaseCopy]() noexcept { leaseCopy->revoke(); });
+            }
+            return TypedView<T>{checked->data(), checked->size(), std::move(subLease)};
+        }
+        if constexpr (TypedView<T>::kElementKind == ScalarElementKind::Uint8) {
+            if (const auto* bytes = std::get_if<BridgeValue::Bytes>(&v.data)) {
+                std::shared_ptr<BorrowLease> subLease;
+                if (ctx.activeLease != nullptr) {
+                    subLease = std::make_shared<BorrowLease>();
+                    ctx.activeLease->addRevokeHook([subLease]() noexcept { subLease->revoke(); });
+                }
+                return TypedView<T>{reinterpret_cast<const TypedView<T>::ElementType*>(bytes->data()),
+                                    bytes->size(),
+                                    std::move(subLease)};
+            }
+        }
+        return bridgeUnexpected(BridgeErrorCode::TypeMismatch,
+                                "expected " + std::string(TypedView<T>::kTsTypeName) + ", got " +
+                                        std::string(v.kindName()));
     }
 };
 
@@ -1588,6 +1903,22 @@ struct MarshalTraits<std::vector<T>> {
     }
 
     static auto fromBridge(const BridgeValue& v, MarshalContext& ctx) -> Expected<std::vector<T>> {
+        if constexpr (TypedScalarElement<T>) {
+            if (const auto* typed = std::get_if<BridgeTypedBytes>(&v.data)) {
+                if (!typed->buffer.alive()) {
+                    return bridgeUnexpected(BridgeErrorCode::BufferDetached, "buffer has been detached or revoked");
+                }
+                if (typed->elementKind == ScalarElementTraits<std::remove_cv_t<T>>::kind) {
+                    if (const std::size_t byteLen = typed->buffer.size(); byteLen % sizeof(T) == 0) {
+                        std::vector<T> out(byteLen / sizeof(T));
+                        if (!out.empty()) {
+                            std::memcpy(out.data(), typed->buffer.data(), byteLen);
+                        }
+                        return out;
+                    }
+                }
+            }
+        }
         const auto* arr = std::get_if<BridgeValue::Array>(&v.data);
         if (arr == nullptr) {
             return bridgeUnexpected(BridgeErrorCode::TypeMismatch, "expected array, got " + std::string(v.kindName()));
@@ -1727,7 +2058,7 @@ struct MarshalTraits<Async<T>> {
             return Async<T>{*async};
         }
         if constexpr (std::is_void_v<T>) {
-            return Async<void>::resolved();
+            return Async<>::resolved();
         } else {
             auto direct = Reflect::fromBridge<T>(v, ctx);
             if (!direct) {
@@ -1821,8 +2152,7 @@ struct MarshalTraits<Proxy<I>> {
         }
         if constexpr (ReflectedInterfaceType<I>) {
             if (obj->canAccessSync()) {
-                const auto* desc = interfaceDescriptorOf<I>();
-                for (const auto& req: desc->requirements) {
+                for (const auto* desc = interfaceDescriptorOf<I>(); const auto& req: desc->requirements) {
                     auto exists = obj->has(req.name);
                     if (!exists || !*exists) {
                         return bridgeUnexpected(BridgeErrorCode::MissingField,
@@ -2034,8 +2364,7 @@ struct MarshalTraits<T> {
                         constexpr auto kFieldName = aggregateFieldName<T, Is>;
                         using FieldT              = std::remove_cvref_t<decltype(std::get<Is>(refs))>;
 
-                        std::optional<BridgeValue> fetched;
-                        const BridgeValue*         fieldPtr = nullptr;
+                        const BridgeValue* fieldPtr = nullptr;
 
                         if (obj != nullptr) {
                             fieldPtr = v.findField(kFieldName);
@@ -2046,7 +2375,8 @@ struct MarshalTraits<T> {
                                 return;
                             }
                             if (*hasProp) {
-                                auto rawProp = (*remote)->getProperty(kFieldName);
+                                std::optional<BridgeValue> fetched;
+                                auto                       rawProp = (*remote)->getProperty(kFieldName);
                                 if (!rawProp) {
                                     err = prependErrorPath(std::move(rawProp).error(), "." + std::string(kFieldName));
                                     return;
@@ -2085,6 +2415,86 @@ struct MarshalTraits<T> {
     }
 };
 
+namespace Detail {
+    template <class T>
+    struct IsTypedBuffer : std::false_type {};
+
+    template <TypedScalarElement U>
+    struct IsTypedBuffer<TypedBuffer<U>> : std::true_type {
+        using Element                     = std::remove_cv_t<U>;
+        static constexpr auto kTsTypeName = TypedBuffer<U>::kTsTypeName;
+    };
+
+    template <class T>
+    struct IsTypedView : std::false_type {};
+
+    template <TypedScalarElement U>
+    struct IsTypedView<TypedView<U>> : std::true_type {
+        using Element                     = std::remove_cv_t<U>;
+        static constexpr auto kTsTypeName = TypedView<U>::kTsTypeName;
+    };
+    template <class T>
+    struct IsProxy : std::false_type {};
+
+    template <class I>
+    struct IsProxy<Proxy<I>> : std::true_type {};
+
+    template <class T>
+    struct IsArrayContainer : std::false_type {};
+
+    template <class U, class A>
+        requires(!std::same_as<U, std::uint8_t>)
+    struct IsArrayContainer<std::vector<U, A>> : std::true_type {
+        using Element = U;
+    };
+
+    template <class U, std::size_t N>
+        requires(!std::same_as<U, std::uint8_t>)
+    struct IsArrayContainer<std::array<U, N>> : std::true_type {
+        using Element = U;
+    };
+
+    template <class U, std::size_t E>
+        requires(!std::same_as<std::remove_cv_t<U>, std::uint8_t>)
+    struct IsArrayContainer<std::span<U, E>> : std::true_type {
+        using Element = std::remove_cv_t<U>;
+    };
+
+    template <class T>
+    struct IsStringMapContainer : std::false_type {};
+
+    template <class V, class C, class A>
+    struct IsStringMapContainer<std::map<std::string, V, C, A>> : std::true_type {
+        using Value = V;
+    };
+
+    template <class V, class H, class E, class A>
+    struct IsStringMapContainer<std::unordered_map<std::string, V, H, E, A>> : std::true_type {
+        using Value = V;
+    };
+
+    template <class T>
+    struct IsTupleLike : std::false_type {};
+
+    template <class A, class B>
+    struct IsTupleLike<std::pair<A, B>> : std::true_type {
+        using Tuple = std::tuple<A, B>;
+    };
+
+    template <class... Ts>
+    struct IsTupleLike<std::tuple<Ts...>> : std::true_type {
+        using Tuple = std::tuple<Ts...>;
+    };
+
+    template <class T>
+    struct IsVariantContainer : std::false_type {};
+
+    template <class... Ts>
+    struct IsVariantContainer<std::variant<Ts...>> : std::true_type {
+        using Tuple = std::tuple<Ts...>;
+    };
+} // namespace Detail
+
 template <class T>
 [[nodiscard]] auto schemaOf() -> const TypeSchema* {
     using Clean = std::remove_cvref_t<T>;
@@ -2117,9 +2527,25 @@ template <class T>
         static constexpr TypeSchema s{.kind = SchemaKind::String, .name = "string", .typeId = typeIdOf<std::string>};
         return &s;
     } else if constexpr (std::same_as<Clean, std::vector<std::uint8_t>> ||
-                         std::same_as<Clean, std::span<const std::uint8_t>>) {
-        static constexpr TypeSchema s{
-                .kind = SchemaKind::Bytes, .name = "Uint8Array", .typeId = typeIdOf<std::vector<std::uint8_t>>};
+                         std::same_as<Clean, std::span<const std::uint8_t>> || std::same_as<Clean, ByteBuffer> ||
+                         std::same_as<Clean, ByteView>) {
+        static constexpr TypeSchema s{.kind = SchemaKind::Bytes, .name = "Uint8Array", .typeId = typeIdOf<Clean>};
+        return &s;
+    } else if constexpr (Detail::IsTypedBuffer<Clean>::value) {
+        static const TypeSchema s{
+                .kind        = SchemaKind::TypedBytes,
+                .name        = Detail::IsTypedBuffer<Clean>::kTsTypeName,
+                .typeId      = typeIdOf<Clean>,
+                .elementType = schemaOf<typename Detail::IsTypedBuffer<Clean>::Element>(),
+        };
+        return &s;
+    } else if constexpr (Detail::IsTypedView<Clean>::value) {
+        static const TypeSchema s{
+                .kind        = SchemaKind::TypedBytes,
+                .name        = Detail::IsTypedView<Clean>::kTsTypeName,
+                .typeId      = typeIdOf<Clean>,
+                .elementType = schemaOf<typename Detail::IsTypedView<Clean>::Element>(),
+        };
         return &s;
     } else if constexpr (Detail::IsOptional<Clean>::value) {
         static const TypeSchema s{
@@ -2137,9 +2563,42 @@ template <class T>
                 .elementType = schemaOf<typename Detail::IsAsync<Clean>::ValueType>(),
         };
         return &s;
-    } else if constexpr (std::same_as<Clean, ObjectRef>) {
-        static constexpr TypeSchema s{
-                .kind = SchemaKind::RemoteObject, .name = "object", .typeId = typeIdOf<ObjectRef>};
+    } else if constexpr (std::same_as<Clean, ObjectRef> || Detail::IsProxy<Clean>::value) {
+        static constexpr TypeSchema s{.kind = SchemaKind::RemoteObject, .name = "object", .typeId = typeIdOf<Clean>};
+        return &s;
+    } else if constexpr (Detail::IsArrayContainer<Clean>::value) {
+        static const TypeSchema s{
+                .kind        = SchemaKind::Array,
+                .name        = shortTypeNameOf<Clean>.view(),
+                .typeId      = typeIdOf<Clean>,
+                .elementType = schemaOf<typename Detail::IsArrayContainer<Clean>::Element>(),
+        };
+        return &s;
+    } else if constexpr (Detail::IsStringMapContainer<Clean>::value) {
+        static const TypeSchema s{
+                .kind      = SchemaKind::Map,
+                .name      = shortTypeNameOf<Clean>.view(),
+                .typeId    = typeIdOf<Clean>,
+                .valueType = schemaOf<typename Detail::IsStringMapContainer<Clean>::Value>(),
+        };
+        return &s;
+    } else if constexpr (Detail::IsTupleLike<Clean>::value) {
+        using Tup = Detail::IsTupleLike<Clean>::Tuple;
+        static const TypeSchema s{
+                .kind      = SchemaKind::Tuple,
+                .name      = shortTypeNameOf<Clean>.view(),
+                .typeId    = typeIdOf<Clean>,
+                .itemTypes = Detail::paramSchemasOf<Tup>(),
+        };
+        return &s;
+    } else if constexpr (Detail::IsVariantContainer<Clean>::value) {
+        using Tup = Detail::IsVariantContainer<Clean>::Tuple;
+        static const TypeSchema s{
+                .kind      = SchemaKind::Variant,
+                .name      = shortTypeNameOf<Clean>.view(),
+                .typeId    = typeIdOf<Clean>,
+                .itemTypes = Detail::paramSchemasOf<Tup>(),
+        };
         return &s;
     } else if constexpr (ReflectedAggregate<Clean>) {
         struct AggHolder {

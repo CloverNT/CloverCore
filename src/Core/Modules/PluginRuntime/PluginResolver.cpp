@@ -109,6 +109,209 @@ namespace {
         }
     }
 
+    [[nodiscard]] bool isValidPluginNameSyntax(const std::string_view name) noexcept {
+        if (name.empty() || name == "." || name == "..") {
+            return false;
+        }
+        for (const unsigned char ch: name) {
+            if (ch < 0x20 || ch == 0x7f || ch == '/' || ch == '\\' || ch == ':' || ch == '#') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    [[nodiscard]] bool isValidUnitIdSyntax(const std::string_view id) noexcept {
+        if (id.empty()) {
+            return false;
+        }
+        for (const unsigned char ch: id) {
+            const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
+                            ch == '_' || ch == '-';
+            if (!ok) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    [[nodiscard]] bool isValidSubUnitType(const std::string_view type) noexcept {
+        if (type.empty() || type == "raw" || type == "mixed" || type == "clover" || type == "cloverjs" ||
+            type == "clovermixed") {
+            return false;
+        }
+        return type.find(':') == std::string_view::npos && type.find('#') == std::string_view::npos;
+    }
+
+    [[nodiscard]] auto validateRelativeEntryPath(const std::string_view       relPath,
+                                                 std::filesystem::path const& directory,
+                                                 const std::string_view       label) -> Expected<void> {
+        if (relPath.empty()) {
+            return manifestError(std::string(label) + " must be a non-empty string");
+        }
+        const std::filesystem::path rel{relPath};
+        if (rel.is_absolute() || rel.has_root_name() || rel.has_root_directory()) {
+            return manifestError(std::string(label) + " must be a relative path inside plugin directory");
+        }
+        for (auto const& part: rel) {
+            if (part == "..") {
+                return manifestError(std::string(label) + " cannot escape plugin directory");
+            }
+        }
+        const auto normDir = directory.lexically_normal();
+        if (const auto normChild = (directory / rel).lexically_normal();
+            normChild == normDir || !Utils::System::IsPathInside(normChild, normDir)) {
+            return manifestError(std::string(label) + " resolves outside plugin directory");
+        }
+        return {};
+    }
+
+    [[nodiscard]] auto parseSubPlugins(nlohmann::json const& json, std::filesystem::path const& directory)
+            -> Expected<std::vector<PluginRuntime::SubPluginSpec>> {
+        if (!json.contains("plugins") || !json.at("plugins").is_array() || json.at("plugins").empty()) {
+            return manifestError("mixed plugin must declare a non-empty 'plugins' array");
+        }
+        std::vector<PluginRuntime::SubPluginSpec> activeUnits;
+        NameSet                                   seenIds;
+        auto const&                               arr = json.at("plugins");
+        for (std::size_t idx = 0; idx < arr.size(); ++idx) {
+            auto const& item   = arr[idx];
+            const auto  prefix = std::format("plugins[{}]", idx);
+            if (!item.is_object()) {
+                return manifestError(prefix + " must be an object");
+            }
+
+            PluginRuntime::SubPluginSpec spec;
+            if (item.contains("id")) {
+                if (!item.at("id").is_string()) {
+                    return manifestError(prefix + ".id must be a string");
+                }
+                spec.id = item.at("id").get<std::string>();
+            } else {
+                spec.id = std::format("unit{}", idx);
+            }
+            if (!isValidUnitIdSyntax(spec.id)) {
+                return manifestError(prefix + ".id contains invalid characters: '" + spec.id + "'");
+            }
+            if (!seenIds.emplace(spec.id).second) {
+                return manifestError(prefix + ".id duplicates unit id '" + spec.id + "'");
+            }
+
+            if (auto res = readRequiredString(item, "type", spec.type); !res) {
+                return manifestError(prefix + "." + res.error().message);
+            }
+            if (!isValidSubUnitType(spec.type)) {
+                return manifestError(prefix + ".type '" + spec.type + "' is not allowed in mixed plugin");
+            }
+
+            if (auto res = readOptionalString(item, "platform", spec.platform); !res) {
+                return manifestError(prefix + "." + res.error().message);
+            }
+
+            if (spec.type == "native") {
+                if (auto res = readRequiredString(item, "entry", spec.entry); !res) {
+                    return manifestError(prefix + "." + res.error().message);
+                }
+                if (item.contains("preloadEntry") || item.contains("rendererEntry")) {
+                    return manifestError(prefix + ": native sub-plugin cannot declare preloadEntry or rendererEntry");
+                }
+                if (auto res = validateRelativeEntryPath(spec.entry, directory, prefix + ".entry"); !res) {
+                    return unexpected(res.error());
+                }
+            } else if (spec.type == "js") {
+                if (item.contains("entry")) {
+                    if (auto res = readRequiredString(item, "entry", spec.entry); !res) {
+                        return manifestError(prefix + "." + res.error().message);
+                    }
+                    if (auto res = validateRelativeEntryPath(spec.entry, directory, prefix + ".entry"); !res) {
+                        return unexpected(res.error());
+                    }
+                }
+                if (auto res = readOptionalString(item, "preloadEntry", spec.preloadEntry); !res) {
+                    return manifestError(prefix + "." + res.error().message);
+                }
+                if (spec.preloadEntry && spec.preloadEntry->empty()) {
+                    return manifestError(prefix + ".preloadEntry must be a non-empty string");
+                }
+                if (spec.preloadEntry) {
+                    if (auto res = validateRelativeEntryPath(*spec.preloadEntry, directory, prefix + ".preloadEntry");
+                        !res) {
+                        return unexpected(res.error());
+                    }
+                }
+                if (auto res = readOptionalString(item, "rendererEntry", spec.rendererEntry); !res) {
+                    return manifestError(prefix + "." + res.error().message);
+                }
+                if (spec.rendererEntry && spec.rendererEntry->empty()) {
+                    return manifestError(prefix + ".rendererEntry must be a non-empty string");
+                }
+                if (spec.rendererEntry) {
+                    if (auto res = validateRelativeEntryPath(*spec.rendererEntry, directory, prefix + ".rendererEntry");
+                        !res) {
+                        return unexpected(res.error());
+                    }
+                }
+                if (spec.entry.empty() && !spec.preloadEntry && !spec.rendererEntry) {
+                    return manifestError(
+                            prefix + ": js sub-plugin must declare at least one of entry/preloadEntry/rendererEntry");
+                }
+            } else {
+                if (item.contains("entry")) {
+                    if (auto res = readRequiredString(item, "entry", spec.entry); !res) {
+                        return manifestError(prefix + "." + res.error().message);
+                    }
+                    if (auto res = validateRelativeEntryPath(spec.entry, directory, prefix + ".entry"); !res) {
+                        return unexpected(res.error());
+                    }
+                }
+                if (auto res = readOptionalString(item, "preloadEntry", spec.preloadEntry); !res) {
+                    return manifestError(prefix + "." + res.error().message);
+                }
+                if (spec.preloadEntry && !spec.preloadEntry->empty()) {
+                    if (auto res = validateRelativeEntryPath(*spec.preloadEntry, directory, prefix + ".preloadEntry");
+                        !res) {
+                        return unexpected(res.error());
+                    }
+                }
+                if (auto res = readOptionalString(item, "rendererEntry", spec.rendererEntry); !res) {
+                    return manifestError(prefix + "." + res.error().message);
+                }
+                if (spec.rendererEntry && !spec.rendererEntry->empty()) {
+                    if (auto res = validateRelativeEntryPath(*spec.rendererEntry, directory, prefix + ".rendererEntry");
+                        !res) {
+                        return unexpected(res.error());
+                    }
+                }
+            }
+
+            if (item.contains("extraInfo")) {
+                if (!item.at("extraInfo").is_object()) {
+                    return manifestError(prefix + ".extraInfo must be an object");
+                }
+                for (auto const& [k, v]: item.at("extraInfo").items()) {
+                    if (!v.is_string()) {
+                        return manifestError(prefix + ".extraInfo." + k + " must be a string");
+                    }
+                    spec.extraInfo.emplace(k, v.get<std::string>());
+                }
+            }
+            for (auto const& [k, v]: item.items()) {
+                if (k == "id" || k == "type" || k == "entry" || k == "preloadEntry" || k == "rendererEntry" ||
+                    k == "platform" || k == "extraInfo") {
+                    continue;
+                }
+                if (v.is_string()) {
+                    spec.extraInfo.try_emplace(k, v.get<std::string>());
+                }
+            }
+
+            if (supportsPlatform(spec.platform)) {
+                activeUnits.push_back(std::move(spec));
+            }
+        }
+        return activeUnits;
+    }
+
 } // namespace
 
 bool versionMatches(Plugin::Manifest const& real, std::optional<Plugin::Version> const& required) {
@@ -121,21 +324,26 @@ bool versionMatches(Plugin::Manifest const& real, std::optional<Plugin::Version>
     return real.version->major == required->major && *real.version >= *required;
 }
 
-bool supportsPlatform(Plugin::Manifest const& manifest) {
-    if (!manifest.platform || manifest.platform->empty() || *manifest.platform == "any") {
+bool supportsPlatform(std::optional<std::string> const& platform) {
+    if (!platform || platform->empty() || *platform == "any") {
         return true;
     }
-    return *manifest.platform == Utils::System::GetCurrentPlatformName();
+    return *platform == Utils::System::GetCurrentPlatformName();
+}
+
+bool supportsPlatform(Plugin::Manifest const& manifest) {
+    return supportsPlatform(manifest.platform);
 }
 
 bool manifestDependsOn(Plugin::Manifest const& manifest, const std::string_view dependencyName) {
     return manifest.dependencies.contains(dependencyName) || manifest.optionalDependencies.contains(dependencyName);
 }
 
-auto loadManifest(std::filesystem::path const& directory) -> Expected<Plugin::Manifest> {
-    Plugin::Manifest manifest;
-    auto             manifestPath = directory / "clover.json";
-    std::ifstream    file(manifestPath);
+auto loadParsedManifest(std::filesystem::path const& directory) -> Expected<ParsedManifest> {
+    ParsedManifest parsed;
+    auto&          manifest     = parsed.manifest;
+    auto           manifestPath = directory / "clover.json";
+    std::ifstream  file(manifestPath);
     if (!file) {
         return manifestError("missing clover.json", ErrorCategory::Filesystem);
     }
@@ -150,18 +358,26 @@ auto loadManifest(std::filesystem::path const& directory) -> Expected<Plugin::Ma
     if (!json.is_object()) {
         return manifestError("manifest root must be an object", ErrorCategory::Json);
     }
-
     if (auto result = readRequiredString(json, "name", manifest.name); !result) {
         return unexpected(result.error());
+    }
+    if (!isValidPluginNameSyntax(manifest.name)) {
+        return manifestError("invalid plugin name: " + manifest.name);
     }
     if (auto result = readRequiredString(json, "type", manifest.type); !result) {
         return unexpected(result.error());
     }
     if (manifest.type == "native") {
+        if (json.contains("plugins")) {
+            return manifestError("'plugins' array is only allowed for mixed plugins");
+        }
         if (auto result = readRequiredString(json, "entry", manifest.entry); !result) {
             return unexpected(result.error());
         }
     } else if (manifest.type == "js") {
+        if (json.contains("plugins")) {
+            return manifestError("'plugins' array is only allowed for mixed plugins");
+        }
         if (json.contains("entry")) {
             if (auto result = readRequiredString(json, "entry", manifest.entry); !result) {
                 return unexpected(result.error());
@@ -176,7 +392,19 @@ auto loadManifest(std::filesystem::path const& directory) -> Expected<Plugin::Ma
         if (manifest.entry.empty() && !manifest.preloadEntry && !manifest.rendererEntry) {
             return manifestError("js plugin must declare at least one of entry/preloadEntry/rendererEntry");
         }
+    } else if (manifest.type == "mixed") {
+        if (json.contains("entry") || json.contains("preloadEntry") || json.contains("rendererEntry")) {
+            return manifestError("mixed plugin must declare entries inside 'plugins' array, not at top level");
+        }
+        auto units = parseSubPlugins(json, directory);
+        if (!units) {
+            return unexpected(units.error());
+        }
+        parsed.subPlugins = std::move(units.value());
     } else {
+        if (json.contains("plugins")) {
+            return manifestError("'plugins' array is only allowed for mixed plugins");
+        }
         if (json.contains("entry")) {
             if (auto result = readRequiredString(json, "entry", manifest.entry); !result) {
                 return unexpected(result.error());
@@ -234,7 +462,15 @@ auto loadManifest(std::filesystem::path const& directory) -> Expected<Plugin::Ma
         return manifestError("plugin name must match directory name");
     }
 
-    return manifest;
+    return parsed;
+}
+
+auto loadManifest(std::filesystem::path const& directory) -> Expected<Plugin::Manifest> {
+    auto parsed = loadParsedManifest(directory);
+    if (!parsed) {
+        return unexpected(parsed.error());
+    }
+    return std::move(parsed->manifest);
 }
 
 auto makeCoreManifest() -> Plugin::Manifest {
@@ -270,8 +506,10 @@ auto resolveLoadSet(ManifestMap const& manifests) -> LoadSet {
                 continue;
             }
 
-            auto const& manifest = manifestIt->second.manifest;
-            bool        remove   = !supportsPlatform(manifest);
+            auto const& entryObj = manifestIt->second;
+            auto const& manifest = entryObj.manifest;
+            bool        remove   = !supportsPlatform(manifest) ||
+                                   (manifest.type == "mixed" && !manifest.passive && entryObj.subPlugins.empty());
             if (remove) {
                 errorLog += manifest.name + " skipped because platform is not compatible\n";
             }
@@ -304,7 +542,7 @@ auto resolveLoadSet(ManifestMap const& manifests) -> LoadSet {
             }
         }
     }
-    return LoadSet{std::move(selected), std::move(errorLog)};
+    return LoadSet{.selected = std::move(selected), .log = std::move(errorLog)};
 }
 
 auto sortLoadOrder(ManifestMap const& manifests, NameSet const& selected) -> Expected<std::vector<std::string>> {

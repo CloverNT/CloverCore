@@ -1,5 +1,4 @@
 #pragma once
-
 #include <CloverNT/API/Expected.hpp>
 
 #include <functional>
@@ -35,6 +34,9 @@ public:
 
     [[nodiscard]] auto enqueue(std::shared_ptr<Plugin::JsPlugin> plugin) const -> Expected<void>;
     void               forget(std::string_view name) const;
+
+    [[nodiscard]] bool isReady() const noexcept;
+    void               reloadWindows() const;
 
     [[nodiscard]] auto loadPlugin(std::string_view name) const -> Expected<void>;
     [[nodiscard]] auto unloadPlugin(std::string_view name) const -> Expected<void>;

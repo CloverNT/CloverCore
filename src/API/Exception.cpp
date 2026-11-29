@@ -80,8 +80,8 @@ std::string StackTrace::toString(const std::size_t maxFrames) const {
     return out;
 }
 
-Exception::Exception(std::string message, const ErrorCategory category, const std::int32_t code)
-    : mError(makeError(category, std::move(message), code)), mStackTrace(StackTrace::capture(1)) {}
+Exception::Exception(const std::string& message, const ErrorCategory category, const std::int32_t code)
+    : mError(makeError(category, message, code)), mStackTrace(StackTrace::capture(1)) {}
 
 Exception::Exception(Error error) : mError(std::move(error)), mStackTrace(StackTrace::capture(1)) {}
 
@@ -91,7 +91,7 @@ const char* Exception::what() const noexcept {
     return mError.message.c_str();
 }
 
-std::string Exception::describe(std::size_t maxFrames) const {
+std::string Exception::describe(const std::size_t maxFrames) const {
     std::string out = mError.message;
     if (!mStackTrace.empty()) {
         out += "\nstack trace:\n";
@@ -100,7 +100,7 @@ std::string Exception::describe(std::size_t maxFrames) const {
     return out;
 }
 
-void Exception::log(const Logger& logger, LogLevel level, std::size_t maxFrames) const {
+void Exception::log(const Logger& logger, const LogLevel level, const std::size_t maxFrames) const {
     logger.log(level, "exception: {}", mError.message);
     const auto resolved = mStackTrace.frames();
     if (resolved.empty()) {

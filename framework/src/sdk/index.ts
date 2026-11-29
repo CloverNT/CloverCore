@@ -1,4 +1,18 @@
-export type {Credential, DllLoadInfo, Encryption, EventControl, O3Packet, Packet, PacketApi} from "../clovernt.gen";
+export type {
+    Bridge,
+    BridgeExposeOptions,
+    BridgeHandleOptions,
+    BridgePeer,
+    BridgeSharedMemoryOptions,
+    BridgeStreamOptions,
+    Credential,
+    DllLoadInfo,
+    Encryption,
+    EventControl,
+    O3Packet,
+    Packet,
+    PacketApi,
+} from "../clovernt.gen";
 export type {CloverLogger} from "../shared/log";
 export type {
     CloverFolder,
@@ -13,10 +27,32 @@ export type {
     CloverPluginEntryKind,
     CloverPluginInfo,
     CloverPluginKind,
+    CloverPluginLifecycleResult,
+    CloverPluginLoader,
+    CloverPluginLoaderConfig,
+    CloverPluginUnitDescriptor,
+    CloverRendererBridgeApi,
+    CloverRendererPluginBridge,
     CloverRescanResult,
     CloverRuntimeApi,
     CloverRuntimeInfo,
 } from "../shared/public";
+export {
+    decodeWire,
+    decodeWireArgs,
+    encodeWire,
+    encodeWireArgs,
+    encodeWireError,
+    encodeWireVoid,
+    fnv1a64,
+    Wire,
+    WireError,
+    WireErrorCode,
+    WireFlags,
+    WireReader,
+    WireWriter,
+} from "../shared/wire";
+export type {InferStruct, InferWire, WireSchema, WireVariantValue} from "../shared/wire";
 export type {
     CloverHostOptions,
     CloverMountOptions,
@@ -37,6 +73,7 @@ export type {
     CloverBuiltinEventSpecs,
     CloverEventMap,
     CloverEvents,
+    EventArgsFor,
     EventArgsOf,
     EventContextFor,
     EventPriorityValue,
@@ -53,6 +90,7 @@ export type {
     PluginDefinition,
     PluginHooks,
     PluginSetup,
+    PluginUnitDescriptor,
 } from "./plugin";
 export {clovernt, cloverntRenderer} from "./runtime";
 export type {CloverApi, Deasync, MainCloverApi, RendererCloverApi} from "./runtime";

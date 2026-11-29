@@ -140,7 +140,11 @@ void JsListenerSlot::dispatch(Event::EventInvocation& inv) {
         const std::size_t payloadCount = argv.size();
         const bool        allowCancel  = inv.isCancellable() && priority() != Event::EventPriority::Monitor;
 
-        JsEventControl   ctrl(std::string(inv.topic()), std::string(inv.sourcePlugin()), "sync", allowCancel, &inv);
+        JsEventControl   ctrl(std::string(inv.topic()),
+                              std::string(inv.sourcePlugin()),
+                              Event::DeliveryMode::Sync,
+                              allowCancel,
+                              &inv);
         Alka::ConvertCtx cx{isolate, context};
         argv.push_back(Alka::toJs(cx, &ctrl));
         const ScopedControlInvalidator ctrlGuard{isolate, &ctrl};
@@ -213,23 +217,26 @@ void JsListenerSlot::dispatch(Event::EventInvocation& inv) {
     const bool  once      = isOnce();
     auto        act       = activity();
 
-    (void) mDispatcher.post([stateCell,
-                             fnCopy       = std::move(fnCopy),
-                             capturedArgs = std::move(capturedArgs),
-                             topicStr     = std::move(topicStr),
-                             sourceStr    = std::move(sourceStr),
-                             ownerStr     = std::move(ownerStr),
-                             subId,
-                             once,
-                             act = std::move(act)]() mutable {
-        Reflect::PluginActivity::Guard pin;
+    const bool posted = mDispatcher.post([stateCell,
+                                          fnCopy       = std::move(fnCopy),
+                                          capturedArgs = std::move(capturedArgs),
+                                          topicStr     = std::move(topicStr),
+                                          sourceStr    = std::move(sourceStr),
+                                          ownerStr     = std::move(ownerStr),
+                                          subId,
+                                          once,
+                                          act = std::move(act)]() mutable {
+        auto* const liveState = stateCell != nullptr ? stateCell->state.load(std::memory_order_acquire) : nullptr;
+        if (once && liveState != nullptr) {
+            liveState->untrackJsSubscription(subId);
+        }
         if (act) {
+            Reflect::PluginActivity::Guard pin;
             pin = act->tryEnter();
             if (!pin) {
                 return;
             }
         }
-        auto* const liveState = stateCell != nullptr ? stateCell->state.load(std::memory_order_acquire) : nullptr;
         if (liveState == nullptr || !liveState->isAttached() || liveState->mIsolate == nullptr) {
             return;
         }
@@ -240,49 +247,50 @@ void JsListenerSlot::dispatch(Event::EventInvocation& inv) {
         const v8::Context::Scope contextScope(context);
 
         if (!fnCopy.valid() || !fnCopy.belongsTo(isolate)) {
-                return;
-            }
-            const auto fnVal = fnCopy.local(isolate);
-            if (fnVal.IsEmpty() || !fnVal->IsFunction()) {
-                return;
-            }
-            const auto fn = fnVal.As<v8::Function>();
+            return;
+        }
+        const auto fnVal = fnCopy.local(isolate);
+        if (fnVal.IsEmpty() || !fnVal->IsFunction()) {
+            return;
+        }
+        const auto fn = fnVal.As<v8::Function>();
 
-            std::vector<v8::Local<v8::Value>> argv;
-            argv.reserve(capturedArgs.size() + 1);
-            for (std::size_t i = 0; i < capturedArgs.size(); ++i) {
-                auto jsArg = bridgeValueToV8(isolate, context, capturedArgs[i]);
-                if (!jsArg) {
-                    JsRuntime::State::logger().error(
-                        "Event listener (owner '{}') on '{}': arg[{}]: {}",
-                        ownerStr,
-                        topicStr,
-                        i,
-                        jsArg.error().message);
-                    return;
-                }
-                argv.push_back(*jsArg);
-            }
-
-            JsEventControl   ctrl(topicStr, sourceStr, "async", /*canCancel=*/false, nullptr);
-            Alka::ConvertCtx cx{isolate, context};
-            argv.push_back(Alka::toJs(cx, &ctrl));
-            const ScopedControlInvalidator ctrlGuard{isolate, &ctrl};
-
-            const Reflect::ScopedOwnerPlugin ownerGuard(ownerStr);
-            const v8::TryCatch               tryCatch(isolate);
-            (void) fn->Call(context, v8::Undefined(isolate), static_cast<int>(argv.size()), argv.data());
-            if (tryCatch.HasCaught()) {
-                JsRuntime::State::logger().error("Event listener (owner '{}') threw on '{}': {}",
+        std::vector<v8::Local<v8::Value>> argv;
+        argv.reserve(capturedArgs.size() + 1);
+        for (std::size_t i = 0; i < capturedArgs.size(); ++i) {
+            auto jsArg = bridgeValueToV8(isolate, context, capturedArgs[i]);
+            if (!jsArg) {
+                JsRuntime::State::logger().error("Event listener (owner '{}') on '{}': arg[{}]: {}",
                                                  ownerStr,
                                                  topicStr,
-                                                 describeException(isolate, context, tryCatch));
+                                                 i,
+                                                 jsArg.error().message);
+                return;
             }
+            argv.push_back(*jsArg);
+        }
 
-        if (once) {
-            liveState->untrackJsSubscription(subId);
+        JsEventControl   ctrl(topicStr, sourceStr, Event::DeliveryMode::Async, /*canCancel=*/false, nullptr);
+        Alka::ConvertCtx cx{isolate, context};
+        argv.push_back(Alka::toJs(cx, &ctrl));
+        const ScopedControlInvalidator ctrlGuard{isolate, &ctrl};
+
+        const Reflect::ScopedOwnerPlugin ownerGuard(ownerStr);
+        const v8::TryCatch               tryCatch(isolate);
+        (void) fn->Call(context, v8::Undefined(isolate), static_cast<int>(argv.size()), argv.data());
+        if (tryCatch.HasCaught()) {
+            JsRuntime::State::logger().error("Event listener (owner '{}') threw on '{}': {}",
+                                             ownerStr,
+                                             topicStr,
+                                             describeException(isolate, context, tryCatch));
         }
     });
+    if (!posted && once) {
+        if (auto* const liveState = stateCell != nullptr ? stateCell->state.load(std::memory_order_acquire) : nullptr;
+            liveState != nullptr) {
+            liveState->untrackJsSubscription(subId);
+        }
+    }
 }
 
 } // namespace CloverNT::Core::Modules::bridge

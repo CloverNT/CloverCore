@@ -43,7 +43,7 @@ namespace {
         }
         thread_local std::array<Nt::Bytes, 8> ring;
         thread_local std::size_t              cursor = 0;
-        auto&                                 buffer = ring[cursor++ & (ring.size() - 1)];
+        auto&                                 buffer = ring[cursor++ & ring.size() - 1];
         buffer.assign(packet.body.begin(), packet.body.end());
         if (buffer.empty()) {
             buffer.reserve(1);
@@ -138,18 +138,28 @@ void startPacketBridge() {
         return;
     }
 
-    gSubs.push_back(CloverEventSubscribe(Nt::Events::kSsoSend.data(), &onSsoSend, nullptr));
-    gSubs.push_back(CloverEventSubscribe(Nt::Events::kSsoRecv.data(), &onSsoRecv, nullptr));
-    gSubs.push_back(CloverEventSubscribe(Nt::Events::kO3Send.data(), &onO3Send, nullptr));
-    gSubs.push_back(CloverEventSubscribe(Nt::Events::kO3Recv.data(), &onO3Recv, nullptr));
-    gSubs.push_back(CloverEventSubscribe(Nt::Events::kCredential.data(), &onCredential, nullptr));
+    const auto subscribeOne = [](const std::string_view topic, const CloverEventCallback cb) {
+        if (const auto sub = CloverEventSubscribe(topic.data(), cb, nullptr); sub != 0) {
+            gSubs.push_back(sub);
+        } else {
+            logger().warn("packet bridge failed to subscribe kernel event '{}'.", topic);
+        }
+    };
+
+    subscribeOne(Nt::Events::kSsoSend, &onSsoSend);
+    subscribeOne(Nt::Events::kSsoRecv, &onSsoRecv);
+    subscribeOne(Nt::Events::kO3Send, &onO3Send);
+    subscribeOne(Nt::Events::kO3Recv, &onO3Recv);
+    subscribeOne(Nt::Events::kCredential, &onCredential);
     logger().info("packet bridge active: {} kernel event subscriptions.", gSubs.size());
 }
 
 void stopPacketBridge() {
     std::scoped_lock lock(gMutex);
     for (const auto sub: gSubs) {
-        CloverEventUnsubscribe(sub);
+        if (sub != 0) {
+            CloverEventUnsubscribe(sub);
+        }
     }
     gSubs.clear();
 }

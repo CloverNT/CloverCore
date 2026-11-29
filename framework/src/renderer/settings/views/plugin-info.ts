@@ -6,11 +6,15 @@ import type {SettingsStore} from "../store";
 export const KIND_STYLE: Record<PluginKind, { icon: string; tag: TagColor }> = {
     native: {icon: ICONS.nativePlugin, tag: "blue"},
     js: {icon: ICONS.jsPlugin, tag: "grey"},
+    mixed: {icon: ICONS.mixedPlugin, tag: "mixed"},
     external: {icon: ICONS.externalPlugin, tag: "purple"},
 };
 
 export function kindLabel(plugin: PluginItem): string {
-    return plugin.kind === "native" ? "Native" : plugin.kind === "js" ? "JS" : plugin.type;
+    if (plugin.kind === "native") return "Native";
+    if (plugin.kind === "js") return "JS";
+    if (plugin.kind === "mixed") return "Mixed";
+    return plugin.type;
 }
 
 export function pluginAvatar(plugin: PluginItem): HTMLElement {

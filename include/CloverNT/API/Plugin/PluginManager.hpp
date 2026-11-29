@@ -29,7 +29,7 @@ public:
     PluginManager(PluginManager const&)            = delete;
     PluginManager& operator=(PluginManager const&) = delete;
 
-    static auto getInstance() -> PluginManager&;
+    [[nodiscard]] static auto getInstance() -> PluginManager&;
 
     [[nodiscard]] static auto getPlugin(std::string_view name) -> std::shared_ptr<Plugin>;
     [[nodiscard]] static auto currentPlugin() -> std::shared_ptr<Plugin>;

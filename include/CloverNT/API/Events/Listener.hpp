@@ -1,5 +1,4 @@
 #pragma once
-
 #include <CloverNT/API/Events/EventTopic.hpp>
 #include <CloverNT/API/Events/Subscription.hpp>
 #include <CloverNT/API/Expected.hpp>
@@ -40,9 +39,9 @@ public:
                     WriteBackFn                      writeBack      = {},
                     void*                            jsIsolate      = nullptr,
                     const void*                      jsFastArgs     = nullptr,
-                    std::size_t                      jsFastArgCount = 0) noexcept
+                    const std::size_t                jsFastArgCount = 0) noexcept
         : mTopic(topic),
-          mSourcePlugin(sourcePlugin),
+          mSourcePlugin(sourcePlugin.substr(0, sourcePlugin.find('#'))),
           mCancellable(cancellable),
           mMutablePayload(mutablePayload),
           mNativeArgs(nativeArgs),
@@ -113,15 +112,18 @@ public:
     [[nodiscard]] auto makeInterceptContext(const EventPriority priority,
                                             const DeliveryMode  delivery = DeliveryMode::Sync) noexcept
             -> InterceptEventContext<Cancellable> {
-        return InterceptEventContext<Cancellable>{
-                mTopic,
-                mSourcePlugin,
-                priority,
-                delivery,
-                mCancellable,
-                &mCancelled,
-                +[](void* state) noexcept -> bool { return static_cast<EventInvocation*>(state)->cancel(); },
-                this};
+        const typename InterceptEventContext<Cancellable>::CancelCallback cancelFn =
+                Cancellable && priority != EventPriority::Monitor
+                ? +[](void* state) noexcept -> bool { return static_cast<EventInvocation*>(state)->cancel(); }
+        : nullptr;
+        return InterceptEventContext<Cancellable>{mTopic,
+                                                  mSourcePlugin,
+                                                  priority,
+                                                  delivery,
+                                                  mCancellable,
+                                                  &mCancelled,
+                                                  cancelFn,
+                                                  cancelFn != nullptr ? this : nullptr};
     }
 
     [[nodiscard]] auto bridgeArgs() -> Expected<std::span<const Reflect::BridgeValue>> {

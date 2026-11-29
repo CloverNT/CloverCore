@@ -5,6 +5,8 @@
 #include <CloverNT/Core/Modules/EventRuntime.hpp>
 #include <CloverNT/Core/Modules/Manager.hpp>
 
+#include <CloverNT/Core/Plugin/PluginOwner.hpp>
+
 #include <atomic>
 #include <cstdint>
 #include <exception>
@@ -27,13 +29,13 @@
 #include <variant>
 #include <vector>
 
+namespace {
+thread_local std::shared_ptr<CloverNT::Plugin::Plugin> gCurrentTestPlugin;
+} // namespace
+
 namespace CloverNT::Plugin {
 auto PluginManager::currentPlugin() -> std::shared_ptr<Plugin> {
-    return nullptr;
-}
-
-auto Plugin::name() const noexcept -> std::string_view {
-    return {};
+    return gCurrentTestPlugin;
 }
 } // namespace CloverNT::Plugin
 
@@ -204,8 +206,7 @@ public:
     }
 
     [[nodiscard]] auto post(std::vector<Reflect::BridgeValue> args) -> Expected<void> override {
-        auto r = mFn(args);
-        if (!r) {
+        if (auto r = mFn(args); !r) {
             return unexpected(std::move(r).error());
         }
         return {};
@@ -274,8 +275,7 @@ public:
 
     [[nodiscard]] auto postMethod(const std::string_view method, std::vector<Reflect::BridgeValue> args)
             -> Expected<void> override {
-        auto r = invokeMethod(method, args);
-        if (!r) {
+        if (auto r = invokeMethod(method, args); !r) {
             return unexpected(std::move(r).error());
         }
         return {};
@@ -352,7 +352,7 @@ void testValueAndAggregateMarshaling() {
     CHECK(restored->note.has_value() && *restored->note == "hello-reflect");
     CHECK(std::holds_alternative<double>(restored->metric));
     CHECK(std::get<double>(restored->metric) == 42.25);
-    CHECK((restored->scores == std::vector<int>{10, 20, 30}));
+    CHECK((restored->scores == std::vector{10, 20, 30}));
     CHECK(restored->tags.at("k2") == 2);
     CHECK(static_cast<bool>(restored->transform));
     CHECK(restored->transform(10) == 31);
@@ -395,8 +395,8 @@ void testSharedObjectAndProxy() {
         CHECK((*animalPtr)->speak() == "Rex:woof");
         CHECK(animalPtr->get() == static_cast<Animal*>(dogPtr->get()));
 
-        std::weak_ptr<Dog> weakDog = *dogPtr;
-        auto               wb      = Reflect::toBridge(weakDog, ctx);
+        std::weak_ptr weakDog = *dogPtr;
+        auto          wb      = Reflect::toBridge(weakDog, ctx);
         CHECK(wb.has_value());
         auto weakRestored = Reflect::fromBridge<std::weak_ptr<Dog>>(*wb, ctx);
         CHECK(weakRestored.has_value());
@@ -430,13 +430,13 @@ void testSharedObjectAndProxy() {
     auto mockJs              = std::make_shared<MockJsObject>();
     mockJs->props["version"] = Reflect::BridgeValue{std::int64_t{7}};
     mockJs->methods["get"] =
-            [raw = mockJs.get()](std::span<const Reflect::BridgeValue> a) -> Expected<Reflect::BridgeValue> {
+            [raw = mockJs.get()](const std::span<const Reflect::BridgeValue> a) -> Expected<Reflect::BridgeValue> {
         const auto key = std::get<std::string>(a[0].data);
         const auto it  = raw->props.find("data:" + key);
         return it != raw->props.end() ? it->second : Reflect::BridgeValue{std::string("<none>")};
     };
     mockJs->methods["put"] =
-            [raw = mockJs.get()](std::span<const Reflect::BridgeValue> a) -> Expected<Reflect::BridgeValue> {
+            [raw = mockJs.get()](const std::span<const Reflect::BridgeValue> a) -> Expected<Reflect::BridgeValue> {
         raw->props["data:" + std::get<std::string>(a[0].data)] = a[1];
         return Reflect::BridgeValue{nullptr};
     };
@@ -608,7 +608,7 @@ void testSingleChannelEventBus() {
     const Nt::Packet* observedAddress = nullptr;
     {
         auto sub = Event::EventBus::on<Event::Events::PacketSend>(
-                [&](Nt::Packet& pkt) { observedAddress = &pkt; }, Event::EventPriority::Highest, "CloverCore");
+                [&](const Nt::Packet& pkt) { observedAddress = &pkt; }, Event::EventPriority::Highest, "CloverCore");
         CHECK(sub.has_value());
 
         auto cancelled = Event::EventBus::emit<Event::Events::PacketSend>(emittedPkt, kernelToken);
@@ -669,19 +669,51 @@ void testSingleChannelEventBus() {
             "plugin-c");
     CHECK(subLowestSkipped.has_value());
 
-    auto subMonitor = Event::EventBus::monitor<Event::Events::PacketSend>(
+    static_assert(std::is_signed_v<std::underlying_type_t<Event::EventPriority>>);
+    static_assert(static_cast<int>(Event::EventPriority::Monitor) == -128);
+    static_assert(Event::EventPriority::Monitor < Event::EventPriority::Lowest);
+    static_assert(Event::EventPriority::Lowest < Event::EventPriority::Low);
+    static_assert(Event::EventPriority::Low < Event::EventPriority::Normal);
+    static_assert(Event::EventPriority::Normal < Event::EventPriority::High);
+    static_assert(Event::EventPriority::High < Event::EventPriority::Highest);
+
+    auto rejectMonitorMutable = Event::EventBus::on<Event::Events::PacketSend>(
+            [](Nt::Packet&) {}, Event::EventPriority::Monitor, "plugin-bad");
+    CHECK(!rejectMonitorMutable.has_value());
+    CHECK(rejectMonitorMutable.error().code == static_cast<std::int32_t>(Reflect::BridgeErrorCode::ReadonlyViolation));
+
+    auto rejectMonitorCancel = Event::EventBus::once<Event::Events::PacketSend>(
+            [](const Nt::Packet&, Event::InterceptEventContext<true>&) {}, Event::EventPriority::Monitor, "plugin-bad");
+    CHECK(!rejectMonitorCancel.has_value());
+    CHECK(rejectMonitorCancel.error().code == static_cast<std::int32_t>(Reflect::BridgeErrorCode::ReadonlyViolation));
+
+    bool monitorSawCancellable = true;
+    auto subMonitor            = Event::EventBus::monitor<Event::Events::PacketSend>(
             [&](const Nt::Packet& pkt, const Event::ReadOnlyEventContext& ctx) {
                 order.emplace_back("monitor");
-                monitorSawCancel = ctx.isCancelled();
-                monitorSawCmd    = pkt.command;
+                monitorSawCancel      = ctx.isCancelled();
+                monitorSawCancellable = ctx.isCancellable();
+                monitorSawCmd         = pkt.command;
             },
             "plugin-monitor");
     CHECK(subMonitor.has_value());
 
+    bool onceMonitorFired = false;
+    auto subOnceMonitor   = Event::EventBus::once<Event::Events::PacketSend>(
+            [&](const Nt::Packet&, const Event::ReadOnlyEventContext& ctx) {
+                order.emplace_back("monitor-once");
+                onceMonitorFired = ctx.isCancelled() && !ctx.isCancellable();
+            },
+            Event::EventPriority::Monitor,
+            "plugin-monitor-once");
+    CHECK(subOnceMonitor.has_value());
+
     auto emitRes = Event::EventBus::emit<Event::Events::PacketSend>(emittedPkt, kernelToken);
     CHECK(emitRes.has_value() && *emitRes == true);
-    CHECK((order == std::vector<std::string>{"highest-cpp", "normal-js", "low-cpp-cancel", "monitor"}));
+    CHECK((order == std::vector<std::string>{"highest-cpp", "normal-js", "low-cpp-cancel", "monitor", "monitor-once"}));
     CHECK(monitorSawCancel);
+    CHECK(!monitorSawCancellable);
+    CHECK(onceMonitorFired);
     CHECK(monitorSawCmd == "trpc.modified.ByJs");
     CHECK(emittedPkt.seq == 777);
     CHECK(emittedPkt.command == "trpc.modified.ByJs");
@@ -752,6 +784,73 @@ void testSingleChannelEventBus() {
     }
 }
 
+void testMixedSubUnitOwnerKeyIsolation() {
+    using Plugin::Detail::logicalNameOf;
+    using Plugin::Detail::makeUnitOwnerKey;
+    using Plugin::Detail::setOwnerKey;
+
+    constexpr auto coreOwner = makeUnitOwnerKey("Hybrid", "core");
+    constexpr auto uiOwner   = makeUnitOwnerKey("Hybrid", "ui");
+    CHECK(coreOwner == "Hybrid#core");
+    CHECK(uiOwner == "Hybrid#ui");
+    CHECK(logicalNameOf(coreOwner) == "Hybrid");
+    CHECK(logicalNameOf(uiOwner) == "Hybrid");
+
+    int         coreHits = 0;
+    int         uiHits   = 0;
+    std::string seenSource;
+    auto        subCore = Event::EventBus::on(
+            "ready",
+            [&](const Event::ReadOnlyEventContext& ctx) {
+                ++coreHits;
+                seenSource = std::string(ctx.sourcePlugin());
+            },
+            Event::EventPriority::Normal,
+            coreOwner);
+    auto subUi = Event::EventBus::on("ready", [&] { ++uiHits; }, Event::EventPriority::Normal, uiOwner);
+    CHECK(subCore.has_value());
+    CHECK(subUi.has_value());
+    CHECK(Event::EventBus::listenerCount("Hybrid:ready") == 2);
+
+    Plugin::Manifest unitManifest;
+    unitManifest.name = "Hybrid";
+    unitManifest.type = "native";
+    auto nativeSub    = std::make_shared<Plugin::Plugin>(unitManifest, true);
+    setOwnerKey(nativeSub.get(), coreOwner);
+    {
+        gCurrentTestPlugin = nativeSub;
+        CHECK(Reflect::currentOwnerPluginName() == "Hybrid#core");
+        const auto emitted = Event::EventBus::emit("ready");
+        gCurrentTestPlugin.reset();
+        CHECK(emitted.has_value());
+    }
+    CHECK(coreHits == 1);
+    CHECK(uiHits == 1);
+    CHECK(seenSource == "Hybrid");
+
+    {
+        const Reflect::ScopedOwnerPlugin foreignScope{"Other#ui"};
+        const auto                       denied = Event::EventBus::emit("Hybrid:ready");
+        CHECK(!denied.has_value());
+        CHECK(denied.error().code == static_cast<std::int32_t>(Reflect::BridgeErrorCode::PermissionDenied));
+    }
+
+    CHECK(Event::EventBus::clearPlugin(coreOwner).has_value());
+    CHECK(Event::EventBus::waitPluginIdle(coreOwner).has_value());
+    CHECK(Event::EventBus::listenerCount("Hybrid:ready") == 1);
+
+    {
+        const Reflect::ScopedOwnerPlugin uiScope{uiOwner};
+        const auto                       emitted = Event::EventBus::emit("ready");
+        CHECK(emitted.has_value());
+    }
+    CHECK(uiHits == 2);
+
+    CHECK(Event::EventBus::clearPlugin(uiOwner).has_value());
+    CHECK(Event::EventBus::waitPluginIdle(uiOwner).has_value());
+    CHECK(Event::EventBus::listenerCount("Hybrid:ready") == 0);
+}
+
 void testVoidEventTopicAndLoggerFlush() {
     static_assert(std::tuple_size_v<Event::Events::All> == 6);
 
@@ -786,7 +885,7 @@ void testVoidEventTopicAndLoggerFlush() {
     hits        = 1;
     auto second = Event::EventBus::emit<VoidPing>();
     CHECK(second.has_value() && *second);
-    CHECK(hits == 2); // Low listener skipped after cancel
+    CHECK(hits == 2);
     CHECK(monitorSeen);
 
     struct ReentrantFlushConsumer final : LogConsumer {
@@ -794,7 +893,7 @@ void testVoidEventTopicAndLoggerFlush() {
 
         void consume(LogMessage const&, std::string_view, std::string_view) override {
             std::lock_guard lock(mutex);
-            logger->flush(); // Must not deadlock or re-enter flush() on the worker thread
+            logger->flush();
             ++consumed;
         }
 
@@ -838,6 +937,7 @@ int main() {
         testCallableAndAsync();
         testErrorNormalizationAndNoNesting();
         testSingleChannelEventBus();
+        testMixedSubUnitOwnerKeyIsolation();
         testVoidEventTopicAndLoggerFlush();
 
         CHECK(mgr.destroy().has_value());

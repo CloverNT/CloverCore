@@ -1,5 +1,6 @@
 #include <CloverNT/API/Plugin/PluginManager.hpp>
 #include <CloverNT/Core/Modules/HookRuntime.hpp>
+#include <CloverNT/Core/Plugin/PluginOwner.hpp>
 #include <CloverNT/Runtime/Kernel.h>
 
 #include <cstddef>
@@ -415,7 +416,7 @@ auto HookRuntime::resolveOwner(const std::weak_ptr<Plugin::Plugin>& owner) -> Ex
         return unexpected(
                 Memory::makeMemoryError(Memory::ErrorCode::PluginUnavailable, "No current plugin is available"));
     }
-    return std::string(plugin->name());
+    return Plugin::Detail::ownerKeyOf(*plugin);
 }
 
 auto HookRuntime::addResource(std::unique_ptr<RuntimeResource> resource) -> Expected<Memory::ResourceId> {

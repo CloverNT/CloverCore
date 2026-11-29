@@ -22,12 +22,17 @@ const ALLOWED_CLOVER_INVOKE = new Set<string>([
     Channel.GetFonts,
     Channel.SetFonts,
     Channel.ListSystemFonts,
+    Channel.BridgeInvoke,
+    Channel.BridgeInvokeWire,
+    Channel.BridgeSubscribe,
+    Channel.BridgeUnsubscribe,
 ]);
 
 const ALLOWED_CLOVER_EVENTS = new Set<string>([
     Channel.PluginsChanged,
     Channel.GuardChanged,
     Channel.FontsChanged,
+    Channel.BridgeStreamBatch,
 ]);
 
 const BLOCKED_INTERNAL_CHANNEL = /^(?:ELECTRON_|electron[:.]|IPC_UP_|IPC_DOWN_|___!|nodeIKernel)/i;

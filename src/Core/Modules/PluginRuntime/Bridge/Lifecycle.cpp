@@ -1,8 +1,10 @@
+#include <CloverNT/API/Bridge/Bridge.hpp>
 #include <CloverNT/API/Events/EventBus.hpp>
 #include <CloverNT/API/Plugin/JsPlugin.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/AlkaBindings.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/Binding.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/Lifecycle.hpp>
+#include <CloverNT/Core/Plugin/PluginOwner.hpp>
 #include <CloverNT/Runtime/Kernel.hpp>
 
 #include <algorithm>
@@ -185,8 +187,8 @@ namespace {
                 !cellVal->IsExternal() || !webReqVal->IsObject()) {
                 return;
             }
-            auto*      cell    = static_cast<JsRuntime::State::SelfCell*>(cellVal.As<v8::External>()->Value());
-            auto*      state   = cell != nullptr ? cell->state.load(std::memory_order_acquire) : nullptr;
+            const auto* cell    = static_cast<JsRuntime::State::SelfCell*>(cellVal.As<v8::External>()->Value());
+            const auto* state   = cell != nullptr ? cell->state.load(std::memory_order_acquire) : nullptr;
             const auto finalCb = args[1].As<v8::Function>();
 
             if (state == nullptr) {
@@ -209,9 +211,9 @@ namespace {
             for (const auto& mux: state->mHeadersMuxes) {
                 if (mux && !mux->webRequest.IsEmpty() && mux->webRequest.Get(isolate)->StrictEquals(webRequest)) {
                     chain->listeners.reserve(mux->entries.size());
-                    for (const auto& entry: mux->entries) {
-                        if (!entry.listener.IsEmpty()) {
-                            chain->listeners.emplace_back(isolate, entry.listener.Get(isolate));
+                    for (const auto& [id, listener]: mux->entries) {
+                        if (!listener.IsEmpty()) {
+                            chain->listeners.emplace_back(isolate, listener.Get(isolate));
                         }
                     }
                     break;
@@ -238,7 +240,7 @@ namespace {
                 return;
             }
             if (bindVal->IsExternal() && tokenVal->IsBigInt()) {
-                auto*               binding = static_cast<PluginBinding*>(bindVal.As<v8::External>()->Value());
+                const auto*         binding = static_cast<PluginBinding*>(bindVal.As<v8::External>()->Value());
                 bool                lossless{};
                 const std::uint64_t token = tokenVal.As<v8::BigInt>()->Uint64Value(&lossless);
                 if (binding != nullptr && binding->alive.load(std::memory_order_acquire)) {
@@ -273,7 +275,9 @@ void CloverContext::invalidateBindings(JsRuntime::State& state, const JsPluginRe
         }
     }
     if (record != nullptr) {
-        (void) Event::EventBus::clearPlugin(record->name);
+        const auto& ownerKey = record->key.empty() ? record->name : record->key;
+        (void) Event::EventBus::clearPlugin(ownerKey);
+        (void) Bridge::Bridge::clearPlugin(ownerKey);
     }
 }
 
@@ -528,7 +532,9 @@ auto CloverContext::create(JsRuntime::State& state, const v8::Local<v8::Context>
     setProp(context, ctxObj, "setTimeout", makeFn(context, &CloverContext::setTimeout, bext));
     setProp(context, ctxObj, "setInterval", makeFn(context, &CloverContext::setInterval, bext));
     setProp(context, ctxObj, "onUnload", makeFn(context, &CloverContext::onUnload, bext));
-    setProp(context, ctxObj, "events", mintEvents(context, state, record.name));
+    const auto& ownerKey = record.key.empty() ? record.name : record.key;
+    setProp(context, ctxObj, "events", mintEvents(context, state, ownerKey));
+    setProp(context, ctxObj, "bridge", mintBridge(context, state, ownerKey));
     setProp(context, ctxObj, "packet", mintPacket(context, state));
     return ctxObj;
 }
@@ -562,8 +568,8 @@ void CloverContext::runDisposers(JsRuntime::State&            state,
             if (!target.IsEmpty()) {
                 const auto webReq = target.Get(isolate);
                 for (auto it = state.mHeadersMuxes.begin(); it != state.mHeadersMuxes.end(); ++it) {
-                    const auto& mux = *it;
-                    if (mux && !mux->webRequest.IsEmpty() && mux->webRequest.Get(isolate)->StrictEquals(webReq)) {
+                    if (const auto& mux = *it;
+                        mux && !mux->webRequest.IsEmpty() && mux->webRequest.Get(isolate)->StrictEquals(webReq)) {
                         std::erase_if(mux->entries,
                                       [headersHandlerId](const auto& e) { return e.id == headersHandlerId; });
                         if (mux->entries.empty()) {
@@ -627,11 +633,12 @@ auto PluginLifecycle::load(JsRuntime::State& state, const Plugin::JsPlugin& plug
     if (isolate == nullptr) {
         return jsError("JS runtime is not attached", CommonErrorCode::Inactive);
     }
+    const std::string key = Plugin::Detail::ownerKeyOf(plugin);
     const std::string name(plugin.name());
     {
         std::lock_guard lock(state.mMutex);
-        if (state.mRecords.contains(name)) {
-            return jsError(name + " is already loaded", CommonErrorCode::AlreadyExists);
+        if (state.mRecords.contains(key)) {
+            return jsError(key + " is already loaded", CommonErrorCode::AlreadyExists);
         }
     }
 
@@ -641,11 +648,12 @@ auto PluginLifecycle::load(JsRuntime::State& state, const Plugin::JsPlugin& plug
     v8::Context::Scope       contextScope(context);
 
     auto record          = std::make_unique<JsPluginRecord>();
+    record->key          = key;
     record->name         = name;
     record->mainPath     = plugin.mainEntry();
     record->preloadPath  = plugin.preloadEntry();
     record->rendererPath = plugin.rendererEntry();
-    record->preloadId    = "clovernt:" + name;
+    record->preloadId    = "clovernt:" + key;
 
     if (record->preloadPath) {
         for (auto& session: state.mSessions) {
@@ -667,8 +675,8 @@ auto PluginLifecycle::load(JsRuntime::State& state, const Plugin::JsPlugin& plug
             }
             if (!state.mModuleCache.IsEmpty()) {
                 for (const auto  cache = state.mModuleCache.Get(isolate);
-                     auto const& key: newKeys(objectOwnKeys(context, cache), before)) {
-                    (void) cache->Delete(context, v8Str(isolate, key));
+                     auto const& cacheKey: newKeys(objectOwnKeys(context, cache), before)) {
+                    (void) cache->Delete(context, v8Str(isolate, cacheKey));
                 }
             }
         };
@@ -678,7 +686,7 @@ auto PluginLifecycle::load(JsRuntime::State& state, const Plugin::JsPlugin& plug
         if (!state.requireModule(context, record->mainPath->string()).ToLocal(&exports)) {
             if (tryCatch.HasCaught()) {
                 JsRuntime::State::logger().error(
-                        "Plugin '{}' failed to load: {}", name, describeException(isolate, context, tryCatch));
+                        "Plugin '{}' failed to load: {}", key, describeException(isolate, context, tryCatch));
             }
             const std::string err = tryCatch.HasCaught() ? extractExceptionMessage(isolate, context, tryCatch)
                                                          : "module require failed";
@@ -698,7 +706,7 @@ auto PluginLifecycle::load(JsRuntime::State& state, const Plugin::JsPlugin& plug
             if (!called) {
                 if (tryCatch.HasCaught()) {
                     JsRuntime::State::logger().error(
-                            "Plugin '{}' entry threw: {}", name, describeException(isolate, context, tryCatch));
+                            "Plugin '{}' entry threw: {}", key, describeException(isolate, context, tryCatch));
                 }
                 const std::string err = tryCatch.HasCaught() ? extractExceptionMessage(isolate, context, tryCatch)
                                                              : "plugin entry threw";
@@ -714,7 +722,7 @@ auto PluginLifecycle::load(JsRuntime::State& state, const Plugin::JsPlugin& plug
                 disposer.fn.Reset(isolate, disposeVal.As<v8::Function>());
                 record->disposers.push_back(std::move(disposer));
             } else {
-                warnIfAsync(name, disposeVal, "the plugin entry");
+                warnIfAsync(key, disposeVal, "the plugin entry");
             }
         } else if (entry->IsObject() && !functionProp(context, entry.As<v8::Object>(), "onLoad").IsEmpty()) {
             const auto           object    = entry.As<v8::Object>();
@@ -723,7 +731,7 @@ auto PluginLifecycle::load(JsRuntime::State& state, const Plugin::JsPlugin& plug
             if (!functionProp(context, object, "onLoad")->Call(context, object, 1, ctxArgs).ToLocal(&loadResult)) {
                 if (tryCatch.HasCaught()) {
                     JsRuntime::State::logger().error(
-                            "Plugin '{}' onLoad threw: {}", name, describeException(isolate, context, tryCatch));
+                            "Plugin '{}' onLoad threw: {}", key, describeException(isolate, context, tryCatch));
                 }
                 const std::string err = tryCatch.HasCaught() ? extractExceptionMessage(isolate, context, tryCatch)
                                                              : "plugin onLoad threw";
@@ -733,7 +741,7 @@ auto PluginLifecycle::load(JsRuntime::State& state, const Plugin::JsPlugin& plug
                 rollback();
                 return jsError(err, CommonErrorCode::CallbackFailed);
             }
-            warnIfAsync(name, loadResult, "onLoad");
+            warnIfAsync(key, loadResult, "onLoad");
             if (const auto onUnload = functionProp(context, object, "onUnload"); !onUnload.IsEmpty()) {
                 record->onUnload.Reset(isolate, onUnload);
                 record->onUnloadThis.Reset(isolate, object);
@@ -742,13 +750,13 @@ auto PluginLifecycle::load(JsRuntime::State& state, const Plugin::JsPlugin& plug
             JsRuntime::State::logger().warn(
                     "'{}': the main entry exports neither a function nor an object with onLoad, so nothing was "
                     "called. Export the plugin as `export default` or `export function onLoad`.",
-                    name);
+                    key);
         }
     }
 
     {
         std::lock_guard lock(state.mMutex);
-        state.mRecords.emplace(name, std::move(record));
+        state.mRecords.emplace(key, std::move(record));
     }
     return {};
 }
@@ -817,7 +825,7 @@ auto PluginLifecycle::reload(JsRuntime::State& state, const std::string_view nam
     {
         std::lock_guard lock(state.mMutex);
         for (auto const& queued: state.mQueue) {
-            if (queued && queued->name() == name) {
+            if (queued && Plugin::Detail::ownerKeyOf(*queued) == name) {
                 plugin = queued;
                 break;
             }

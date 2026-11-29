@@ -1,5 +1,4 @@
 #pragma once
-
 #include <CloverNT/Runtime/Nt.h>
 
 #include <array>
@@ -356,7 +355,9 @@ namespace Detail {
 
 [[nodiscard]] inline auto credential() -> std::optional<Credential> {
     std::optional<Credential> out;
-    (void) CloverPacketCredential(&Detail::credentialSink, &out);
+    if (CloverPacketCredential(&Detail::credentialSink, &out) == 0) {
+        return std::nullopt;
+    }
     return out;
 }
 
@@ -372,15 +373,19 @@ namespace Detail {
 [[nodiscard]] inline auto receive(const std::string_view          command,
                                   const std::chrono::milliseconds timeout = kDefaultTimeout) -> std::optional<Packet> {
     std::optional<Packet> out;
-    (void) CloverPacketReceiveByCommand(
-            command.data(), command.size(), Detail::clampTimeoutMs(timeout), &Detail::packetSink, &out);
+    if (CloverPacketReceiveByCommand(
+                command.data(), command.size(), Detail::clampTimeoutMs(timeout), &Detail::packetSink, &out) == 0) {
+        return std::nullopt;
+    }
     return out;
 }
 
 [[nodiscard]] inline auto receive(const std::uint32_t seq, const std::chrono::milliseconds timeout = kDefaultTimeout)
         -> std::optional<Packet> {
     std::optional<Packet> out;
-    (void) CloverPacketReceiveBySequence(seq, Detail::clampTimeoutMs(timeout), &Detail::packetSink, &out);
+    if (CloverPacketReceiveBySequence(seq, Detail::clampTimeoutMs(timeout), &Detail::packetSink, &out) == 0) {
+        return std::nullopt;
+    }
     return out;
 }
 
@@ -389,13 +394,15 @@ namespace Detail {
                                const std::chrono::milliseconds     timeout = kDefaultTimeout) -> std::optional<Packet> {
     if (const auto fn = Detail::packetCallFn(); fn != nullptr) {
         std::optional<Packet> out;
-        (void) fn(command.data(),
-                  command.size(),
-                  body.data(),
-                  body.size(),
-                  Detail::clampTimeoutMs(timeout),
-                  &Detail::packetSink,
-                  &out);
+        if (fn(command.data(),
+               command.size(),
+               body.data(),
+               body.size(),
+               Detail::clampTimeoutMs(timeout),
+               &Detail::packetSink,
+               &out) == 0) {
+            return std::nullopt;
+        }
         return out;
     }
     std::uint32_t seq = 0;

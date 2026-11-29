@@ -1,4 +1,5 @@
 import {createFontsApi} from "../renderer/core/fonts-api";
+import {createPluginBridgeApi} from "../renderer/core/plugin-bridge";
 import {createRuntimeApi} from "../renderer/core/runtime-api";
 import {createUiApi} from "../renderer/core/ui-api";
 
@@ -10,4 +11,5 @@ win.clovernt = {
     ui: createUiApi(),
     runtime: createRuntimeApi(),
     fonts: createFontsApi(),
+    bridge: createPluginBridgeApi(),
 };

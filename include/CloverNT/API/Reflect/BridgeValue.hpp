@@ -1,8 +1,8 @@
 #pragma once
-
 #include <CloverNT/API/Expected.hpp>
 #include <CloverNT/API/Macros.hpp>
 #include <CloverNT/API/Reflect/Aggregate.hpp>
+#include <CloverNT/API/Reflect/Buffer.hpp>
 #include <CloverNT/API/Reflect/TypeId.hpp>
 
 #include <atomic>
@@ -26,212 +26,8 @@
 
 namespace CloverNT::Reflect {
 
-enum class BridgeErrorCode : std::int32_t {
-    TypeMismatch = 1000,
-    ArityMismatch,
-    MissingField,
-    IntegerOverflow,
-    EnumOutOfRange,
-    CircularReference,
-    DepthExceeded,
-    ObjectRevoked,
-    BorrowExpired,
-    ReadonlyViolation,
-    CrossThreadSyncCallForbidden,
-    PromiseReturnedToSyncCaller,
-    PermissionDenied,
-    MemberNotFound,
-    ExecutionFailed,
-};
-
-[[nodiscard]] inline auto bridgeError(const BridgeErrorCode code, std::string message) -> Error {
-    return makeError(ErrorCategory::Event, std::move(message), static_cast<std::int32_t>(code));
-}
-
-[[nodiscard]] inline auto bridgeUnexpected(const BridgeErrorCode code, std::string message) -> std::unexpected<Error> {
-    return unexpected(bridgeError(code, std::move(message)));
-}
-
-class CloverNT_API PluginActivity final {
-public:
-    class Guard final {
-    public:
-        Guard() noexcept = default;
-        explicit Guard(PluginActivity* activity) noexcept : mActivity(activity) {}
-
-        Guard(const Guard&)            = delete;
-        Guard& operator=(const Guard&) = delete;
-
-        Guard(Guard&& other) noexcept : mActivity(std::exchange(other.mActivity, nullptr)) {}
-
-        auto operator=(Guard&& other) noexcept -> Guard& {
-            if (this != &other) {
-                release();
-                mActivity = std::exchange(other.mActivity, nullptr);
-            }
-            return *this;
-        }
-
-        ~Guard() {
-            release();
-        }
-
-        [[nodiscard]] explicit operator bool() const noexcept {
-            return mActivity != nullptr;
-        }
-
-    private:
-        void release() noexcept {
-            if (mActivity != nullptr) {
-                mActivity->leave();
-                mActivity = nullptr;
-            }
-        }
-
-        PluginActivity* mActivity{};
-    };
-
-    explicit PluginActivity(std::string pluginName) noexcept : mPluginName(std::move(pluginName)) {}
-    PluginActivity(const PluginActivity&)            = delete;
-    PluginActivity& operator=(const PluginActivity&) = delete;
-
-    [[nodiscard]] auto pluginName() const noexcept -> std::string_view {
-        return mPluginName;
-    }
-
-    [[nodiscard]] bool isClosing() const noexcept {
-        return mClosing.load(std::memory_order_acquire);
-    }
-
-    [[nodiscard]] auto tryEnter() noexcept -> Guard {
-        if (mClosing.load(std::memory_order_acquire)) {
-            return Guard{};
-        }
-        mInFlight.fetch_add(1, std::memory_order_seq_cst);
-        if (mClosing.load(std::memory_order_seq_cst)) {
-            leave();
-            return Guard{};
-        }
-        return Guard{this};
-    }
-
-    void beginClose() noexcept {
-        mClosing.store(true, std::memory_order_seq_cst);
-    }
-
-    void reopen() noexcept {
-        mClosing.store(false, std::memory_order_seq_cst);
-    }
-
-    [[nodiscard]] auto inFlight() const noexcept -> std::uint32_t {
-        return mInFlight.load(std::memory_order_acquire);
-    }
-
-    [[nodiscard]] bool waitIdleFor(std::uint32_t timeoutMs);
-    void               waitIdle();
-
-private:
-    void leave() noexcept;
-
-    std::string             mPluginName;
-    std::atomic<bool>       mClosing{false};
-    std::atomic<uint32_t>   mInFlight{0};
-    std::atomic<uint32_t>   mWaiters{0};
-    std::mutex              mWaitMutex;
-    std::condition_variable mWaitCv;
-};
-
 struct BridgeValue;
 struct ClassDescriptor;
-
-struct BorrowLease {
-    std::atomic<bool>                  alive{true};
-    mutable std::mutex                 hookMutex;
-    std::vector<std::function<void()>> onRevokeHooks;
-
-    void addRevokeHook(std::function<void()> hook) {
-        if (!hook) {
-            return;
-        }
-        {
-            std::lock_guard lock(hookMutex);
-            if (alive.load(std::memory_order_acquire)) {
-                onRevokeHooks.push_back(std::move(hook));
-                return;
-            }
-        }
-        hook();
-    }
-
-    void revoke() noexcept {
-        if (!alive.exchange(false, std::memory_order_acq_rel)) {
-            return;
-        }
-        std::vector<std::function<void()>> hooks;
-        {
-            std::lock_guard lock(hookMutex);
-            hooks.swap(onRevokeHooks);
-        }
-        for (auto& hook: hooks) {
-            try {
-                hook();
-            } catch (...) {}
-        }
-    }
-};
-
-class BorrowScopeGuard final {
-public:
-    BorrowScopeGuard() : mLease(std::make_shared<BorrowLease>()) {}
-    BorrowScopeGuard(const BorrowScopeGuard&)            = delete;
-    BorrowScopeGuard& operator=(const BorrowScopeGuard&) = delete;
-    ~BorrowScopeGuard() {
-        if (mLease) {
-            mLease->revoke();
-        }
-    }
-
-    [[nodiscard]] auto lease() const noexcept -> const std::shared_ptr<BorrowLease>& {
-        return mLease;
-    }
-
-private:
-    std::shared_ptr<BorrowLease> mLease;
-};
-
-template <class T>
-struct Borrowed {
-    T* ptr{};
-
-    [[nodiscard]] constexpr auto get() const noexcept -> T* {
-        return ptr;
-    }
-
-    [[nodiscard]] constexpr auto operator->() const noexcept -> T* {
-        return ptr;
-    }
-
-    [[nodiscard]] constexpr auto operator*() const noexcept -> T& {
-        return *ptr;
-    }
-
-    [[nodiscard]] constexpr explicit operator bool() const noexcept {
-        return ptr != nullptr;
-    }
-};
-
-template <class T>
-struct DisableAggregate<Borrowed<T>> : std::true_type {};
-
-template <class T>
-[[nodiscard]] constexpr auto borrow(T* ptr) noexcept -> Borrowed<T> {
-    return Borrowed<T>{ptr};
-}
-
-template <class T>
-[[nodiscard]] constexpr auto borrow(T& ref) noexcept -> Borrowed<T> {
-    return Borrowed<T>{std::addressof(ref)};
-}
 
 class CloverNT_API RevocableObjectCell final : public std::enable_shared_from_this<RevocableObjectCell> {
 public:
@@ -397,6 +193,7 @@ struct BridgeValue {
                                  double,
                                  std::string,
                                  Bytes,
+                                 BridgeTypedBytes,
                                  Array,
                                  Object,
                                  std::shared_ptr<RevocableObjectCell>,
@@ -409,7 +206,7 @@ struct BridgeValue {
 
     BridgeValue() = default;
     // ReSharper disable once CppNonExplicitConvertingConstructor
-    BridgeValue(std::nullptr_t) noexcept : data(nullptr) {}
+    BridgeValue(std::nullptr_t) noexcept {}
     // ReSharper disable once CppNonExplicitConvertingConstructor
     BridgeValue(const bool v) noexcept : data(v) {}
     // ReSharper disable once CppNonExplicitConvertingConstructor
@@ -422,6 +219,8 @@ struct BridgeValue {
     BridgeValue(std::string v) noexcept : data(std::move(v)) {}
     // ReSharper disable once CppNonExplicitConvertingConstructor
     BridgeValue(Bytes v) noexcept : data(std::move(v)) {}
+    // ReSharper disable once CppNonExplicitConvertingConstructor
+    BridgeValue(BridgeTypedBytes v) noexcept : data(std::move(v)) {}
     // ReSharper disable once CppNonExplicitConvertingConstructor
     BridgeValue(Array v) noexcept : data(std::move(v)) {}
     // ReSharper disable once CppNonExplicitConvertingConstructor
@@ -463,7 +262,7 @@ struct BridgeValue {
 
     [[nodiscard]] auto kindName() const noexcept -> std::string_view {
         return std::visit(
-                []<class Alt>(const Alt&) -> std::string_view {
+                []<class Alt>(const Alt& alt) -> std::string_view {
                     if constexpr (std::same_as<Alt, std::nullptr_t>) {
                         return "null";
                     } else if constexpr (std::same_as<Alt, bool>) {
@@ -475,6 +274,11 @@ struct BridgeValue {
                         return "string";
                     } else if constexpr (std::same_as<Alt, Bytes>) {
                         return "Uint8Array";
+                    } else if constexpr (std::same_as<Alt, BridgeTypedBytes>) {
+                        if (alt.asArrayBuffer) {
+                            return alt.buffer.isShared() ? "SharedArrayBuffer" : "ArrayBuffer";
+                        }
+                        return scalarElementTsName(alt.elementKind);
                     } else if constexpr (std::same_as<Alt, Array>) {
                         return "array";
                     } else if constexpr (std::same_as<Alt, Object>) {
@@ -508,7 +312,7 @@ struct BridgeValue {
 template <>
 struct DisableAggregate<BridgeValue> : std::true_type {};
 
-class CloverNT_API BridgeAsyncState final {
+class CloverNT_API BridgeAsyncState final : public std::enable_shared_from_this<BridgeAsyncState> {
 public:
     using Continuation = std::function<void(const Expected<BridgeValue>&)>;
 

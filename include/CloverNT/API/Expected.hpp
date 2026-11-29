@@ -1,5 +1,4 @@
 #pragma once
-
 #include <cstdint>
 #include <exception>
 #include <expected>
@@ -23,6 +22,7 @@ enum class ErrorCategory : std::uint8_t {
     Memory,
     Logger,
     Json,
+    Bridge,
 };
 
 enum class CommonErrorCode : std::int32_t {
@@ -166,7 +166,7 @@ using Expected = std::expected<T, Error>;
 
 [[nodiscard]] inline auto fromCurrentException(const ErrorCategory   category = ErrorCategory::General,
                                                const CommonErrorCode code = CommonErrorCode::OperationFailed) -> Error {
-    auto exceptionPtr = std::current_exception();
+    const auto exceptionPtr = std::current_exception();
     if (!exceptionPtr) {
         return makeError(category, code, "unknown exception");
     }

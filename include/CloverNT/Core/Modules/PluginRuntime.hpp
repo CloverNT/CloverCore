@@ -1,6 +1,7 @@
 #pragma once
 #include <CloverNT/API/Plugin/Manifest.hpp>
 #include <CloverNT/API/Plugin/Plugin.hpp>
+#include <CloverNT/API/Plugin/PluginLoader.hpp>
 #include <CloverNT/API/Plugin/PluginManager.hpp>
 #include <CloverNT/Core/Modules/ModuleBase.hpp>
 
@@ -10,14 +11,16 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 namespace CloverNT::Plugin {
+class MixedPlugin;
 class NativePlugin;
-}
+} // namespace CloverNT::Plugin
 
 namespace CloverNT::Core::Modules {
 
@@ -25,9 +28,20 @@ class JsRuntime;
 
 class PluginRuntime final : public ModuleBase {
 public:
+    struct SubPluginSpec {
+        std::string                                     id;
+        std::string                                     type;
+        std::string                                     entry;
+        std::optional<std::string>                      preloadEntry;
+        std::optional<std::string>                      rendererEntry;
+        std::optional<std::string>                      platform;
+        std::map<std::string, std::string, std::less<>> extraInfo;
+    };
+
     struct ManifestEntry {
-        Plugin::Manifest      manifest;
-        std::filesystem::path directory;
+        Plugin::Manifest           manifest;
+        std::filesystem::path      directory;
+        std::vector<SubPluginSpec> subPlugins;
     };
 
     PluginRuntime();
@@ -60,12 +74,28 @@ public:
 private:
     enum class TeardownMode { HotUnload, BulkUnload, RuntimeShutdown, ProcessExit };
 
+    [[nodiscard]] auto teardownUnit(std::shared_ptr<Plugin::Plugin> const& unit,
+                                    std::string_view                       ownerKey,
+                                    TeardownMode                           mode,
+                                    bool*                                  outCommitted = nullptr) -> Expected<void>;
+    [[nodiscard]] auto teardownMixedPlugin(std::shared_ptr<Plugin::MixedPlugin> const& mixed, TeardownMode mode)
+            -> Expected<void>;
     [[nodiscard]] auto teardownPlugin(std::shared_ptr<Plugin::Plugin> const& plugin,
                                       TeardownMode                           mode) -> Expected<void>;
+    [[nodiscard]] auto loadNativeUnit(Plugin::Manifest             manifest,
+                                      std::filesystem::path const& directory,
+                                      std::string_view ownerKey) -> Expected<std::shared_ptr<Plugin::NativePlugin>>;
     [[nodiscard]] auto loadNativePlugin(Plugin::Manifest manifest, std::filesystem::path const& directory)
             -> Expected<std::shared_ptr<Plugin::NativePlugin>>;
     [[nodiscard]] auto reloadNativePlugin(std::shared_ptr<Plugin::NativePlugin> const& plugin) -> Expected<void>;
     void               commitNativePlugin(std::shared_ptr<Plugin::NativePlugin> const& plugin);
+    [[nodiscard]] auto loadMixedPlugin(const Plugin::Manifest&      manifest,
+                                       std::vector<SubPluginSpec>   subPlugins,
+                                       std::filesystem::path const& directory,
+                                       bool                         silentLog      = false,
+                                       bool*                        outTouchesView = nullptr) -> Expected<void>;
+    [[nodiscard]] auto reloadMixedPlugin(std::shared_ptr<Plugin::MixedPlugin> const& plugin) -> Expected<void>;
+    void               settlePendingMixedBoot(std::string const& pluginName);
     [[nodiscard]] auto initializeState() -> Expected<void>;
     [[nodiscard]] auto loadConfiguredPlugins() -> Expected<void>;
     [[nodiscard]] auto unloadLoadedPlugins() -> Expected<void>;
@@ -123,12 +153,25 @@ private:
     LoadReporter                                                        mReporter;
 
     struct PendingExternal {
-        std::string           name;
-        std::string           loaderId; // == manifest.type
-        std::filesystem::path directory;
+        std::string                                 name;
+        std::string                                 loaderId; // == categoryOf(type)
+        std::filesystem::path                       directory;
+        std::optional<Plugin::PluginUnitDescriptor> unit;
+        std::shared_ptr<Plugin::Plugin>             unitPlugin;
     };
-    std::vector<PendingExternal>                       mPendingExternal;
-    std::vector<std::shared_ptr<Plugin::PluginLoader>> mLoaders;
+    struct PendingMixedBoot {
+        std::shared_ptr<Plugin::MixedPlugin> mixed;
+        std::size_t                          remainingJsUnits{};
+        std::size_t                          remainingExternalUnits{};
+        bool                                 unloadable{true};
+        bool                                 failed{false};
+        std::string                          failureReason;
+    };
+    std::vector<PendingExternal>                                     mPendingExternal;
+    std::map<std::string, PendingMixedBoot, std::less<>>             mPendingMixed;
+    std::map<std::string, std::string, std::less<>>                  mPendingMixedJsUnits; // ownerKey -> pluginName
+    std::map<std::string, Plugin::PluginUnitDescriptor, std::less<>> mExternalUnits;       // ownerKey -> descriptor
+    std::vector<std::shared_ptr<Plugin::PluginLoader>>               mLoaders;
 };
 
 } // namespace CloverNT::Core::Modules

@@ -1,7 +1,9 @@
 #include <CloverNT/API/Logger.hpp>
 #include <CloverNT/API/Memory/Hook.hpp>
 #include <CloverNT/API/Plugin/PluginManager.hpp>
+#include <CloverNT/API/Shim/Shim.hpp>
 #include <CloverNT/Core/Platform/NodeEnvironmentGate.hpp>
+#include <CloverNT/Core/Utils/System.hpp>
 
 #include <exception>
 #include <memory>
@@ -22,6 +24,16 @@ namespace {
                                               node::StartExecutionCallback,
                                               node::EmbedderPreloadCallback);
     using StrSig  = v8::MaybeLocal<v8::Value>(node::Environment*, std::string_view, node::EmbedderPreloadCallback);
+
+    constexpr std::string_view kLoadEnvExecSig =
+            "node::LoadEnvironment(node::Environment*, "
+            "std::function<v8::MaybeLocal<v8::Value>(node::StartExecutionCallbackInfo const&)>, "
+            "std::function<void(node::Environment*, v8::Local<v8::Value>, v8::Local<v8::Value>)>)";
+
+    constexpr std::string_view kLoadEnvStrSig =
+            "node::LoadEnvironment(node::Environment*, "
+            "std::basic_string_view<char, std::char_traits<char>>, "
+            "std::function<void(node::Environment*, v8::Local<v8::Value>, v8::Local<v8::Value>)>)";
 
 } // namespace
 
@@ -61,21 +73,37 @@ private:
             return;
         }
 
-        constexpr auto execFn = static_cast<ExecSig*>(&node::LoadEnvironment);
-        constexpr auto strFn  = static_cast<StrSig*>(&node::LoadEnvironment);
-        bool           any    = false;
-        const auto     owner  = Plugin::PluginManager::getPlugin("CloverCore");
-        if (auto hook = Memory::Hook::Inline::create(execFn, &Impl::detourLoadEnvExec, {.owner = owner}); hook) {
-            mExecHook.emplace(std::move(hook).value());
-            any = true;
-        } else {
-            logger().error("NodeEnvironmentGate: failed to hook LoadEnvironment(exec): {}", hook.error().message);
+        const auto bound = Shim::bindModule(Utils::System::GetCurrentModuleHandle(), {.moduleLabel = "CloverCore"});
+        if (!bound) {
+            logger().error("NodeEnvironmentGate: failed to bind CloverCore V8/Node imports ({}); JS runtime disabled",
+                           bound.error().message);
+            return;
         }
-        if (auto hook = Memory::Hook::Inline::create(strFn, &Impl::detourLoadEnvStr, {.owner = owner}); hook) {
-            mStrHook.emplace(std::move(hook).value());
-            any = true;
-        } else {
-            logger().error("NodeEnvironmentGate: failed to hook LoadEnvironment(str): {}", hook.error().message);
+
+        auto* const execFn = Shim::resolve<ExecSig*>(kLoadEnvExecSig);
+        auto* const strFn  = Shim::resolve<StrSig*>(kLoadEnvStrSig);
+        if (execFn == nullptr && strFn == nullptr) {
+            logger().error("NodeEnvironmentGate: node::LoadEnvironment not found in host runtime; JS runtime disabled");
+            return;
+        }
+
+        bool       any   = false;
+        const auto owner = Plugin::PluginManager::getPlugin("CloverCore");
+        if (execFn != nullptr) {
+            if (auto hook = Memory::Hook::Inline::create(execFn, &Impl::detourLoadEnvExec, {.owner = owner}); hook) {
+                mExecHook.emplace(std::move(hook).value());
+                any = true;
+            } else {
+                logger().error("NodeEnvironmentGate: failed to hook LoadEnvironment(exec): {}", hook.error().message);
+            }
+        }
+        if (strFn != nullptr) {
+            if (auto hook = Memory::Hook::Inline::create(strFn, &Impl::detourLoadEnvStr, {.owner = owner}); hook) {
+                mStrHook.emplace(std::move(hook).value());
+                any = true;
+            } else {
+                logger().error("NodeEnvironmentGate: failed to hook LoadEnvironment(str): {}", hook.error().message);
+            }
         }
 
         if (any) {

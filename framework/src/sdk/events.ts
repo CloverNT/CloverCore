@@ -19,12 +19,12 @@ export interface CloverEventMap extends CloverBuiltinEventMap {
 }
 
 export const EventPriority = {
+    Monitor: -128,
     Lowest: 0,
     Low: 1,
     Normal: 2,
     High: 3,
     Highest: 4,
-    Monitor: 5,
 } as const satisfies Record<keyof typeof NativeEventPriority, NativeEventPriority>;
 
 export type EventPriorityValue = (typeof EventPriority)[keyof typeof EventPriority];
@@ -55,13 +55,21 @@ export type MonitorEventArgsOf<T> = [T] extends [void]
         ? ReadonlyTuple<T>
         : [payload: ReadonlyPayload<T>];
 
-export type EventContextFor<K, P extends EventPriorityValue> = P extends typeof EventPriority.Monitor
-    ? ReadonlyEventContext
-    : K extends CloverBuiltinEventName
-        ? CloverBuiltinEventSpecs[K]["cancellable"] extends true
-            ? CancellableEventContext
-            : ReadonlyEventContext
-        : CancellableEventContext;
+export type EventArgsFor<T, P extends EventPriorityValue> = [P] extends [never]
+    ? never
+    : [typeof EventPriority.Monitor] extends [P]
+        ? MonitorEventArgsOf<T>
+        : EventArgsOf<T>;
+
+export type EventContextFor<K, P extends EventPriorityValue> = [P] extends [never]
+    ? never
+    : [typeof EventPriority.Monitor] extends [P]
+        ? ReadonlyEventContext
+        : K extends CloverBuiltinEventName
+            ? CloverBuiltinEventSpecs[K]["cancellable"] extends true
+                ? CancellableEventContext
+                : ReadonlyEventContext
+            : CancellableEventContext;
 
 type UntypedTopic<TName extends string> = [TName] extends [keyof CloverEventMap] ? never : TName;
 
@@ -76,7 +84,7 @@ type UntypedEmittableTopic<TName extends string> = TName extends `clovernt:${str
 export interface CloverEvents {
     on<K extends keyof CloverEventMap, P extends EventPriorityValue = typeof EventPriority.Normal>(
         name: K,
-        callback: (...args: [...EventArgsOf<CloverEventMap[K]>, ctx: EventContextFor<K, P>]) => unknown,
+        callback: (...args: [...EventArgsFor<CloverEventMap[K], P>, ctx: EventContextFor<K, P>]) => unknown,
         priority?: P,
     ): number;
 
@@ -88,7 +96,7 @@ export interface CloverEvents {
 
     once<K extends keyof CloverEventMap, P extends EventPriorityValue = typeof EventPriority.Normal>(
         name: K,
-        callback: (...args: [...EventArgsOf<CloverEventMap[K]>, ctx: EventContextFor<K, P>]) => unknown,
+        callback: (...args: [...EventArgsFor<CloverEventMap[K], P>, ctx: EventContextFor<K, P>]) => unknown,
         priority?: P,
     ): number;
 

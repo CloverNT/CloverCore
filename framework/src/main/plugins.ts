@@ -13,23 +13,80 @@ import type {
 import type {CloverBinding} from "./binding";
 import {readPluginLogo} from "./plugin-logo";
 
+interface ManifestUnit {
+    type?: unknown;
+    entry?: unknown;
+    preloadEntry?: unknown;
+    rendererEntry?: unknown;
+    platform?: unknown;
+}
+
 interface Manifest {
+    type?: unknown;
     logo?: unknown;
     entry?: string;
     preloadEntry?: string;
     rendererEntry?: string;
+    plugins?: unknown;
     dependencies?: Record<string, string>;
     optionalDependencies?: Record<string, string>;
 }
+
+type StandaloneEntryKind = Exclude<PluginEntryKind, "native">;
 
 const ENTRY_FIELDS = {
     main: "entry",
     preload: "preloadEntry",
     renderer: "rendererEntry",
-} as const satisfies Record<PluginEntryKind, keyof Manifest>;
+} as const satisfies Record<StandaloneEntryKind, keyof Manifest>;
+
+const CURRENT_PLATFORM = process.platform === "win32" ? "windows" : process.platform;
 
 function kindOf(type: string): PluginKind {
-    return type === "clover" ? "native" : type === "cloverjs" ? "js" : "external";
+    if (type === "clover") return "native";
+    if (type === "cloverjs") return "js";
+    if (type === "clovermixed" || type === "mixed") return "mixed";
+    return "external";
+}
+
+function supportsUnitPlatform(platform: unknown): boolean {
+    if (typeof platform !== "string" || platform.length === 0 || platform === "any") {
+        return true;
+    }
+    return platform === CURRENT_PLATFORM;
+}
+
+function nonEmptyString(value: unknown): boolean {
+    return typeof value === "string" && value.length > 0;
+}
+
+function extractEntries(manifest: Manifest, kind: PluginKind): PluginEntryKind[] {
+    if (kind === "mixed" || manifest.type === "mixed") {
+        if (!Array.isArray(manifest.plugins)) {
+            return [];
+        }
+        const found = new Set<PluginEntryKind>();
+        for (const raw of manifest.plugins) {
+            if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+                continue;
+            }
+            const unit = raw as ManifestUnit;
+            if (!supportsUnitPlatform(unit.platform)) {
+                continue;
+            }
+            if (unit.type === "native") {
+                if (nonEmptyString(unit.entry)) found.add("native");
+            } else {
+                if (nonEmptyString(unit.entry)) found.add("main");
+                if (nonEmptyString(unit.preloadEntry)) found.add("preload");
+                if (nonEmptyString(unit.rendererEntry)) found.add("renderer");
+            }
+        }
+        return (["native", "main", "preload", "renderer"] as const).filter((entry) => found.has(entry));
+    }
+    return (Object.keys(ENTRY_FIELDS) as StandaloneEntryKind[]).filter((entry) =>
+        nonEmptyString(manifest[ENTRY_FIELDS[entry]]),
+    );
 }
 
 function dependencies(constraints: unknown, optional: boolean): PluginDependency[] {
@@ -59,11 +116,12 @@ function toItem(scan: PluginScan, pluginsDir: string): PluginItem {
     const name = scan.name.slice(scan.name.indexOf(":") + 1);
     const directory = join(pluginsDir, name);
     const manifest = readManifestSafe(directory);
+    const kind = kindOf(scan.type);
     return {
         id: scan.name,
         name,
         type: scan.type,
-        kind: kindOf(scan.type),
+        kind,
         version: scan.version,
         author: scan.author,
         description: scan.description,
@@ -71,7 +129,7 @@ function toItem(scan: PluginScan, pluginsDir: string): PluginItem {
         loaded: scan.loaded,
         unloadable: scan.unloadable,
         logoDataUrl: typeof manifest.logo === "string" ? readPluginLogo(directory, manifest.logo) : undefined,
-        entries: (Object.keys(ENTRY_FIELDS) as PluginEntryKind[]).filter((kind) => Boolean(manifest[ENTRY_FIELDS[kind]])),
+        entries: extractEntries(manifest, kind),
         dependencies: [
             ...dependencies(manifest.dependencies, false),
             ...dependencies(manifest.optionalDependencies, true),

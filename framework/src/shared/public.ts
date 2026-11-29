@@ -1,6 +1,17 @@
-export type CloverPluginKind = "native" | "js" | "external";
+import type {
+    CloverPluginLifecycleResult,
+    CloverPluginLoaderConfig,
+    CloverPluginUnitDescriptor,
+} from "../clovernt.gen";
+import type {WireSchema} from "./wire";
 
-export type CloverPluginEntryKind = "main" | "preload" | "renderer";
+export type {CloverPluginLifecycleResult, CloverPluginLoaderConfig, CloverPluginUnitDescriptor};
+
+export type CloverPluginLoader = CloverPluginLoaderConfig;
+
+export type CloverPluginKind = "native" | "js" | "mixed" | "external";
+
+export type CloverPluginEntryKind = "native" | "main" | "preload" | "renderer";
 
 export interface CloverPluginDependency {
     name: string;
@@ -109,4 +120,25 @@ export interface CloverFontsApi {
     installed(): Promise<CloverInstalledFont[]>;
 
     onChange(listener: (fonts: CloverFontSettings) => void): () => void;
+}
+
+export interface CloverRendererPluginBridge {
+    readonly pluginName: string;
+
+    call<R = unknown>(name: string, ...args: unknown[]): Promise<R>;
+
+    callWire(name: string, frame: Uint8Array): Promise<Uint8Array>;
+
+    callTyped<A extends unknown[], R>(
+        name: string,
+        argSchemas: { readonly [K in keyof A]: WireSchema<A[K]> },
+        returnSchema: WireSchema<R>,
+        ...args: A
+    ): Promise<R>;
+
+    subscribe<T = unknown>(name: string, onBatch: (batch: T[]) => void): Promise<() => void>;
+}
+
+export interface CloverRendererBridgeApi {
+    plugin(pluginName: string): CloverRendererPluginBridge;
 }

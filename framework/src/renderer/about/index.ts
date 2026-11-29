@@ -145,32 +145,46 @@ class AboutStage {
         );
         this.polarLight = new PolarLight(polarCanvas);
 
-        void invoke(Channel.GetRuntimeInfo).then((info) => {
-            if (this.disposed) {
-                return;
-            }
-            const coreVersion = h("button", {class: "clovernt-about__ver-btn", type: "button", onClick: developerModeClicker()}, info.version);
-            card.append(
-                aboutRow("CloverCore", coreVersion),
-                aboutRow("CloverLoader", h("span", "clovernt-about__val", info.loaderVersion)),
-                aboutRow("开源许可协议", h("span", "clovernt-about__val", PROJECT.license)),
-                ...environmentGroup(info),
-            );
-        });
-        void loadBrandAssets().then((assets) => {
-            if (this.disposed) {
-                return;
-            }
-            fallback.src = assets.fallbackUrl;
-            wordmark.src = assets.wordmarkUrl;
-            try {
-                this.model = new ModelViewer(modelCanvas, modelStage, assets.model, assets.luts);
-                fallback.classList.add("is-hidden");
-                this.model.loop.resume();
-            } catch (error) {
-                console.warn("[CloverNT UI] 3D logo unavailable, showing the image instead:", error);
-            }
-        });
+        void invoke(Channel.GetRuntimeInfo).then(
+            (info) => {
+                if (this.disposed) {
+                    return;
+                }
+                const coreVersion = h("button", {
+                    class: "clovernt-about__ver-btn",
+                    type: "button",
+                    onClick: developerModeClicker()
+                }, info.version);
+                card.append(
+                    aboutRow("CloverCore", coreVersion),
+                    aboutRow("CloverLoader", h("span", "clovernt-about__val", info.loaderVersion)),
+                    aboutRow("开源许可协议", h("span", "clovernt-about__val", PROJECT.license)),
+                    ...environmentGroup(info),
+                );
+            },
+            (error: unknown) => {
+                console.warn("[CloverNT UI] failed to load runtime info:", error);
+            },
+        );
+        void loadBrandAssets().then(
+            (assets) => {
+                if (this.disposed) {
+                    return;
+                }
+                fallback.src = assets.fallbackUrl;
+                wordmark.src = assets.wordmarkUrl;
+                try {
+                    this.model = new ModelViewer(modelCanvas, modelStage, assets.model, assets.luts);
+                    fallback.classList.add("is-hidden");
+                    this.model.loop.resume();
+                } catch (error) {
+                    console.warn("[CloverNT UI] 3D logo unavailable, showing the image instead:", error);
+                }
+            },
+            (error: unknown) => {
+                console.warn("[CloverNT UI] failed to load brand assets:", error);
+            },
+        );
     }
 
     sync(): void {

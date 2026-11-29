@@ -1,4 +1,5 @@
 #include <CloverNT/API/Logger.hpp>
+#include <CloverNT/API/Shim/Shim.hpp>
 #include <CloverNT/API/Utils/System.hpp>
 #include <CloverNT/Core/Platform/NodeEnvironmentGate.hpp>
 #include <CloverNT/Core/Utils/System.hpp>
@@ -137,6 +138,11 @@ void NodeEnvironmentGate::onPreloadState(const std::shared_ptr<State>& state,
         }
         v8::Isolate* isolate = v8::Isolate::GetCurrent();
         if (isolate == nullptr) {
+            return;
+        }
+        if (const auto abiCheck = Shim::verifyIsolateAbi(isolate); !abiCheck) {
+            logger().error("NodeEnvironmentGate: {}; JS runtime disabled while native substrate stays active",
+                           abiCheck.error().message);
             return;
         }
 

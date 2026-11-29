@@ -1,16 +1,21 @@
 #pragma once
+#include <CloverNT/API/Bridge/Bridge.hpp>
 #include <CloverNT/API/Events/BuiltInEvents.hpp>
 #include <CloverNT/API/Logger.hpp>
 #include <CloverNT/API/Nt/Packet.hpp>
+#include <CloverNT/API/Plugin/PluginLoader.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/JsRuntime.hpp>
 
 #include <Alka/Binding/Bind.hpp>
+#include <Alka/Binding/Naming.hpp>
 #include <Alka/Binding/Params.hpp>
+#include <Alka/Binding/Policy.hpp>
 #include <Alka/Convert/Buffers.hpp>
 #include <Alka/Convert/Containers.hpp>
 #include <Alka/Convert/Converter.hpp>
 #include <Alka/Convert/Primitives.hpp>
 #include <Alka/Convert/Records.hpp>
+#include <Alka/Core/NameOf.hpp>
 #include <Alka/Js/Function.hpp>
 #include <Alka/Js/Promise.hpp>
 #include <Alka/Js/Value.hpp>
@@ -23,10 +28,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -40,20 +48,71 @@ namespace CloverNT::Core::Modules::bridge {
 namespace Event = CloverNT::Event;
 using CloverNT::LogLevel;
 
+struct DefaultStringEnumPolicy {
+    static constexpr auto naming = Alka::naming(Alka::only<Alka::NameKind::EnumValue>(
+            [](const std::string_view name) { return Alka::Detail::recase(name, false); }));
+};
+
+struct ExposureStringEnumPolicy {
+    static constexpr auto naming = Alka::naming(Alka::rename<"MainOnly", "main">, DefaultStringEnumPolicy::naming);
+};
+
+template <Alka::Enum E, class NamingPolicy = DefaultStringEnumPolicy>
+struct JsStringEnum {
+    E value{};
+
+    constexpr JsStringEnum() noexcept = default;
+    constexpr JsStringEnum(const E v) noexcept : value(v) {}
+    constexpr operator E() const noexcept {
+        return value;
+    }
+
+    static constexpr auto entries = []<std::size_t... Is>(std::index_sequence<Is...>) {
+        return std::array<std::pair<E, Alka::NameText>, sizeof...(Is)>{std::pair<E, Alka::NameText>{
+                Alka::enumEntriesOf<E>[Is].mValue,
+                NamingPolicy::naming.apply(Alka::NameKind::EnumValue, Alka::enumEntriesOf<E>[Is].mName),
+        }...};
+    }(std::make_index_sequence<Alka::enumEntriesOf<E>.size()>{});
+};
+
+using JsDeliveryMode    = JsStringEnum<Event::DeliveryMode>;
+using JsVisibility      = JsStringEnum<Bridge::Visibility>;
+using JsExposure        = JsStringEnum<Bridge::Exposure, ExposureStringEnumPolicy>;
+using JsExecutionPolicy = JsStringEnum<Bridge::ExecutionPolicy>;
+using JsOverflowPolicy  = JsStringEnum<Bridge::OverflowPolicy>;
+
+struct JsAny : Alka::Value {
+    using Value::Value;
+};
+
+template <class T>
+struct JsPromiseValue : Alka::Value {
+    using Value::Value;
+};
+
 struct JsEventCallback : Alka::Value {
     using Value::Value;
 };
+
+struct JsSharedArrayBuffer : Alka::Value {
+    using Value::Value;
+};
+
+using JsPromiseAny          = JsPromiseValue<JsAny>;
+using JsBytesView           = Alka::SharedBufferView;
+using JsPromiseBytes        = JsPromiseValue<JsBytesView>;
+using JsStreamBatchCallback = Alka::Function<void(std::vector<JsAny>)>;
 
 class JsEventControl : public Alka::Trackable {
 public:
     JsEventControl(std::string             topic,
                    std::string             sourcePlugin,
-                   std::string             delivery,
+                   const Event::DeliveryMode delivery,
                    const bool              canCancel,
                    Event::EventInvocation* invocation) noexcept
         : mTopic(std::move(topic)),
           mSourcePlugin(std::move(sourcePlugin)),
-          mDelivery(std::move(delivery)),
+          mDelivery(delivery),
           mCanCancel(canCancel),
           mInvocation(invocation) {}
 
@@ -65,7 +124,7 @@ public:
         return mSourcePlugin;
     }
 
-    [[nodiscard]] auto delivery() const noexcept -> const std::string& {
+    [[nodiscard]] auto delivery() const noexcept -> JsDeliveryMode {
         return mDelivery;
     }
 
@@ -80,7 +139,7 @@ public:
 private:
     std::string             mTopic;
     std::string             mSourcePlugin;
-    std::string             mDelivery;
+    Event::DeliveryMode     mDelivery{Event::DeliveryMode::Sync};
     bool                    mCanCancel{false};
     bool                    mCancelledSnapshot{false};
     Event::EventInvocation* mInvocation{nullptr};
@@ -133,13 +192,56 @@ struct PluginScanDto {
 
 struct PluginActionResultDto {
     bool                       ok{};
-    std::optional<std::string> error;
+    std::optional<std::string> error{};
     double                     count{};
 };
 
 struct GuardSetResultDto {
     std::int32_t                                status{};
     std::variant<std::uint32_t, std::nullptr_t> lockedMask{nullptr};
+};
+
+struct PluginUnitDescriptorDto {
+    std::string                                     pluginName;
+    std::string                                     unitId;
+    std::string                                     ownerKey;
+    std::string                                     type;
+    std::string                                     directory;
+    std::optional<std::string>                      entry;
+    std::optional<std::string>                      preloadEntry;
+    std::optional<std::string>                      rendererEntry;
+    std::optional<std::string>                      platform;
+    std::map<std::string, std::string, std::less<>> extraInfo;
+
+    [[nodiscard]] static auto fromNative(const Plugin::PluginUnitDescriptor& unit) -> PluginUnitDescriptorDto {
+        return PluginUnitDescriptorDto{
+                .pluginName    = unit.pluginName,
+                .unitId        = unit.unitId,
+                .ownerKey      = unit.ownerKey,
+                .type          = unit.type,
+                .directory     = unit.directory.string(),
+                .entry         = unit.entry.empty() ? std::nullopt : std::optional<std::string>{unit.entry},
+                .preloadEntry  = unit.preloadEntry,
+                .rendererEntry = unit.rendererEntry,
+                .platform      = unit.platform,
+                .extraInfo     = unit.extraInfo,
+        };
+    }
+};
+
+struct PluginLifecycleResultDto {
+    bool                       ok{};
+    std::optional<std::string> error{};
+};
+
+struct PluginLoaderConfigDto {
+    std::string                                                                      id;
+    Alka::Function<PluginLifecycleResultDto(std::string)>                            load;
+    Alka::Function<PluginLifecycleResultDto(std::string)>                            unload;
+    Alka::Function<PluginLifecycleResultDto(std::string)>                            reload;
+    std::optional<Alka::Function<PluginLifecycleResultDto(PluginUnitDescriptorDto)>> loadUnit;
+    std::optional<Alka::Function<PluginLifecycleResultDto(PluginUnitDescriptorDto)>> unloadUnit;
+    std::optional<Alka::Function<PluginLifecycleResultDto(PluginUnitDescriptorDto)>> reloadUnit;
 };
 
 class PluginManagerApi : public Alka::Trackable {
@@ -155,7 +257,7 @@ public:
     [[nodiscard]] auto unloadWithResult(const std::string& name) const -> PluginActionResultDto;
     [[nodiscard]] auto reloadWithResult(const std::string& name) const -> PluginActionResultDto;
     [[nodiscard]] auto rescanWithResult() const -> PluginActionResultDto;
-    [[nodiscard]] bool registerLoader(std::string id, const Alka::Object& config) const;
+    [[nodiscard]] bool registerLoader(std::string id, const PluginLoaderConfigDto& config) const;
     [[nodiscard]] bool unregisterLoader(std::string id) const;
 
 private:
@@ -209,12 +311,116 @@ private:
     [[maybe_unused]] JsRuntime::State* mState;
 };
 
+struct BridgeExposeOptionsDto {
+    std::optional<JsVisibility> visibility;
+    std::optional<bool>         overwrite;
+};
+
+struct BridgeHandleOptionsDto {
+    std::optional<JsVisibility>      visibility;
+    std::optional<JsExposure>        exposure;
+    std::optional<JsExecutionPolicy> execution;
+    std::optional<bool>              overwrite;
+    std::optional<bool>              wire;
+};
+
+struct BridgeStreamOptionsDto {
+    std::optional<JsVisibility>     visibility;
+    std::optional<JsExposure>       exposure;
+    std::optional<double>           capacity;
+    std::optional<double>           maxBatchSize;
+    std::optional<JsOverflowPolicy> overflow;
+    std::optional<bool>             overwrite;
+};
+
+struct BridgeSharedMemoryOptionsDto {
+    std::optional<JsVisibility> visibility;
+    std::optional<bool>         create;
+};
+
+class BridgePeerApi : public Alka::Trackable {
+public:
+    BridgePeerApi(JsRuntime::State* state, std::string callerOwner, std::string targetPlugin) noexcept
+        : mState(state), mCallerOwner(std::move(callerOwner)), mTargetPlugin(std::move(targetPlugin)) {}
+
+    [[nodiscard]] bool has(std::string name) const;
+    [[nodiscard]] auto get(const Alka::CallInfo& call, std::string name) const -> Alka::Value;
+    [[nodiscard]] auto call(const Alka::CallInfo& call, std::string name, Alka::Rest<Alka::Value> args) const
+            -> JsPromiseAny;
+    [[nodiscard]] auto callSync(const Alka::CallInfo& call, std::string name, Alka::Rest<Alka::Value> args) const
+            -> Alka::Value;
+    [[nodiscard]] auto callWire(const Alka::CallInfo& call, std::string name, JsBytesView frame) const
+            -> JsPromiseBytes;
+    [[nodiscard]] auto callWireSync(const Alka::CallInfo& call, std::string name, JsBytesView frame) const
+            -> JsBytesView;
+    void               pushStream(const Alka::CallInfo& call, std::string name, Alka::Value item) const;
+    [[nodiscard]] auto subscribe(std::string name, JsStreamBatchCallback onBatch) const -> double;
+    [[nodiscard]] bool unsubscribe(double id) const;
+    [[nodiscard]] auto sharedMemory(const Alka::CallInfo&                       call,
+                                    std::string                                 name,
+                                    double                                      byteLength = 0.0,
+                                    std::optional<BridgeSharedMemoryOptionsDto> options    = std::nullopt) const
+            -> JsSharedArrayBuffer;
+
+private:
+    JsRuntime::State* mState;
+    std::string       mCallerOwner;
+    std::string       mTargetPlugin;
+};
+
+class BridgeApi : public Alka::Trackable {
+public:
+    BridgeApi(JsRuntime::State* state, std::string ownerName) noexcept
+        : mState(state), mOwnerName(std::move(ownerName)) {}
+
+    void               expose(const Alka::CallInfo&                 call,
+                              std::string                           name,
+                              Alka::Value                           value,
+                              std::optional<BridgeExposeOptionsDto> options = std::nullopt);
+    [[nodiscard]] bool unexpose(std::string name);
+    [[nodiscard]] bool has(std::string name) const;
+    [[nodiscard]] auto get(const Alka::CallInfo& call, std::string name) const -> Alka::Value;
+
+    [[nodiscard]] auto handle(std::string                           name,
+                              JsEventCallback                       callback,
+                              std::optional<BridgeHandleOptionsDto> options = std::nullopt) -> double;
+    [[nodiscard]] bool unhandle(std::variant<double, std::string> idOrName);
+    [[nodiscard]] auto call(const Alka::CallInfo& call, std::string name, Alka::Rest<Alka::Value> args) const
+            -> JsPromiseAny;
+    [[nodiscard]] auto callSync(const Alka::CallInfo& call, std::string name, Alka::Rest<Alka::Value> args) const
+            -> Alka::Value;
+    [[nodiscard]] auto callWire(const Alka::CallInfo& call, std::string name, JsBytesView frame) const
+            -> JsPromiseBytes;
+    [[nodiscard]] auto callWireSync(const Alka::CallInfo& call, std::string name, JsBytesView frame) const
+            -> JsBytesView;
+
+    void               createStream(std::string name, std::optional<BridgeStreamOptionsDto> options = std::nullopt);
+    void               pushStream(const Alka::CallInfo& call, std::string name, Alka::Value item) const;
+    [[nodiscard]] bool closeStream(std::string name);
+    [[nodiscard]] auto subscribe(std::string name, JsStreamBatchCallback onBatch) const -> double;
+    [[nodiscard]] bool unsubscribe(double id) const;
+
+    [[nodiscard]] auto sharedMemory(const Alka::CallInfo&                       call,
+                                    std::string                                 name,
+                                    double                                      byteLength = 0.0,
+                                    std::optional<BridgeSharedMemoryOptionsDto> options    = std::nullopt) const
+            -> JsSharedArrayBuffer;
+
+    [[nodiscard]] auto peer(std::string pluginName) -> BridgePeerApi*;
+
+private:
+    JsRuntime::State* mState;
+    std::string       mOwnerName;
+};
+
 void ensureAlkaClasses(v8::Isolate* isolate);
 
 [[nodiscard]] auto mintPluginManager(v8::Local<v8::Context> context, JsRuntime::State& state) -> v8::Local<v8::Value>;
 [[nodiscard]] auto mintLogger(v8::Local<v8::Context> context, JsRuntime::State& state, const std::string& scope)
         -> v8::Local<v8::Value>;
 [[nodiscard]] auto mintEvents(v8::Local<v8::Context> context, JsRuntime::State& state, const std::string& ownerName)
+        -> v8::Local<v8::Value>;
+[[nodiscard]] auto mintBridge(v8::Local<v8::Context> context, JsRuntime::State& state, const std::string& ownerName)
         -> v8::Local<v8::Value>;
 [[nodiscard]] auto mintPacket(v8::Local<v8::Context> context, JsRuntime::State& state) -> v8::Local<v8::Value>;
 
@@ -223,6 +429,95 @@ void clearBindings(JsRuntime::State& state);
 struct CloverntModule {};
 
 } // namespace CloverNT::Core::Modules::bridge
+
+template <Alka::Enum E, class NamingPolicy>
+struct Alka::Converter<CloverNT::Core::Modules::bridge::JsStringEnum<E, NamingPolicy>> {
+    using Wrapper = CloverNT::Core::Modules::bridge::JsStringEnum<E, NamingPolicy>;
+
+    static auto fromJs(ConvertCtx& cx, const v8::Local<v8::Value> value) -> Result<Wrapper> {
+        auto raw = Converter<std::string>::fromJs(cx, value);
+        if (!raw) {
+            return std::unexpected(std::move(raw).error());
+        }
+        for (const auto& [enumVal, jsName]: Wrapper::entries) {
+            if (*raw == jsName.view()) {
+                return Wrapper{enumVal};
+            }
+        }
+        std::string expected;
+        for (std::size_t i = 0; i < Wrapper::entries.size(); ++i) {
+            if (i > 0) {
+                expected += i + 1 == Wrapper::entries.size() ? ", or " : ", ";
+            }
+            expected += '\'';
+            expected += Wrapper::entries[i].second.view();
+            expected += '\'';
+        }
+        return std::unexpected(ConvertError{"invalid " + std::string(typeNameOf<E>.view()) + " '" + *raw +
+                                            "' (expected " + expected + ")"});
+    }
+
+    static auto toJs(ConvertCtx& cx, const Wrapper value) -> v8::Local<v8::Value> {
+        for (const auto& [enumVal, jsName]: Wrapper::entries) {
+            if (value.value == enumVal) {
+                return Detail::utf8ToJs(cx, jsName.view());
+            }
+        }
+        return Detail::utf8ToJs(cx, Wrapper::entries.empty() ? std::string_view{} : Wrapper::entries[0].second.view());
+    }
+};
+
+template <Alka::Enum E, class NamingPolicy>
+struct Alka::TsTypeName<CloverNT::Core::Modules::bridge::JsStringEnum<E, NamingPolicy>> {
+    using Wrapper = CloverNT::Core::Modules::bridge::JsStringEnum<E, NamingPolicy>;
+
+    static auto get(const TsNameRegistry&) -> TsType {
+        std::string unionText;
+        for (std::size_t i = 0; i < Wrapper::entries.size(); ++i) {
+            if (i > 0) {
+                unionText += " | ";
+            }
+            unionText += '"';
+            unionText += Wrapper::entries[i].second.view();
+            unionText += '"';
+        }
+        return {.mText = unionText.empty() ? "never" : std::move(unionText)};
+    }
+};
+
+template <>
+struct Alka::Converter<CloverNT::Core::Modules::bridge::JsAny> {
+    static auto fromJs(ConvertCtx& cx, const v8::Local<v8::Value> value)
+            -> Result<CloverNT::Core::Modules::bridge::JsAny> {
+        return CloverNT::Core::Modules::bridge::JsAny(cx, value);
+    }
+
+    static auto toJs(ConvertCtx& cx, const CloverNT::Core::Modules::bridge::JsAny& value) -> v8::Local<v8::Value> {
+        return Detail::handleToJs(cx, value, v8::Undefined(cx.mIsolate));
+    }
+};
+
+template <>
+struct Alka::TsTypeName<CloverNT::Core::Modules::bridge::JsAny> {
+    static auto get(const TsNameRegistry&) -> TsType {
+        return {.mText = "any"};
+    }
+};
+
+template <class T>
+struct Alka::Converter<CloverNT::Core::Modules::bridge::JsPromiseValue<T>> {
+    static auto toJs(ConvertCtx& cx, const CloverNT::Core::Modules::bridge::JsPromiseValue<T>& value)
+            -> v8::Local<v8::Value> {
+        return Detail::handleToJs(cx, value, v8::Undefined(cx.mIsolate));
+    }
+};
+
+template <class T>
+struct Alka::TsTypeName<CloverNT::Core::Modules::bridge::JsPromiseValue<T>> {
+    static auto get(const TsNameRegistry& reg) -> TsType {
+        return {.mText = "Promise<" + Detail::tsNameOf<T>(reg).mText + ">"};
+    }
+};
 
 template <>
 struct Alka::Converter<CloverNT::Core::Modules::bridge::JsEventCallback> {
@@ -236,8 +531,7 @@ struct Alka::Converter<CloverNT::Core::Modules::bridge::JsEventCallback> {
 
     static auto toJs(ConvertCtx& cx, const CloverNT::Core::Modules::bridge::JsEventCallback& value)
             -> v8::Local<v8::Value> {
-        return value.valid() && value.belongsTo(cx.mIsolate) ? value.local(cx.mIsolate)
-                                                             : v8::Undefined(cx.mIsolate).As<v8::Value>();
+        return Detail::handleToJs(cx, value, v8::Undefined(cx.mIsolate));
     }
 };
 
@@ -249,24 +543,49 @@ struct Alka::TsTypeName<CloverNT::Core::Modules::bridge::JsEventCallback> {
 };
 
 template <>
+struct Alka::Converter<CloverNT::Core::Modules::bridge::JsSharedArrayBuffer> {
+    static auto toJs(ConvertCtx& cx, const CloverNT::Core::Modules::bridge::JsSharedArrayBuffer& value)
+            -> v8::Local<v8::Value> {
+        return Detail::handleToJs(cx, value, v8::Undefined(cx.mIsolate));
+    }
+};
+
+template <>
+struct Alka::TsTypeName<CloverNT::Core::Modules::bridge::JsSharedArrayBuffer> {
+    static auto get(const TsNameRegistry&) -> TsType {
+        return {.mText = "SharedArrayBuffer"};
+    }
+};
+
+template <>
 struct Alka::Bind<CloverNT::Core::Modules::bridge::CloverntModule> : Module<"clovernt"> {
-    static constexpr auto doc     = "CloverNT plugin runtime API.";
-    static constexpr auto members = Alka::members(Alka::enumType<CloverNT::LogLevel>(),
-                                                  Alka::enumType<CloverNT::Nt::Encryption>(),
-                                                  Alka::enumType<CloverNT::Event::EventPriority>(),
-                                                  Alka::type<CloverNT::Core::Modules::bridge::JsLogger>,
-                                                  Alka::type<CloverNT::Core::Modules::bridge::PluginManagerApi>,
-                                                  Alka::type<CloverNT::Core::Modules::bridge::EventsApi>,
-                                                  Alka::type<CloverNT::Core::Modules::bridge::PacketApi>,
-                                                  Alka::type<CloverNT::Core::Modules::bridge::JsEventControl>,
-                                                  Alka::type<CloverNT::Core::Modules::bridge::PluginListDto>,
-                                                  Alka::type<CloverNT::Core::Modules::bridge::PluginScanDto>,
-                                                  Alka::type<CloverNT::Core::Modules::bridge::PluginActionResultDto>,
-                                                  Alka::type<CloverNT::Core::Modules::bridge::GuardSetResultDto>,
-                                                  Alka::type<CloverNT::Nt::Packet>,
-                                                  Alka::type<CloverNT::Nt::O3Packet>,
-                                                  Alka::type<CloverNT::Nt::Credential>,
-                                                  Alka::type<CloverNT::Event::DllLoadInfo>);
+    static constexpr auto doc = "CloverNT plugin runtime API.";
+    static constexpr auto members =
+            Alka::members(Alka::enumType<CloverNT::LogLevel>(),
+                          Alka::enumType<CloverNT::Nt::Encryption>(),
+                          Alka::enumType<CloverNT::Event::EventPriority>(),
+                          Alka::type<CloverNT::Core::Modules::bridge::JsLogger>,
+                          Alka::type<CloverNT::Core::Modules::bridge::PluginManagerApi>,
+                          Alka::type<CloverNT::Core::Modules::bridge::EventsApi>,
+                          Alka::type<CloverNT::Core::Modules::bridge::BridgeExposeOptionsDto>,
+                          Alka::type<CloverNT::Core::Modules::bridge::BridgeHandleOptionsDto>,
+                          Alka::type<CloverNT::Core::Modules::bridge::BridgeStreamOptionsDto>,
+                          Alka::type<CloverNT::Core::Modules::bridge::BridgeSharedMemoryOptionsDto>,
+                          Alka::type<CloverNT::Core::Modules::bridge::BridgePeerApi>,
+                          Alka::type<CloverNT::Core::Modules::bridge::BridgeApi>,
+                          Alka::type<CloverNT::Core::Modules::bridge::PacketApi>,
+                          Alka::type<CloverNT::Core::Modules::bridge::JsEventControl>,
+                          Alka::type<CloverNT::Core::Modules::bridge::PluginListDto>,
+                          Alka::type<CloverNT::Core::Modules::bridge::PluginScanDto>,
+                          Alka::type<CloverNT::Core::Modules::bridge::PluginActionResultDto>,
+                          Alka::type<CloverNT::Core::Modules::bridge::GuardSetResultDto>,
+                          Alka::type<CloverNT::Core::Modules::bridge::PluginUnitDescriptorDto>,
+                          Alka::type<CloverNT::Core::Modules::bridge::PluginLifecycleResultDto>,
+                          Alka::type<CloverNT::Core::Modules::bridge::PluginLoaderConfigDto>,
+                          Alka::type<CloverNT::Nt::Packet>,
+                          Alka::type<CloverNT::Nt::O3Packet>,
+                          Alka::type<CloverNT::Nt::Credential>,
+                          Alka::type<CloverNT::Event::DllLoadInfo>);
 };
 
 template <>
@@ -276,13 +595,12 @@ struct Alka::Bind<CloverNT::Core::Modules::bridge::JsEventControl>
     static constexpr auto lifetime = Lifetime::Manual;
     static constexpr auto doc =
             "Scoped delivery metadata and cancellation handle passed as the trailing argument to event listeners.";
-    static constexpr auto members =
-            Alka::members(Alka::prop<"topic", &C::topic>(readonly),
-                          Alka::prop<"sourcePlugin", &C::sourcePlugin>(readonly),
-                          Alka::prop<"delivery", &C::delivery>(readonly, Alka::tsType<R"("sync" | "async")">),
-                          Alka::prop<"canCancel", &C::canCancel>(readonly),
-                          Alka::prop<"cancelled", &C::cancelled>(readonly),
-                          Alka::method<&C::cancel>());
+    static constexpr auto members = Alka::members(Alka::prop<"topic", &C::topic>(readonly),
+                                                  Alka::prop<"sourcePlugin", &C::sourcePlugin>(readonly),
+                                                  Alka::prop<"delivery", &C::delivery>(readonly),
+                                                  Alka::prop<"canCancel", &C::canCancel>(readonly),
+                                                  Alka::prop<"cancelled", &C::cancelled>(readonly),
+                                                  Alka::method<&C::cancel>());
 };
 
 template <>
@@ -393,9 +711,8 @@ struct Alka::Bind<CloverNT::Core::Modules::bridge::PluginActionResultDto>
     : Record<CloverNT::Core::Modules::bridge::PluginActionResultDto, "PluginActionResult"> {
     using T                       = CloverNT::Core::Modules::bridge::PluginActionResultDto;
     static constexpr auto doc     = "Result of a plugin lifecycle or rescan operation.";
-    static constexpr auto members = Alka::members(Alka::prop<&T::ok>(readonly),
-                                                  Alka::prop<&T::error>(readonly),
-                                                  Alka::prop<&T::count>(readonly));
+    static constexpr auto members = Alka::members(
+            Alka::prop<&T::ok>(readonly), Alka::prop<&T::error>(readonly), Alka::prop<&T::count>(readonly));
 };
 
 template <>
@@ -405,6 +722,46 @@ struct Alka::Bind<CloverNT::Core::Modules::bridge::GuardSetResultDto>
     static constexpr auto doc = "Result of toggling an ApiGuard / PatchGuard family mask.";
     static constexpr auto members =
             Alka::members(Alka::prop<&T::status>(readonly), Alka::prop<&T::lockedMask>(readonly));
+};
+
+template <>
+struct Alka::Bind<CloverNT::Core::Modules::bridge::PluginUnitDescriptorDto>
+    : Record<CloverNT::Core::Modules::bridge::PluginUnitDescriptorDto, "CloverPluginUnitDescriptor"> {
+    using T                       = CloverNT::Core::Modules::bridge::PluginUnitDescriptorDto;
+    static constexpr auto doc     = "Describes one unit inside a `type=\"mixed\"` plugin.";
+    static constexpr auto members = Alka::members(Alka::prop<&T::pluginName>(readonly),
+                                                  Alka::prop<&T::unitId>(readonly),
+                                                  Alka::prop<&T::ownerKey>(readonly),
+                                                  Alka::prop<&T::type>(readonly),
+                                                  Alka::prop<&T::directory>(readonly),
+                                                  Alka::prop<&T::entry>(readonly),
+                                                  Alka::prop<&T::preloadEntry>(readonly),
+                                                  Alka::prop<&T::rendererEntry>(readonly),
+                                                  Alka::prop<&T::platform>(readonly),
+                                                  Alka::prop<&T::extraInfo>(readonly));
+};
+
+template <>
+struct Alka::Bind<CloverNT::Core::Modules::bridge::PluginLifecycleResultDto>
+    : Record<CloverNT::Core::Modules::bridge::PluginLifecycleResultDto, "CloverPluginLifecycleResult"> {
+    using T                       = CloverNT::Core::Modules::bridge::PluginLifecycleResultDto;
+    static constexpr auto doc     = "Result returned by a plugin loader lifecycle callback.";
+    static constexpr auto members = Alka::members(Alka::prop<&T::ok>(), Alka::prop<&T::error>());
+};
+
+template <>
+struct Alka::Bind<CloverNT::Core::Modules::bridge::PluginLoaderConfigDto>
+    : Record<CloverNT::Core::Modules::bridge::PluginLoaderConfigDto, "CloverPluginLoaderConfig"> {
+    using T                       = CloverNT::Core::Modules::bridge::PluginLoaderConfigDto;
+    static constexpr auto doc     = "Config accepted by `PluginManager.registerLoader`. The optional *Unit\n"
+                                    "callbacks enable a loader to manage units of a `type=\"mixed\"` plugin.";
+    static constexpr auto members = Alka::members(Alka::prop<&T::id>(),
+                                                  Alka::prop<&T::load>(),
+                                                  Alka::prop<&T::unload>(),
+                                                  Alka::prop<&T::reload>(),
+                                                  Alka::prop<&T::loadUnit>(),
+                                                  Alka::prop<&T::unloadUnit>(),
+                                                  Alka::prop<&T::reloadUnit>());
 };
 
 template <>
@@ -430,7 +787,7 @@ struct Alka::Converter<std::array<std::uint8_t, 16>> {
 template <>
 struct Alka::TsTypeName<std::array<std::uint8_t, 16>> {
     static auto get(const TsNameRegistry&) -> TsType {
-        return {"Uint8Array"};
+        return {.mText = "Uint8Array"};
     }
 };
 
@@ -472,6 +829,91 @@ struct Alka::Bind<CloverNT::Event::DllLoadInfo> : Record<CloverNT::Event::DllLoa
     static constexpr auto members =
             Alka::members(Alka::prop<&T::baseName>(readonly),
                           Alka::prop<&T::fullPath>(readonly),
-                          Alka::prop<&T::baseAddress>(readonly, Alka::tsType<"number | bigint">),
-                          Alka::prop<&T::imageSize>(readonly, Alka::tsType<"number | bigint">));
+                          Alka::prop<&T::baseAddress>(readonly, Alka::int64As<Alka::Int64Mode::Auto>),
+                          Alka::prop<&T::imageSize>(readonly, Alka::int64As<Alka::Int64Mode::Auto>));
+};
+
+template <>
+struct Alka::Bind<CloverNT::Core::Modules::bridge::BridgeExposeOptionsDto>
+    : Record<CloverNT::Core::Modules::bridge::BridgeExposeOptionsDto, "BridgeExposeOptions"> {
+    using T                       = CloverNT::Core::Modules::bridge::BridgeExposeOptionsDto;
+    static constexpr auto doc     = "Options for exposing a value or service on CloverNT Bridge.";
+    static constexpr auto members = Alka::members(Alka::prop<&T::visibility>(), Alka::prop<&T::overwrite>());
+};
+
+template <>
+struct Alka::Bind<CloverNT::Core::Modules::bridge::BridgeHandleOptionsDto>
+    : Record<CloverNT::Core::Modules::bridge::BridgeHandleOptionsDto, "BridgeHandleOptions"> {
+    using T                       = CloverNT::Core::Modules::bridge::BridgeHandleOptionsDto;
+    static constexpr auto doc     = "Options for registering an RPC endpoint on CloverNT Bridge.";
+    static constexpr auto members = Alka::members(Alka::prop<&T::visibility>(),
+                                                  Alka::prop<&T::exposure>(),
+                                                  Alka::prop<&T::execution>(),
+                                                  Alka::prop<&T::overwrite>(),
+                                                  Alka::prop<&T::wire>());
+};
+
+template <>
+struct Alka::Bind<CloverNT::Core::Modules::bridge::BridgeStreamOptionsDto>
+    : Record<CloverNT::Core::Modules::bridge::BridgeStreamOptionsDto, "BridgeStreamOptions"> {
+    using T                       = CloverNT::Core::Modules::bridge::BridgeStreamOptionsDto;
+    static constexpr auto doc     = "Options for creating a bounded MPSC stream on CloverNT Bridge.";
+    static constexpr auto members = Alka::members(Alka::prop<&T::visibility>(),
+                                                  Alka::prop<&T::exposure>(),
+                                                  Alka::prop<&T::capacity>(),
+                                                  Alka::prop<&T::maxBatchSize>(),
+                                                  Alka::prop<&T::overflow>(),
+                                                  Alka::prop<&T::overwrite>());
+};
+
+template <>
+struct Alka::Bind<CloverNT::Core::Modules::bridge::BridgeSharedMemoryOptionsDto>
+    : Record<CloverNT::Core::Modules::bridge::BridgeSharedMemoryOptionsDto, "BridgeSharedMemoryOptions"> {
+    using T                       = CloverNT::Core::Modules::bridge::BridgeSharedMemoryOptionsDto;
+    static constexpr auto doc     = "Options for opening or creating named shared memory on CloverNT Bridge.";
+    static constexpr auto members = Alka::members(Alka::prop<&T::visibility>(), Alka::prop<&T::create>());
+};
+
+template <>
+struct Alka::Bind<CloverNT::Core::Modules::bridge::BridgePeerApi>
+    : Class<CloverNT::Core::Modules::bridge::BridgePeerApi, "BridgePeer"> {
+    using P                   = CloverNT::Core::Modules::bridge::BridgePeerApi;
+    static constexpr auto doc = "Cross-plugin Bridge handle scoped to a target plugin's public namespace.";
+    static constexpr auto members =
+            Alka::members(Alka::method<&P::has>(arg("name")),
+                          Alka::method<&P::get>(arg("name")),
+                          Alka::method<&P::call>(arg("name"), arg("args")),
+                          Alka::method<&P::callSync>(arg("name"), arg("args")),
+                          Alka::method<&P::callWire>(arg("name"), arg("frame")),
+                          Alka::method<&P::callWireSync>(arg("name"), arg("frame")),
+                          Alka::method<&P::pushStream>(arg("name"), arg("item")),
+                          Alka::method<&P::subscribe>(arg("name"), arg("onBatch")),
+                          Alka::method<&P::unsubscribe>(arg("id")),
+                          Alka::method<&P::sharedMemory>(arg("name"), arg("byteLength") = 0.0, arg("options")));
+};
+
+template <>
+struct Alka::Bind<CloverNT::Core::Modules::bridge::BridgeApi>
+    : Class<CloverNT::Core::Modules::bridge::BridgeApi, "Bridge"> {
+    using B = CloverNT::Core::Modules::bridge::BridgeApi;
+    static constexpr auto doc =
+            "High-performance C++ <-> JS data transport, RPC, bounded MPSC streams, and SharedArrayBuffer bridge.";
+    static constexpr auto members =
+            Alka::members(Alka::method<&B::expose>(arg("name"), arg("value"), arg("options")),
+                          Alka::method<&B::unexpose>(arg("name")),
+                          Alka::method<&B::has>(arg("name")),
+                          Alka::method<&B::get>(arg("name")),
+                          Alka::method<&B::handle>(arg("name"), arg("callback"), arg("options")),
+                          Alka::method<&B::unhandle>(arg("idOrName")),
+                          Alka::method<&B::call>(arg("name"), arg("args")),
+                          Alka::method<&B::callSync>(arg("name"), arg("args")),
+                          Alka::method<&B::callWire>(arg("name"), arg("frame")),
+                          Alka::method<&B::callWireSync>(arg("name"), arg("frame")),
+                          Alka::method<&B::createStream>(arg("name"), arg("options")),
+                          Alka::method<&B::pushStream>(arg("name"), arg("item")),
+                          Alka::method<&B::closeStream>(arg("name")),
+                          Alka::method<&B::subscribe>(arg("name"), arg("onBatch")),
+                          Alka::method<&B::unsubscribe>(arg("id")),
+                          Alka::method<&B::sharedMemory>(arg("name"), arg("byteLength") = 0.0, arg("options")),
+                          Alka::method<&B::peer>(arg("pluginName")));
 };

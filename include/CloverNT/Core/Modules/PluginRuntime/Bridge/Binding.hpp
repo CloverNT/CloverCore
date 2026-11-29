@@ -11,7 +11,7 @@
 namespace CloverNT::Core::Modules::bridge {
 
 [[nodiscard]] inline auto stateOf(const v8::FunctionCallbackInfo<v8::Value>& args) -> JsRuntime::State* {
-    auto* cell = dataOf<JsRuntime::State::SelfCell>(args);
+    const auto* cell = dataOf<JsRuntime::State::SelfCell>(args);
     return cell != nullptr ? cell->state.load(std::memory_order_acquire) : nullptr;
 }
 
@@ -45,6 +45,25 @@ public:
         return state != nullptr ? state->loaderLifecycle(mId, JsRuntime::State::LifecycleOp::Reload, name)
                                 : jsError("JS runtime is not attached", CommonErrorCode::Inactive);
     }
+    [[nodiscard]] bool supportsSubPlugin() const noexcept override {
+        const auto* state = mCell != nullptr ? mCell->state.load(std::memory_order_acquire) : nullptr;
+        return state != nullptr && state->loaderSupportsSubPlugin(mId);
+    }
+    [[nodiscard]] auto loadUnit(Plugin::PluginUnitDescriptor const& unit) -> Expected<void> override {
+        const auto* state = mCell != nullptr ? mCell->state.load(std::memory_order_acquire) : nullptr;
+        return state != nullptr ? state->loaderUnitLifecycle(mId, JsRuntime::State::LifecycleOp::Load, unit)
+                                : jsError("JS runtime is not attached", CommonErrorCode::Inactive);
+    }
+    [[nodiscard]] auto unloadUnit(Plugin::PluginUnitDescriptor const& unit) -> Expected<void> override {
+        const auto* state = mCell != nullptr ? mCell->state.load(std::memory_order_acquire) : nullptr;
+        return state != nullptr ? state->loaderUnitLifecycle(mId, JsRuntime::State::LifecycleOp::Unload, unit)
+                                : jsError("JS runtime is not attached", CommonErrorCode::Inactive);
+    }
+    [[nodiscard]] auto reloadUnit(Plugin::PluginUnitDescriptor const& unit) -> Expected<void> override {
+        const auto* state = mCell != nullptr ? mCell->state.load(std::memory_order_acquire) : nullptr;
+        return state != nullptr ? state->loaderUnitLifecycle(mId, JsRuntime::State::LifecycleOp::Reload, unit)
+                                : jsError("JS runtime is not attached", CommonErrorCode::Inactive);
+    }
 
 private:
     JsRuntime::State::SelfCell* mCell{};
@@ -75,6 +94,11 @@ private:
     static void runEventLoopOnce(const v8::FunctionCallbackInfo<v8::Value>& args);
     static void getGuardLocked(const v8::FunctionCallbackInfo<v8::Value>& args);
     static void setGuardLocked(const v8::FunctionCallbackInfo<v8::Value>& args);
+    static void bridgeInvoke(const v8::FunctionCallbackInfo<v8::Value>& args);
+    static void bridgeInvokeWire(const v8::FunctionCallbackInfo<v8::Value>& args);
+    static void bridgeSubscribe(const v8::FunctionCallbackInfo<v8::Value>& args);
+    static void bridgeUnsubscribe(const v8::FunctionCallbackInfo<v8::Value>& args);
+    static void setBridgeStreamSink(const v8::FunctionCallbackInfo<v8::Value>& args);
 };
 
 class Deasync {

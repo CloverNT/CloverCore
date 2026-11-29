@@ -14,16 +14,47 @@ test("published SDK resolves in a downstream plugin without exposing framework D
 
     const sdk = require(output);
     assert.deepEqual(Object.keys(sdk).sort(), [
-        "EventPriority", "clovernt", "cloverntRenderer", "definePlugin", "openCloverSettings", "registerSettingsPage", "unregisterSettingsPage",
+        "EventPriority",
+        "Wire",
+        "WireError",
+        "WireErrorCode",
+        "WireFlags",
+        "WireReader",
+        "WireWriter",
+        "clovernt",
+        "cloverntRenderer",
+        "decodeWire",
+        "decodeWireArgs",
+        "definePlugin",
+        "encodeWire",
+        "encodeWireArgs",
+        "encodeWireError",
+        "encodeWireVoid",
+        "fnv1a64",
+        "openCloverSettings",
+        "registerSettingsPage",
+        "unregisterSettingsPage",
     ]);
     const setup = () => {
     };
     assert.equal(sdk.definePlugin(setup), setup);
-    assert.equal(sdk.EventPriority.Monitor, 5);
+    assert.equal(sdk.EventPriority.Monitor, -128);
+    assert.ok(sdk.EventPriority.Monitor < sdk.EventPriority.Lowest);
+    assert.ok(sdk.EventPriority.Lowest < sdk.EventPriority.Low);
+    assert.ok(sdk.EventPriority.Low < sdk.EventPriority.Normal);
+    assert.ok(sdk.EventPriority.Normal < sdk.EventPriority.High);
+    assert.ok(sdk.EventPriority.High < sdk.EventPriority.Highest);
+
+    const sampleSchema = sdk.Wire.struct({seq: sdk.Wire.u32, tag: sdk.Wire.str});
+    const encodedSample = sdk.encodeWire(sampleSchema, {seq: 7, tag: "sdk"});
+    assert.deepEqual(sdk.decodeWire(sampleSchema, encodedSample), {seq: 7, tag: "sdk"});
 
     writeFileSync(join(consumer, "consumer.ts"), [
-        'import {clovernt, definePlugin, EventPriority, registerSettingsPage, type CloverBuiltinEventMap, type CloverContext, type LoadedPlugin, type Packet, type SettingsPageConfig, type SettingsPagePlacement} from "@clovernt/sdk";',
+        'import {clovernt, decodeWire, definePlugin, encodeWire, EventPriority, registerSettingsPage, Wire, type Bridge, type CloverBuiltinEventMap, type CloverContext, type CloverRendererBridgeApi, type InferWire, type LoadedPlugin, type Packet, type SettingsPageConfig, type SettingsPagePlacement} from "@clovernt/sdk";',
         'import {cloverntRenderer, type CloverFontSettings, type CloverPanelHandle, type CloverPluginInfo, type CloverRuntimeInfo} from "@clovernt/sdk";',
+        'const SampleWire = Wire.struct({seq: Wire.u32, label: Wire.optional(Wire.str)});',
+        'type SamplePayload = InferWire<typeof SampleWire>;',
+        'const _wireRoundtrip: SamplePayload = decodeWire(SampleWire, encodeWire(SampleWire, {seq: 1, label: "ok"})); void _wireRoundtrip;',
         'const _checkBuiltinTopic: keyof CloverBuiltinEventMap = "clovernt:packet-send"; void _checkBuiltinTopic;',
         'declare module "@clovernt/sdk" {',
         '    interface CloverEventMap {',
@@ -32,6 +63,7 @@ test("published SDK resolves in a downstream plugin without exposing framework D
         '    }',
         '}',
         'definePlugin((ctx: CloverContext) => {',
+        '    const pluginBridge: Bridge = ctx.bridge; void pluginBridge;',
         '    ctx.logger.info(ctx.name);',
         '    ctx.events.once("ready", () => {}, EventPriority.Normal);',
         '    const offSend = ctx.events.on("clovernt:packet-send", (pkt, ev) => {',
@@ -55,6 +87,20 @@ test("published SDK resolves in a downstream plugin without exposing framework D
         '        // @ts-expect-error Monitor listeners cannot cancel events.',
         '        ev.cancel();',
         '    });',
+        '    ctx.events.on("clovernt:packet-send", (pkt, ev) => {',
+        '        void pkt.command; void ev.cancelled;',
+        '        // @ts-expect-error Monitor priority on() listeners receive readonly payloads.',
+        '        pkt.body = new Uint8Array(0);',
+        '        // @ts-expect-error Monitor priority on() listeners cannot cancel events.',
+        '        ev.cancel();',
+        '    }, EventPriority.Monitor);',
+        '    ctx.events.once("clovernt:packet-send", (pkt, ev) => {',
+        '        void pkt.command; void ev.cancelled;',
+        '        // @ts-expect-error Monitor priority once() listeners receive readonly payloads.',
+        '        pkt.body = new Uint8Array(0);',
+        '        // @ts-expect-error Monitor priority once() listeners cannot cancel events.',
+        '        ev.cancel();',
+        '    }, EventPriority.Monitor);',
         '    ctx.events.on("demo:rpc", (req, reply, ev) => {',
         '        const n: number = reply(req.length > 0); void n; void ev.sourcePlugin;',
         '    });',

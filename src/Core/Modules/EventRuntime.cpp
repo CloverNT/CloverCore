@@ -6,6 +6,7 @@
 #include <CloverNT/API/Reflect/Class.hpp>
 #include <CloverNT/Core/Modules/EventRuntime.hpp>
 #include <CloverNT/Core/Modules/Manager.hpp>
+#include <CloverNT/Core/Plugin/PluginOwner.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -63,16 +64,10 @@ private:
     std::string mPluginName;
 };
 
-[[nodiscard]] constexpr auto priorityRank(const CloverNT::Event::EventPriority priority) noexcept -> int {
-    return priority == CloverNT::Event::EventPriority::Monitor ? -1 : static_cast<int>(priority);
-}
-
 [[nodiscard]] bool slotPrecedes(const CloverNT::Event::ListenerSlotPtr& lhs,
                                 const CloverNT::Event::ListenerSlotPtr& rhs) noexcept {
-    const int lhsRank = priorityRank(lhs->priority());
-    const int rhsRank = priorityRank(rhs->priority());
-    if (lhsRank != rhsRank) {
-        return lhsRank > rhsRank;
+    if (lhs->priority() != rhs->priority()) {
+        return lhs->priority() > rhs->priority();
     }
     return lhs->id() < rhs->id();
 }
@@ -107,40 +102,63 @@ public:
         cells.push_back(std::move(cell));
     }
 
+    [[nodiscard]] static bool matchesTargetKey(const std::string_view entryKey,
+                                               const std::string_view targetKey) noexcept {
+        if (targetKey.empty()) {
+            return false;
+        }
+        if (entryKey == targetKey) {
+            return true;
+        }
+        if (targetKey.find(CloverNT::Plugin::Detail::kSubUnitSeparator) == std::string_view::npos) {
+            return CloverNT::Plugin::Detail::logicalNameOf(entryKey) == targetKey;
+        }
+        return false;
+    }
+
     void beginClose(const std::string_view pluginName) {
-        std::shared_ptr<CloverNT::Reflect::PluginActivity> activity;
+        std::vector<std::shared_ptr<CloverNT::Reflect::PluginActivity>> activities;
         {
             std::lock_guard lock(mMutex);
-            if (const auto it = mEntries.find(pluginName); it != mEntries.end()) {
-                activity = it->second.activity;
+            for (const auto& [key, entry]: mEntries) {
+                if (matchesTargetKey(key, pluginName) && entry.activity) {
+                    activities.push_back(entry.activity);
+                }
             }
         }
-        if (activity) {
+        for (const auto& activity: activities) {
             activity->beginClose();
         }
     }
 
     [[nodiscard]] bool waitIdleAndRevoke(const std::string_view pluginName, const std::uint32_t timeoutMs) {
-        std::shared_ptr<CloverNT::Reflect::PluginActivity>                 activity;
+        std::vector<std::shared_ptr<CloverNT::Reflect::PluginActivity>>    activities;
         std::vector<std::weak_ptr<CloverNT::Reflect::RevocableObjectCell>> cells;
         {
             std::lock_guard lock(mMutex);
-            const auto      it = mEntries.find(pluginName);
-            if (it == mEntries.end()) {
-                return true;
+            for (const auto& [key, entry]: mEntries) {
+                if (matchesTargetKey(key, pluginName) && entry.activity) {
+                    activities.push_back(entry.activity);
+                }
             }
-            activity = it->second.activity;
         }
-        if (activity) {
+        for (const auto& activity: activities) {
             activity->beginClose();
+        }
+        for (const auto& activity: activities) {
             if (!activity->waitIdleFor(timeoutMs)) {
                 return false;
             }
         }
         {
             std::lock_guard lock(mMutex);
-            if (const auto it = mEntries.find(pluginName); it != mEntries.end()) {
-                cells.swap(it->second.cells);
+            for (auto& [key, entry]: mEntries) {
+                if (matchesTargetKey(key, pluginName)) {
+                    for (auto& c: entry.cells) {
+                        cells.push_back(std::move(c));
+                    }
+                    entry.cells.clear();
+                }
             }
         }
         for (const auto& weakCell: cells) {
@@ -148,7 +166,8 @@ public:
                 cell->revoke();
             }
         }
-        if (activity) {
+        CloverNT::Reflect::Detail::revokePluginBufferBlocks(pluginName);
+        for (const auto& activity: activities) {
             activity->reopen();
         }
         return true;
@@ -191,6 +210,7 @@ public:
                     cell->revoke();
                 }
             }
+            CloverNT::Reflect::Detail::revokeAllPluginBufferBlocks();
             for (const auto& act: activities | std::views::values) {
                 act->reopen();
             }
@@ -225,7 +245,7 @@ bool PluginActivity::waitIdleFor(const std::uint32_t timeoutMs) {
         return true;
     }
     mWaiters.fetch_add(1, std::memory_order_seq_cst);
-    bool idle = false;
+    bool idle;
     {
         std::unique_lock lock(mWaitMutex);
         idle = mWaitCv.wait_for(lock, std::chrono::milliseconds(timeoutMs), [&] {
@@ -256,8 +276,9 @@ RevocableObjectCell::RevocableObjectCell(std::shared_ptr<void>           instanc
                                          std::shared_ptr<PluginActivity> activity,
                                          std::string                     typeName)
     : mDescriptor(descriptor),
-      mTypeName(!typeName.empty() ? std::move(typeName)
-                                  : (descriptor != nullptr ? std::string(descriptor->name) : std::string("Object"))),
+      mTypeName(!typeName.empty()       ? std::move(typeName)
+                : descriptor != nullptr ? std::string(descriptor->name)
+                                        : std::string("Object")),
       mIdentityKey(rawPtr),
       mIsConst(isConst),
       mOwnerPlugin(std::move(ownerPlugin)),
@@ -321,6 +342,7 @@ void BridgeAsyncState::reject(Error error) {
 }
 
 void BridgeAsyncState::settle(Expected<BridgeValue> outcome) {
+    const auto                self = weak_from_this().lock();
     std::vector<Continuation> continuations;
     {
         std::lock_guard lock(mMutex);
@@ -399,8 +421,7 @@ auto CoreBridgeCallable::invoke(const std::span<const BridgeValue> args) -> Expe
 }
 
 auto CoreBridgeCallable::post(std::vector<BridgeValue> args) -> Expected<void> {
-    auto res = invoke(args);
-    if (!res) {
+    if (auto res = invoke(args); !res) {
         return unexpected(std::move(res).error());
     }
     return {};
@@ -424,7 +445,7 @@ auto currentOwnerPluginName() -> std::string {
         return std::string(tScopedOwnerPlugin);
     }
     if (const auto current = Plugin::PluginManager::currentPlugin(); current && !current->name().empty()) {
-        return std::string(current->name());
+        return Plugin::Detail::ownerKeyOf(*current);
     }
     return "CloverCore";
 }
@@ -465,8 +486,7 @@ auto EventRuntime::onUnload() -> Expected<void> {
         mChannels.clear();
         mSlotTopics.clear();
     }
-    std::string stuck;
-    if (!ReflectPluginRegistry::instance().closeAndDrainAll(5000, stuck)) {
+    if (std::string stuck; !ReflectPluginRegistry::instance().closeAndDrainAll(5000, stuck)) {
         return unexpected(ErrorCategory::Event,
                           CommonErrorCode::OperationFailed,
                           "timed out waiting for active plugin callbacks to finish: " + stuck);
@@ -499,12 +519,12 @@ auto EventRuntime::addSlot(const std::string_view topic, Event::ListenerSlotPtr 
         return unexpected(ErrorCategory::Event, CommonErrorCode::AlreadyExists, "duplicate subscription id");
     }
 
-    const auto id       = slot->id();
-    auto&      channel  = mChannels[std::string(topic)];
-    auto       nextList = std::make_shared<SlotList>();
-    if (channel.snapshot) {
-        nextList->reserve(channel.snapshot->size() + 1);
-        for (const auto& existing: *channel.snapshot) {
+    const auto id    = slot->id();
+    auto& [snapshot] = mChannels[std::string(topic)];
+    auto nextList    = std::make_shared<SlotList>();
+    if (snapshot) {
+        nextList->reserve(snapshot->size() + 1);
+        for (const auto& existing: *snapshot) {
             if (!existing->isConsumed()) {
                 nextList->push_back(existing);
             }
@@ -512,7 +532,7 @@ auto EventRuntime::addSlot(const std::string_view topic, Event::ListenerSlotPtr 
     }
     const auto insertPos = std::ranges::upper_bound(*nextList, slot, slotPrecedes);
     nextList->insert(insertPos, std::move(slot));
-    channel.snapshot = std::move(nextList);
+    snapshot = std::move(nextList);
     mSlotTopics.emplace(id, std::string(topic));
     return id;
 }
@@ -677,7 +697,7 @@ auto EventRuntime::dispatch(Event::EventInvocation& inv) -> Expected<bool> {
             snap.reset();
             guards.clear();
         }
-    } holdCleanup{snapshot, pinnedGuards};
+    } holdCleanup{.snap = snapshot, .guards = pinnedGuards};
 
     bool anyOnceConsumed = false;
 
@@ -855,7 +875,8 @@ auto EventBus::normalizeSubscribeTopic(const std::string_view rawTopic,
                                              "event topic '" + std::string(rawTopic) +
                                                      "' must include a '<namespace>:' prefix");
         }
-        const std::string_view ns = ownerPlugin.empty() ? "CloverCore" : ownerPlugin;
+        const std::string_view logicalOwner = Plugin::Detail::logicalNameOf(ownerPlugin);
+        const std::string_view ns           = logicalOwner.empty() ? "CloverCore" : logicalOwner;
         return std::string(ns) + ":" + std::string(rawTopic);
     }
     return std::string(rawTopic);
@@ -868,7 +889,8 @@ auto EventBus::normalizeEmitTopic(const std::string_view rawTopic,
     if (!colon) {
         return unexpected(colon.error());
     }
-    const std::string_view effectiveOwner = ownerPlugin.empty() ? "CloverCore" : ownerPlugin;
+    const std::string_view logicalOwner   = Plugin::Detail::logicalNameOf(ownerPlugin);
+    const std::string_view effectiveOwner = logicalOwner.empty() ? "CloverCore" : logicalOwner;
     if (*colon == std::string_view::npos) {
         if (!normalizeBare) {
             return Reflect::bridgeUnexpected(Reflect::BridgeErrorCode::PermissionDenied,

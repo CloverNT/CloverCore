@@ -5,7 +5,6 @@ const {tmpdir} = require("node:os");
 const {join, resolve} = require("node:path");
 const {buildSync} = require("esbuild");
 
-// Small 1x1 test images. Compare the entire payload to catch MIME or binary encoding regressions.
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mP4//8/AAX+Av4zEpUUAAAAAElFTkSuQmCC", "base64");
 const jpeg = Buffer.from("/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAf/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAAAP/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AL+AD//Z", "base64");
 const webp = Buffer.from("UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAUAmJaQAA3AA/vz0AAA=", "base64");
@@ -27,7 +26,6 @@ before(() => {
 });
 after(() => fs.rmSync(scratch, {recursive: true, force: true}));
 
-/** A plugins directory with one JS plugin; `item(manifest)` rewrites its clover.json and collects it. */
 function fixture() {
     const pluginsDir = fs.mkdtempSync(join(scratch, "plugins-"));
     const root = join(pluginsDir, "Greeting");
@@ -178,4 +176,68 @@ test("runPluginAction validates action kind and plugin name", () => {
     assert.throws(() => runPluginAction(binding, null), TypeError);
     assert.throws(() => runPluginAction(binding, {action: "__proto__", name: "x"}), TypeError);
     assert.throws(() => runPluginAction(binding, {action: "load", name: ""}), TypeError);
+});
+
+test("mixed plugins map clovermixed to kind 'mixed' and aggregate active platform unit entries", () => {
+    const pluginsDir = fs.mkdtempSync(join(scratch, "plugins-mixed-"));
+    const root = join(pluginsDir, "HybridDemo");
+    fs.mkdirSync(root);
+
+    const currentPlatform = process.platform === "win32" ? "windows" : process.platform;
+    const otherPlatform = currentPlatform === "windows" ? "linux" : "windows";
+
+    fs.writeFileSync(
+        join(root, "clover.json"),
+        JSON.stringify({
+            name: "HybridDemo",
+            type: "mixed",
+            plugins: [
+                {id: "ui", type: "js", rendererEntry: "dist/renderer.js", entry: "dist/main.js"},
+                {id: "core", type: "native", entry: "bin/core.dll", platform: currentPlatform},
+                {id: "foreign-preload", type: "js", preloadEntry: "dist/preload.js", platform: otherPlatform},
+            ],
+            dependencies: {CoreHelper: "^1.0.0"},
+        }),
+    );
+
+    const calls = [];
+    const binding = {
+        pluginsDir,
+        pluginManager: {
+            scan: () => [
+                {
+                    name: "clovermixed:HybridDemo",
+                    type: "clovermixed",
+                    version: "1.2.0",
+                    author: "CloverNT",
+                    description: "Native + JS hybrid plugin",
+                    loaded: true,
+                    unloadable: true,
+                    builtin: false,
+                    passive: false,
+                },
+            ],
+            loadWithResult: (name) => (calls.push(["load", name]), {ok: true, error: "", count: 0}),
+            unloadWithResult: (name) => (calls.push(["unload", name]), {ok: true, error: "", count: 0}),
+            reloadWithResult: (name) => (calls.push(["reload", name]), {ok: true, error: "", count: 0}),
+            rescanWithResult: () => ({ok: true, error: "", count: 1}),
+        },
+    };
+
+    const items = collectPlugins(binding);
+    assert.equal(items.length, 1);
+    const [mixed] = items;
+    assert.equal(mixed.id, "clovermixed:HybridDemo");
+    assert.equal(mixed.name, "HybridDemo");
+    assert.equal(mixed.type, "clovermixed");
+    assert.equal(mixed.kind, "mixed");
+    assert.deepEqual(mixed.entries, ["native", "main", "renderer"]);
+    assert.deepEqual(mixed.dependencies, [{name: "CoreHelper", version: "^1.0.0", optional: false}]);
+
+    assert.deepEqual(runPluginAction(binding, {action: "reload", name: "clovermixed:HybridDemo"}), {
+        ok: true,
+        error: "",
+        count: 0,
+    });
+    assert.deepEqual(calls, [["reload", "clovermixed:HybridDemo"]]);
 });

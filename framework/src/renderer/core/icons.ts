@@ -66,6 +66,12 @@ export const ICONS = {
         <path d="M6.8 6.5L3.2 10L6.8 13.5M13.2 6.5L16.8 10L13.2 13.5M11.2 4.8L8.8 15.2" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/>
     </svg>`,
 
+    mixedPlugin: `<svg viewBox="0 0 20 20" width="18" height="18" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <path d="M10 2.6L16.8 6.3L10 10L3.2 6.3L10 2.6Z" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"/>
+        <path d="M3.2 10L10 13.7L16.8 10" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M3.2 13.7L10 17.4L16.8 13.7" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>`,
+
     externalPlugin: `<svg viewBox="0 0 20 20" width="18" height="18" fill="none" xmlns="http://www.w3.org/2000/svg">
         <path d="M8.5 3.5C8.5 2.67 9.17 2 10 2C10.83 2 11.5 2.67 11.5 3.5V4.8H14.2C15.08 4.8 15.8 5.52 15.8 6.4V9.1H14.5C13.67 9.1 13 9.77 13 10.6C13 11.43 13.67 12.1 14.5 12.1H15.8V14.8C15.8 15.68 15.08 16.4 14.2 16.4H5.8C4.92 16.4 4.2 15.68 4.2 14.8V6.4C4.2 5.52 4.92 4.8 5.8 4.8H8.5V3.5Z" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"/>
     </svg>`,

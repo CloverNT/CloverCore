@@ -2,6 +2,7 @@
 
 #include <CloverNT/API/Expected.hpp>
 #include <CloverNT/API/Reflect/BridgeValue.hpp>
+#include <CloverNT/API/Reflect/TypeId.hpp>
 
 #include <QQNT/v8-cppgc.h>
 
@@ -19,11 +20,22 @@ namespace CloverNT::Core::Modules::bridge {
                                      v8::Local<v8::Value>   value,
                                      Reflect::BorrowLease*  activeLease = nullptr) -> Expected<Reflect::BridgeValue>;
 
+[[nodiscard]] auto bridgeValueFromV8WithSchema(v8::Isolate*               isolate,
+                                               v8::Local<v8::Context>     context,
+                                               v8::Local<v8::Value>       value,
+                                               const Reflect::TypeSchema* schema,
+                                               Reflect::BorrowLease*      activeLease = nullptr,
+                                               bool snapshotPlainObjects = false) -> Expected<Reflect::BridgeValue>;
+
 [[nodiscard]] auto writeBridgeFieldsToV8Object(v8::Isolate*                isolate,
                                                v8::Local<v8::Context>      context,
                                                v8::Local<v8::Object>       target,
                                                const Reflect::BridgeValue& updated) -> Expected<void>;
 
+void installReflectBufferAllocator(v8::Isolate* isolate) noexcept;
 void disposeReflectIsolate(v8::Isolate* isolate) noexcept;
+
+[[nodiscard]] auto sharedByteBufferToV8(v8::Isolate* isolate, const Reflect::ByteBuffer& buffer)
+        -> Expected<v8::Local<v8::Value>>;
 
 } // namespace CloverNT::Core::Modules::bridge

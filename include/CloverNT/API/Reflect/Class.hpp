@@ -1,5 +1,4 @@
 #pragma once
-
 #include <CloverNT/API/Expected.hpp>
 #include <CloverNT/API/Reflect/BridgeValue.hpp>
 #include <CloverNT/API/Reflect/TypeId.hpp>
@@ -247,6 +246,32 @@ struct PropertyDescriptor {
     SetterFn          set{};
 };
 
+enum class FastScalarKind : std::uint8_t {
+    None = 0,
+    Void,
+    Bool,
+    Int32,
+    Uint32,
+    Float64,
+};
+
+union FastScalarSlot {
+    bool          b;
+    std::int32_t  i32;
+    std::uint32_t u32;
+    double        f64{};
+};
+
+struct FastMethodDescriptor {
+    using FastInvokeFn = auto (*)(void* self, bool isConstReceiver, const FastScalarSlot* args)
+            -> Expected<FastScalarSlot>;
+
+    FastScalarKind                returnKind{FastScalarKind::None};
+    std::uint8_t                  arity{0};
+    std::array<FastScalarKind, 4> paramKinds{};
+    FastInvokeFn                  invoke{};
+};
+
 struct MethodDescriptor {
     using InvokeFn = auto (*)(void*                        self,
                               bool                         isConstReceiver,
@@ -259,6 +284,7 @@ struct MethodDescriptor {
     std::size_t           maxArity{};
     const CallableSchema* signature{};
     InvokeFn              invoke{};
+    FastMethodDescriptor  fast{};
 };
 
 struct CtorDescriptor {

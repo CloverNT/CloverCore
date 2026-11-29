@@ -1,5 +1,4 @@
 #pragma once
-
 #include <array>
 #include <compare>
 #include <cstddef>
@@ -123,8 +122,7 @@ namespace Detail {
         const auto rest  = sig.substr(open + openMarker.size());
         int        depth = 0;
         for (std::size_t i = 0; i < rest.size(); ++i) {
-            const char ch = rest[i];
-            if (ch == '<' || ch == '(' || ch == '[' || ch == '{') {
+            if (const char ch = rest[i]; ch == '<' || ch == '(' || ch == '[' || ch == '{') {
                 ++depth;
             } else if (ch == '>' || ch == ')' || ch == ']' || ch == '}') {
                 if (depth == 0) {
@@ -166,7 +164,7 @@ namespace Detail {
                ch == '$';
     }
 
-    [[nodiscard]] consteval auto stripTagKeyword(std::string_view name) noexcept -> std::string_view {
+    [[nodiscard]] consteval auto stripTagKeyword(const std::string_view name) noexcept -> std::string_view {
         for (const std::string_view kw: {"class ", "struct ", "enum ", "union "}) {
             if (name.starts_with(kw)) {
                 return name.substr(kw.size());
@@ -178,8 +176,7 @@ namespace Detail {
     [[nodiscard]] consteval auto dropNamespaceScope(const std::string_view qualified) noexcept -> std::string_view {
         int depth = 0;
         for (std::size_t i = qualified.size(); i > 1; --i) {
-            const char ch = qualified[i - 1];
-            if (ch == '>') {
+            if (const char ch = qualified[i - 1]; ch == '>') {
                 ++depth;
             } else if (ch == '<') {
                 --depth;
@@ -280,6 +277,7 @@ enum class SchemaKind : std::uint8_t {
     Float64,
     String,
     Bytes,
+    TypedBytes,
     Enum,
     Optional,
     Variant,

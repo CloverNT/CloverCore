@@ -49,7 +49,7 @@ public:
 
     bool unsubscribe() noexcept;
 
-    constexpr auto release() noexcept -> SubscriptionId {
+    [[nodiscard]] constexpr auto release() noexcept -> SubscriptionId {
         return std::exchange(mId, kInvalidSubscriptionId);
     }
 
