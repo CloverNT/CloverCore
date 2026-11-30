@@ -1,14 +1,14 @@
 {
-  "extends": "./tsconfig.json",
-  "compilerOptions": {
-    "noEmit": false,
-    "declaration": true,
-    "emitDeclarationOnly": true,
-    "rootDir": "src",
-    "outDir": "dist/sdk"
-  },
-  "include": [],
-  "files": [
-    "src/sdk/index.ts"
-  ]
+    "extends": "./tsconfig.json",
+    "compilerOptions": {
+        "rootDir": "src",
+        "declaration": true,
+        "emitDeclarationOnly": true,
+        "noEmit": false,
+        "outDir": "dist/sdk"
+    },
+    "files": [
+        "src/sdk/index.ts"
+    ],
+    "include": []
 }
