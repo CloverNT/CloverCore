@@ -6,22 +6,12 @@ export default antfu({
     },
 
     stylistic: {
-        /*
-         * 基础风格：
-         *
-         * - 4 空格
-         * - 双引号
-         * - 保留分号
-         * - else/catch 独立换行
-         */
         indent: 4,
         quotes: "double",
         semi: true,
         braceStyle: "stroustrup",
 
         overrides: {
-            /* ---------- 引号 / 分号 / 括号 ---------- */
-
             "style/quote-props": ["warn", "as-needed"],
             "style/jsx-quotes": ["warn", "prefer-double"],
             "style/template-curly-spacing": ["warn", "never"],
@@ -29,8 +19,6 @@ export default antfu({
             "style/object-curly-spacing": ["warn", "always"],
             "style/array-bracket-spacing": ["warn", "never"],
             "style/computed-property-spacing": ["warn", "never"],
-
-            /* ---------- 逗号 ---------- */
 
             "style/comma-spacing": [
                 "warn",
@@ -54,8 +42,6 @@ export default antfu({
                 },
             ],
 
-            /* ---------- 分号相关 ---------- */
-
             "style/member-delimiter-style": [
                 "warn",
                 {
@@ -70,8 +56,6 @@ export default antfu({
                     multilineDetection: "brackets",
                 },
             ],
-
-            /* ---------- 换行 ---------- */
 
             "style/function-paren-newline": ["warn", "consistent"],
             "style/object-curly-newline": [
@@ -116,8 +100,6 @@ export default antfu({
             ],
             "style/multiline-ternary": ["warn", "always-multiline"],
 
-            /* ---------- 点位置 / 箭头 ---------- */
-
             "style/dot-location": ["warn", "property"],
             "style/arrow-parens": ["warn", "as-needed"],
             "style/space-before-function-paren": [
@@ -128,8 +110,6 @@ export default antfu({
                     asyncArrow: "always",
                 },
             ],
-
-            /* ---------- 空行 / 尾随空格 ---------- */
 
             "style/no-multiple-empty-lines": [
                 "warn",
@@ -142,13 +122,6 @@ export default antfu({
             "style/no-trailing-spaces": "warn",
             "style/eol-last": ["warn", "always"],
 
-            /* ---------- 冗余 / 混用 ---------- */
-
-            /*
-             * no-extra-parens 会删掉 `a || (b && c)` 这类用于表意的括号，
-             * 随后 no-mixed-operators 又要求加回括号，两条规则互相打架。
-             * 以 no-extra-parens 为准，关掉混用检查。
-             */
             "style/no-mixed-operators": "off",
             "style/no-extra-parens": "warn",
         },
@@ -157,8 +130,6 @@ export default antfu({
     typescript: {
         tsconfigPath: "tsconfig.json",
         overrides: {
-            /* ---------- 类型定义 ---------- */
-
             "ts/consistent-type-definitions": ["warn", "interface"],
             "ts/consistent-type-imports": [
                 "warn",
@@ -175,8 +146,6 @@ export default antfu({
                 },
             ],
 
-            /* ---------- 类型排序 ---------- */
-
             "perfectionist/sort-interfaces": "off",
             "perfectionist/sort-object-types": "off",
             "perfectionist/sort-union-types": "off",
@@ -189,8 +158,6 @@ export default antfu({
                     type: "alphabetical",
                 },
             ],
-
-            /* ---------- 命名约定 ---------- */
 
             "ts/naming-convention": [
                 "warn",
@@ -230,16 +197,9 @@ export default antfu({
                 },
             ],
 
-            /* ---------- Promise / Async ---------- */
-
             "ts/no-redeclare": "warn",
         },
 
-        /*
-         * 类型感知规则必须写在这里。写在 overrides 里时，
-         * 它们会落到没有 ignores 保护的规则块上，
-         * markdown 代码块（虚拟 .ts 文件）没有类型信息，直接崩溃。
-         */
         overridesTypeAware: {
             "ts/no-unnecessary-type-assertion": "warn",
             "ts/non-nullable-type-assertion-style": "warn",
@@ -296,9 +256,6 @@ export default antfu({
         },
     },
 
-    /*
-     * 构建产物和 CMake 生成的声明不参与检查。
-     */
     ignores: [
         "dist/**",
         "sdk-package/**",
@@ -308,50 +265,25 @@ export default antfu({
     files: ["**/*.{js,jsx,ts,tsx,cjs,mjs,cts,mts}"],
 
     rules: {
-        /* ---------- antfu 自定义规则 ---------- */
-
-        /*
-         * 与 object-property-newline 冲突，关闭以保证稳定。
-         */
         "antfu/consistent-list-newline": "off",
-
-        /*
-         * 链式调用换行一致性。
-         */
         "antfu/consistent-chaining": "warn",
-
-        /*
-         * if 后必须换行。
-         */
         "antfu/if-newline": "warn",
-
-        /*
-         * 顶层函数优先 function 声明。
-         */
         "antfu/top-level-function": "warn",
-
-        /* ---------- 函数 / 对象 ---------- */
 
         "prefer-arrow-callback": "warn",
         "arrow-body-style": ["warn", "as-needed"],
         "object-shorthand": "warn",
         "func-style": "off",
 
-        /* ---------- 变量声明 ---------- */
-
         "one-var": ["warn", "never"],
         "one-var-declaration-per-line": ["warn", "always"],
         "prefer-const": "warn",
         "no-var": "warn",
 
-        /* ---------- 命名 ---------- */
-
         camelcase: "warn",
         "new-cap": "warn",
         "no-underscore-dangle": "off",
         "no-shadow": "warn",
-
-        /* ---------- 无用 / 重复 ---------- */
 
         "no-unused-vars": [
             "warn",
@@ -373,22 +305,14 @@ export default antfu({
             { allowSeparateTypeImports: true },
         ],
 
-        /* ---------- 三元 / 布尔 ---------- */
-
         "no-nested-ternary": "warn",
 
-        /* ---------- Catch ---------- */
-
         "unicorn/prefer-optional-catch-binding": "warn",
-
-        /* ---------- String ---------- */
 
         "prefer-template": "warn",
         "unicorn/prefer-string-raw": "warn",
         "unicorn/prefer-string-replace-all": "warn",
         "unicorn/prefer-string-slice": "warn",
-
-        /* ---------- Array ---------- */
 
         "unicorn/prefer-includes": "warn",
         "unicorn/no-array-reduce": "warn",
@@ -401,11 +325,7 @@ export default antfu({
         "unicorn/prefer-array-some": "warn",
         "unicorn/prefer-set-has": "warn",
 
-        /* ---------- Loop ---------- */
-
         "unicorn/no-for-loop": "warn",
-
-        /* ---------- Promise / Async ---------- */
 
         "no-async-promise-executor": "warn",
         "no-promise-executor-return": "warn",
@@ -413,12 +333,8 @@ export default antfu({
         "require-await": "warn",
         "unicorn/no-unnecessary-await": "warn",
 
-        /* ---------- Error ---------- */
-
         "no-throw-literal": "warn",
         "unicorn/throw-new-error": "warn",
-
-        /* ---------- RegExp ---------- */
 
         "regexp/no-useless-flag": "warn",
         "regexp/no-useless-quantifier": "warn",
@@ -431,20 +347,14 @@ export default antfu({
         "regexp/prefer-w": "warn",
         "regexp/require-unicode-regexp": "off",
 
-        /* ---------- Unicode ---------- */
-
         "no-irregular-whitespace": "warn",
         "no-misleading-character-class": "warn",
         "no-control-regex": "warn",
-
-        /* ---------- Comments ---------- */
 
         "eslint-comments/disable-enable-pair": "warn",
         "eslint-comments/no-unlimited-disable": "warn",
         "eslint-comments/no-unused-disable": "warn",
         "no-warning-comments": "warn",
-
-        /* ---------- Unicorn 其余 ---------- */
 
         "unicorn/consistent-destructuring": "warn",
         "unicorn/consistent-function-scoping": "warn",
@@ -458,9 +368,6 @@ export default antfu({
         "unicorn/prefer-structured-clone": "warn",
     },
 }, {
-    /*
-     * .d.ts 里每个 declare module 块都需要各自 import 一次，属误报。
-     */
     files: ["**/*.d.ts"],
     rules: {
         "no-duplicate-imports": "off",
