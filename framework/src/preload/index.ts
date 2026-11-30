@@ -1,10 +1,10 @@
-import {contextBridge, ipcRenderer, webFrame, type IpcRendererEvent} from "electron";
+import { contextBridge, ipcRenderer, type IpcRendererEvent, webFrame } from "electron";
 
-import {errorMessage, unwrapError} from "../shared/errors";
-import {fontCss, type FontSettings} from "../shared/fonts";
-import {Channel, type RendererEntry} from "../shared/ipc";
-import {LogLevel, makeLogger, type LogSink} from "../shared/log";
-import {isTrustedOrigin} from "../shared/trust";
+import { errorMessage, unwrapError } from "../shared/errors";
+import { fontCss, type FontSettings } from "../shared/fonts";
+import { Channel, type RendererEntry } from "../shared/ipc";
+import { LogLevel, type LogSink, makeLogger } from "../shared/log";
+import { isTrustedOrigin } from "../shared/trust";
 
 declare const MAIN_WORLD_BOOTSTRAP: string;
 
@@ -36,9 +36,11 @@ const ALLOWED_CLOVER_EVENTS = new Set<string>([
 ]);
 
 const BLOCKED_INTERNAL_CHANNEL = /^(?:ELECTRON_|electron[:.]|IPC_UP_|IPC_DOWN_|___!|nodeIKernel)/i;
+// eslint-disable-next-line no-control-regex -- 频道名里出现控制字符一律视为非法
+const CONTROL_CHAR = /[\x00-\x1F]/;
 
 function assertAllowedChannel(channel: unknown, mode: "invoke" | "send" | "on"): asserts channel is string {
-    if (typeof channel !== "string" || channel.length === 0 || channel.length > 256 || /[\x00-\x1f]/.test(channel)) {
+    if (typeof channel !== "string" || channel.length === 0 || channel.length > 256 || CONTROL_CHAR.test(channel)) {
         throw new Error(`Invalid IPC channel: ${String(channel)}`);
     }
     if (BLOCKED_INTERNAL_CHANNEL.test(channel)) {
@@ -78,13 +80,17 @@ const api = {
 };
 
 const trusted = isTrustedOrigin(location.origin);
-const isTopFrame = typeof process.isMainFrame === "boolean"
-    ? process.isMainFrame
+// Electron 在 preload 里注入并扩展 process（isMainFrame/contextIsolated），
+// 导入 node:process 拿到的是未扩展的模块实例，沙箱 preload 下甚至不可用。
+// eslint-disable-next-line node/prefer-global/process -- Electron 注入的 process 才有 isMainFrame/contextIsolated
+const electronProcess = globalThis.process;
+const isTopFrame = typeof electronProcess.isMainFrame === "boolean"
+    ? electronProcess.isMainFrame
     : webFrame.top !== null && webFrame.top.routingId === webFrame.routingId;
 
 if (trusted) {
     (globalThis as Record<string, unknown>).clovernt = api;
-    if (isTopFrame && process.contextIsolated) {
+    if (isTopFrame && electronProcess.contextIsolated) {
         contextBridge.exposeInMainWorld("__clovernt_ipc__", api);
     }
 }
@@ -97,7 +103,9 @@ function applyFonts(fonts: FontSettings): void {
         webFrame.removeInsertedCSS(fontSheet);
     }
     const css = fontCss(fonts);
-    fontSheet = css ? webFrame.insertCSS(css) : undefined;
+    fontSheet = css
+        ? webFrame.insertCSS(css)
+        : undefined;
 }
 
 ipcRenderer.on(Channel.FontsChanged, (_event, fonts: FontSettings) => {
@@ -121,7 +129,7 @@ if (trusted && isTopFrame) {
     void ipcRenderer.invoke(Channel.RendererEntries).then(
         async (entries: RendererEntry[]) => {
             await bootstrapReady;
-            for (const {name, source} of entries) {
+            for (const { name, source } of entries) {
                 await webFrame.executeJavaScript(`(function(){\n${source}\n})();`).catch((error: unknown) => {
                     sink(LogLevel.Error, `clovernt:${name}`, `renderer entry failed: ${errorMessage(error)}`);
                 });

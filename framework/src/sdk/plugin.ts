@@ -1,9 +1,9 @@
-import type {HeadersReceivedResponse, OnHeadersReceivedListenerDetails, Session} from "electron";
+import type { HeadersReceivedResponse, OnHeadersReceivedListenerDetails, Session } from "electron";
 
-import type {Bridge, PacketApi, PluginListing, PluginScan} from "../clovernt.gen";
-import type {CloverLogger} from "../shared/log";
-import type {CloverPluginLifecycleResult, CloverPluginLoader, CloverPluginUnitDescriptor} from "../shared/public";
-import type {CloverEvents} from "./events";
+import type { Bridge, PacketApi, PluginListing, PluginScan } from "../clovernt.gen";
+import type { CloverLogger } from "../shared/log";
+import type { CloverPluginLifecycleResult, CloverPluginLoader, CloverPluginUnitDescriptor } from "../shared/public";
+import type { CloverEvents } from "./events";
 
 export type LoadedPlugin = PluginListing;
 
@@ -29,32 +29,32 @@ export interface CloverContext {
     readonly packet: PacketApi;
     readonly electron: typeof import("electron");
     readonly app: {
-        on(event: string, listener: (...args: any[]) => void): void;
+        on: (event: string, listener: (...args: any[]) => void) => void;
     };
     readonly ipcMain: {
-        on(channel: string, listener: (...args: any[]) => void): void;
-        handle(channel: string, listener: (...args: any[]) => unknown): void;
+        on: (channel: string, listener: (...args: any[]) => void) => void;
+        handle: (channel: string, listener: (...args: any[]) => unknown) => void;
     };
 
-    onHeadersReceived(
+    onHeadersReceived: (
         session: Session,
         listener: (
             details: OnHeadersReceivedListenerDetails,
             callback: (response: HeadersReceivedResponse) => void,
         ) => void,
-    ): void;
+    ) => void;
 
-    setTimeout(handler: (...args: any[]) => void, ms?: number, ...args: any[]): NodeJS.Timeout;
+    setTimeout: (handler: (...args: any[]) => void, ms?: number, ...args: any[]) => NodeJS.Timeout;
 
-    setInterval(handler: (...args: any[]) => void, ms?: number, ...args: any[]): NodeJS.Timeout;
+    setInterval: (handler: (...args: any[]) => void, ms?: number, ...args: any[]) => NodeJS.Timeout;
 
-    onUnload(fn: () => void): void;
+    onUnload: (fn: () => void) => void;
 }
 
 export interface PluginHooks {
-    onLoad(ctx: CloverContext): void;
+    onLoad: (ctx: CloverContext) => void;
 
-    onUnload?(): void;
+    onUnload?: () => void;
 }
 
 export type PluginSetup = (ctx: CloverContext) => void | (() => void);

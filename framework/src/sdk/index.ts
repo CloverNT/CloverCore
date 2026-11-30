@@ -13,13 +13,13 @@ export type {
     Packet,
     PacketApi,
 } from "../clovernt.gen";
-export type {CloverLogger} from "../shared/log";
+export type { CloverLogger } from "../shared/log";
 export type {
     CloverFolder,
     CloverFontChoice,
     CloverFontKind,
-    CloverFontSettings,
     CloverFontsApi,
+    CloverFontSettings,
     CloverInstalledFace,
     CloverInstalledFont,
     CloverPluginActionResult,
@@ -37,6 +37,17 @@ export type {
     CloverRuntimeApi,
     CloverRuntimeInfo,
 } from "../shared/public";
+export type {
+    CloverHostOptions,
+    CloverMountOptions,
+    CloverPanelHandle,
+    CloverSettingsHost,
+    CloverUiApi,
+    SettingsPageCleanup,
+    SettingsPageConfig,
+    SettingsPagePlacement,
+    SettingsPageRenderResult,
+} from "../shared/settings";
 export {
     decodeWire,
     decodeWireArgs,
@@ -52,20 +63,9 @@ export {
     WireReader,
     WireWriter,
 } from "../shared/wire";
-export type {InferStruct, InferWire, WireSchema, WireVariantValue} from "../shared/wire";
-export type {
-    CloverHostOptions,
-    CloverMountOptions,
-    CloverPanelHandle,
-    CloverSettingsHost,
-    CloverUiApi,
-    SettingsPageCleanup,
-    SettingsPageConfig,
-    SettingsPagePlacement,
-    SettingsPageRenderResult,
-} from "../shared/settings";
+export type { InferStruct, InferWire, WireSchema, WireVariantValue } from "../shared/wire";
 
-export {EventPriority} from "./events";
+export { EventPriority } from "./events";
 export type {
     CancellableEventContext,
     CloverBuiltinEventMap,
@@ -80,7 +80,7 @@ export type {
     MonitorEventArgsOf,
     ReadonlyEventContext,
 } from "./events";
-export {definePlugin} from "./plugin";
+export { definePlugin } from "./plugin";
 export type {
     CloverContext,
     DiscoveredPlugin,
@@ -92,6 +92,6 @@ export type {
     PluginSetup,
     PluginUnitDescriptor,
 } from "./plugin";
-export {clovernt, cloverntRenderer} from "./runtime";
-export type {CloverApi, Deasync, MainCloverApi, RendererCloverApi} from "./runtime";
-export {openCloverSettings, registerSettingsPage, unregisterSettingsPage} from "./settings";
+export { clovernt, cloverntRenderer } from "./runtime";
+export type { CloverApi, Deasync, MainCloverApi, RendererCloverApi } from "./runtime";
+export { openCloverSettings, registerSettingsPage, unregisterSettingsPage } from "./settings";

@@ -1,11 +1,13 @@
-import {errorMessage} from "../../../shared/errors";
-import type {SettingsPageCleanup, SettingsPageConfig} from "../../../shared/settings";
-import {alert, tag} from "../../core/components";
-import {h} from "../../core/dom";
-import type {View} from "./context";
+import type { SettingsPageCleanup, SettingsPageConfig } from "../../../shared/settings";
+import type { View } from "./context";
+import { errorMessage } from "../../../shared/errors";
+import { alert, tag } from "../../core/components";
+import { h } from "../../core/dom";
 
 function renderError(config: SettingsPageConfig, error: unknown): HTMLElement {
-    const detail = error instanceof Error ? (error.stack ?? error.message) : errorMessage(error);
+    const detail = error instanceof Error
+        ? error.stack ?? error.message
+        : errorMessage(error);
     return alert({
         tone: "error",
         block: true,
@@ -32,32 +34,38 @@ export function pageView(config: SettingsPageConfig): View {
     );
     let cleanup: SettingsPageCleanup | undefined;
     let disposed = false;
-    new Promise<Awaited<ReturnType<SettingsPageConfig["render"]>>>((resolve) => resolve(config.render(slot))).then(
-        (result) => {
-            if (typeof result === "function") {
-                if (disposed) {
-                    result();
-                } else {
-                    cleanup = result;
+    // 用微任务包一层，让 render 同步抛出的异常也落到同一个 reject 分支。
+    void Promise.resolve()
+        .then(() => config.render(slot))
+        .then(
+            result => {
+                if (typeof result === "function") {
+                    if (disposed) {
+                        result();
+                    }
+                    else {
+                        cleanup = result;
+                    }
                 }
-            } else if (result instanceof HTMLElement && !disposed) {
-                slot.append(result);
-            }
-        },
-        (error: unknown) => {
-            if (!disposed) {
-                slot.replaceWith(renderError(config, error));
-            }
-        },
-    );
+                else if (result instanceof HTMLElement && !disposed) {
+                    slot.append(result);
+                }
+            },
+            (error: unknown) => {
+                if (!disposed) {
+                    slot.replaceWith(renderError(config, error));
+                }
+            },
+        );
     return {
         element,
-        update: () => undefined,
+        update: () => {},
         dispose() {
             disposed = true;
             try {
                 cleanup?.();
-            } catch (error) {
+            }
+            catch (error) {
                 console.error("[CloverNT UI] settings page cleanup threw:", error);
             }
         },

@@ -3,9 +3,9 @@ import type {
     CloverPluginLoaderConfig,
     CloverPluginUnitDescriptor,
 } from "../clovernt.gen";
-import type {WireSchema} from "./wire";
+import type { WireSchema } from "./wire";
 
-export type {CloverPluginLifecycleResult, CloverPluginLoaderConfig, CloverPluginUnitDescriptor};
+export type { CloverPluginLifecycleResult, CloverPluginLoaderConfig, CloverPluginUnitDescriptor };
 
 export type CloverPluginLoader = CloverPluginLoaderConfig;
 
@@ -95,50 +95,50 @@ export interface CloverInstalledFont {
 }
 
 export interface CloverRuntimeApi {
-    info(): Promise<CloverRuntimeInfo>;
+    info: () => Promise<CloverRuntimeInfo>;
 
-    plugins(): Promise<CloverPluginInfo[]>;
+    plugins: () => Promise<CloverPluginInfo[]>;
 
-    loadPlugin(id: string): Promise<CloverPluginActionResult>;
+    loadPlugin: (id: string) => Promise<CloverPluginActionResult>;
 
-    unloadPlugin(id: string): Promise<CloverPluginActionResult>;
+    unloadPlugin: (id: string) => Promise<CloverPluginActionResult>;
 
-    reloadPlugin(id: string): Promise<CloverPluginActionResult>;
+    reloadPlugin: (id: string) => Promise<CloverPluginActionResult>;
 
-    rescan(): Promise<CloverRescanResult>;
+    rescan: () => Promise<CloverRescanResult>;
 
-    openFolder(target: CloverFolder): Promise<void>;
+    openFolder: (target: CloverFolder) => Promise<void>;
 
-    onPluginsChange(listener: () => void): () => void;
+    onPluginsChange: (listener: () => void) => () => void;
 }
 
 export interface CloverFontsApi {
-    get(): Promise<CloverFontSettings>;
+    get: () => Promise<CloverFontSettings>;
 
-    set(kind: CloverFontKind, choice: Pick<CloverFontChoice, "family"> & Partial<CloverFontChoice>): Promise<CloverFontSettings>;
+    set: (kind: CloverFontKind, choice: Pick<CloverFontChoice, "family"> & Partial<CloverFontChoice>) => Promise<CloverFontSettings>;
 
-    installed(): Promise<CloverInstalledFont[]>;
+    installed: () => Promise<CloverInstalledFont[]>;
 
-    onChange(listener: (fonts: CloverFontSettings) => void): () => void;
+    onChange: (listener: (fonts: CloverFontSettings) => void) => () => void;
 }
 
 export interface CloverRendererPluginBridge {
     readonly pluginName: string;
 
-    call<R = unknown>(name: string, ...args: unknown[]): Promise<R>;
+    call: <R = unknown>(name: string, ...args: unknown[]) => Promise<R>;
 
-    callWire(name: string, frame: Uint8Array): Promise<Uint8Array>;
+    callWire: (name: string, frame: Uint8Array) => Promise<Uint8Array>;
 
-    callTyped<A extends unknown[], R>(
+    callTyped: <A extends unknown[], R>(
         name: string,
         argSchemas: { readonly [K in keyof A]: WireSchema<A[K]> },
         returnSchema: WireSchema<R>,
         ...args: A
-    ): Promise<R>;
+    ) => Promise<R>;
 
-    subscribe<T = unknown>(name: string, onBatch: (batch: T[]) => void): Promise<() => void>;
+    subscribe: <T = unknown>(name: string, onBatch: (batch: T[]) => void) => Promise<() => void>;
 }
 
 export interface CloverRendererBridgeApi {
-    plugin(pluginName: string): CloverRendererPluginBridge;
+    plugin: (pluginName: string) => CloverRendererPluginBridge;
 }

@@ -1,5 +1,5 @@
-import type {SettingsPageConfig} from "../shared/settings";
-import {cloverntRenderer} from "./runtime";
+import type { SettingsPageConfig } from "../shared/settings";
+import { cloverntRenderer } from "./runtime";
 
 export function registerSettingsPage(config: SettingsPageConfig): () => void {
     return cloverntRenderer.ui.registerSettingsPage(config);

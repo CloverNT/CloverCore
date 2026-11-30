@@ -1,7 +1,7 @@
-import type {CloverUiApi, SettingsPageConfig} from "../../shared/settings";
-import {uiRegistry} from "./ui-registry";
+import type { CloverUiApi, SettingsPageConfig } from "../../shared/settings";
+import { uiRegistry } from "./ui-registry";
 
-const PLACEMENTS: ReadonlyArray<unknown> = ["panel", "sidebar"];
+const PLACEMENTS: ReadonlySet<unknown> = new Set(["panel", "sidebar"]);
 
 function requireFunction(method: string, value: unknown): void {
     if (typeof value !== "function") {
@@ -23,21 +23,25 @@ export function createUiApi(): CloverUiApi {
             if (typeof config?.render !== "function") {
                 throw new TypeError("clovernt.ui.registerSettingsPage: config.render must be a function");
             }
-            if (config.placement !== undefined && !PLACEMENTS.includes(config.placement)) {
-                throw new TypeError('clovernt.ui.registerSettingsPage: config.placement must be "panel" or "sidebar"');
+            if (config.placement !== undefined && !PLACEMENTS.has(config.placement)) {
+                throw new TypeError("clovernt.ui.registerSettingsPage: config.placement must be \"panel\" or \"sidebar\"");
             }
-            const page = {...config, id: requireText(config.id, "id"), title: requireText(config.title, "title")};
+            const page = {
+                ...config,
+                id: requireText(config.id, "id"),
+                title: requireText(config.title, "title"),
+            };
             registry.register(page);
             return () => void registry.unregister(page.id);
         },
-        unregisterSettingsPage: (id) => registry.unregister(id),
+        unregisterSettingsPage: id => registry.unregister(id),
         getSettingsPages: () => registry.pages(),
         onSettingsPagesChange(listener) {
             requireFunction("onSettingsPagesChange", listener);
             return registry.subscribePages(() => listener(registry.pages()));
         },
         isDeveloperMode: () => registry.isDeveloperMode,
-        openSettings: (target) => registry.open(target),
+        openSettings: target => registry.open(target),
         mount(container, options) {
             if (!(container instanceof HTMLElement)) {
                 throw new TypeError("clovernt.ui.mount: container must be an element");

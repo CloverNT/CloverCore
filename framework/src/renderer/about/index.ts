@@ -1,15 +1,15 @@
-import {Channel, type RuntimeInfo} from "../../shared/ipc";
-import {invoke} from "../core/bridge";
-import {h, pressable, svg} from "../core/dom";
-import {ICONS} from "../core/icons";
-import {platformName} from "../core/platform";
-import {PROJECT} from "../core/project";
-import {showToast} from "../core/toast";
-import {uiRegistry} from "../core/ui-registry";
-import {HIDDEN_ATTRIBUTE} from "../settings/host";
-import {loadBrandAssets} from "./brand-assets";
-import {ModelViewer} from "./model/viewer";
-import {PolarLight} from "./polar-light";
+import { Channel, type RuntimeInfo } from "../../shared/ipc";
+import { invoke } from "../core/bridge";
+import { h, pressable, svg } from "../core/dom";
+import { ICONS } from "../core/icons";
+import { platformName } from "../core/platform";
+import { PROJECT } from "../core/project";
+import { showToast } from "../core/toast";
+import { uiRegistry } from "../core/ui-registry";
+import { HIDDEN_ATTRIBUTE } from "../settings/host";
+import { loadBrandAssets } from "./brand-assets";
+import { ModelViewer } from "./model/viewer";
+import { PolarLight } from "./polar-light";
 
 const MOUNTED_CLASS = "clovernt-about-mounted";
 const DEVELOPER_CLICKS = 5;
@@ -25,13 +25,14 @@ function developerModeClicker(): () => void {
             return;
         }
         clearTimeout(resetTimer);
-        resetTimer = window.setTimeout(() => (clicks = 0), DEVELOPER_CLICK_WINDOW_MS);
+        resetTimer = window.setTimeout(() => clicks = 0, DEVELOPER_CLICK_WINDOW_MS);
         clicks++;
         if (clicks >= DEVELOPER_CLICKS) {
             clicks = 0;
             registry.setDeveloperMode(true);
             showToast("已启用开发者模式！", "success", 2600);
-        } else if (clicks >= 2) {
+        }
+        else if (clicks >= 2) {
             showToast(`再点击 ${DEVELOPER_CLICKS - clicks} 次即可启用开发者模式`, "info", 1400);
         }
     };
@@ -60,9 +61,7 @@ function environmentGroup(info: RuntimeInfo): Node[] {
         h("div", "clovernt-about__env-inner", h(
             "div",
             "clovernt-about__env-list",
-            ...items.map(([label, value]) =>
-                h("div", "clovernt-about__env-item", h("span", "clovernt-about__env-label", label), h("span", "clovernt-about__env-val", value)),
-            ),
+            ...items.map(([label, value]) => h("div", "clovernt-about__env-item", h("span", "clovernt-about__env-label", label), h("span", "clovernt-about__env-val", value))),
         )),
     );
     const toggle = aboutRow("运行环境组件", [
@@ -83,7 +82,9 @@ function environmentGroup(info: RuntimeInfo): Node[] {
 function footer(container: HTMLElement): HTMLElement {
     const agreement = container.querySelector<HTMLElement>(".agreement");
     const ntLogo = container.querySelector<HTMLElement>(".nt-logo");
-    const ntLogoImage = ntLogo ? getComputedStyle(ntLogo).backgroundImage : "none";
+    const ntLogoImage = ntLogo
+        ? getComputedStyle(ntLogo).backgroundImage
+        : "none";
     const logo = h("span", "nt-logo clovernt-about__nt-logo");
     logo.style.backgroundImage = ntLogoImage;
     return h(
@@ -111,8 +112,8 @@ class AboutStage {
     constructor(readonly container: HTMLElement) {
         const qqVersion = container.querySelector(".version")?.textContent?.trim() ?? "";
         const polarCanvas = h("canvas", "clovernt-about__polar-canvas");
-        const fallback = h("img", {class: "clovernt-about__fallback-img", alt: "QQ", draggable: false});
-        const wordmark = h("img", {class: "clovernt-about__wordmark-img", alt: "QQ", draggable: false});
+        const fallback = h("img", { class: "clovernt-about__fallback-img", alt: "QQ", draggable: false });
+        const wordmark = h("img", { class: "clovernt-about__wordmark-img", alt: "QQ", draggable: false });
         const modelCanvas = h("canvas", "clovernt-about__model-canvas");
         const modelStage = h("div", "clovernt-about__model-stage");
         const card = h("div", "setting-item-group clovernt-about__card");
@@ -146,14 +147,14 @@ class AboutStage {
         this.polarLight = new PolarLight(polarCanvas);
 
         void invoke(Channel.GetRuntimeInfo).then(
-            (info) => {
+            info => {
                 if (this.disposed) {
                     return;
                 }
                 const coreVersion = h("button", {
                     class: "clovernt-about__ver-btn",
                     type: "button",
-                    onClick: developerModeClicker()
+                    onClick: developerModeClicker(),
                 }, info.version);
                 card.append(
                     aboutRow("CloverCore", coreVersion),
@@ -167,7 +168,7 @@ class AboutStage {
             },
         );
         void loadBrandAssets().then(
-            (assets) => {
+            assets => {
                 if (this.disposed) {
                     return;
                 }
@@ -177,7 +178,8 @@ class AboutStage {
                     this.model = new ModelViewer(modelCanvas, modelStage, assets.model, assets.luts);
                     fallback.classList.add("is-hidden");
                     this.model.loop.resume();
-                } catch (error) {
+                }
+                catch (error) {
                     console.warn("[CloverNT UI] 3D logo unavailable, showing the image instead:", error);
                 }
             },

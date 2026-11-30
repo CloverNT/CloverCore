@@ -1,4 +1,4 @@
-import {MAX_LIGHTS} from "./glb";
+import { MAX_LIGHTS } from "./glb";
 
 export const MODEL_VS = `#version 300 es
 precision highp float;

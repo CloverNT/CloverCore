@@ -1,10 +1,12 @@
-import {h, pressable, svg} from "./dom";
-import {ICONS} from "./icons";
+import { h, pressable, svg } from "./dom";
+import { ICONS } from "./icons";
 
-type Content = Node | string | false | null | undefined;
+export type Content = Node | string | false | null | undefined;
 
 function contents(content: Content | Content[] | undefined): Content[] {
-    return content === undefined ? [] : [content].flat();
+    return content === undefined
+        ? []
+        : [content].flat();
 }
 
 export type ButtonVariant = "primary" | "secondary";
@@ -12,10 +14,15 @@ export function button(
     label: string,
     options: { variant?: ButtonVariant; disabled?: boolean; title?: string; onClick: () => void },
 ): HTMLButtonElement {
-    const {variant = "secondary", disabled = false, title, onClick} = options;
+    const { variant = "secondary", disabled = false, title, onClick } = options;
     const element = h(
         "button",
-        {class: `q-button q-button--${variant} q-button--small`, type: "button", title, onClick},
+        {
+            class: `q-button q-button--${variant} q-button--small`,
+            type: "button",
+            title,
+            onClick,
+        },
         h("span", {}, label),
     );
     setButton(element, label, disabled);
@@ -32,9 +39,16 @@ export function iconButton(
     icon: string,
     options: { title: string; disabled?: boolean; spinning?: boolean; onClick: () => void },
 ): HTMLButtonElement {
-    const {title, disabled = false, spinning = false, onClick} = options;
+    const { title, disabled = false, spinning = false, onClick } = options;
     const className = spinning ? "clovernt-icon-btn is-spinning" : "clovernt-icon-btn";
-    return h("button", {class: className, type: "button", title, "aria-label": title, disabled, onClick}, svg(icon));
+    return h("button", {
+        class: className,
+        type: "button",
+        title,
+        "aria-label": title,
+        disabled,
+        onClick,
+    }, svg(icon));
 }
 
 export function iconSlot(): HTMLElement {
@@ -47,14 +61,20 @@ export function toggleSwitch(options: {
     title?: string;
     onToggle: () => void;
 }): HTMLElement {
-    const {checked, disabled = false, title, onToggle} = options;
+    const { checked, disabled = false, title, onToggle } = options;
     let className = "q-switch clovernt-switch";
-    if (checked) className += " is-active";
-    if (disabled) className += " is-disabled";
+    if (checked)
+        className += " is-active";
+    if (disabled)
+        className += " is-disabled";
     return pressable(
-        h("div", {class: className, "aria-checked": String(checked), "aria-disabled": String(disabled), title},
-            h("span", "q-switch__handle"),
-        ),
+        h("div", {
+            class: className,
+            "aria-checked": String(checked),
+            "aria-disabled": String(disabled),
+            title,
+        },
+        h("span", "q-switch__handle")),
         "switch",
         () => disabled || onToggle(),
     );
@@ -67,21 +87,29 @@ export type Tone = "ok" | "warn" | "error";
 const CUSTOM_TAGS: ReadonlySet<string> = new Set<TagColor>(["mixed", "ok", "warn", "error"]);
 
 export function tag(text: string, color: TagColor, title?: string): HTMLElement {
-    const modifier = CUSTOM_TAGS.has(color) ? `clovernt-tag--${color}` : `q-tag--${color}`;
-    return h("span", {class: `q-tag clovernt-tag ${modifier}`, title}, text);
+    const modifier = CUSTOM_TAGS.has(color)
+        ? `clovernt-tag--${color}`
+        : `q-tag--${color}`;
+    return h("span", { class: `q-tag clovernt-tag ${modifier}`, title }, text);
 }
 
 export function dot(tone?: Tone): HTMLElement {
-    return h("span", tone ? `clovernt-dot is-${tone}` : "clovernt-dot");
+    return h("span", tone
+        ? `clovernt-dot is-${tone}`
+        : "clovernt-dot");
 }
 
 export function stateLabel(text: string, options: { tone?: Tone; mark?: Node } = {}): HTMLElement {
-    const {tone, mark} = options;
-    return h("span", tone === "error" ? "clovernt-state is-error" : "clovernt-state", mark ?? dot(tone), text);
+    const { tone, mark } = options;
+    return h("span", tone === "error"
+        ? "clovernt-state is-error"
+        : "clovernt-state", mark ?? dot(tone), text);
 }
 
 export function glyph(icon: string, tone?: Tone): HTMLElement {
-    return svg(icon, tone ? `clovernt-glyph is-${tone}` : "clovernt-glyph");
+    return svg(icon, tone
+        ? `clovernt-glyph is-${tone}`
+        : "clovernt-glyph");
 }
 
 export function spinner(): HTMLElement {
@@ -116,7 +144,7 @@ export function row(options: {
     tail?: Content | Content[];
     disabled?: boolean;
 }): HTMLElement {
-    const {title, tip, wrapTip = false, lead, tail, disabled = false} = options;
+    const { title, tip, wrapTip = false, lead, tail, disabled = false } = options;
     return h(
         "div",
         disabled ? "clovernt-row is-disabled" : "clovernt-row",
@@ -125,14 +153,17 @@ export function row(options: {
             "div",
             "clovernt-row__main",
             h("div", "clovernt-row__title", ...contents(title)),
-            tip && h("div", {class: wrapTip ? "clovernt-row__tip is-wrap" : "clovernt-row__tip", title: wrapTip ? undefined : tip}, tip),
+            tip && h("div", {
+                class: wrapTip ? "clovernt-row__tip is-wrap" : "clovernt-row__tip",
+                title: wrapTip ? undefined : tip,
+            }, tip),
         ),
         tail !== undefined && h("div", "clovernt-row__tail", ...contents(tail)),
     );
 }
 
 export function navRow(options: { title: string; value?: string; onOpen: () => void }): HTMLElement {
-    const {title, value, onOpen} = options;
+    const { title, value, onOpen } = options;
     return pressable(
         h(
             "div",
@@ -141,7 +172,7 @@ export function navRow(options: { title: string; value?: string; onOpen: () => v
             h(
                 "div",
                 "clovernt-row__tail",
-                value && h("span", {class: "clovernt-row__value", title: value}, value),
+                value && h("span", { class: "clovernt-row__value", title: value }, value),
                 svg(ICONS.chevronRight, "clovernt-chevron"),
             ),
         ),
@@ -156,18 +187,31 @@ export function alert(options: {
     block?: boolean;
     onClose?: () => void;
 }): HTMLElement {
-    const {tone, text, block = false, onClose} = options;
+    const { tone, text, block = false, onClose } = options;
     let className = "clovernt-alert";
-    if (block) className += " clovernt-alert--block";
-    if (tone) className += ` is-${tone}`;
+    if (block)
+        className += " clovernt-alert--block";
+    if (tone)
+        className += ` is-${tone}`;
     return h(
         "div",
-        {class: className, role: tone === "error" ? "alert" : "status"},
+        {
+            class: className,
+            role: tone === "error"
+                ? "alert"
+                : "status",
+        },
         svg(tone ? ICONS.alertCircle : ICONS.info, "clovernt-alert__icon"),
         h("div", "clovernt-alert__text", ...contents(text)),
         onClose && h(
             "button",
-            {class: "clovernt-alert__close", type: "button", title: "关闭", "aria-label": "关闭", onClick: onClose},
+            {
+                class: "clovernt-alert__close",
+                type: "button",
+                title: "关闭",
+                "aria-label": "关闭",
+                onClick: onClose,
+            },
             svg(ICONS.close),
         ),
     );
@@ -180,7 +224,7 @@ export function emptyState(options: {
     detail?: string;
     actions?: Node[];
 }): HTMLElement {
-    const {icon, title, desc, detail, actions = []} = options;
+    const { icon, title, desc, detail, actions = [] } = options;
     return h(
         "div",
         "clovernt-empty",
@@ -215,7 +259,9 @@ export class Dropdown {
                 "aria-label": title,
                 "aria-haspopup": "listbox",
                 "aria-expanded": "false",
-                onClick: () => (this.menu ? this.close() : this.open()),
+                onClick: () => this.menu
+                    ? this.close()
+                    : this.open(),
                 onKeydown: (event: KeyboardEvent) => this.onKeydown(event),
             },
             this.label,
@@ -225,12 +271,15 @@ export class Dropdown {
 
     set(options: DropdownOption[], value: string, disabled = false): void {
         this.options = options;
-        this.value = options.some((option) => option.value === value) ? value : (options[0]?.value ?? "");
-        this.label.textContent = options.find((option) => option.value === this.value)?.label ?? "";
+        this.value = options.some(option => option.value === value)
+            ? value
+            : options[0]?.value ?? "";
+        this.label.textContent = options.find(option => option.value === this.value)?.label ?? "";
         this.element.disabled = disabled;
         if (disabled) {
             this.close();
-        } else if (this.menu) {
+        }
+        else if (this.menu) {
             this.renderMenu();
         }
     }
@@ -252,8 +301,8 @@ export class Dropdown {
         if (this.element.disabled || this.options.length === 0) {
             return;
         }
-        this.menu = h("div", {class: "clovernt-menu", role: "listbox", "aria-label": this.element.title});
-        this.focused = this.options.findIndex((option) => option.value === this.value);
+        this.menu = h("div", { class: "clovernt-menu", role: "listbox", "aria-label": this.element.title });
+        this.focused = this.options.findIndex(option => option.value === this.value);
         this.renderMenu();
         document.body.append(this.menu);
         this.place(this.menu);
@@ -267,11 +316,18 @@ export class Dropdown {
     private renderMenu(): void {
         this.menu?.replaceChildren(...this.options.map((option, index) => {
             let className = "clovernt-menu__item";
-            if (option.value === this.value) className += " is-selected";
-            if (index === this.focused) className += " is-focused";
+            if (option.value === this.value)
+                className += " is-selected";
+            if (index === this.focused)
+                className += " is-focused";
             return h(
                 "div",
-                {class: className, role: "option", "aria-selected": String(option.value === this.value), onClick: () => this.choose(option.value)},
+                {
+                    class: className,
+                    role: "option",
+                    "aria-selected": String(option.value === this.value),
+                    onClick: () => this.choose(option.value),
+                },
                 svg(ICONS.check, "clovernt-menu__check"),
                 h("span", "clovernt-menu__text", option.label),
             );
@@ -281,9 +337,11 @@ export class Dropdown {
     private place(menu: HTMLElement): void {
         const anchor = this.element.getBoundingClientRect();
         menu.style.minWidth = `${anchor.width}px`;
-        const {offsetWidth: width, offsetHeight: height} = menu;
+        const { offsetWidth: width, offsetHeight: height } = menu;
         const below = anchor.bottom + 4;
-        const top = below + height > innerHeight - 8 && anchor.top - 4 - height >= 8 ? anchor.top - 4 - height : below;
+        const top = below + height > innerHeight - 8 && anchor.top - 4 - height >= 8
+            ? anchor.top - 4 - height
+            : below;
         menu.style.top = `${Math.max(8, Math.min(top, innerHeight - height - 8))}px`;
         menu.style.left = `${Math.max(8, Math.min(anchor.left, innerWidth - width - 8))}px`;
     }
@@ -306,17 +364,21 @@ export class Dropdown {
         }
         if (event.key === "ArrowDown" || event.key === "ArrowUp") {
             event.preventDefault();
-            const step = event.key === "ArrowDown" ? 1 : -1;
+            const step = event.key === "ArrowDown"
+                ? 1
+                : -1;
             this.focused = (this.focused + step + this.options.length) % this.options.length;
             this.renderMenu();
-            this.menu.children[this.focused]?.scrollIntoView({block: "nearest"});
-        } else if (event.key === "Enter" || event.key === " ") {
+            this.menu.children[this.focused]?.scrollIntoView({ block: "nearest" });
+        }
+        else if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
             const option = this.options[this.focused];
             if (option) {
                 this.choose(option.value);
             }
-        } else if (event.key === "Escape" || event.key === "Tab") {
+        }
+        else if (event.key === "Escape" || event.key === "Tab") {
             if (event.key === "Escape") {
                 event.preventDefault();
             }
@@ -342,11 +404,11 @@ export function avatar(markup: string, modifier: string, imageUrl?: string): HTM
     const tile = h("div", `clovernt-avatar clovernt-avatar--${modifier}`);
     tile.innerHTML = markup;
     if (imageUrl) {
-        const image = h("img", {class: "clovernt-avatar__logo", alt: ""});
+        const image = h("img", { class: "clovernt-avatar__logo", alt: "" });
         image.addEventListener("load", () => {
             tile.classList.add("has-logo");
             tile.replaceChildren(image);
-        }, {once: true});
+        }, { once: true });
         image.src = imageUrl;
     }
     return tile;

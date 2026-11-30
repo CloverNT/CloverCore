@@ -1,7 +1,7 @@
-import {ipcMain, type IpcMainInvokeEvent} from "electron";
+import type { InvokeChannel, InvokeMap } from "../shared/ipc";
 
-import type {InvokeChannel, InvokeMap} from "../shared/ipc";
-import {isTrustedOrigin} from "../shared/trust";
+import { ipcMain, type IpcMainInvokeEvent } from "electron";
+import { isTrustedOrigin } from "../shared/trust";
 
 export type Handler<C extends InvokeChannel> = (
     event: IpcMainInvokeEvent,

@@ -1,5 +1,5 @@
 const IPC_REMOTE_PREFIX = /^Error invoking remote method '[^']+':\s*/;
-const ERROR_CLASS_PREFIX = /^(TypeError|RangeError|SyntaxError|ReferenceError|URIError|EvalError|AggregateError|Error):\s*(.+)$/s;
+const ERROR_CLASS_PREFIX = /^(TypeError|RangeError|SyntaxError|ReferenceError|URIError|EvalError|AggregateError|Error):\s*(\S.*)$/s;
 
 function stripErrorPrefixes(raw: string): { kind: string | undefined; message: string } {
     let text = raw.trimStart();
@@ -20,7 +20,7 @@ function stripErrorPrefixes(raw: string): { kind: string | undefined; message: s
         }
         break;
     }
-    return {kind, message: text || raw};
+    return { kind, message: text || raw };
 }
 
 export function errorMessage(error: unknown): string {
@@ -34,16 +34,23 @@ export function errorMessage(error: unknown): string {
 }
 
 export function unwrapError(error: unknown): Error {
-    const raw = error instanceof Error
-        ? error.message
-        : error !== null && typeof error === "object" && typeof (error as { message?: unknown }).message === "string"
-            ? (error as { message: string }).message
-            : String(error);
-    const {kind, message} = stripErrorPrefixes(raw);
+    let raw: string;
+    if (error instanceof Error) {
+        raw = error.message;
+    }
+    else if (error !== null && typeof error === "object" && typeof (error as { message?: unknown }).message === "string") {
+        raw = (error as { message: string }).message;
+    }
+    else {
+        raw = String(error);
+    }
+    const { kind, message } = stripErrorPrefixes(raw);
     if (error instanceof Error && error.message === message && (kind === undefined || error.name === kind)) {
         return error;
     }
-    const effectiveKind = kind ?? (error instanceof Error ? error.name : undefined);
+    const effectiveKind = kind ?? (error instanceof Error
+        ? error.name
+        : undefined);
     switch (effectiveKind) {
         case "TypeError":
             return new TypeError(message);

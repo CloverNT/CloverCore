@@ -13,7 +13,7 @@ export function mat4Multiply(a: Float32Array, b: Float32Array): Mat4 {
         for (let r = 0; r < 4; r++) {
             let sum = 0;
             for (let k = 0; k < 4; k++) {
-                sum += a[k * 4 + r]! * b[column * 4 + k]!;
+                sum += a[k * 4 + r] * b[column * 4 + k];
             }
             out[column * 4 + r] = sum;
         }
@@ -22,7 +22,7 @@ export function mat4Multiply(a: Float32Array, b: Float32Array): Mat4 {
 }
 
 export function mat4LensProjection(focalLengthMm: number, aspect: number, near: number, far: number): Mat4 {
-    const f = (2 * focalLengthMm) / 24;
+    const f = 2 * focalLengthMm / 24;
     const nf = 1 / (near - far);
     const out = new Float32Array(16);
     out[0] = f / aspect;
@@ -48,16 +48,16 @@ export function mat4LookAt(eye: Vec3, target: Vec3, up: Vec3): Mat4 {
 
 export function transformPoint(m: Float32Array, x: number, y: number, z: number): Vec3 {
     return [
-        m[0]! * x + m[4]! * y + m[8]! * z + m[12]!,
-        m[1]! * x + m[5]! * y + m[9]! * z + m[13]!,
-        m[2]! * x + m[6]! * y + m[10]! * z + m[14]!,
+        m[0] * x + m[4] * y + m[8] * z + m[12],
+        m[1] * x + m[5] * y + m[9] * z + m[13],
+        m[2] * x + m[6] * y + m[10] * z + m[14],
     ];
 }
 
 export function transformDirection(m: Float32Array, x: number, y: number, z: number): Vec3 {
     return normalize(
-        m[0]! * x + m[4]! * y + m[8]! * z,
-        m[1]! * x + m[5]! * y + m[9]! * z,
-        m[2]! * x + m[6]! * y + m[10]! * z,
+        m[0] * x + m[4] * y + m[8] * z,
+        m[1] * x + m[5] * y + m[9] * z,
+        m[2] * x + m[6] * y + m[10] * z,
     );
 }

@@ -1,7 +1,7 @@
-import type {CloverPanelHandle} from "../../shared/settings";
-import {injectStyles} from "../stylesheet";
-import {SettingsPanel} from "./panel";
-import {routesFor, targetOf} from "./targets";
+import type { CloverPanelHandle } from "../../shared/settings";
+import { injectStyles } from "../stylesheet";
+import { SettingsPanel } from "./panel";
+import { routesFor, targetOf } from "./targets";
 
 export function mountPanel(container: HTMLElement, target: string): CloverPanelHandle {
     injectStyles();
@@ -12,7 +12,8 @@ export function mountPanel(container: HTMLElement, target: string): CloverPanelH
         for (const listener of [...listeners]) {
             try {
                 listener();
-            } catch (error) {
+            }
+            catch (error) {
                 console.error("[CloverNT UI] a panel listener failed:", error);
             }
         }

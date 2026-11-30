@@ -37,9 +37,9 @@ export const WireErrorCode = {
     EndpointAlreadyExists: 25,
 } as const;
 
-const FNV_OFFSET_BASIS = 0xcbf29ce484222325n;
-const FNV_PRIME = 0x100000001b3n;
-const U64_MASK = 0xffffffffffffffffn;
+const FNV_OFFSET_BASIS = 0xCBF29CE484222325n;
+const FNV_PRIME = 0x100000001B3n;
+const U64_MASK = 0xFFFFFFFFFFFFFFFFn;
 
 let cachedTextEncoder: TextEncoder | null = null;
 let cachedTextDecoder: TextDecoder | null = null;
@@ -52,25 +52,28 @@ function encodeUtf8(str: string): Uint8Array {
     const out: number[] = [];
     for (let i = 0; i < str.length; i++) {
         let code = str.charCodeAt(i);
-        if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+        if (code >= 0xD800 && code <= 0xDBFF && i + 1 < str.length) {
             const low = str.charCodeAt(i + 1);
-            if (low >= 0xdc00 && low <= 0xdfff) {
-                code = ((code - 0xd800) << 10) + (low - 0xdc00) + 0x10000;
+            if (low >= 0xDC00 && low <= 0xDFFF) {
+                code = (code - 0xD800 << 10) + (low - 0xDC00) + 0x10000;
                 i++;
             }
         }
-        if (code <= 0x7f) {
+        if (code <= 0x7F) {
             out.push(code);
-        } else if (code <= 0x7ff) {
-            out.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
-        } else if (code <= 0xffff) {
-            out.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
-        } else {
+        }
+        else if (code <= 0x7FF) {
+            out.push(0xC0 | code >> 6, 0x80 | code & 0x3F);
+        }
+        else if (code <= 0xFFFF) {
+            out.push(0xE0 | code >> 12, 0x80 | code >> 6 & 0x3F, 0x80 | code & 0x3F);
+        }
+        else {
             out.push(
-                0xf0 | (code >> 18),
-                0x80 | ((code >> 12) & 0x3f),
-                0x80 | ((code >> 6) & 0x3f),
-                0x80 | (code & 0x3f),
+                0xF0 | code >> 18,
+                0x80 | code >> 12 & 0x3F,
+                0x80 | code >> 6 & 0x3F,
+                0x80 | code & 0x3F,
             );
         }
     }
@@ -79,41 +82,54 @@ function encodeUtf8(str: string): Uint8Array {
 
 function decodeUtf8(bytes: Uint8Array): string {
     if (typeof TextDecoder === "function") {
-        cachedTextDecoder ??= new TextDecoder("utf-8", {fatal: true});
+        cachedTextDecoder ??= new TextDecoder("utf-8", { fatal: true });
         return cachedTextDecoder.decode(bytes);
     }
     let out = "";
     let i = 0;
     while (i < bytes.length) {
-        const b0 = bytes[i++]!;
+        const b0 = bytes[i++];
         if (b0 < 0x80) {
             out += String.fromCharCode(b0);
-        } else if ((b0 & 0xe0) === 0xc0) {
-            if (i >= bytes.length) throw new Error("truncated utf-8");
-            const b1 = bytes[i++]!;
-            if ((b1 & 0xc0) !== 0x80) throw new Error("invalid utf-8");
-            const cp = ((b0 & 0x1f) << 6) | (b1 & 0x3f);
-            if (cp < 0x80) throw new Error("overlong utf-8");
+        }
+        else if ((b0 & 0xE0) === 0xC0) {
+            if (i >= bytes.length)
+                throw new Error("truncated utf-8");
+            const b1 = bytes[i++];
+            if ((b1 & 0xC0) !== 0x80)
+                throw new Error("invalid utf-8");
+            const cp = (b0 & 0x1F) << 6 | b1 & 0x3F;
+            if (cp < 0x80)
+                throw new Error("overlong utf-8");
             out += String.fromCharCode(cp);
-        } else if ((b0 & 0xf0) === 0xe0) {
-            if (i + 1 >= bytes.length) throw new Error("truncated utf-8");
-            const b1 = bytes[i++]!;
-            const b2 = bytes[i++]!;
-            if ((b1 & 0xc0) !== 0x80 || (b2 & 0xc0) !== 0x80) throw new Error("invalid utf-8");
-            const cp = ((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f);
-            if (cp < 0x800 || (cp >= 0xd800 && cp <= 0xdfff)) throw new Error("invalid utf-8");
+        }
+        else if ((b0 & 0xF0) === 0xE0) {
+            if (i + 1 >= bytes.length)
+                throw new Error("truncated utf-8");
+            const b1 = bytes[i++];
+            const b2 = bytes[i++];
+            if ((b1 & 0xC0) !== 0x80 || (b2 & 0xC0) !== 0x80)
+                throw new Error("invalid utf-8");
+            const cp = (b0 & 0x0F) << 12 | (b1 & 0x3F) << 6 | b2 & 0x3F;
+            if (cp < 0x800 || cp >= 0xD800 && cp <= 0xDFFF)
+                throw new Error("invalid utf-8");
             out += String.fromCharCode(cp);
-        } else if ((b0 & 0xf8) === 0xf0) {
-            if (i + 2 >= bytes.length) throw new Error("truncated utf-8");
-            const b1 = bytes[i++]!;
-            const b2 = bytes[i++]!;
-            const b3 = bytes[i++]!;
-            if ((b1 & 0xc0) !== 0x80 || (b2 & 0xc0) !== 0x80 || (b3 & 0xc0) !== 0x80) throw new Error("invalid utf-8");
-            const cp = ((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f);
-            if (cp < 0x10000 || cp > 0x10ffff) throw new Error("invalid utf-8");
+        }
+        else if ((b0 & 0xF8) === 0xF0) {
+            if (i + 2 >= bytes.length)
+                throw new Error("truncated utf-8");
+            const b1 = bytes[i++];
+            const b2 = bytes[i++];
+            const b3 = bytes[i++];
+            if ((b1 & 0xC0) !== 0x80 || (b2 & 0xC0) !== 0x80 || (b3 & 0xC0) !== 0x80)
+                throw new Error("invalid utf-8");
+            const cp = (b0 & 0x07) << 18 | (b1 & 0x3F) << 12 | (b2 & 0x3F) << 6 | b3 & 0x3F;
+            if (cp < 0x10000 || cp > 0x10FFFF)
+                throw new Error("invalid utf-8");
             const adj = cp - 0x10000;
-            out += String.fromCharCode(0xd800 + (adj >> 10), 0xdc00 + (adj & 0x3ff));
-        } else {
+            out += String.fromCharCode(0xD800 + (adj >> 10), 0xDC00 + (adj & 0x3FF));
+        }
+        else {
             throw new Error("invalid utf-8");
         }
     }
@@ -128,9 +144,9 @@ const IS_LITTLE_ENDIAN = (() => {
 export function fnv1a64(signature: string): bigint {
     const bytes = encodeUtf8(signature);
     let hash = FNV_OFFSET_BASIS;
-    for (let i = 0; i < bytes.length; i++) {
-        hash ^= BigInt(bytes[i]!);
-        hash = (hash * FNV_PRIME) & U64_MASK;
+    for (const byte of bytes) {
+        hash ^= BigInt(byte);
+        hash = hash * FNV_PRIME & U64_MASK;
     }
     return hash;
 }
@@ -167,14 +183,14 @@ export class WireWriter {
         this.buf[this.pos] = WIRE_MAGIC_0;
         this.buf[this.pos + 1] = WIRE_MAGIC_1;
         this.buf[this.pos + 2] = WIRE_VERSION;
-        this.buf[this.pos + 3] = flags & 0xff;
+        this.buf[this.pos + 3] = flags & 0xFF;
         this.view.setBigUint64(this.pos + 4, schemaHash & U64_MASK, true);
         this.pos += WIRE_HEADER_BYTES;
     }
 
     writeU8(v: number): void {
         this.ensure(1);
-        this.buf[this.pos++] = v & 0xff;
+        this.buf[this.pos++] = v & 0xFF;
     }
 
     writeI8(v: number): void {
@@ -209,13 +225,17 @@ export class WireWriter {
 
     writeI64(v: bigint | number): void {
         this.ensure(8);
-        this.view.setBigInt64(this.pos, typeof v === "bigint" ? v : BigInt(Math.trunc(v)), true);
+        this.view.setBigInt64(this.pos, typeof v === "bigint"
+            ? v
+            : BigInt(Math.trunc(v)), true);
         this.pos += 8;
     }
 
     writeU64(v: bigint | number): void {
         this.ensure(8);
-        const bv = typeof v === "bigint" ? v : BigInt(Math.trunc(v));
+        const bv = typeof v === "bigint"
+            ? v
+            : BigInt(Math.trunc(v));
         if (bv < 0n) {
             throw new WireError(WireErrorCode.IntegerOverflow, "u64 value cannot be negative");
         }
@@ -242,10 +262,10 @@ export class WireWriter {
         this.ensure(10);
         let v = value;
         while (v >= 0x80) {
-            this.buf[this.pos++] = (v & 0x7f) | 0x80;
+            this.buf[this.pos++] = v & 0x7F | 0x80;
             v = Math.floor(v / 128);
         }
-        this.buf[this.pos++] = v & 0x7f;
+        this.buf[this.pos++] = v & 0x7F;
     }
 
     writeRawBytes(bytes: Uint8Array): void {
@@ -302,19 +322,19 @@ export class WireReader {
         if (this.buf[this.pos] !== WIRE_MAGIC_0 || this.buf[this.pos + 1] !== WIRE_MAGIC_1) {
             throw new WireError(WireErrorCode.WireCorrupted, "invalid CloverWire magic header");
         }
-        const ver = this.buf[this.pos + 2]!;
+        const ver = this.buf[this.pos + 2];
         if (ver !== WIRE_VERSION) {
             throw new WireError(WireErrorCode.WireCorrupted, `unsupported CloverWire version ${ver}`);
         }
-        const flags = this.buf[this.pos + 3]!;
+        const flags = this.buf[this.pos + 3];
         const schemaHash = this.view.getBigUint64(this.pos + 4, true);
         this.pos += WIRE_HEADER_BYTES;
-        return {flags, schemaHash};
+        return { flags, schemaHash };
     }
 
     readU8(): number {
         this.requireBytes(1);
-        return this.buf[this.pos++]!;
+        return this.buf[this.pos++];
     }
 
     readI8(): number {
@@ -385,7 +405,7 @@ export class WireReader {
         let multiplier = 1;
         for (let i = 0; i < 8; i++) {
             const byte = this.readU8();
-            result += (byte & 0x7f) * multiplier;
+            result += (byte & 0x7F) * multiplier;
             if ((byte & 0x80) === 0) {
                 if (!Number.isSafeInteger(result)) {
                     throw new WireError(WireErrorCode.WireCorrupted, "varuint exceeds safe integer range");
@@ -409,7 +429,8 @@ export class WireReader {
         const bytes = this.readRawBytes(byteLen);
         try {
             return decodeUtf8(bytes);
-        } catch {
+        }
+        catch {
             throw new WireError(WireErrorCode.WireCorrupted, "invalid UTF-8 string in CloverWire frame");
         }
     }
@@ -424,18 +445,18 @@ export class WireReader {
 export interface WireSchema<T> {
     readonly signature: string;
     readonly hash: bigint;
-    readonly optionalInner?: WireSchema<unknown>;
+    readonly optionalInner?: WireSchema<any>;
 
-    encodeBody(writer: WireWriter, value: T): void;
+    encodeBody: (writer: WireWriter, value: T) => void;
 
-    decodeBody(reader: WireReader): T;
+    decodeBody: (reader: WireReader) => T;
 }
 
 function makeSchema<T>(
     signature: string,
     encodeBody: (writer: WireWriter, value: T) => void,
     decodeBody: (reader: WireReader) => T,
-    optionalInner?: WireSchema<unknown>,
+    optionalInner?: WireSchema<any>,
 ): WireSchema<T> {
     return Object.freeze({
         signature,
@@ -446,11 +467,11 @@ function makeSchema<T>(
     });
 }
 
-type TypedArrayCtor<A extends ArrayBufferView> = {
+interface TypedArrayCtor<A extends ArrayBufferView> {
     readonly BYTES_PER_ELEMENT: number;
     new(length: number): A;
     new(buffer: ArrayBufferLike, byteOffset?: number, length?: number): A;
-};
+}
 
 function makeTypedArraySchema<A extends ArrayBufferView & { readonly length: number }>(
     elemToken: string,
@@ -475,7 +496,7 @@ function makeTypedArraySchema<A extends ArrayBufferView & { readonly length: num
                 writeElem(w, srcView, i * elemBytes);
             }
         },
-        (r) => {
+        r => {
             const count = r.readVarUint();
             const totalBytes = count * elemBytes;
             const raw = r.readRawBytes(totalBytes);
@@ -523,30 +544,30 @@ const voidSchema = makeSchema<void>(
     "void",
     () => {
     },
-    () => undefined,
+    () => {},
 );
 
 const boolSchema = makeSchema<boolean>(
     "bool",
     (w, v) => w.writeU8(v ? 1 : 0),
-    (r) => r.readU8() !== 0,
+    r => r.readU8() !== 0,
 );
 
-const i8Schema = makeSchema<number>("i8", (w, v) => w.writeI8(v), (r) => r.readI8());
-const u8Schema = makeSchema<number>("u8", (w, v) => w.writeU8(v), (r) => r.readU8());
-const i16Schema = makeSchema<number>("i16", (w, v) => w.writeI16(v), (r) => r.readI16());
-const u16Schema = makeSchema<number>("u16", (w, v) => w.writeU16(v), (r) => r.readU16());
-const i32Schema = makeSchema<number>("i32", (w, v) => w.writeI32(v), (r) => r.readI32());
-const u32Schema = makeSchema<number>("u32", (w, v) => w.writeU32(v), (r) => r.readU32());
-const i64Schema = makeSchema<bigint>("i64", (w, v) => w.writeI64(v), (r) => r.readI64());
-const u64Schema = makeSchema<bigint>("u64", (w, v) => w.writeU64(v), (r) => r.readU64());
-const f32Schema = makeSchema<number>("f32", (w, v) => w.writeF32(v), (r) => r.readF32());
-const f64Schema = makeSchema<number>("f64", (w, v) => w.writeF64(v), (r) => r.readF64());
+const i8Schema = makeSchema<number>("i8", (w, v) => w.writeI8(v), r => r.readI8());
+const u8Schema = makeSchema<number>("u8", (w, v) => w.writeU8(v), r => r.readU8());
+const i16Schema = makeSchema<number>("i16", (w, v) => w.writeI16(v), r => r.readI16());
+const u16Schema = makeSchema<number>("u16", (w, v) => w.writeU16(v), r => r.readU16());
+const i32Schema = makeSchema<number>("i32", (w, v) => w.writeI32(v), r => r.readI32());
+const u32Schema = makeSchema<number>("u32", (w, v) => w.writeU32(v), r => r.readU32());
+const i64Schema = makeSchema<bigint>("i64", (w, v) => w.writeI64(v), r => r.readI64());
+const u64Schema = makeSchema<bigint>("u64", (w, v) => w.writeU64(v), r => r.readU64());
+const f32Schema = makeSchema<number>("f32", (w, v) => w.writeF32(v), r => r.readF32());
+const f64Schema = makeSchema<number>("f64", (w, v) => w.writeF64(v), r => r.readF64());
 
 const strSchema = makeSchema<string>(
     "str",
     (w, v) => w.writeString(v),
-    (r) => r.readString(),
+    r => r.readString(),
 );
 
 const bytesSchema = makeSchema<Uint8Array>(
@@ -555,7 +576,7 @@ const bytesSchema = makeSchema<Uint8Array>(
         w.writeVarUint(v.byteLength);
         w.writeRawBytes(v);
     },
-    (r) => {
+    r => {
         const len = r.readVarUint();
         const slice = r.readRawBytes(len);
         const out = new Uint8Array(len);
@@ -647,16 +668,19 @@ export const Wire = Object.freeze({
             (w, v) => {
                 if (v === undefined || v === null) {
                     w.writeU8(0);
-                } else {
+                }
+                else {
                     w.writeU8(1);
                     inner.encodeBody(w, v);
                 }
             },
-            (r) => {
+            r => {
                 const present = r.readU8();
-                return present !== 0 ? inner.decodeBody(r) : undefined;
+                return present === 0
+                    ? undefined
+                    : inner.decodeBody(r);
             },
-            inner as WireSchema<unknown>,
+            inner,
         );
     },
 
@@ -665,15 +689,15 @@ export const Wire = Object.freeze({
             `vec<${elem.signature}>`,
             (w, arr) => {
                 w.writeVarUint(arr.length);
-                for (let i = 0; i < arr.length; i++) {
-                    elem.encodeBody(w, arr[i]!);
+                for (const element of arr) {
+                    elem.encodeBody(w, element);
                 }
             },
-            (r) => {
+            r => {
                 const count = r.readVarUint();
-                const out = new Array<T>(count);
+                const out: T[] = [];
                 for (let i = 0; i < count; i++) {
-                    out[i] = elem.decodeBody(r);
+                    out.push(elem.decodeBody(r));
                 }
                 return out;
             },
@@ -691,13 +715,13 @@ export const Wire = Object.freeze({
                     );
                 }
                 for (let i = 0; i < length; i++) {
-                    elem.encodeBody(w, arr[i]!);
+                    elem.encodeBody(w, arr[i]);
                 }
             },
-            (r) => {
-                const out = new Array<T>(length);
+            r => {
+                const out: T[] = [];
                 for (let i = 0; i < length; i++) {
-                    out[i] = elem.decodeBody(r);
+                    out.push(elem.decodeBody(r));
                 }
                 return out;
             },
@@ -710,13 +734,13 @@ export const Wire = Object.freeze({
             (w, obj) => {
                 const keys = Object.keys(obj);
                 w.writeVarUint(keys.length);
-                for (let i = 0; i < keys.length; i++) {
-                    const k = keys[i]!;
+                for (const key of keys) {
+                    const k = key;
                     w.writeString(k);
-                    val.encodeBody(w, obj[k]!);
+                    val.encodeBody(w, obj[k]);
                 }
             },
-            (r) => {
+            r => {
                 const count = r.readVarUint();
                 const out: Record<string, V> = Object.create(null) as Record<string, V>;
                 const result: Record<string, V> = {};
@@ -733,7 +757,7 @@ export const Wire = Object.freeze({
     tuple<Elems extends readonly WireSchema<any>[]>(
         ...elems: Elems
     ): WireSchema<{ [K in keyof Elems]: InferWire<Elems[K]> }> {
-        const sig = `tup<${elems.map((e) => e.signature).join(",")}>`;
+        const sig = `tup<${elems.map(e => e.signature).join(",")}>`;
         return makeSchema(
             sig,
             (w, tup) => {
@@ -743,14 +767,14 @@ export const Wire = Object.freeze({
                         `expected tuple of ${elems.length} item(s), got ${tup.length}`,
                     );
                 }
-                for (let i = 0; i < elems.length; i++) {
-                    elems[i]!.encodeBody(w, tup[i]);
+                for (const [i, elem] of elems.entries()) {
+                    elem.encodeBody(w, tup[i]);
                 }
             },
-            (r) => {
-                const out = new Array<unknown>(elems.length);
-                for (let i = 0; i < elems.length; i++) {
-                    out[i] = elems[i]!.decodeBody(r);
+            r => {
+                const out: unknown[] = [];
+                for (const elem of elems) {
+                    out.push(elem.decodeBody(r));
                 }
                 return out as { [K in keyof Elems]: InferWire<Elems[K]> };
             },
@@ -760,7 +784,7 @@ export const Wire = Object.freeze({
     variant<Alts extends readonly [WireSchema<any>, ...WireSchema<any>[]]>(
         ...alts: Alts
     ): WireSchema<WireVariantValue<Alts>> {
-        const sig = `var<${alts.map((a) => a.signature).join(",")}>`;
+        const sig = `var<${alts.map(a => a.signature).join(",")}>`;
         return makeSchema<WireVariantValue<Alts>>(
             sig,
             (w, v) => {
@@ -774,13 +798,16 @@ export const Wire = Object.freeze({
                 w.writeVarUint(v.index);
                 alt.encodeBody(w, v.value);
             },
-            (r) => {
+            r => {
                 const index = r.readVarUint();
                 const alt = alts[index];
                 if (!alt) {
                     throw new WireError(WireErrorCode.WireCorrupted, `variant index ${index} out of bounds`);
                 }
-                return {index, value: alt.decodeBody(r)};
+                return {
+                    index,
+                    value: alt.decodeBody(r) as InferWire<Alts[number]>,
+                };
             },
         );
     },
@@ -797,11 +824,13 @@ export const Wire = Object.freeze({
         let optCount = 0;
         const fields: CompiledField[] = entries.map(([key, schema]) => {
             const optionalInner = schema.optionalInner;
-            const optIndex = optionalInner !== undefined ? optCount++ : -1;
-            return {key, schema, optionalInner, optIndex};
+            const optIndex = optionalInner === undefined
+                ? -1
+                : optCount++;
+            return { key, schema, optionalInner, optIndex };
         });
         const bitmaskBytes = Math.ceil(optCount / 8);
-        const sig = `struct{${fields.map((f) => `${f.key}:${f.schema.signature};`).join("")}}`;
+        const sig = `struct{${fields.map(f => `${f.key}:${f.schema.signature};`).join("")}}`;
 
         return makeSchema<InferStruct<Shape>>(
             sig,
@@ -809,25 +838,21 @@ export const Wire = Object.freeze({
                 const rec = obj as Record<string, unknown>;
                 if (bitmaskBytes > 0) {
                     const mask = new Uint8Array(bitmaskBytes);
-                    for (let i = 0; i < fields.length; i++) {
-                        const f = fields[i]!;
+                    for (const field of fields) {
+                        const f = field;
                         if (f.optIndex >= 0) {
                             const val = rec[f.key];
                             if (val !== undefined && val !== null) {
-                                mask[f.optIndex >> 3]! |= 1 << (f.optIndex & 7);
+                                mask[f.optIndex >> 3] |= 1 << (f.optIndex & 7);
                             }
                         }
                     }
                     w.writeRawBytes(mask);
                 }
-                for (let i = 0; i < fields.length; i++) {
-                    const f = fields[i]!;
+                for (const field of fields) {
+                    const f = field;
                     const val = rec[f.key];
-                    if (f.optionalInner !== undefined) {
-                        if (val !== undefined && val !== null) {
-                            f.optionalInner.encodeBody(w, val);
-                        }
-                    } else {
+                    if (f.optionalInner === undefined) {
                         if (val === undefined || val === null) {
                             throw new WireError(
                                 WireErrorCode.MissingField,
@@ -836,20 +861,28 @@ export const Wire = Object.freeze({
                         }
                         f.schema.encodeBody(w, val);
                     }
+                    else {
+                        if (val !== undefined && val !== null) {
+                            f.optionalInner.encodeBody(w, val);
+                        }
+                    }
                 }
             },
-            (r) => {
-                const mask = bitmaskBytes > 0 ? r.readRawBytes(bitmaskBytes) : undefined;
+            r => {
+                const mask = bitmaskBytes > 0
+                    ? r.readRawBytes(bitmaskBytes)
+                    : undefined;
                 const out: Record<string, unknown> = {};
-                for (let i = 0; i < fields.length; i++) {
-                    const f = fields[i]!;
-                    if (f.optionalInner !== undefined) {
-                        const present = (mask![f.optIndex >> 3]! & (1 << (f.optIndex & 7))) !== 0;
+                for (const field of fields) {
+                    const f = field;
+                    if (f.optionalInner === undefined) {
+                        out[f.key] = f.schema.decodeBody(r);
+                    }
+                    else {
+                        const present = (mask![f.optIndex >> 3] & 1 << (f.optIndex & 7)) !== 0;
                         if (present) {
                             out[f.key] = f.optionalInner.decodeBody(r);
                         }
-                    } else {
-                        out[f.key] = f.schema.decodeBody(r);
                     }
                 }
                 return out as InferStruct<Shape>;
@@ -873,7 +906,7 @@ export function encodeWireError(code: number, message: string, category = 5): Ui
     const writer = new WireWriter(WIRE_HEADER_BYTES + 8 + message.length * 2);
     writer.writeHeader(WireFlags.ErrorFrame, 0n);
     writer.writeI32(code);
-    writer.writeU8(category & 0xff);
+    writer.writeU8(category & 0xFF);
     writer.writeString(message);
     return writer.finish();
 }
@@ -888,11 +921,11 @@ export function encodeWireArgs<A extends unknown[]>(
             `expected ${schemas.length} argument(s), got ${args.length}`,
         );
     }
-    const tupleSig = `tup<${schemas.map((s) => s.signature).join(",")}>`;
+    const tupleSig = `tup<${schemas.map(s => s.signature).join(",")}>`;
     const writer = new WireWriter();
     writer.writeHeader(WireFlags.TupleArgs, fnv1a64(tupleSig));
-    for (let i = 0; i < schemas.length; i++) {
-        schemas[i]!.encodeBody(writer, args[i]);
+    for (const [i, schema] of schemas.entries()) {
+        schema.encodeBody(writer, args[i]);
     }
     return writer.finish();
 }
@@ -902,14 +935,14 @@ export function decodeWireArgs<A extends unknown[]>(
     frame: Uint8Array,
 ): A {
     const reader = new WireReader(frame);
-    const {flags, schemaHash} = reader.readHeader();
+    const { flags, schemaHash } = reader.readHeader();
     if ((flags & WireFlags.ErrorFrame) !== 0) {
         const code = reader.readI32();
         const category = reader.readU8();
         const message = reader.readString();
         throw new WireError(code, message, category);
     }
-    const tupleSig = `tup<${schemas.map((s) => s.signature).join(",")}>`;
+    const tupleSig = `tup<${schemas.map(s => s.signature).join(",")}>`;
     const expectedHash = fnv1a64(tupleSig);
     if ((flags & WireFlags.TupleArgs) === 0 || schemaHash !== expectedHash) {
         throw new WireError(
@@ -917,9 +950,9 @@ export function decodeWireArgs<A extends unknown[]>(
             `CloverWire tuple argument schema mismatch (expected ${tupleSig})`,
         );
     }
-    const out = new Array<unknown>(schemas.length);
-    for (let i = 0; i < schemas.length; i++) {
-        out[i] = schemas[i]!.decodeBody(reader);
+    const out: unknown[] = [];
+    for (const schema of schemas) {
+        out.push(schema.decodeBody(reader));
     }
     if (reader.remaining !== 0) {
         throw new WireError(WireErrorCode.WireCorrupted, "trailing bytes in CloverWire argument frame");
@@ -929,7 +962,7 @@ export function decodeWireArgs<A extends unknown[]>(
 
 export function decodeWire<T>(schema: WireSchema<T>, frame: Uint8Array): T {
     const reader = new WireReader(frame);
-    const {flags, schemaHash} = reader.readHeader();
+    const { flags, schemaHash } = reader.readHeader();
     if ((flags & WireFlags.ErrorFrame) !== 0) {
         const code = reader.readI32();
         const category = reader.readU8();

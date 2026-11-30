@@ -1,7 +1,4 @@
-import {readFileSync} from "node:fs";
-import {join} from "node:path";
-
-import type {PluginScan} from "../clovernt.gen";
+import type { PluginScan } from "../clovernt.gen";
 import type {
     PluginActionRequest,
     PluginActionResult,
@@ -10,8 +7,12 @@ import type {
     PluginItem,
     PluginKind,
 } from "../shared/ipc";
-import type {CloverBinding} from "./binding";
-import {readPluginLogo} from "./plugin-logo";
+
+import type { CloverBinding } from "./binding";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import process from "node:process";
+import { readPluginLogo } from "./plugin-logo";
 
 interface ManifestUnit {
     type?: unknown;
@@ -40,12 +41,17 @@ const ENTRY_FIELDS = {
     renderer: "rendererEntry",
 } as const satisfies Record<StandaloneEntryKind, keyof Manifest>;
 
-const CURRENT_PLATFORM = process.platform === "win32" ? "windows" : process.platform;
+const CURRENT_PLATFORM = process.platform === "win32"
+    ? "windows"
+    : process.platform;
 
 function kindOf(type: string): PluginKind {
-    if (type === "clover") return "native";
-    if (type === "cloverjs") return "js";
-    if (type === "clovermixed" || type === "mixed") return "mixed";
+    if (type === "clover")
+        return "native";
+    if (type === "cloverjs")
+        return "js";
+    if (type === "clovermixed" || type === "mixed")
+        return "mixed";
     return "external";
 }
 
@@ -75,18 +81,26 @@ function extractEntries(manifest: Manifest, kind: PluginKind): PluginEntryKind[]
                 continue;
             }
             if (unit.type === "native") {
-                if (nonEmptyString(unit.entry)) found.add("native");
-            } else {
-                if (nonEmptyString(unit.entry)) found.add("main");
-                if (nonEmptyString(unit.preloadEntry)) found.add("preload");
-                if (nonEmptyString(unit.rendererEntry)) found.add("renderer");
+                if (nonEmptyString(unit.entry))
+                    found.add("native");
+            }
+            else {
+                if (nonEmptyString(unit.entry))
+                    found.add("main");
+                if (nonEmptyString(unit.preloadEntry))
+                    found.add("preload");
+                if (nonEmptyString(unit.rendererEntry))
+                    found.add("renderer");
             }
         }
-        return (["native", "main", "preload", "renderer"] as const).filter((entry) => found.has(entry));
+        return ([
+            "native",
+            "main",
+            "preload",
+            "renderer",
+        ] as const).filter(entry => found.has(entry));
     }
-    return (Object.keys(ENTRY_FIELDS) as StandaloneEntryKind[]).filter((entry) =>
-        nonEmptyString(manifest[ENTRY_FIELDS[entry]]),
-    );
+    return (Object.keys(ENTRY_FIELDS) as StandaloneEntryKind[]).filter(entry => nonEmptyString(manifest[ENTRY_FIELDS[entry]]));
 }
 
 function dependencies(constraints: unknown, optional: boolean): PluginDependency[] {
@@ -95,7 +109,9 @@ function dependencies(constraints: unknown, optional: boolean): PluginDependency
     }
     return Object.entries(constraints as Record<string, unknown>).map(([name, version]) => ({
         name,
-        version: typeof version === "string" && version.length > 0 && version !== "*" ? version : undefined,
+        version: typeof version === "string" && version.length > 0 && version !== "*"
+            ? version
+            : undefined,
         optional,
     }));
 }
@@ -104,9 +120,10 @@ function readManifestSafe(directory: string): Manifest {
     try {
         const parsed: unknown = JSON.parse(readFileSync(join(directory, "clover.json"), "utf8"));
         if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
-            return parsed as Manifest;
+            return parsed;
         }
-    } catch {
+    }
+    catch {
         // Fall back to scan metadata when clover.json is missing or unreadable.
     }
     return {};
@@ -128,7 +145,9 @@ function toItem(scan: PluginScan, pluginsDir: string): PluginItem {
         passive: scan.passive,
         loaded: scan.loaded,
         unloadable: scan.unloadable,
-        logoDataUrl: typeof manifest.logo === "string" ? readPluginLogo(directory, manifest.logo) : undefined,
+        logoDataUrl: typeof manifest.logo === "string"
+            ? readPluginLogo(directory, manifest.logo)
+            : undefined,
         entries: extractEntries(manifest, kind),
         dependencies: [
             ...dependencies(manifest.dependencies, false),
@@ -140,8 +159,8 @@ function toItem(scan: PluginScan, pluginsDir: string): PluginItem {
 export function collectPlugins(binding: CloverBinding): PluginItem[] {
     return binding.pluginManager
         .scan()
-        .filter((scan) => !scan.builtin)
-        .map((scan) => toItem(scan, binding.pluginsDir))
+        .filter(scan => !scan.builtin)
+        .map(scan => toItem(scan, binding.pluginsDir))
         .sort((a, b) => Number(b.loaded) - Number(a.loaded) || a.name.localeCompare(b.name, "zh-CN"));
 }
 
@@ -161,17 +180,20 @@ export function runPluginAction(binding: CloverBinding, request: PluginActionReq
             if (typeof request.name !== "string" || request.name.length === 0) {
                 throw new TypeError(`Invalid plugin name for action '${request.action}'`);
             }
-            result =
-                request.action === "load"
-                    ? manager.loadWithResult(request.name)
-                    : request.action === "unload"
-                        ? manager.unloadWithResult(request.name)
-                        : manager.reloadWithResult(request.name);
+            if (request.action === "load") {
+                result = manager.loadWithResult(request.name);
+            }
+            else if (request.action === "unload") {
+                result = manager.unloadWithResult(request.name);
+            }
+            else {
+                result = manager.reloadWithResult(request.name);
+            }
             break;
         }
         default:
             throw new TypeError(`Unsupported plugin action: ${String((request as { action?: unknown }).action)}`);
     }
     // Native result objects expose prototype getters, which IPC serialization would drop.
-    return {ok: result.ok, error: result.error, count: result.count};
+    return { ok: result.ok, error: result.error, count: result.count };
 }

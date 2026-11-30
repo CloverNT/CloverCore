@@ -1,4 +1,4 @@
-import {mat4Identity, mat4Multiply, transformDirection, transformPoint, type Mat4, type Vec3, type Vec4} from "./math";
+import { type Mat4, mat4Identity, mat4Multiply, transformDirection, transformPoint, type Vec3, type Vec4 } from "./math";
 
 export const MAX_LIGHTS = 4;
 const DEFAULT_LIGHT_RANGE = 10;
@@ -51,7 +51,7 @@ interface Gltf {
     extensions: { KHR_lights_punctual: { lights: Array<{ color: Vec3; intensity: number; range?: number }> } };
 }
 
-const COMPONENTS = {SCALAR: 1, VEC2: 2, VEC3: 3} as const;
+const COMPONENTS = { SCALAR: 1, VEC2: 2, VEC3: 3 } as const;
 
 export async function parseQQModel(glb: Uint8Array): Promise<QQModel> {
     const view = new DataView(glb.buffer, glb.byteOffset, glb.byteLength);
@@ -60,24 +60,26 @@ export async function parseQQModel(glb: Uint8Array): Promise<QQModel> {
     const binaryStart = 20 + jsonLength + 8;
 
     const bufferView = (index: number): Uint8Array<ArrayBuffer> => {
-        const {byteOffset = 0, byteLength} = gltf.bufferViews[index];
+        const { byteOffset = 0, byteLength } = gltf.bufferViews[index];
         return glb.slice(binaryStart + byteOffset, binaryStart + byteOffset + byteLength);
     };
     const accessor = (index: number, bytesPerComponent: number): ArrayBuffer => {
-        const {bufferView: viewIndex, byteOffset = 0, count, type} = gltf.accessors[index];
+        const { bufferView: viewIndex, byteOffset = 0, count, type } = gltf.accessors[index];
         return bufferView(viewIndex).buffer.slice(byteOffset, byteOffset + count * COMPONENTS[type] * bytesPerComponent);
     };
 
     const worldMatrices: Mat4[] = [];
     const visit = (nodeIndex: number, parent: Mat4): void => {
         const node = gltf.nodes[nodeIndex];
-        const world = node.matrix ? mat4Multiply(parent, Float32Array.from(node.matrix)) : parent;
+        const world = node.matrix
+            ? mat4Multiply(parent, Float32Array.from(node.matrix))
+            : parent;
         worldMatrices[nodeIndex] = world;
-        node.children?.forEach((child) => visit(child, world));
+        node.children?.forEach(child => visit(child, world));
     };
-    gltf.scenes[gltf.scene ?? 0].nodes.forEach((root) => visit(root, mat4Identity()));
+    gltf.scenes[gltf.scene ?? 0].nodes.forEach(root => visit(root, mat4Identity()));
 
-    const meshNode = gltf.nodes.findIndex((node) => node.mesh !== undefined);
+    const meshNode = gltf.nodes.findIndex(node => node.mesh !== undefined);
     const meshMatrix = worldMatrices[meshNode];
     const primitive = gltf.meshes[gltf.nodes[meshNode].mesh!].primitives[0];
     const positions = new Float32Array(accessor(primitive.attributes.POSITION, 4));
@@ -114,17 +116,21 @@ export async function parseQQModel(glb: Uint8Array): Promise<QQModel> {
         const light = lightDefinitions[reference.light];
         const matrix = worldMatrices[index];
         const range = light.range || DEFAULT_LIGHT_RANGE;
-        return [{
-            position: fit(matrix[12], matrix[13], matrix[14]),
-            color: light.color,
-            intensity: light.intensity,
-            inverseRangeSq: 1 / range ** 2,
-        }];
+        return [
+            {
+                position: fit(matrix[12], matrix[13], matrix[14]),
+                color: light.color,
+                intensity: light.intensity,
+                inverseRangeSq: 1 / range ** 2,
+            },
+        ];
     }).slice(0, MAX_LIGHTS);
 
-    const {pbrMetallicRoughness: pbr, emissiveFactor} = gltf.materials[primitive.material ?? 0];
+    const { pbrMetallicRoughness: pbr, emissiveFactor } = gltf.materials[primitive.material ?? 0];
     const image = gltf.images[0];
-    const texture = await createImageBitmap(new Blob([bufferView(image.bufferView)], {type: image.mimeType}), {
+    const texture = await createImageBitmap(new Blob([
+        bufferView(image.bufferView),
+    ], { type: image.mimeType }), {
         premultiplyAlpha: "none",
     });
     return {

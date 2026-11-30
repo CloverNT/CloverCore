@@ -11,10 +11,21 @@ import plugins from "./settings/styles/plugins.css";
 
 const STYLE_ID = "clovernt-ui-styles";
 
-export const css = [tokens, host, components, panel, overview, plugins, fonts, about, toast, integration].join("\n");
+export const css = [
+    tokens,
+    host,
+    components,
+    panel,
+    overview,
+    plugins,
+    fonts,
+    about,
+    toast,
+    integration,
+].join("\n");
 
 export function injectStyles(): void {
     if (!document.getElementById(STYLE_ID)) {
-        document.head.append(Object.assign(document.createElement("style"), {id: STYLE_ID, textContent: css}));
+        document.head.append(Object.assign(document.createElement("style"), { id: STYLE_ID, textContent: css }));
     }
 }

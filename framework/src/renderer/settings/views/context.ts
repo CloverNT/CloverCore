@@ -1,4 +1,4 @@
-import type {SettingsStore} from "../store";
+import type { SettingsStore } from "../store";
 
 export type Route =
     | { view: "overview" }
@@ -10,15 +10,15 @@ export type Route =
 export interface ViewContext {
     readonly store: SettingsStore;
 
-    push(route: Route): void;
+    push: (route: Route) => void;
 }
 
 export interface View {
     readonly element: HTMLElement;
 
-    update(): void;
+    update: () => void;
 
-    dispose?(): void;
+    dispose?: () => void;
 }
 
 export function pageElement(): HTMLElement {
@@ -31,5 +31,5 @@ export function rebuiltView(render: () => Array<Node | false | undefined>): View
     const element = pageElement();
     const update = () => element.replaceChildren(...render().filter((node): node is Node => Boolean(node)));
     update();
-    return {element, update};
+    return { element, update };
 }

@@ -14,7 +14,7 @@ export const PatchGuardBit = {
 } as const;
 
 export function patchGuardState(lockedMask: number): number {
-    return (lockedMask >>> 2) & 0x03;
+    return lockedMask >>> 2 & 0x03;
 }
 
 export function isPatchGuardActive(lockedMask: number): boolean {

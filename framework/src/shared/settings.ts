@@ -13,7 +13,7 @@ export interface SettingsPageConfig {
     order?: number;
     placement?: SettingsPagePlacement;
 
-    render(container: HTMLElement): SettingsPageRenderResult | Promise<SettingsPageRenderResult>;
+    render: (container: HTMLElement) => SettingsPageRenderResult | Promise<SettingsPageRenderResult>;
 }
 
 export interface CloverPanelHandle {
@@ -21,13 +21,13 @@ export interface CloverPanelHandle {
     readonly canGoBack: boolean;
     readonly route: string;
 
-    back(): void;
+    back: () => void;
 
-    navigate(target: string): void;
+    navigate: (target: string) => void;
 
-    onChange(listener: () => void): () => void;
+    onChange: (listener: () => void) => () => void;
 
-    dispose(): void;
+    dispose: () => void;
 }
 
 export interface CloverMountOptions {
@@ -35,7 +35,7 @@ export interface CloverMountOptions {
 }
 
 export interface CloverSettingsHost {
-    open(target: string): void;
+    open: (target: string) => void;
 }
 
 export interface CloverHostOptions {
@@ -43,19 +43,19 @@ export interface CloverHostOptions {
 }
 
 export interface CloverUiApi {
-    registerSettingsPage(config: SettingsPageConfig): () => void;
+    registerSettingsPage: (config: SettingsPageConfig) => () => void;
 
-    unregisterSettingsPage(id: string): boolean;
+    unregisterSettingsPage: (id: string) => boolean;
 
-    getSettingsPages(): ReadonlyArray<SettingsPageConfig>;
+    getSettingsPages: () => ReadonlyArray<SettingsPageConfig>;
 
-    onSettingsPagesChange(listener: (pages: ReadonlyArray<SettingsPageConfig>) => void): () => void;
+    onSettingsPagesChange: (listener: (pages: ReadonlyArray<SettingsPageConfig>) => void) => () => void;
 
-    isDeveloperMode(): boolean;
+    isDeveloperMode: () => boolean;
 
-    mount(container: HTMLElement, options?: CloverMountOptions): CloverPanelHandle;
+    mount: (container: HTMLElement, options?: CloverMountOptions) => CloverPanelHandle;
 
-    setHost(host: CloverSettingsHost | null, options?: CloverHostOptions): void;
+    setHost: (host: CloverSettingsHost | null, options?: CloverHostOptions) => void;
 
-    openSettings(target?: string): boolean;
+    openSettings: (target?: string) => boolean;
 }

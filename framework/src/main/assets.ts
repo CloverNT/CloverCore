@@ -1,16 +1,20 @@
-import {readFileSync} from "node:fs";
-import {join} from "node:path";
+import type { Buffer } from "node:buffer";
+import type { AboutAssets } from "../shared/ipc";
+import { readFileSync } from "node:fs";
 
-import type {AboutAssets} from "../shared/ipc";
+import { join } from "node:path";
 
 let cached: AboutAssets | undefined;
 
+function read(name: string): Buffer {
+    return readFileSync(join(__dirname, "assets", name));
+}
+
 export function readAboutAssets(): AboutAssets {
-    const read = (name: string) => readFileSync(join(__dirname, "assets", name));
-    return (cached ??= {
+    return cached ??= {
         glb: read("QQ.glb"),
         luts: read("filament_luts.bin"),
         fallbackPng: read("o6a.png"),
         wordmarkPng: read("o_y.png"),
-    });
+    };
 }

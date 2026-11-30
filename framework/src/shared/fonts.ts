@@ -1,4 +1,4 @@
-import type {CloverFontChoice} from "./public";
+import type { CloverFontChoice } from "./public";
 
 export interface AliasFace {
     src: string[];
@@ -43,31 +43,75 @@ export interface FaceOption {
     features: string[];
 }
 
-export const emptyChoice = (): FontChoice => ({family: "", regular: "", bold: "", features: {}, faces: []});
+export function emptyChoice(): FontChoice {
+    return {
+        family: "",
+        regular: "",
+        bold: "",
+        features: {},
+        faces: [],
+    };
+}
 
-export const DEFAULT_FONTS: FontSettings = {ui: emptyChoice(), mono: emptyChoice()};
+export const DEFAULT_FONTS: FontSettings = {
+    ui: emptyChoice(),
+    mono: emptyChoice(),
+};
 
 const MAX_LENGTH = 256;
 
 const GENERIC_FAMILIES: ReadonlySet<string> = new Set([
-    "serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui", "math", "emoji", "fangsong",
-    "ui-serif", "ui-sans-serif", "ui-monospace", "ui-rounded",
+    "serif",
+    "sans-serif",
+    "monospace",
+    "cursive",
+    "fantasy",
+    "system-ui",
+    "math",
+    "emoji",
+    "fangsong",
+    "ui-serif",
+    "ui-sans-serif",
+    "ui-monospace",
+    "ui-rounded",
 ]);
 
-const QQ_MONO = ["Consolas", "Monaco", '"Andale Mono"', '"Ubuntu Mono"'];
+const QQ_MONO = [
+    "Consolas",
+    "Monaco",
+    "\"Andale Mono\"",
+    "\"Ubuntu Mono\"",
+];
 
 const QQ_STACK: Record<FontKind, (families: string[]) => string[]> = {
-    ui: (families) => [
-        '"Color Emoji"', ...families, "system-ui", '"PingFang SC"', '"PingFangSC-Regular"', '"Microsoft YaHei"',
-        '"Hiragino Sans GB"', '"Heiti SC"', '"WenQuanYi Micro Hei"', "Arial", "Helvetica", "sans-serif",
-        '"Apple Braille"', '"Color Emoji Fix"',
+    ui: families => [
+        "\"Color Emoji\"",
+        ...families,
+        "system-ui",
+        "\"PingFang SC\"",
+        "\"PingFangSC-Regular\"",
+        "\"Microsoft YaHei\"",
+        "\"Hiragino Sans GB\"",
+        "\"Heiti SC\"",
+        "\"WenQuanYi Micro Hei\"",
+        "Arial",
+        "Helvetica",
+        "sans-serif",
+        "\"Apple Braille\"",
+        "\"Color Emoji Fix\"",
     ],
-    mono: (families) => families.length > 0
-        ? [...families, ...QQ_MONO, '"PingFang SC"', '"Microsoft YaHei"', "monospace"]
+    mono: families => families.length > 0
+        ? [
+                ...families,
+                ...QQ_MONO,
+                "\"PingFang SC\"",
+                "\"Microsoft YaHei\"",
+                "monospace",
+            ]
         : [...QQ_MONO, "monospace"],
 };
 
-const ALIAS: Record<FontKind, string> = {ui: "CloverNT UI", mono: "CloverNT Mono"};
+const ALIAS: Record<FontKind, string> = { ui: "CloverNT UI", mono: "CloverNT Mono" };
 
 const CODE = "code, kbd, samp, pre, tt, .CodeMirror";
 const MATH = ".katex, math";
@@ -81,31 +125,40 @@ export function isGenericFamily(name: string): boolean {
     return GENERIC_FAMILIES.has(name.toLowerCase());
 }
 
+// 字体族名来自用户输入和字体文件，控制字符会让 CSS 值失效，必须剔除。
+// eslint-disable-next-line no-control-regex -- 这里要匹配的正是控制字符
+const CONTROL_CHARS = /[\u0000-\u001F\u007F]/g;
+
 export function parseFamilies(value: string): string[] {
     return value
         .split(",")
-        .map((name) => name.trim().replace(/^(["'])(.*)\1$/s, "$2").replace(/[\u0000-\u001f\u007f]/g, "").trim())
+        .map(name => name.trim().replace(/^(["'])(.*)\1$/s, "$2").replaceAll(CONTROL_CHARS, "").trim())
         .filter(Boolean);
 }
 
 function cssString(value: string): string {
-    return `"${value.replace(/[\u0000-\u001f\u007f]/g, "").replace(/["\\]/g, "\\$&")}"`;
+    return `"${value.replaceAll(CONTROL_CHARS, "").replaceAll(/["\\]/g, String.raw`\$&`)}"`;
 }
 
 export function cssFamily(name: string): string {
-    return isGenericFamily(name) ? name.toLowerCase() : cssString(name);
+    return isGenericFamily(name)
+        ? name.toLowerCase()
+        : cssString(name);
 }
 
 export function fontStack(choice: FontChoice, kind: FontKind, alias: string = ALIAS[kind]): string {
     const families = parseFamilies(choice.family).map(cssFamily);
-    return QQ_STACK[kind](choice.faces.length > 0 ? [cssString(alias), ...families] : families).join(", ");
+    return QQ_STACK[kind](choice.faces.length > 0
+        ? [
+                cssString(alias),
+                ...families,
+            ]
+        : families).join(", ");
 }
 
 function fontFaces(choice: FontChoice, alias: string): string[] {
-    return choice.faces.map(({src, weight, italic}) =>
-        `@font-face { font-family: ${cssString(alias)}; src: ${src.map((name) => `local(${cssString(name)})`).join(", ")}; ` +
-        `font-weight: ${weight[0]} ${weight[1]}; font-style: ${italic ? "italic" : "normal"}; }`,
-    );
+    return choice.faces.map(({ src, weight, italic }) => `@font-face { font-family: ${cssString(alias)}; src: ${src.map(name => `local(${cssString(name)})`).join(", ")}; `
+        + `font-weight: ${weight[0]} ${weight[1]}; font-style: ${italic ? "italic" : "normal"}; }`);
 }
 
 function declarations(choice: FontChoice, kind: FontKind, alias: string): string {
@@ -114,7 +167,7 @@ function declarations(choice: FontChoice, kind: FontKind, alias: string): string
     if (features.length > 0) {
         lines.push(`font-feature-settings: ${features.join(", ")} !important;`);
     }
-    if (choice.faces.some((face) => face.weight[1] >= 600)) {
+    if (choice.faces.some(face => face.weight[1] >= 600)) {
         lines.push("font-synthesis-weight: none !important;");
     }
     return lines.join(" ");
@@ -133,13 +186,16 @@ export function fontCss(fonts: FontSettings): string {
 
 export function previewCss(choice: FontChoice, kind: FontKind, selector: string): string {
     const alias = `CloverNT Preview ${kind}`;
-    return [...fontFaces(choice, alias), `${selector} { ${declarations(choice, kind, alias)} }`].join("\n");
+    return [
+        ...fontFaces(choice, alias),
+        `${selector} { ${declarations(choice, kind, alias)} }`,
+    ].join("\n");
 }
 
-const isVariable = (face: SystemFontFace) => face.axes?.some((axis) => axis.tag === "wght") === true;
+const isVariable = (face: SystemFontFace) => face.axes?.some(axis => axis.tag === "wght") === true;
 
 export function faceOptions(family: SystemFontFamily): FaceOption[] {
-    return family.faces.filter((face) => !isVariable(face)).map((face) => ({
+    return family.faces.filter(face => !isVariable(face)).map(face => ({
         key: face.fullName,
         style: face.style,
         weight: face.weight,
@@ -155,16 +211,28 @@ export function isVariableFamily(family: SystemFontFamily): boolean {
 
 export function familyFeatures(family: SystemFontFamily, regularKey: string): string[] {
     const options = faceOptions(family);
-    const regular = options.find((option) => option.key === regularKey) ?? autoRegular(options);
-    return regular?.features ?? family.faces.find((face) => !face.italic)?.features ?? family.faces[0]?.features ?? [];
+    const regular = options.find(option => option.key === regularKey) ?? autoRegular(options);
+    return regular?.features ?? family.faces.find(face => !face.italic)?.features ?? family.faces[0]?.features ?? [];
 }
 
-const REGULAR_STYLES = ["regular", "normal", "book", "roman", "text"];
-const BOLD_STYLES = ["bold", "semibold", "demibold", "semi bold", "demi bold"];
+const REGULAR_STYLES = [
+    "regular",
+    "normal",
+    "book",
+    "roman",
+    "text",
+];
+const BOLD_STYLES = [
+    "bold",
+    "semibold",
+    "demibold",
+    "semi bold",
+    "demi bold",
+];
 
 function byStyle(options: FaceOption[], styles: string[]): FaceOption | undefined {
     for (const style of styles) {
-        const match = options.find((option) => option.style.toLowerCase() === style);
+        const match = options.find(option => option.style.toLowerCase() === style);
         if (match) {
             return match;
         }
@@ -173,46 +241,71 @@ function byStyle(options: FaceOption[], styles: string[]): FaceOption | undefine
 }
 
 function closest(options: FaceOption[], weight: number): FaceOption | undefined {
-    return options.reduce<FaceOption | undefined>(
-        (best, option) => (!best || Math.abs(option.weight - weight) < Math.abs(best.weight - weight) ? option : best),
-        undefined,
-    );
+    let best: FaceOption | undefined;
+    for (const option of options) {
+        if (!best || Math.abs(option.weight - weight) < Math.abs(best.weight - weight)) {
+            best = option;
+        }
+    }
+    return best;
 }
 
 export function autoRegular(options: FaceOption[]): FaceOption | undefined {
-    const upright = options.filter((option) => !option.italic);
+    const upright = options.filter(option => !option.italic);
     return byStyle(upright, REGULAR_STYLES) ?? closest(upright, 400);
 }
 
 export function autoBold(options: FaceOption[], regular: FaceOption): FaceOption | undefined {
-    const heavier = options.filter((option) => !option.italic && option.weight > regular.weight);
-    return byStyle(heavier, BOLD_STYLES) ?? closest(heavier.filter((option) => option.weight >= regular.weight + 150), regular.weight + 300);
+    const heavier = options.filter(option => !option.italic && option.weight > regular.weight);
+    return byStyle(heavier, BOLD_STYLES) ?? closest(heavier.filter(option => option.weight >= regular.weight + 150), regular.weight + 300);
 }
 
 function italicOf(options: FaceOption[], upright: FaceOption): FaceOption | undefined {
-    const italics = options.filter((option) => option.italic);
-    const named = upright.style.toLowerCase() === "regular" ? "italic" : `${upright.style} italic`.toLowerCase();
-    return italics.find((option) => option.style.toLowerCase() === named) ?? italics.find((option) => option.weight === upright.weight);
+    const italics = options.filter(option => option.italic);
+    const named = upright.style.toLowerCase() === "regular"
+        ? "italic"
+        : `${upright.style} italic`.toLowerCase();
+    return italics.find(option => option.style.toLowerCase() === named) ?? italics.find(option => option.weight === upright.weight);
 }
 
 export function resolveFaces(options: FaceOption[], regularKey: string, boldKey: string): AliasFace[] {
-    const regular = options.find((option) => option.key === regularKey) ?? autoRegular(options);
+    const regular = options.find(option => option.key === regularKey) ?? autoRegular(options);
     if (!regular) {
         return [];
     }
-    const bold = options.find((option) => option.key === boldKey) ?? autoBold(options, regular);
-    const medium = options.find((option) =>
-        !option.italic && option.style.toLowerCase() === "medium" && option.weight > regular.weight && (!bold || option.weight < bold.weight));
-    const tiers: Array<[FaceOption, [number, number]]> = [[regular, [1, medium ? 449 : 549]]];
+    const bold = options.find(option => option.key === boldKey) ?? autoBold(options, regular);
+    const medium = options.find(option => !option.italic && option.style.toLowerCase() === "medium" && option.weight > regular.weight && (!bold || option.weight < bold.weight));
+    const tiers: Array<[FaceOption, [number, number]]> = [
+        [
+            regular,
+            [
+                1,
+                medium ? 449 : 549,
+            ],
+        ],
+    ];
     if (medium) {
-        tiers.push([medium, [450, 549]]);
+        tiers.push([
+            medium,
+            [450, 549],
+        ]);
     }
     if (bold) {
-        tiers.push([bold, [550, 1000]]);
+        tiers.push([
+            bold,
+            [550, 1000],
+        ]);
     }
     return tiers.flatMap(([face, weight]) => {
         const italic = italicOf(options, face);
-        return [{src: face.src, weight, italic: false}, ...(italic ? [{src: italic.src, weight, italic: true}] : [])];
+        return [
+            { src: face.src, weight, italic: false },
+            ...italic
+                ? [
+                        { src: italic.src, weight, italic: true },
+                    ]
+                : [],
+        ];
     });
 }
 
@@ -222,48 +315,89 @@ export function findFamily(families: readonly SystemFontFamily[], typed: string)
         return undefined;
     }
     const name = first.toLowerCase();
-    return families.find((family) => family.name.toLowerCase() === name || family.aliases.some((alias) => alias.toLowerCase() === name));
+    return families.find(family => family.name.toLowerCase() === name || family.aliases.some(alias => alias.toLowerCase() === name));
 }
 
-const FEATURE_TAG = /^[a-zA-Z0-9 ]{4}$/;
+const FEATURE_TAG = /^[a-z0-9 ]{4}$/i;
 const MAX_FEATURES = 64;
 const MAX_FACES = 12;
 
+function text(field: unknown): string {
+    return typeof field === "string"
+        ? field.trim().slice(0, MAX_LENGTH)
+        : "";
+}
+
 export function normalizeChoice(value: unknown): FontChoice {
     if (typeof value === "string") {
-        return {...emptyChoice(), family: value.trim().slice(0, MAX_LENGTH)};
+        return {
+            ...emptyChoice(),
+            family: value.trim().slice(0, MAX_LENGTH),
+        };
     }
-    const record = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
-    const text = (field: unknown) => (typeof field === "string" ? field.trim().slice(0, MAX_LENGTH) : "");
+    const record = (typeof value === "object" && value !== null
+        ? value
+        : {}) as Record<string, unknown>;
     const features = Object.fromEntries(
-        Object.entries(typeof record.features === "object" && record.features !== null ? record.features : {})
+        Object.entries(typeof record.features === "object" && record.features !== null
+            ? record.features
+            : {})
             .filter(([tag, on]) => FEATURE_TAG.test(tag) && typeof on === "boolean")
             .slice(0, MAX_FEATURES),
     ) as Record<string, boolean>;
-    const faces = (Array.isArray(record.faces) ? record.faces : []).slice(0, MAX_FACES).flatMap((face: unknown): AliasFace[] => {
+    const faces = (Array.isArray(record.faces)
+        ? record.faces
+        : []).slice(0, MAX_FACES).flatMap((face: unknown): AliasFace[] => {
         const {
             src,
             weight,
-            italic
-        } = (typeof face === "object" && face !== null ? face : {}) as Record<string, unknown>;
-        const names = Array.isArray(src) ? src.filter((name): name is string => typeof name === "string" && name.length > 0).map(text) : [];
-        const range = Array.isArray(weight) && weight.length === 2 && weight.every((w) => Number.isFinite(w) && w >= 1 && w <= 1000)
-            ? [Math.round(weight[0]), Math.round(weight[1])] as [number, number]
+            italic,
+        } = (typeof face === "object" && face !== null
+            ? face
+            : {}) as Record<string, unknown>;
+        const names = Array.isArray(src)
+            ? src.filter((name): name is string => typeof name === "string" && name.length > 0).map(text)
+            : [];
+        const range = Array.isArray(weight) && weight.length === 2 && weight.every((w): w is number => typeof w === "number" && Number.isFinite(w) && w >= 1 && w <= 1000)
+            ? [
+                    Math.round(weight[0]),
+                    Math.round(weight[1]),
+                ] as [number, number]
             : undefined;
-        return names.length > 0 && range && range[0] <= range[1] ? [{
-            src: names.slice(0, 2),
-            weight: range,
-            italic: italic === true
-        }] : [];
+        return names.length > 0 && range && range[0] <= range[1]
+            ? [
+                    {
+                        src: names.slice(0, 2),
+                        weight: range,
+                        italic: italic === true,
+                    },
+                ]
+            : [];
     });
-    return {family: text(record.family), regular: text(record.regular), bold: text(record.bold), features, faces};
+    return {
+        family: text(record.family),
+        regular: text(record.regular),
+        bold: text(record.bold),
+        features,
+        faces,
+    };
 }
 
-export function choiceOf({family, regular, bold, features}: CloverFontChoice): CloverFontChoice {
-    return {family, regular, bold, features: {...features}};
+export function choiceOf({ family, regular, bold, features }: CloverFontChoice): CloverFontChoice {
+    return {
+        family,
+        regular,
+        bold,
+        features: { ...features },
+    };
 }
 
 export function normalizeFonts(value: unknown): FontSettings {
-    const record = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
-    return {ui: normalizeChoice(record.ui), mono: normalizeChoice(record.mono)};
+    const record = (typeof value === "object" && value !== null
+        ? value
+        : {}) as Record<string, unknown>;
+    return {
+        ui: normalizeChoice(record.ui),
+        mono: normalizeChoice(record.mono),
+    };
 }

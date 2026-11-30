@@ -1,13 +1,14 @@
-import {release} from "node:os";
+import type { PacketApi } from "../clovernt.gen";
 
-import type {PacketApi} from "../clovernt.gen";
-import type {RuntimeInfo} from "../shared/ipc";
-import type {CloverBinding} from "./binding";
+import type { RuntimeInfo } from "../shared/ipc";
+import type { CloverBinding } from "./binding";
+import { release } from "node:os";
+import process from "node:process";
 
 const runtime = (globalThis as unknown as { clovernt: { packet: PacketApi } }).clovernt;
 
 export function buildRuntimeInfo(binding: CloverBinding): RuntimeInfo {
-    const {electron, chrome, node, v8} = process.versions;
+    const { electron, chrome, node, v8 } = process.versions;
     return {
         version: binding.version,
         loaderVersion: binding.loaderVersion,
@@ -18,6 +19,6 @@ export function buildRuntimeInfo(binding: CloverBinding): RuntimeInfo {
         arch: process.arch,
         osRelease: release(),
         packetReady: runtime.packet.ready(),
-        versions: {electron, chrome, node, v8},
+        versions: { electron, chrome, node, v8 },
     };
 }

@@ -5,7 +5,7 @@ import type {
     EventPriority as NativeEventPriority,
 } from "../clovernt.gen";
 
-export type {CloverBuiltinEventName, CloverBuiltinEventSpecs, EventControl};
+export type { CloverBuiltinEventName, CloverBuiltinEventSpecs, EventControl };
 
 export type ReadonlyEventContext = Omit<EventControl, "cancel">;
 
@@ -58,18 +58,18 @@ export type MonitorEventArgsOf<T> = [T] extends [void]
 export type EventArgsFor<T, P extends EventPriorityValue> = [P] extends [never]
     ? never
     : [typeof EventPriority.Monitor] extends [P]
-        ? MonitorEventArgsOf<T>
-        : EventArgsOf<T>;
+            ? MonitorEventArgsOf<T>
+            : EventArgsOf<T>;
 
 export type EventContextFor<K, P extends EventPriorityValue> = [P] extends [never]
     ? never
     : [typeof EventPriority.Monitor] extends [P]
-        ? ReadonlyEventContext
-        : K extends CloverBuiltinEventName
-            ? CloverBuiltinEventSpecs[K]["cancellable"] extends true
-                ? CancellableEventContext
-                : ReadonlyEventContext
-            : CancellableEventContext;
+            ? ReadonlyEventContext
+            : K extends CloverBuiltinEventName
+                ? CloverBuiltinEventSpecs[K]["cancellable"] extends true
+                    ? CancellableEventContext
+                    : ReadonlyEventContext
+                : CancellableEventContext;
 
 type UntypedTopic<TName extends string> = [TName] extends [keyof CloverEventMap] ? never : TName;
 
@@ -78,47 +78,39 @@ type EmittablePluginTopic = Exclude<keyof CloverEventMap & string, CloverBuiltin
 type UntypedEmittableTopic<TName extends string> = TName extends `clovernt:${string}`
     ? never
     : [TName] extends [keyof CloverEventMap]
-        ? never
-        : TName;
+            ? never
+            : TName;
 
 export interface CloverEvents {
-    on<K extends keyof CloverEventMap, P extends EventPriorityValue = typeof EventPriority.Normal>(
+    on: (<K extends keyof CloverEventMap, P extends EventPriorityValue = typeof EventPriority.Normal>(
         name: K,
         callback: (...args: [...EventArgsFor<CloverEventMap[K], P>, ctx: EventContextFor<K, P>]) => unknown,
         priority?: P,
-    ): number;
-
-    on<TName extends string, P extends EventPriorityValue = typeof EventPriority.Normal>(
+    ) => number) & (<TName extends string, P extends EventPriorityValue = typeof EventPriority.Normal>(
         name: UntypedTopic<TName>,
         callback: (...args: any[]) => unknown,
         priority?: P,
-    ): number;
+    ) => number);
 
-    once<K extends keyof CloverEventMap, P extends EventPriorityValue = typeof EventPriority.Normal>(
+    once: (<K extends keyof CloverEventMap, P extends EventPriorityValue = typeof EventPriority.Normal>(
         name: K,
         callback: (...args: [...EventArgsFor<CloverEventMap[K], P>, ctx: EventContextFor<K, P>]) => unknown,
         priority?: P,
-    ): number;
-
-    once<TName extends string, P extends EventPriorityValue = typeof EventPriority.Normal>(
+    ) => number) & (<TName extends string, P extends EventPriorityValue = typeof EventPriority.Normal>(
         name: UntypedTopic<TName>,
         callback: (...args: any[]) => unknown,
         priority?: P,
-    ): number;
+    ) => number);
 
-    monitor<K extends keyof CloverEventMap>(
+    monitor: (<K extends keyof CloverEventMap>(
         name: K,
         callback: (...args: [...MonitorEventArgsOf<CloverEventMap[K]>, ctx: ReadonlyEventContext]) => unknown,
-    ): number;
-
-    monitor<TName extends string>(
+    ) => number) & (<TName extends string>(
         name: UntypedTopic<TName>,
         callback: (...args: any[]) => unknown,
-    ): number;
+    ) => number);
 
-    off(id: number): boolean;
+    off: (id: number) => boolean;
 
-    emit<K extends EmittablePluginTopic>(name: K, ...args: EventArgsOf<CloverEventMap[K]>): boolean;
-
-    emit<TName extends string>(name: UntypedEmittableTopic<TName>, ...args: unknown[]): boolean;
+    emit: (<K extends EmittablePluginTopic>(name: K, ...args: EventArgsOf<CloverEventMap[K]>) => boolean) & (<TName extends string>(name: UntypedEmittableTopic<TName>, ...args: unknown[]) => boolean);
 }
