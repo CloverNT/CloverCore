@@ -1,7 +1,7 @@
-import {errorMessage} from "../../shared/errors";
-import {Channel, type OpenTargetRequest, type PluginActionRequest} from "../../shared/ipc";
-import type {CloverFolder, CloverPluginActionResult, CloverRuntimeApi} from "../../shared/public";
-import {invoke, subscribe} from "./bridge";
+import type { CloverFolder, CloverPluginActionResult, CloverRuntimeApi } from "../../shared/public";
+import { errorMessage } from "../../shared/errors";
+import { Channel, type OpenTargetRequest, type PluginActionRequest } from "../../shared/ipc";
+import { invoke, subscribe } from "./bridge";
 
 function requireId(method: string, id: unknown): string {
     if (typeof id !== "string" || !id.trim()) {
@@ -12,35 +12,50 @@ function requireId(method: string, id: unknown): string {
 
 function folderRequest(target: CloverFolder): OpenTargetRequest {
     if (target === "plugins") {
-        return {kind: "pluginsDir"};
+        return { kind: "pluginsDir" };
     }
     if (target === "core") {
-        return {kind: "coreDir"};
+        return { kind: "coreDir" };
     }
     const plugin = (target as { plugin?: unknown } | null)?.plugin;
     if (typeof plugin === "string" && plugin.trim()) {
-        return {kind: "plugin", name: plugin.trim()};
+        return {
+            kind: "plugin",
+            name: plugin.trim(),
+        };
     }
-    throw new TypeError('clovernt.runtime.openFolder: target must be "plugins", "core" or { plugin: name }');
+    throw new TypeError("clovernt.runtime.openFolder: target must be \"plugins\", \"core\" or { plugin: name }");
 }
 
 async function act(request: PluginActionRequest): Promise<CloverPluginActionResult & { count: number }> {
-    const {ok, error, count} = await invoke(Channel.PluginAction, request);
-    return error ? {ok, error: errorMessage(error), count} : {ok, count};
+    const { ok, error, count } = await invoke(Channel.PluginAction, request);
+    return error
+        ? {
+                ok,
+                error: errorMessage(error),
+                count,
+            }
+        : { ok, count };
+}
+
+async function pluginAction(method: string, action: "load" | "unload" | "reload", id: unknown) {
+    const { ok, error } = await act({
+        action,
+        name: requireId(method, id),
+    });
+    return error
+        ? { ok, error }
+        : { ok };
 }
 
 export function createRuntimeApi(): CloverRuntimeApi {
-    const action = async (method: string, action: "load" | "unload" | "reload", id: unknown) => {
-        const {ok, error} = await act({action, name: requireId(method, id)});
-        return error ? {ok, error} : {ok};
-    };
     return Object.freeze({
         info: () => invoke(Channel.GetRuntimeInfo),
         plugins: () => invoke(Channel.GetPlugins),
-        loadPlugin: (id: string) => action("loadPlugin", "load", id),
-        unloadPlugin: (id: string) => action("unloadPlugin", "unload", id),
-        reloadPlugin: (id: string) => action("reloadPlugin", "reload", id),
-        rescan: () => act({action: "rescan"}),
+        loadPlugin: (id: string) => pluginAction("loadPlugin", "load", id),
+        unloadPlugin: (id: string) => pluginAction("unloadPlugin", "unload", id),
+        reloadPlugin: (id: string) => pluginAction("reloadPlugin", "reload", id),
+        rescan: () => act({ action: "rescan" }),
         async openFolder(target: CloverFolder) {
             const error = await invoke(Channel.OpenTarget, folderRequest(target));
             if (error) {

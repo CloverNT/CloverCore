@@ -1,14 +1,14 @@
-import {Channel} from "../../shared/ipc";
-import {subscribe} from "../core/bridge";
-import {h} from "../core/dom";
-import {uiRegistry} from "../core/ui-registry";
-import {SettingsStore} from "./store";
-import type {Route, View, ViewContext} from "./views/context";
-import {developerView} from "./views/developer";
-import {fontsView} from "./views/fonts";
-import {overviewView} from "./views/overview";
-import {pageView} from "./views/page";
-import {pluginsView} from "./views/plugins";
+import type { Route, View, ViewContext } from "./views/context";
+import { Channel } from "../../shared/ipc";
+import { subscribe } from "../core/bridge";
+import { h } from "../core/dom";
+import { uiRegistry } from "../core/ui-registry";
+import { SettingsStore } from "./store";
+import { developerView } from "./views/developer";
+import { fontsView } from "./views/fonts";
+import { overviewView } from "./views/overview";
+import { pageView } from "./views/page";
+import { pluginsView } from "./views/plugins";
 
 export interface PanelHeader {
     title: string;
@@ -21,13 +21,18 @@ interface Entry {
     scrollTop: number;
 }
 
-const OVERVIEW: Route = {view: "overview"};
-const TITLES = {overview: "CloverNT", plugins: "插件管理", developer: "开发者选项", fonts: "字体"} as const;
+const OVERVIEW: Route = { view: "overview" };
+const TITLES = {
+    overview: "CloverNT",
+    plugins: "插件管理",
+    developer: "开发者选项",
+    fonts: "字体",
+} as const;
 
 export class SettingsPanel implements ViewContext {
     readonly element = h("div", "clovernt-panel");
     readonly store = new SettingsStore();
-    onChange: () => void = () => undefined;
+    onChange: () => void = () => {};
 
     private stack: Entry[] = [];
     private readonly teardown: Array<() => void>;
@@ -36,8 +41,8 @@ export class SettingsPanel implements ViewContext {
             this.store.subscribe(() => this.top?.view?.update()),
             uiRegistry().subscribe(() => this.onRegistryChange()),
             subscribe(Channel.PluginsChanged, () => void this.refresh()),
-            subscribe(Channel.GuardChanged, (mask) => this.store.setGuardMask(mask)),
-            subscribe(Channel.FontsChanged, (fonts) => this.store.setFonts(fonts)),
+            subscribe(Channel.GuardChanged, mask => this.store.setGuardMask(mask)),
+            subscribe(Channel.FontsChanged, fonts => this.store.setFonts(fonts)),
         ];
         void this.refresh();
     }
@@ -51,18 +56,21 @@ export class SettingsPanel implements ViewContext {
     }
 
     get header(): PanelHeader {
-        return {title: this.titleOf(this.top?.route ?? OVERVIEW), canGoBack: this.stack.length > 1};
+        return {
+            title: this.titleOf(this.top?.route ?? OVERVIEW),
+            canGoBack: this.stack.length > 1,
+        };
     }
 
     refresh(): Promise<void> {
-        return this.store.refresh().catch(() => undefined);
+        return this.store.refresh().catch(() => {});
     }
 
     show(routes: Route[]): void {
         this.clear();
-        this.stack = routes.filter((route) => this.isAvailable(route)).map((route) => ({route, scrollTop: 0}));
+        this.stack = routes.filter(route => this.isAvailable(route)).map(route => ({ route, scrollTop: 0 }));
         if (this.stack.length === 0) {
-            this.stack.push({route: OVERVIEW, scrollTop: 0});
+            this.stack.push({ route: OVERVIEW, scrollTop: 0 });
         }
         this.render(0);
     }
@@ -71,7 +79,7 @@ export class SettingsPanel implements ViewContext {
         const current = this.top;
         if (current && this.isAvailable(route)) {
             current.scrollTop = this.scroller.scrollTop;
-            this.stack.push({route, scrollTop: 0});
+            this.stack.push({ route, scrollTop: 0 });
             this.render(0);
         }
     };
@@ -95,7 +103,9 @@ export class SettingsPanel implements ViewContext {
     }
 
     private titleOf(route: Route): string {
-        return route.view === "page" ? (uiRegistry().page(route.id)?.title ?? "") : TITLES[route.view];
+        return route.view === "page"
+            ? uiRegistry().page(route.id)?.title ?? ""
+            : TITLES[route.view];
     }
 
     private isAvailable(route: Route): boolean {
@@ -137,7 +147,8 @@ export class SettingsPanel implements ViewContext {
         const entry = this.top!;
         if (entry.view) {
             entry.view.update();
-        } else {
+        }
+        else {
             entry.view = this.createView(entry.route);
         }
         this.element.replaceChildren(entry.view.element);
@@ -146,7 +157,7 @@ export class SettingsPanel implements ViewContext {
     }
 
     private clear(): void {
-        for (const {view} of this.stack) {
+        for (const { view } of this.stack) {
             view?.dispose?.();
         }
         this.stack = [];
@@ -158,13 +169,14 @@ export class SettingsPanel implements ViewContext {
             this.show([OVERVIEW]);
             return;
         }
-        const index = this.stack.findIndex(({route}) => !this.isAvailable(route));
+        const index = this.stack.findIndex(({ route }) => !this.isAvailable(route));
         if (index > 0) {
-            for (const {view} of this.stack.splice(index)) {
+            for (const { view } of this.stack.splice(index)) {
                 view?.dispose?.();
             }
             this.render(this.top!.scrollTop);
-        } else {
+        }
+        else {
             this.top?.view?.update();
         }
     }

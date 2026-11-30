@@ -1,25 +1,32 @@
 {
-  "name": "@clovernt/framework",
-  "version": "0.0.0",
-  "private": true,
-  "type": "commonjs",
-  "description": "CloverNT JavaScript plugin framework + SDK (loaded by the native runtime).",
-  "scripts": {
-    "build": "tsup",
-    "typecheck": "tsc --noEmit",
-    "test": "node --test tests/*.test.cjs",
-    "test:plugins": "node --test tests/plugins.test.cjs",
-    "test:fonts": "node --test tests/fonts.test.cjs",
-    "test:guard": "node --test tests/guard.test.cjs",
-    "test:trust": "node --test tests/trust.test.cjs",
-    "test:styles": "node --test tests/styles.test.cjs",
-    "test:sdk": "node --test tests/packaged-sdk.test.cjs"
-  },
-  "devDependencies": {
-    "@types/node": "^22.10.0",
-    "electron": "^37.10.3",
-    "esbuild": "^0.28.2",
-    "tsup": "^9.0.0",
-    "typescript": "^7.0.2"
-  }
+    "name": "@clovernt/framework",
+    "type": "commonjs",
+    "version": "0.0.0",
+    "private": true,
+    "description": "CloverNT JavaScript plugin framework + SDK (loaded by the native runtime).",
+    "scripts": {
+        "build": "npm run build:core && npm run build:sdk",
+        "build:core": "tsup --config tsup.core.config.ts",
+        "build:sdk": "node scripts/build-sdk.mjs",
+        "lint": "eslint .",
+        "typecheck": "tsc --noEmit",
+        "test": "node --test tests/*.test.cjs",
+        "test:plugins": "node --test tests/plugins.test.cjs",
+        "test:fonts": "node --test tests/fonts.test.cjs",
+        "test:guard": "node --test tests/guard.test.cjs",
+        "test:trust": "node --test tests/trust.test.cjs",
+        "test:styles": "node --test tests/styles.test.cjs",
+        "test:sdk": "node --test tests/packaged-sdk.test.cjs"
+    },
+    "devDependencies": {
+        "@antfu/eslint-config": "^10.0.0",
+        "@types/node": "^22.10.0",
+        "electron": "^37.10.3",
+        "esbuild": "^0.28.2",
+        "eslint": "^10.16.0",
+        "eslint-plugin-format": "^2.0.1",
+        "jiti": "^2.7.0",
+        "tsup": "^9.0.0",
+        "typescript": "^6.0.3"
+    }
 }

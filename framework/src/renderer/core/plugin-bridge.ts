@@ -1,14 +1,14 @@
-import {Channel} from "../../shared/ipc";
-import type {CloverRendererBridgeApi, CloverRendererPluginBridge} from "../../shared/public";
-import {decodeWire, encodeWireArgs, type WireSchema} from "../../shared/wire";
-import {invoke, subscribe} from "./bridge";
+import type { CloverRendererBridgeApi, CloverRendererPluginBridge } from "../../shared/public";
+import { Channel } from "../../shared/ipc";
+import { decodeWire, encodeWireArgs, type WireSchema } from "../../shared/wire";
+import { invoke, subscribe } from "./bridge";
 
 interface TransportAdapter {
     invoke: typeof invoke;
     subscribe: typeof subscribe;
 }
 
-export function createPluginBridgeApi(transport: TransportAdapter = {invoke, subscribe}): CloverRendererBridgeApi {
+export function createPluginBridgeApi(transport: TransportAdapter = { invoke, subscribe }): CloverRendererBridgeApi {
     const activeSubscribers = new Map<number, (batch: unknown[]) => void>();
     let detachSharedEvent: (() => void) | undefined;
 
@@ -74,7 +74,8 @@ export function createPluginBridgeApi(transport: TransportAdapter = {invoke, sub
                     let subId: number;
                     try {
                         subId = await transport.invoke(Channel.BridgeSubscribe, pluginName, name);
-                    } catch (err) {
+                    }
+                    catch (err) {
                         maybeDetachDemux();
                         throw err;
                     }

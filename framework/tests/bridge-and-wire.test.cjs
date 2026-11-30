@@ -1,9 +1,9 @@
-const {after, before, test} = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
-const {tmpdir} = require("node:os");
-const {join, resolve} = require("node:path");
-const {buildSync} = require("esbuild");
+const { tmpdir } = require("node:os");
+const { join, resolve } = require("node:path");
+const { after, before, test } = require("node:test");
+const { buildSync } = require("esbuild");
 
 let scratch;
 let wireMod;
@@ -13,7 +13,7 @@ let createPluginBridgeApi;
 
 before(() => {
     scratch = fs.mkdtempSync(join(tmpdir(), "clover-bridge-wire-"));
-    fs.mkdirSync(join(scratch, "node_modules", "electron"), {recursive: true});
+    fs.mkdirSync(join(scratch, "node_modules", "electron"), { recursive: true });
     fs.writeFileSync(
         join(scratch, "node_modules", "electron", "index.js"),
         "module.exports = {ipcMain: {handle: () => {}}, webContents: {getAllWebContents: () => []}, BrowserWindow: {}, screen: {}};\n",
@@ -23,10 +23,10 @@ before(() => {
         stdin: {
             resolveDir: resolve(__dirname, "../src"),
             contents: [
-                'export * as wireMod from "./shared/wire";',
-                'export {Channel} from "./shared/ipc";',
-                'export {installBridgeGateway} from "./main/bridge-gateway";',
-                'export {createPluginBridgeApi} from "./renderer/core/plugin-bridge";',
+                "export * as wireMod from \"./shared/wire\";",
+                "export {Channel} from \"./shared/ipc\";",
+                "export {installBridgeGateway} from \"./main/bridge-gateway\";",
+                "export {createPluginBridgeApi} from \"./renderer/core/plugin-bridge\";",
             ].join("\n"),
         },
         platform: "node",
@@ -35,17 +35,17 @@ before(() => {
         format: "cjs",
         external: ["electron"],
     });
-    ({wireMod, Channel, installBridgeGateway, createPluginBridgeApi} = require(bundle));
+    ({ wireMod, Channel, installBridgeGateway, createPluginBridgeApi } = require(bundle));
 });
 
 after(() => {
     if (scratch) {
-        fs.rmSync(scratch, {recursive: true, force: true});
+        fs.rmSync(scratch, { recursive: true, force: true });
     }
 });
 
 test("CloverWire cross-language FNV-1a schema hash and binary frame layout match C++ WireCrossLangSample", () => {
-    const {Wire, fnv1a64, encodeWire, decodeWire} = wireMod;
+    const { Wire, fnv1a64, encodeWire, decodeWire } = wireMod;
     const SampleSchema = Wire.struct({
         seq: Wire.u32,
         tag: Wire.str,
@@ -113,14 +113,14 @@ test("CloverWire roundtrips primitives, UTF-8 CJK/emoji, typed arrays, optionals
         count: 18446744073709551000n,
         active: true,
         label: "混合插件通信 CloverNT",
-        raw: new Uint8Array([0xde, 0xad, 0xbe, 0xef]),
+        raw: new Uint8Array([0xDE, 0xAD, 0xBE, 0xEF]),
         spectrum: new Float32Array([1.25, -2.5, 4.0, 8.5]),
         coords: [-100, 0, 32000],
         optA: undefined,
         optB: "present-value",
-        meta: {alpha: 1.5, beta: -3.25},
+        meta: { alpha: 1.5, beta: -3.25 },
         pair: [250, "tuple-ok"],
-        choice: {index: 1, value: "variant-branch"},
+        choice: { index: 1, value: "variant-branch" },
     };
 
     const encoded = encodeWire(ComplexSchema, input);
@@ -130,14 +130,14 @@ test("CloverWire roundtrips primitives, UTF-8 CJK/emoji, typed arrays, optionals
     assert.equal(out.count, input.count);
     assert.equal(out.active, true);
     assert.equal(out.label, input.label);
-    assert.deepEqual(Array.from(out.raw), [0xde, 0xad, 0xbe, 0xef]);
+    assert.deepEqual(Array.from(out.raw), [0xDE, 0xAD, 0xBE, 0xEF]);
     assert.deepEqual(Array.from(out.spectrum), [1.25, -2.5, 4.0, 8.5]);
     assert.deepEqual(out.coords, [-100, 0, 32000]);
     assert.equal(out.optA, undefined);
     assert.equal(out.optB, "present-value");
-    assert.deepEqual(out.meta, {alpha: 1.5, beta: -3.25});
+    assert.deepEqual(out.meta, { alpha: 1.5, beta: -3.25 });
     assert.deepEqual(out.pair, [250, "tuple-ok"]);
-    assert.deepEqual(out.choice, {index: 1, value: "variant-branch"});
+    assert.deepEqual(out.choice, { index: 1, value: "variant-branch" });
 
     assert.equal(decodeWire(Wire.void, encodeWireVoid()), undefined);
     const argsFrame = encodeWireArgs([Wire.i32, Wire.str], 7, "rpc");
@@ -145,26 +145,25 @@ test("CloverWire roundtrips primitives, UTF-8 CJK/emoji, typed arrays, optionals
 
     assert.throws(
         () => decodeWire(Wire.u32, encoded),
-        (err) => err instanceof WireError && err.code === WireErrorCode.SchemaMismatch,
+        err => err instanceof WireError && err.code === WireErrorCode.SchemaMismatch,
     );
 
     assert.throws(
         () => decodeWire(ComplexSchema, encoded.subarray(0, 6)),
-        (err) => err instanceof WireError && err.code === WireErrorCode.WireCorrupted,
+        err => err instanceof WireError && err.code === WireErrorCode.WireCorrupted,
     );
 
     const errFrame = encodeWireError(WireErrorCode.PermissionDenied, "endpoint is private");
     assert.throws(
         () => decodeWire(Wire.u32, errFrame),
-        (err) =>
-            err instanceof WireError &&
-            err.code === WireErrorCode.PermissionDenied &&
-            err.message.includes("endpoint is private"),
+        err => err instanceof WireError
+            && err.code === WireErrorCode.PermissionDenied
+            && err.message.includes("endpoint is private"),
     );
 });
 
 test("installBridgeGateway and createPluginBridgeApi support call, 0-unpack CloverWire RPC, and auto-cleaned streams", async () => {
-    const {Wire, WireError, WireErrorCode, decodeWireArgs, encodeWire, encodeWireError} = wireMod;
+    const { Wire, WireError, WireErrorCode, decodeWireArgs, encodeWire, encodeWireError } = wireMod;
 
     const handlers = new Map();
     const rendererEventListeners = new Set();
@@ -204,24 +203,24 @@ test("installBridgeGateway and createPluginBridgeApi support call, 0-unpack Clov
         setBridgeStreamSink(sink) {
             streamSink = sink;
         },
-        async bridgeInvoke(targetPlugin, name, args) {
-            return `${targetPlugin}:${name}(${args.join(",")})`;
+        bridgeInvoke(targetPlugin, name, args) {
+            return Promise.resolve(`${targetPlugin}:${name}(${args.join(",")})`);
         },
-        async bridgeInvokeWire(targetPlugin, name, frame) {
+        bridgeInvokeWire(targetPlugin, name, frame) {
             passedWireFrameRef = frame;
             if (name === "failWire") {
-                return encodeWireError(WireErrorCode.InvalidArgument, "invalid sample");
+                return Promise.resolve(encodeWireError(WireErrorCode.InvalidArgument, "invalid sample"));
             }
             assert.equal(targetPlugin, "Mix");
             assert.equal(name, "heavySum");
             const [req] = decodeWireArgs([SampleSchema], frame);
             const total = req.weights.reduce((a, b) => a + b, 0);
-            return encodeWire(SampleSchema, {
+            return Promise.resolve(encodeWire(SampleSchema, {
                 seq: req.seq + 1,
                 tag: `${req.tag}:ok`,
                 note: "computed",
                 weights: [total],
-            });
+            }));
         },
         bridgeSubscribe(targetPlugin, name) {
             assert.equal(targetPlugin, "Mix");
@@ -239,10 +238,10 @@ test("installBridgeGateway and createPluginBridgeApi support call, 0-unpack Clov
     });
 
     const rendererBridge = createPluginBridgeApi({
-        invoke: async (channel, ...args) => {
+        invoke: (channel, ...args) => {
             const h = handlers.get(channel);
             assert.ok(h, `missing IPC handler for ${channel}`);
-            return h({sender: mockWebContents}, ...args);
+            return Promise.resolve(h({ sender: mockWebContents }, ...args));
         },
         subscribe: (channel, cb) => {
             assert.equal(channel, Channel.BridgeStreamBatch);
@@ -261,7 +260,12 @@ test("installBridgeGateway and createPluginBridgeApi support call, 0-unpack Clov
         "heavySum",
         [SampleSchema],
         SampleSchema,
-        {seq: 9, tag: "batch", note: undefined, weights: [1.5, 2.5, 6.0]},
+        {
+            seq: 9,
+            tag: "batch",
+            note: undefined,
+            weights: [1.5, 2.5, 6.0],
+        },
     );
     assert.ok(passedWireFrameRef instanceof Uint8Array);
     assert.deepEqual(typedOut, {
@@ -273,22 +277,30 @@ test("installBridgeGateway and createPluginBridgeApi support call, 0-unpack Clov
 
     await assert.rejects(
         () => mix.callTyped("failWire", [Wire.i32], Wire.i32, -1),
-        (err) => err instanceof WireError && err.code === WireErrorCode.InvalidArgument,
+        err => err instanceof WireError && err.code === WireErrorCode.InvalidArgument,
     );
 
     const receivedMetrics = [];
     const receivedAlerts = [];
-    const offMetrics = await mix.subscribe("metrics", (batch) => receivedMetrics.push(...batch));
-    await mix.subscribe("alerts", (batch) => receivedAlerts.push(...batch));
+    const offMetrics = await mix.subscribe("metrics", batch => receivedMetrics.push(...batch));
+    await mix.subscribe("alerts", batch => receivedAlerts.push(...batch));
     assert.equal(rendererEventListeners.size, 1, "all renderer subscriptions share 1 IPC listener");
 
-    streamSink(11, [{cpu: 12.5}, {cpu: 25.0}]);
+    streamSink(11, [
+        { cpu: 12.5 },
+        { cpu: 25.0 },
+    ]);
     streamSink(12, ["warn-1"]);
-    assert.deepEqual(receivedMetrics, [{cpu: 12.5}, {cpu: 25.0}]);
+    assert.deepEqual(receivedMetrics, [
+        { cpu: 12.5 },
+        { cpu: 25.0 },
+    ]);
     assert.deepEqual(receivedAlerts, ["warn-1"]);
 
     offMetrics();
-    await new Promise((r) => setImmediate(r));
+    await new Promise(done => {
+        setImmediate(done);
+    });
     assert.deepEqual(unsubscribedIds, [11]);
 
     wcDestroyed = true;

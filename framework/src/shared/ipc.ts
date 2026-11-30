@@ -1,5 +1,5 @@
-import type {FontSettings, SystemFontFamily} from "./fonts";
-import type {GuardSetRequest, GuardSetResult} from "./guard";
+import type { FontSettings, SystemFontFamily } from "./fonts";
+import type { GuardSetRequest, GuardSetResult } from "./guard";
 import type {
     CloverFontSettings,
     CloverPluginDependency,

@@ -1,8 +1,8 @@
-import type {WebContents} from "electron";
+import type { WebContents } from "electron";
 
-import {Channel} from "../shared/ipc";
-import type {CloverBinding} from "./binding";
-import {handle} from "./ipc";
+import type { CloverBinding } from "./binding";
+import { Channel } from "../shared/ipc";
+import { handle } from "./ipc";
 
 function assertNonEmptyString(value: unknown, label: string): asserts value is string {
     if (typeof value !== "string" || value.length === 0) {
@@ -31,7 +31,8 @@ export function installBridgeGateway(
             subOwner.delete(subId);
             try {
                 binding.bridgeUnsubscribe(subId);
-            } catch {
+            }
+            catch {
                 // Ignore teardown errors during window destruction.
             }
         }
@@ -52,7 +53,9 @@ export function installBridgeGateway(
     registerHandler(Channel.BridgeInvoke, (_event, targetPlugin, name, callArgs) => {
         assertNonEmptyString(targetPlugin, "targetPlugin");
         assertNonEmptyString(name, "endpoint name");
-        const normalizedArgs = Array.isArray(callArgs) ? callArgs : [];
+        const normalizedArgs = Array.isArray(callArgs)
+            ? callArgs
+            : [];
         return binding.bridgeInvoke(targetPlugin, name, normalizedArgs);
     });
 
@@ -117,7 +120,8 @@ export function installBridgeGateway(
         for (const subId of subOwner.keys()) {
             try {
                 binding.bridgeUnsubscribe(subId);
-            } catch {
+            }
+            catch {
                 // Ignore teardown errors.
             }
         }

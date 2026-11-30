@@ -1,11 +1,11 @@
-import {mkdirSync, realpathSync, statSync} from "node:fs";
-import {resolve} from "node:path";
+import type { OpenTargetRequest } from "../shared/ipc";
+import type { CloverBinding } from "./binding";
 
-import {shell} from "electron";
+import { mkdirSync, realpathSync, statSync } from "node:fs";
 
-import type {OpenTargetRequest} from "../shared/ipc";
-import type {CloverBinding} from "./binding";
-import {isInside} from "./paths";
+import { resolve } from "node:path";
+import { shell } from "electron";
+import { isInside } from "./paths";
 
 function isSafePluginName(name: unknown): name is string {
     return (
@@ -25,7 +25,7 @@ export async function openTarget(binding: CloverBinding, request: OpenTargetRequ
         case "coreDir":
             return shell.openPath(binding.coreDir);
         case "pluginsDir":
-            mkdirSync(binding.pluginsDir, {recursive: true});
+            mkdirSync(binding.pluginsDir, { recursive: true });
             return shell.openPath(binding.pluginsDir);
         case "plugin": {
             if (!isSafePluginName(request.name)) {
@@ -35,7 +35,8 @@ export async function openTarget(binding: CloverBinding, request: OpenTargetRequ
             let realPluginsDir: string;
             try {
                 realPluginsDir = realpathSync(pluginsDir);
-            } catch {
+            }
+            catch {
                 return `无效的插件目录: ${request.name}`;
             }
             const candidate = resolve(realPluginsDir, request.name);
@@ -48,7 +49,8 @@ export async function openTarget(binding: CloverBinding, request: OpenTargetRequ
                 if (!isInside(realPluginsDir, realTarget) || !statSync(realTarget).isDirectory()) {
                     return `无效的插件目录: ${request.name}`;
                 }
-            } catch {
+            }
+            catch {
                 return `无效的插件目录: ${request.name}`;
             }
             return shell.openPath(realTarget);
@@ -60,7 +62,8 @@ export async function openTarget(binding: CloverBinding, request: OpenTargetRequ
             let url: URL;
             try {
                 url = new URL(request.url);
-            } catch {
+            }
+            catch {
                 return "无效的外部链接";
             }
             if (url.protocol !== "https:") {

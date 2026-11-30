@@ -1,14 +1,14 @@
-import type {Bridge, PacketApi} from "../clovernt.gen";
-import type {CloverLogger} from "../shared/log";
-import type {CloverFontsApi, CloverRendererBridgeApi, CloverRuntimeApi} from "../shared/public";
-import type {CloverUiApi} from "../shared/settings";
-import type {CloverEvents} from "./events";
-import type {LoadedPlugin, LoaderConfig} from "./plugin";
+import type { Bridge, PacketApi } from "../clovernt.gen";
+import type { CloverLogger } from "../shared/log";
+import type { CloverFontsApi, CloverRendererBridgeApi, CloverRuntimeApi } from "../shared/public";
+import type { CloverUiApi } from "../shared/settings";
+import type { CloverEvents } from "./events";
+import type { LoadedPlugin, LoaderConfig } from "./plugin";
 
 export interface Deasync {
-    loopWhile(predicate: () => boolean): void;
+    loopWhile: (predicate: () => boolean) => void;
 
-    await<T>(promise: PromiseLike<T>): T;
+    await: <T>(promise: PromiseLike<T>) => T;
 }
 
 export interface MainCloverApi {
@@ -23,19 +23,19 @@ export interface MainCloverApi {
     readonly bridge: Bridge;
     readonly packet: PacketApi;
 
-    log(scope: string): CloverLogger;
+    log: (scope: string) => CloverLogger;
 
-    loadPlugin(name: string): boolean;
+    loadPlugin: (name: string) => boolean;
 
-    unloadPlugin(name: string): boolean;
+    unloadPlugin: (name: string) => boolean;
 
-    reloadPlugin(name: string): boolean;
+    reloadPlugin: (name: string) => boolean;
 
-    rescan(): number;
+    rescan: () => number;
 
-    registerLoader(config: LoaderConfig): boolean;
+    registerLoader: (config: LoaderConfig) => boolean;
 
-    unregisterLoader(id: string): boolean;
+    unregisterLoader: (id: string) => boolean;
 }
 
 export interface RendererCloverApi {
@@ -47,13 +47,13 @@ export interface RendererCloverApi {
 
     readonly bridge: CloverRendererBridgeApi;
 
-    log(scope: string): CloverLogger;
+    log: (scope: string) => CloverLogger;
 
-    invoke(channel: string, ...args: unknown[]): Promise<unknown>;
+    invoke: (channel: string, ...args: unknown[]) => Promise<unknown>;
 
-    send(channel: string, ...args: unknown[]): void;
+    send: (channel: string, ...args: unknown[]) => void;
 
-    on(channel: string, listener: (...args: unknown[]) => void): () => void;
+    on: (channel: string, listener: (...args: unknown[]) => void) => () => void;
 }
 
 export type CloverApi = MainCloverApi | RendererCloverApi;

@@ -1,9 +1,9 @@
-import type {EventMap, InvokeChannel, InvokeMap} from "../../shared/ipc";
+import type { EventMap, InvokeChannel, InvokeMap } from "../../shared/ipc";
 
 interface PreloadApi {
-    invoke(channel: string, ...args: unknown[]): Promise<unknown>;
+    invoke: (channel: string, ...args: unknown[]) => Promise<unknown>;
 
-    on(channel: string, listener: (...args: unknown[]) => void): () => void;
+    on: (channel: string, listener: (...args: unknown[]) => void) => () => void;
 }
 
 function preload(): PreloadApi {
@@ -14,7 +14,7 @@ export function invoke<C extends InvokeChannel>(
     channel: C,
     ...args: InvokeMap[C]["args"]
 ): Promise<InvokeMap[C]["result"]> {
-    return preload().invoke(channel, ...args) as Promise<InvokeMap[C]["result"]>;
+    return preload().invoke(channel, ...args);
 }
 
 export function subscribe<E extends keyof EventMap>(channel: E, listener: (...args: EventMap[E]) => void): () => void {

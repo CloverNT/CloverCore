@@ -1,16 +1,16 @@
-import {GuardFamily, GuardStatus, isPatchGuardRestartPending} from "../../shared/guard";
-import {errorMessage} from "../../shared/errors";
-import type {FontSettings, SystemFontFamily} from "../../shared/fonts";
-import {Channel, type OpenTargetRequest, type PluginItem, type RuntimeInfo} from "../../shared/ipc";
-import type {CloverFontSettings} from "../../shared/public";
-import {invoke} from "../core/bridge";
-import {showToast} from "../core/toast";
+import type { FontSettings, SystemFontFamily } from "../../shared/fonts";
+import type { CloverFontSettings } from "../../shared/public";
+import { errorMessage } from "../../shared/errors";
+import { GuardFamily, GuardStatus, isPatchGuardRestartPending } from "../../shared/guard";
+import { Channel, type OpenTargetRequest, type PluginItem, type RuntimeInfo } from "../../shared/ipc";
+import { invoke } from "../core/bridge";
+import { showToast } from "../core/toast";
 
 export type PluginAction = "load" | "unload" | "reload";
 
-const ACTION_DONE: Record<PluginAction, string> = {load: "已启用", unload: "已停用", reload: "已重载"};
+const ACTION_DONE: Record<PluginAction, string> = { load: "已启用", unload: "已停用", reload: "已重载" };
 
-export const ACTION_FAILED: Record<PluginAction, string> = {load: "加载失败", unload: "停用失败", reload: "重载失败"};
+export const ACTION_FAILED: Record<PluginAction, string> = { load: "加载失败", unload: "停用失败", reload: "重载失败" };
 
 export interface PluginError {
     action: PluginAction;
@@ -74,22 +74,24 @@ export class SettingsStore {
                 this.refreshQueued = false;
                 try {
                     await this.load();
-                } catch (error) {
+                }
+                catch (error) {
                     this.refreshQueued = false;
                     throw error;
                 }
             } while (this.refreshQueued);
         };
-        return (this.refreshing$ = run().finally(() => {
+        return this.refreshing$ = run().finally(() => {
             this.refreshing$ = undefined;
-        }));
+        });
     }
 
     async refreshWithToast(): Promise<void> {
         try {
             await this.refresh();
             showToast("状态与插件信息已刷新", "success");
-        } catch (error) {
+        }
+        catch (error) {
             showToast(`刷新失败: ${errorMessage(error)}`, "error");
         }
     }
@@ -110,7 +112,8 @@ export class SettingsStore {
         try {
             this.systemFonts = await invoke(Channel.ListSystemFonts);
             this.systemFontsError = undefined;
-        } catch (error) {
+        }
+        catch (error) {
             this.systemFontsError = errorMessage(error);
         }
         this.emit();
@@ -125,7 +128,8 @@ export class SettingsStore {
     async saveFonts(fonts: CloverFontSettings): Promise<void> {
         try {
             this.setFonts(await invoke(Channel.SetFonts, fonts));
-        } catch (error) {
+        }
+        catch (error) {
             showToast(`保存字体设置失败: ${errorMessage(error)}`, "error", 3200);
         }
     }
@@ -138,16 +142,19 @@ export class SettingsStore {
         this.pluginErrors.delete(plugin.id);
         this.emit();
         try {
-            const result = await invoke(Channel.PluginAction, {action, name: plugin.id});
+            const result = await invoke(Channel.PluginAction, { action, name: plugin.id });
             await this.refresh();
             if (result.ok) {
                 showToast(`${plugin.name} ${ACTION_DONE[action]}`, "success");
-            } else {
+            }
+            else {
                 this.failPlugin(plugin, action, result.error ?? "");
             }
-        } catch (error) {
+        }
+        catch (error) {
             this.failPlugin(plugin, action, errorMessage(error));
-        } finally {
+        }
+        finally {
             this.pendingPlugins.delete(plugin.id);
             this.emit();
         }
@@ -165,18 +172,22 @@ export class SettingsStore {
         this.rescanning = true;
         this.emit();
         try {
-            const result = await invoke(Channel.PluginAction, {action: "rescan"});
+            const result = await invoke(Channel.PluginAction, { action: "rescan" });
             await this.refresh();
             if (!result.ok) {
                 showToast(result.error || "重新扫描失败", "error");
-            } else if (result.count > 0) {
+            }
+            else if (result.count > 0) {
                 showToast(`扫描完成，已自动排队加载 ${result.count} 个新扩展插件`, "success");
-            } else {
+            }
+            else {
                 showToast("扫描完成，插件列表已同步", "success");
             }
-        } catch (error) {
+        }
+        catch (error) {
             showToast(errorMessage(error), "error");
-        } finally {
+        }
+        finally {
             this.rescanning = false;
             this.emit();
         }
@@ -187,38 +198,52 @@ export class SettingsStore {
             showToast("已有未完成的请求，请先完成当前请求", "info");
             return;
         }
-        this.guardPending = {families, locked, label};
+        this.guardPending = { families, locked, label };
         this.emit();
         try {
-            const {status, lockedMask} = await invoke(Channel.SetGuard, {families, locked});
+            const { status, lockedMask } = await invoke(Channel.SetGuard, { families, locked });
             this.setGuardMask(lockedMask);
             const patchGuardOnly = families === GuardFamily.PatchGuard;
             if (status === GuardStatus.Ok) {
                 if (patchGuardOnly) {
                     const pending = lockedMask !== null && isPatchGuardRestartPending(lockedMask);
                     if (locked) {
-                        showToast(pending ? `已开启 ${label}，重启 QQ 后生效` : `已恢复开启 ${label}`, "success", 2600);
-                    } else {
-                        showToast(pending ? `已关闭 ${label}，重启 QQ 后生效` : `已保持关闭 ${label}`, "success", 2600);
+                        showToast(pending
+                            ? `已开启 ${label}，重启 QQ 后生效`
+                            : `已恢复开启 ${label}`, "success", 2600);
                     }
-                } else {
-                    showToast(locked ? `已上锁 ${label}` : `已解锁 ${label}`, "success", 2400);
+                    else {
+                        showToast(pending
+                            ? `已关闭 ${label}，重启 QQ 后生效`
+                            : `已保持关闭 ${label}`, "success", 2600);
+                    }
                 }
-            } else if (status === GuardStatus.PersistFailed) {
+                else {
+                    showToast(locked
+                        ? `已上锁 ${label}`
+                        : `已解锁 ${label}`, "success", 2400);
+                }
+            }
+            else if (status === GuardStatus.PersistFailed) {
                 if (patchGuardOnly) {
                     showToast(`${label}：写入 CloverLoader.dat 失败，设置未更改`, "error", 3200);
-                } else {
+                }
+                else {
                     const detail = locked ? "已在当前进程上锁，但移除 CloverLoader.dat 失败" : "已在当前会话解锁，但写入 CloverLoader.dat 失败";
                     showToast(`${label}：${detail}`, "info", 3200);
                 }
-            } else if (status === GuardStatus.DeniedUser) {
+            }
+            else if (status === GuardStatus.DeniedUser) {
                 showToast(GUARD_FAILURE[status], "info", 2200);
-            } else {
+            }
+            else {
                 showToast(GUARD_FAILURE[status] ?? "CloverGuard 不可用或自检未通过", "error", 3200);
             }
-        } catch (error) {
+        }
+        catch (error) {
             showToast(errorMessage(error), "error", 3200);
-        } finally {
+        }
+        finally {
             this.guardPending = undefined;
             this.emit();
         }
@@ -236,8 +261,11 @@ export class SettingsStore {
         this.emit();
         try {
             const fonts = invoke(Channel.GetFonts).then(
-                (value) => [value, undefined] as const,
-                (error: unknown) => [undefined, errorMessage(error)] as const,
+                value => [value, undefined] as const,
+                (error: unknown) => [
+                    undefined,
+                    errorMessage(error),
+                ] as const,
             );
             [this.info, this.plugins, this.guardMask, [this.fonts, this.fontsError]] = await Promise.all([
                 invoke(Channel.GetRuntimeInfo),
@@ -246,18 +274,22 @@ export class SettingsStore {
                 fonts,
             ]);
             this.loadError = undefined;
-        } catch (error) {
+        }
+        catch (error) {
             this.loadError = errorMessage(error);
             throw error;
-        } finally {
+        }
+        finally {
             this.refreshing = false;
             this.emit();
         }
     }
 
     private failPlugin(plugin: PluginItem, action: PluginAction, message: string): void {
-        this.pluginErrors.set(plugin.id, {action, message});
-        const reason = message ? `：${message}` : "";
+        this.pluginErrors.set(plugin.id, { action, message });
+        const reason = message
+            ? `：${message}`
+            : "";
         showToast(`${plugin.name} ${ACTION_FAILED[action]}${reason}`, "error", 3600);
     }
 }

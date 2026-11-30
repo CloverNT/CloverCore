@@ -1,11 +1,11 @@
-import {Channel} from "../../shared/ipc";
-import type {SettingsPageConfig} from "../../shared/settings";
-import {invoke} from "../core/bridge";
-import {h, svg} from "../core/dom";
-import {ICONS} from "../core/icons";
-import {uiRegistry} from "../core/ui-registry";
-import {SettingsPanel, type PanelHeader} from "./panel";
-import {routesFor} from "./targets";
+import type { SettingsPageConfig } from "../../shared/settings";
+import { Channel } from "../../shared/ipc";
+import { invoke } from "../core/bridge";
+import { h, svg } from "../core/dom";
+import { ICONS } from "../core/icons";
+import { uiRegistry } from "../core/ui-registry";
+import { type PanelHeader, SettingsPanel } from "./panel";
+import { routesFor } from "./targets";
 
 export const HIDDEN_ATTRIBUTE = "data-clovernt-hidden";
 
@@ -35,7 +35,12 @@ interface NavItem {
 function navItem(icon: HTMLElement, title: string, onClick: () => void, page?: string): NavItem {
     icon.style.setProperty(QICON_COLOR_VARIABLE, "inherit");
     const name = h("div", "name", title);
-    return {page, icon, name, element: h("div", {class: "nav-item clovernt-nav-item", onClick}, icon, name)};
+    return {
+        page,
+        icon,
+        name,
+        element: h("div", { class: "nav-item clovernt-nav-item", onClick }, icon, name),
+    };
 }
 
 function pageIcon(page: SettingsPageConfig): HTMLElement {
@@ -59,7 +64,7 @@ export class SettingsHost {
     private pageItems: NavItem[] = [];
     private leaving: { href: string; page: Element | null; timer: number } | undefined;
 
-    private readonly divider = h("div", {class: "clovernt-nav-divider", role: "separator"});
+    private readonly divider = h("div", { class: "clovernt-nav-divider", role: "separator" });
     private readonly cloverItem = navItem(svg(ICONS.navClover, "q-svg-icon q-icon icon"), "CloverNT", () => this.open("overview"));
     private readonly title = h("div", "setting-title clovernt-setting-title");
     private readonly scrollView = h("div", "q-scroll-view scroll-view--show-scrollbar clovernt-scroll-view");
@@ -70,7 +75,7 @@ export class SettingsHost {
         const registry = uiRegistry();
         this.renderPageItems();
         registry.subscribe(() => this.renderPageItems());
-        registry.setOpener((target) => this.open(target));
+        registry.setOpener(target => this.open(target));
     }
 
     sync(): void {
@@ -89,7 +94,10 @@ export class SettingsHost {
             this.navBar = navBar;
         }
         this.main = main;
-        const navNodes = [this.divider, ...[this.cloverItem, ...this.pageItems].map((item) => item.element)];
+        const navNodes = [
+            this.divider,
+            ...[this.cloverItem, ...this.pageItems].map(item => item.element),
+        ];
         if (!endsWith(navBar, navNodes)) {
             this.attachNav(navBar, navNodes);
         }
@@ -139,7 +147,13 @@ export class SettingsHost {
             this.panel.element.remove();
             this.panel = undefined;
         }
-        for (const node of [this.divider, this.cloverItem.element, ...this.pageItems.map((item) => item.element), this.title, this.wrapper]) {
+        for (const node of [
+            this.divider,
+            this.cloverItem.element,
+            ...this.pageItems.map(item => item.element),
+            this.title,
+            this.wrapper,
+        ]) {
             node.remove();
         }
         navBar.removeAttribute("data-clovernt-active");
@@ -166,7 +180,8 @@ export class SettingsHost {
         }
         if (item.classList.contains("nav-item-active") && !this.leaving) {
             this.deactivate();
-        } else {
+        }
+        else {
             this.leave();
         }
     };
@@ -186,7 +201,7 @@ export class SettingsHost {
 
     private renderPageItems(): void {
         const pages = uiRegistry().sidebarPages();
-        const key = JSON.stringify(pages.map(({id, title, icon}) => [id, title, icon]));
+        const key = JSON.stringify(pages.map(({ id, title, icon }) => [id, title, icon]));
         if (key === this.sidebarKey) {
             return;
         }
@@ -194,7 +209,7 @@ export class SettingsHost {
         for (const item of this.pageItems) {
             item.element.remove();
         }
-        this.pageItems = pages.map((page) => navItem(pageIcon(page), page.title, () => this.open(page.id), page.id));
+        this.pageItems = pages.map(page => navItem(pageIcon(page), page.title, () => this.open(page.id), page.id));
         if (this.navBar) {
             this.sync();
         }
@@ -227,10 +242,10 @@ export class SettingsHost {
         adoptScope(nativeContent ?? main, this.content);
         adoptScope(nativeContent?.querySelector(":scope > .q-scroll-view") ?? main, this.scrollView);
         main.append(this.title, this.wrapper);
-        this.renderTitle(this.panel?.header ?? {title: "CloverNT", canGoBack: false});
+        this.renderTitle(this.panel?.header ?? { title: "CloverNT", canGoBack: false });
     }
 
-    private renderTitle({title, canGoBack}: PanelHeader): void {
+    private renderTitle({ title, canGoBack }: PanelHeader): void {
         const nativeTitle = this.main?.querySelector(":scope > .setting-title:not(.clovernt-setting-title)");
         const nativeIconArea = nativeTitle?.querySelector(".icon-area") ?? nativeTitle;
         const scoped = <E extends Element>(node: E): E => {
@@ -242,11 +257,15 @@ export class SettingsHost {
             const backIcon = scoped(svg(ICONS.arrowLeft, "q-icon back-icon"));
             this.title.replaceChildren(scoped(h(
                 "div",
-                {class: "setting-title__clickable", onClick: () => this.panel?.back()},
+                {
+                    class: "setting-title__clickable",
+                    onClick: () => this.panel?.back(),
+                },
                 scoped(h("div", "icon-area", backIcon)),
                 scoped(h("span", {}, title)),
             )));
-        } else {
+        }
+        else {
             this.title.replaceChildren(scoped(h("div", "icon-area")), ` ${title}`);
         }
     }
@@ -256,7 +275,9 @@ export class SettingsHost {
             return;
         }
         const root = this.panel?.root;
-        const rootPage = root?.view === "page" ? root.id : undefined;
+        const rootPage = root?.view === "page"
+            ? root.id
+            : undefined;
         this.navBar.toggleAttribute("data-clovernt-active", this.active);
         this.cloverItem.element.classList.toggle("nav-item-active", this.active && rootPage === undefined);
         for (const item of this.pageItems) {
@@ -265,7 +286,8 @@ export class SettingsHost {
         for (const child of this.main.children) {
             if (child === this.title || child === this.wrapper) {
                 child.toggleAttribute(HIDDEN_ATTRIBUTE, !this.active);
-            } else if (child.matches(".setting-title, .wrapper")) {
+            }
+            else if (child.matches(".setting-title, .wrapper")) {
                 child.toggleAttribute(HIDDEN_ATTRIBUTE, this.active);
             }
         }

@@ -1,4 +1,4 @@
-import type {CloverPanelHandle, CloverSettingsHost, SettingsPageConfig} from "../../shared/settings";
+import type { CloverPanelHandle, CloverSettingsHost, SettingsPageConfig } from "../../shared/settings";
 
 const DEVELOPER_MODE_KEY = "clovernt:developer-mode";
 
@@ -8,7 +8,8 @@ function notifyAll(listeners: Set<() => void>): void {
     for (const listener of [...listeners]) {
         try {
             listener();
-        } catch (error) {
+        }
+        catch (error) {
             console.error("[CloverNT UI] a settings listener failed:", error);
         }
     }
@@ -28,6 +29,7 @@ export class UiRegistry {
     get isDeveloperMode(): boolean {
         return this.developerMode;
     }
+
     get host(): CloverSettingsHost | undefined {
         return this.customHost;
     }
@@ -41,22 +43,24 @@ export class UiRegistry {
     }
 
     pages(): SettingsPageConfig[] {
-        return [...this.pageMap.values()].sort(
+        return [
+            ...this.pageMap.values(),
+        ].sort(
             (a, b) => (a.order ?? 0) - (b.order ?? 0) || a.title.localeCompare(b.title, "zh-CN"),
         );
     }
 
     panelPages(): SettingsPageConfig[] {
-        return this.pages().filter((page) => page.placement !== "sidebar");
+        return this.pages().filter(page => page.placement !== "sidebar");
     }
 
     sidebarPages(): SettingsPageConfig[] {
-        return this.pages().filter((page) => page.placement === "sidebar");
+        return this.pages().filter(page => page.placement === "sidebar");
     }
 
     pagesForPlugin(pluginName: string): SettingsPageConfig[] {
         return this.pages().filter(
-            (page) => page.plugin === pluginName || page.id === pluginName || page.id.startsWith(`${pluginName}:`),
+            page => page.plugin === pluginName || page.id === pluginName || page.id.startsWith(`${pluginName}:`),
         );
     }
 
@@ -79,14 +83,17 @@ export class UiRegistry {
         this.developerMode = enabled;
         if (enabled) {
             localStorage.setItem(DEVELOPER_MODE_KEY, "1");
-        } else {
+        }
+        else {
             localStorage.removeItem(DEVELOPER_MODE_KEY);
         }
         this.notify();
     }
 
     open(target = "overview"): boolean {
-        const opener = this.customHost ? (next: string) => this.customHost!.open(next) : this.opener;
+        const opener = this.customHost
+            ? (next: string) => this.customHost!.open(next)
+            : this.opener;
         if (opener) {
             opener(target);
             return true;
@@ -142,5 +149,6 @@ export class UiRegistry {
 
 export function uiRegistry(): UiRegistry {
     const win = window as unknown as { __clovernt_ui__?: UiRegistry };
-    return (win.__clovernt_ui__ ??= new UiRegistry());
+    // eslint-disable-next-line camelcase -- 下划线命名是页面共享注册表的约定，避免和业务属性撞名
+    return win.__clovernt_ui__ ??= new UiRegistry();
 }

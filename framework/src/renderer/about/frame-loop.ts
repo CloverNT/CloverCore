@@ -4,7 +4,7 @@ export class FrameLoop {
     constructor(
         private readonly target: Element,
         private readonly render: (now: number) => void,
-        private readonly hooks: { onStart?(): void; onStop?(): void } = {},
+        private readonly hooks: { onStart?: () => void; onStop?: () => void } = {},
     ) {}
 
     resume(): void {
