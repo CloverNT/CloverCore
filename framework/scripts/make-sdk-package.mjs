@@ -27,6 +27,10 @@ const { values: args } = parseArgs({
             type: "string",
             default: join(root, "..", "LICENSE"),
         },
+        readme: {
+            type: "string",
+            default: join(root, "README.sdk.md"),
+        },
     },
 });
 
@@ -45,6 +49,7 @@ for (const f of [
     join(sdkDir, "sdk", "index.js"),
     join(sdkDir, "sdk", "index.d.ts"),
     resolve(args.license),
+    resolve(args.readme),
 ]) {
     if (!existsSync(f)) {
         throw new Error(`missing ${f} (run \`npm run build\` first?)`);
@@ -56,6 +61,7 @@ rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 cpSync(sdkDir, out, { recursive: true });
 cpSync(resolve(args.license), join(out, "LICENSE"));
+cpSync(resolve(args.readme), join(out, "README.md"));
 
 const pkg = {
     name: "@clovernt/sdk",
@@ -75,6 +81,7 @@ const pkg = {
         "shared",
         "clovernt.gen.d.ts",
         "LICENSE",
+        "README.md",
     ],
     repository: { type: "git", url: "git+https://github.com/CloverNT/CloverCore.git", directory: "framework" },
     peerDependencies: { electron: "*", "@types/node": "*" },
