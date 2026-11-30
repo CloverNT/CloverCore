@@ -81,6 +81,6 @@ function proxy<T extends object>(): T {
     });
 }
 
-export const clovernt: MainCloverApi = proxy();
+export const clovernt: MainCloverApi = /* @__PURE__ */ proxy();
 
-export const cloverntRenderer: RendererCloverApi = proxy();
+export const cloverntRenderer: RendererCloverApi = /* @__PURE__ */ proxy();
