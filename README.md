@@ -66,7 +66,6 @@ plugins/
 ├── CloverCore/
 │   ├── framework/
 │   │   ├── assets/
-│   │   ├── sdk/
 │   │   ├── clovernt-main.js
 │   │   ├── clovernt-preload.js
 │   │   └── clovernt-renderer.js
@@ -268,7 +267,7 @@ npm --prefix framework test
 构建完成后：
 
 - 原生插件目录生成于 `build/dist/CloverCore/`（含 `clover.json` 与 `CloverCore.dll` / `CloverCore.so`）。
-- 将 `framework/dist/` 复制为 `build/dist/CloverCore/framework/` 即构成完整的部署包。
+- 将 `framework/dist/framework/` 复制为 `build/dist/CloverCore/framework/` 即构成完整的部署包；`framework/dist/sdk/` 是 `@clovernt/sdk` 的发布内容，不随发行包分发。
 
 ---
 
