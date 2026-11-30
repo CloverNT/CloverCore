@@ -28,11 +28,11 @@ jobs:
         with:
           node-version: 22
 
-      - name: Download framework
+      - name: Download SDK
         uses: actions/download-artifact@v7
         with:
-          name: CloverCore-Framework
-          path: framework-dist
+          name: CloverNT-SDK
+          path: sdk-dist
 
       - name: Package
         run: |
@@ -46,7 +46,7 @@ jobs:
               version="0.0.0-dev.g${sha}"
           fi
           node framework/scripts/make-sdk-package.mjs \
-              --dist framework-dist --out sdk-package \
+              --sdk-dir sdk-dist --out sdk-package \
               --version "$version" --core-version "$core_version" --commit "$GITHUB_SHA"
           {
               echo "SDK_VERSION=$version"

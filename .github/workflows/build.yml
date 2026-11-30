@@ -45,7 +45,14 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: CloverCore-Framework
-          path: framework/dist/
+          path: framework/dist/framework
+          if-no-files-found: error
+
+      - name: Upload SDK
+        uses: actions/upload-artifact@v7
+        with:
+          name: CloverNT-SDK
+          path: framework/dist/sdk
           if-no-files-found: error
 
   build:
