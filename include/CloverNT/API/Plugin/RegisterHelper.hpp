@@ -49,7 +49,7 @@ bool invokeUnload(T& plugin) {
 } // namespace CloverNT::Plugin::Detail
 
 #define CloverNT_REGISTER_PLUGIN(TYPE)                                                                                 \
-    namespace {                                                                                                        \
+    CloverNT_PLUGIN_DSO_ATEXIT() namespace {                                                                           \
         TYPE& clovernt_plugin_instance() {                                                                             \
             static TYPE instance{};                                                                                    \
             return instance;                                                                                           \

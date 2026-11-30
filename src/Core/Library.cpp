@@ -110,6 +110,7 @@ void Load(const ModuleHandle) {
                                                destroyed.error().message);
                             }
                             Platform::NodeEnvironment::clear();
+                            Logger::flushAll();
                         },
         });
         gEnvironmentGate->arm();
@@ -122,16 +123,22 @@ void Load(const ModuleHandle) {
     }
 }
 
-void Unload(const ModuleHandle) {
+void Unload(const ModuleHandle, const UnloadReason reason) {
+    if (reason == UnloadReason::ProcessTerminating) {
+        return;
+    }
     try {
         Event::stopPacketBridge();
         Platform::NodeEnvironment::markStopped();
         Platform::stopDllEventSource();
-        gEnvironmentGate.reset();
+        if (reason == UnloadReason::DynamicUnload) {
+            gEnvironmentGate.reset();
+        }
         if (auto destroyed = Modules::Manager::getInstance().destroy(); !destroyed) {
             logger().fatal("Failed to unload core: {}", destroyed.error().message);
         }
         Platform::NodeEnvironment::clear();
+        Logger::flushAll();
     } catch (const Exception& e) {
         logger().fatal("Failed to unload core: {}", e.describe());
     } catch (std::exception const& exception) {
