@@ -37,7 +37,7 @@ if (!semver.test(args.version)) {
 
 const dist = resolve(args.dist);
 const out = resolve(args.out);
-// CI 里 SDK 是独立 artifact，直接给目录；本地默认从 dist/sdk 取。
+// CI passes the SDK artifact directory; locally default to dist/sdk.
 const sdkDir = args["sdk-dir"]
     ? resolve(args["sdk-dir"])
     : join(dist, "sdk");
@@ -51,7 +51,7 @@ for (const f of [
     }
 }
 
-// SDK 按模块输出，入口、依赖模块和声明文件必须整体带上。
+// Modules are emitted separately: ship the entry, its deps and the declarations.
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 cpSync(sdkDir, out, { recursive: true });

@@ -14,7 +14,7 @@ let preloadSource;
 function noop() {
 }
 
-// 主世界注入的 IPC 桥接替身，所有方法都必须返回 Promise。
+// Stand-in for the main-world IPC bridge; every method must return a Promise.
 function stubIpcApi() {
     return {
         log() {

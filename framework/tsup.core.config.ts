@@ -3,9 +3,10 @@ import { cpSync, rmSync } from "node:fs";
 import { build } from "esbuild";
 import { defineConfig, type Options } from "tsup";
 
-// 主进程和预加载走 CJS，由 CloverCore 在 Node 里 require；
-// 渲染进程是 IIFE，被 executeJavaScript 当纯文本执行，不能有 import/export。
-// 运行期产物放 dist/framework，SDK 的 ESM 与声明放 dist/sdk。
+/**
+ * CJS -> runtime
+ * ESM -> dev tree-shaking
+ */
 export default defineConfig(async (): Promise<Options[]> => {
     for (const f of ["clovernt-main.js", "clovernt-preload.js", "clovernt-renderer.js"]) {
         rmSync(`dist/framework/${f}`, { force: true });
