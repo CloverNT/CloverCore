@@ -9,7 +9,7 @@ env:
 
 jobs:
   framework:
-    name: Framework&SDK
+    name: Framework & SDK
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
@@ -62,10 +62,34 @@ jobs:
       fail-fast: false
       matrix:
         target:
-          - { os: windows, arch: x64,   runner: windows-latest,    label: "Windows x64",   slot: "windows-x64" }
-          - { os: windows, arch: arm64, runner: windows-11-arm,     label: "Windows ARM64", slot: "windows-arm64" }
-          - { os: linux,   arch: x64,   runner: ubuntu-latest,      label: "Linux x64",     slot: "linux-x64" }
-          - { os: linux,   arch: arm64, runner: ubuntu-24.04-arm,   label: "Linux ARM64",   slot: "linux-arm64" }
+          - {
+              os: windows,
+              arch: x64,
+              runner: windows-latest,
+              label: "Windows x64",
+              slot: "windows-x64",
+            }
+          - {
+              os: windows,
+              arch: arm64,
+              runner: windows-11-arm,
+              label: "Windows ARM64",
+              slot: "windows-arm64",
+            }
+          - {
+              os: linux,
+              arch: x64,
+              runner: ubuntu-latest,
+              label: "Linux x64",
+              slot: "linux-x64",
+            }
+          - {
+              os: linux,
+              arch: arm64,
+              runner: ubuntu-24.04-arm,
+              label: "Linux ARM64",
+              slot: "linux-arm64",
+            }
     runs-on: ${{ matrix.target.runner }}
     env:
       GH_TOKEN: ${{ github.token }}
