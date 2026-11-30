@@ -9,7 +9,7 @@ env:
 
 jobs:
   framework:
-    name: Framework
+    name: Framework&SDK
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
