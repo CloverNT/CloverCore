@@ -125,8 +125,8 @@ export function isGenericFamily(name: string): boolean {
     return GENERIC_FAMILIES.has(name.toLowerCase());
 }
 
-// 字体族名来自用户输入和字体文件，控制字符会让 CSS 值失效，必须剔除。
-// eslint-disable-next-line no-control-regex -- 这里要匹配的正是控制字符
+// Control chars break CSS values; strip them from user-supplied family names.
+// eslint-disable-next-line no-control-regex -- matching control chars is the point
 const CONTROL_CHARS = /[\u0000-\u001F\u007F]/g;
 
 export function parseFamilies(value: string): string[] {

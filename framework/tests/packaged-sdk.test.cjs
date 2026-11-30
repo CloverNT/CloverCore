@@ -5,7 +5,7 @@ const { join, resolve, dirname } = require("node:path");
 const { test } = require("node:test");
 const { pathToFileURL } = require("node:url");
 
-// definePlugin 原样返回传入的初始化函数，用它验证标识不变。
+// definePlugin returns the init function unchanged; used to assert identity.
 function setup() {
 }
 

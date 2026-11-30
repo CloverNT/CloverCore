@@ -149,6 +149,6 @@ export class UiRegistry {
 
 export function uiRegistry(): UiRegistry {
     const win = window as unknown as { __clovernt_ui__?: UiRegistry };
-    // eslint-disable-next-line camelcase -- 下划线命名是页面共享注册表的约定，避免和业务属性撞名
+    // eslint-disable-next-line camelcase -- shared page registry key, avoids collisions
     return win.__clovernt_ui__ ??= new UiRegistry();
 }

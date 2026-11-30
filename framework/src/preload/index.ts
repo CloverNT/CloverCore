@@ -36,7 +36,7 @@ const ALLOWED_CLOVER_EVENTS = new Set<string>([
 ]);
 
 const BLOCKED_INTERNAL_CHANNEL = /^(?:ELECTRON_|electron[:.]|IPC_UP_|IPC_DOWN_|___!|nodeIKernel)/i;
-// eslint-disable-next-line no-control-regex -- 频道名里出现控制字符一律视为非法
+// eslint-disable-next-line no-control-regex -- control chars are never valid in a channel name
 const CONTROL_CHAR = /[\x00-\x1F]/;
 
 function assertAllowedChannel(channel: unknown, mode: "invoke" | "send" | "on"): asserts channel is string {
@@ -80,9 +80,8 @@ const api = {
 };
 
 const trusted = isTrustedOrigin(location.origin);
-// Electron 在 preload 里注入并扩展 process（isMainFrame/contextIsolated），
-// 导入 node:process 拿到的是未扩展的模块实例，沙箱 preload 下甚至不可用。
-// eslint-disable-next-line node/prefer-global/process -- Electron 注入的 process 才有 isMainFrame/contextIsolated
+// Electron extends process in preload; node:process is the bare module instance.
+// eslint-disable-next-line node/prefer-global/process -- only Electron's process has isMainFrame/contextIsolated
 const electronProcess = globalThis.process;
 const isTopFrame = typeof electronProcess.isMainFrame === "boolean"
     ? electronProcess.isMainFrame

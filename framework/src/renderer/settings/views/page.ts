@@ -34,7 +34,7 @@ export function pageView(config: SettingsPageConfig): View {
     );
     let cleanup: SettingsPageCleanup | undefined;
     let disposed = false;
-    // 用微任务包一层，让 render 同步抛出的异常也落到同一个 reject 分支。
+    // Microtask wrapper: sync render throws land in the same reject branch.
     void Promise.resolve()
         .then(() => config.render(slot))
         .then(
