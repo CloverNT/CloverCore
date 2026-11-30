@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
-const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = require("node:fs");
+const { existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } = require("node:fs");
 const { join, resolve, dirname } = require("node:path");
 const { test } = require("node:test");
 const { pathToFileURL } = require("node:url");
@@ -20,6 +20,9 @@ test("published SDK resolves in a downstream plugin without exposing framework D
         "--out",
         output,
     ]);
+    for (const f of ["README.md", "LICENSE", "package.json"]) {
+        assert.ok(existsSync(join(output, f)), `${f} is shipped`);
+    }
 
     const sdk = await import(pathToFileURL(join(output, "sdk", "index.js")).href);
     assert.deepEqual(Object.keys(sdk).sort(), [
