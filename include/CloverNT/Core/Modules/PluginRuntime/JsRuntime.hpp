@@ -26,11 +26,14 @@ public:
     explicit JsRuntime(Callbacks callbacks);
     ~JsRuntime();
 
+    static void ensureStaticPools();
+
     JsRuntime(JsRuntime const&)            = delete;
     JsRuntime& operator=(JsRuntime const&) = delete;
 
     void attach(const Platform::EnvironmentContext& environment) const;
     void detach() const;
+    void driveQueuedPlugins() const;
 
     [[nodiscard]] auto enqueue(std::shared_ptr<Plugin::JsPlugin> plugin) const -> Expected<void>;
     void               forget(std::string_view name) const;

@@ -2,12 +2,21 @@
 
 #include <filesystem>
 #include <string_view>
+#include <utility>
 
+#include <CloverNT/API/HostEnv.hpp>
 #include <CloverNT/API/Macros.hpp>
+#include <CloverNT/API/Plugin/NativePlugin.hpp>
+#include <CloverNT/API/Storage/PluginConfig.hpp>
+#include <CloverNT/API/Storage/PluginStorage.hpp>
 
 namespace CloverNT {
 
 class Logger;
+namespace Nt {
+    class NtClient;
+    [[nodiscard]] CloverNT_API auto client() noexcept -> NtClient&;
+} // namespace Nt
 
 namespace Plugin {
 
@@ -50,8 +59,31 @@ namespace Plugin {
         [[nodiscard]] auto type() const -> std::string_view;
         [[nodiscard]] auto manifest() const -> Manifest const&;
         [[nodiscard]] auto directory() const -> std::filesystem::path const&;
-        [[nodiscard]] auto dataDir() const -> std::filesystem::path;   // directory() / "data"
-        [[nodiscard]] auto configDir() const -> std::filesystem::path; // directory() / "config"
+        [[nodiscard]] auto dataDir() const
+                -> std::filesystem::path; // Host::pluginDataDirectory(name())   -> <root>/data/<name>
+        [[nodiscard]] auto configDir() const
+                -> std::filesystem::path; // Host::pluginConfigDirectory(name()) -> <root>/config/<name>
+        [[nodiscard]] auto env() const -> Host::EnvironmentInfo;
+        [[nodiscard]] auto storage() const -> Storage::PluginStorage&;
+        template <class NtClientT = Nt::NtClient>
+        [[nodiscard]] auto nt() const noexcept -> NtClientT& {
+            return Nt::client();
+        }
+
+        template <class T>
+        [[nodiscard]] auto config(T defaults = {}) const -> Storage::PluginConfig<T> {
+            return Storage::PluginConfig<T>{name(), std::move(defaults)};
+        }
+
+        template <class EventBusT = Event::EventBus>
+        [[nodiscard]] auto events() const -> ScopedEventsFacade<EventBusT> {
+            return self().events<EventBusT>();
+        }
+
+        template <class BridgeT = Bridge::Bridge>
+        [[nodiscard]] auto bridge() const -> ScopedBridgeFacade<BridgeT> {
+            return self().bridge<BridgeT>();
+        }
 
     private:
         NativePlugin* mSelf{};

@@ -43,6 +43,8 @@ private:
     static void setTimer(const v8::FunctionCallbackInfo<v8::Value>& args, bool interval);
     static void setTimeout(const v8::FunctionCallbackInfo<v8::Value>& args);
     static void setInterval(const v8::FunctionCallbackInfo<v8::Value>& args);
+    static void config(const v8::FunctionCallbackInfo<v8::Value>& args);
+    static void onReady(const v8::FunctionCallbackInfo<v8::Value>& args);
     static void onUnload(const v8::FunctionCallbackInfo<v8::Value>& args);
 };
 

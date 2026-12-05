@@ -125,22 +125,51 @@ jobs:
           sudo /tmp/llvm.sh ${{ env.LLVM_VERSION }}
           sudo apt-get install -y ninja-build binutils
 
-      - name: Configure (Windows)
+      - name: Configure Desktop (Windows)
         if: matrix.target.os == 'windows'
         run: >-
-          cmake -S . -B build -G Ninja
+          cmake -S . -B build-desktop -G Ninja
+          -D CLOVER_RUNTIME_MODE=desktop
           -D CMAKE_BUILD_TYPE=Release
           -D CMAKE_C_COMPILER=clang-cl -D CMAKE_CXX_COMPILER=clang-cl
+          -D CLOVERNT_GENERATE_DTS=OFF
 
-      - name: Configure (Linux)
+      - name: Configure Desktop (Linux)
         if: matrix.target.os == 'linux'
         run: >-
-          cmake -S . -B build -G Ninja
+          cmake -S . -B build-desktop -G Ninja
+          -D CLOVER_RUNTIME_MODE=desktop
           -D CMAKE_BUILD_TYPE=Release
           -D CMAKE_C_COMPILER=clang-${{ env.LLVM_VERSION }} -D CMAKE_CXX_COMPILER=clang++-${{ env.LLVM_VERSION }}
+          -D CLOVERNT_GENERATE_DTS=OFF
 
-      - name: Build
-        run: cmake --build build
+      - name: Build & Test Desktop
+        run: |
+          cmake --build build-desktop
+          ctest --test-dir build-desktop --output-on-failure
+
+      - name: Configure Headless (Windows)
+        if: matrix.target.os == 'windows'
+        run: >-
+          cmake -S . -B build-headless -G Ninja
+          -D CLOVER_RUNTIME_MODE=headless
+          -D CMAKE_BUILD_TYPE=Release
+          -D CMAKE_C_COMPILER=clang-cl -D CMAKE_CXX_COMPILER=clang-cl
+          -D CLOVERNT_GENERATE_DTS=OFF
+
+      - name: Configure Headless (Linux)
+        if: matrix.target.os == 'linux'
+        run: >-
+          cmake -S . -B build-headless -G Ninja
+          -D CLOVER_RUNTIME_MODE=headless
+          -D CMAKE_BUILD_TYPE=Release
+          -D CMAKE_C_COMPILER=clang-${{ env.LLVM_VERSION }} -D CMAKE_CXX_COMPILER=clang++-${{ env.LLVM_VERSION }}
+          -D CLOVERNT_GENERATE_DTS=OFF
+
+      - name: Build & Test Headless
+        run: |
+          cmake --build build-headless
+          ctest --test-dir build-headless --output-on-failure
 
       - name: Download framework
         uses: actions/download-artifact@v7
@@ -152,21 +181,31 @@ jobs:
         if: matrix.target.os == 'windows'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force out | Out-Null
-          Copy-Item -Recurse build/dist/CloverCore out/CloverCore
-          Copy-Item -Recurse framework-dist out/CloverCore/framework
+          New-Item -ItemType Directory -Force out-desktop, out-headless | Out-Null
+          Copy-Item -Recurse build-desktop/dist/CloverCore out-desktop/CloverCore
+          Copy-Item -Recurse framework-dist out-desktop/CloverCore/framework
+          Copy-Item -Recurse build-headless/dist/CloverCore out-headless/CloverCore
 
       - name: Stage (Linux)
         if: matrix.target.os == 'linux'
         run: |
-          mkdir -p out
-          cp -r build/dist/CloverCore out/CloverCore
-          strip --strip-unneeded out/CloverCore/CloverCore.so || true
-          cp -r framework-dist out/CloverCore/framework
+          mkdir -p out-desktop out-headless
+          cp -r build-desktop/dist/CloverCore out-desktop/CloverCore
+          strip --strip-unneeded out-desktop/CloverCore/CloverCore.so || true
+          cp -r framework-dist out-desktop/CloverCore/framework
+          cp -r build-headless/dist/CloverCore out-headless/CloverCore
+          strip --strip-unneeded out-headless/CloverCore/CloverCore.so || true
 
-      - name: Upload
+      - name: Upload Desktop
         uses: actions/upload-artifact@v7
         with:
           name: CloverCore-${{ matrix.target.slot }}
-          path: out/
+          path: out-desktop/
+          if-no-files-found: error
+
+      - name: Upload Headless
+        uses: actions/upload-artifact@v7
+        with:
+          name: CloverCore-Headless-${{ matrix.target.slot }}
+          path: out-headless/
           if-no-files-found: error

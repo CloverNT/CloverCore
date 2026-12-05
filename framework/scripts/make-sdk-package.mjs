@@ -74,6 +74,12 @@ const pkg = {
     types: "./sdk/index.d.ts",
     exports: {
         ".": { types: "./sdk/index.d.ts", import: "./sdk/index.js", default: "./sdk/index.js" },
+        "./nt": {types: "./sdk/nt.d.ts", import: "./sdk/nt.js", default: "./sdk/nt.js"},
+        "./msg": {types: "./sdk/msg.d.ts", import: "./sdk/msg.js", default: "./sdk/msg.js"},
+        "./events": {types: "./sdk/events.d.ts", import: "./sdk/events.js", default: "./sdk/events.js"},
+        "./plugin": {types: "./sdk/plugin.d.ts", import: "./sdk/plugin.js", default: "./sdk/plugin.js"},
+        "./runtime": {types: "./sdk/runtime.d.ts", import: "./sdk/runtime.js", default: "./sdk/runtime.js"},
+        "./settings": {types: "./sdk/settings.d.ts", import: "./sdk/settings.js", default: "./sdk/settings.js"},
     },
     sideEffects: false,
     files: [

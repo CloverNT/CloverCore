@@ -1,7 +1,10 @@
 #include <CloverNT/API/Logger.hpp>
 #include <CloverNT/API/Shim/Shim.hpp>
-#include <CloverNT/Core/Shim/Internal.hpp>
+#include <CloverNT/Core/Shim.hpp>
+#include <CloverNT/Core/Utils/CoreLogger.hpp>
 #include <CloverNT/Core/Utils/System.hpp>
+
+#include <Mortis/Process.hpp>
 
 #include <algorithm>
 #include <cstddef>
@@ -18,8 +21,7 @@ namespace CloverNT::Core::Shim {
 namespace {
 
     auto logger() -> Logger& {
-        static auto instance = LoggerRegistry::getInstance().getOrCreate("CloverCore");
-        return *instance;
+        return coreLogger();
     }
 
     [[nodiscard]] bool isStrictEnvEnabled() noexcept {
@@ -35,17 +37,11 @@ namespace {
     }
 
     [[nodiscard]] bool writeSlotPointer(ULONG_PTR* const slot, void* const target) noexcept {
-        DWORD oldProtect = 0;
-        if (VirtualProtect(slot, sizeof(*slot), PAGE_READWRITE, &oldProtect) == 0) {
-            return false;
-        }
-        *slot         = reinterpret_cast<ULONG_PTR>(target);
-        DWORD ignored = 0;
-        (void) VirtualProtect(slot, sizeof(*slot), oldProtect, &ignored);
-        return true;
+        return Mortis::Process::Write(reinterpret_cast<std::uintptr_t>(slot), reinterpret_cast<ULONG_PTR>(target))
+                .has_value();
     }
 
-    FARPROC WINAPI delayFailureHook(const unsigned dliNotify, const PDelayLoadInfo pdli) {
+    FARPROC WINAPI delayFailureHook(const unsigned dliNotify, PDelayLoadInfo pdli) {
         if (pdli == nullptr) {
             return nullptr;
         }

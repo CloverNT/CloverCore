@@ -45,11 +45,19 @@ std::filesystem::path const& PluginBase::directory() const {
 }
 
 std::filesystem::path PluginBase::dataDir() const {
-    return self().directory() / "data";
+    return Host::pluginDataDirectory(name());
 }
 
 std::filesystem::path PluginBase::configDir() const {
-    return self().directory() / "config";
+    return Host::pluginConfigDirectory(name());
+}
+
+Host::EnvironmentInfo PluginBase::env() const {
+    return self().env();
+}
+
+Storage::PluginStorage& PluginBase::storage() const {
+    return self().storage();
 }
 
 } // namespace CloverNT::Plugin

@@ -1,14 +1,34 @@
-import type { SettingsPageConfig } from "../shared/settings";
-import { cloverntRenderer } from "./runtime";
+import type {CloverUiApi, SettingsPageConfig} from "../shared/settings";
+
+function tryGetRendererUi(): CloverUiApi | undefined {
+    const g = globalThis as { clovernt?: { ui?: CloverUiApi; env?: { hasUI?: boolean } } };
+    if (!g.clovernt || g.clovernt.env?.hasUI === false) {
+        return undefined;
+    }
+    return g.clovernt.ui;
+}
 
 export function registerSettingsPage(config: SettingsPageConfig): () => void {
-    return cloverntRenderer.ui.registerSettingsPage(config);
+    const ui = tryGetRendererUi();
+    if (!ui || typeof ui.registerSettingsPage !== "function") {
+        return () => {
+        };
+    }
+    return ui.registerSettingsPage(config);
 }
 
 export function unregisterSettingsPage(id: string): boolean {
-    return cloverntRenderer.ui.unregisterSettingsPage(id);
+    const ui = tryGetRendererUi();
+    if (!ui || typeof ui.unregisterSettingsPage !== "function") {
+        return false;
+    }
+    return ui.unregisterSettingsPage(id);
 }
 
 export function openCloverSettings(target?: string): boolean {
-    return cloverntRenderer.ui.openSettings(target);
+    const ui = tryGetRendererUi();
+    if (!ui || typeof ui.openSettings !== "function") {
+        return false;
+    }
+    return ui.openSettings(target);
 }

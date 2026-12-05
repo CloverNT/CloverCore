@@ -255,7 +255,15 @@ namespace Detail {
             loaderModule == nullptr) {
             loaderModule = GetModuleHandleW(L"CloverLoader.dll");
         }
-        return loaderModule != nullptr ? reinterpret_cast<void*>(GetProcAddress(loaderModule, name)) : nullptr;
+        if (loaderModule != nullptr) {
+            if (auto* const fn = GetProcAddress(loaderModule, name); fn != nullptr) {
+                return reinterpret_cast<void*>(fn);
+            }
+        }
+        if (const auto hostExe = GetModuleHandleW(nullptr); hostExe != nullptr) {
+            return reinterpret_cast<void*>(GetProcAddress(hostExe, name));
+        }
+        return nullptr;
 #else
         if (void* const fn = ::dlsym(RTLD_DEFAULT, name); fn != nullptr) {
             return fn;

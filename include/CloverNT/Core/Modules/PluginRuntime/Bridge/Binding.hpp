@@ -30,17 +30,17 @@ public:
     [[nodiscard]] auto id() const -> std::string_view override {
         return mId;
     }
-    [[nodiscard]] auto load(std::string_view name) -> Expected<void> override {
+    [[nodiscard]] auto load(const std::string_view name) -> Expected<void> override {
         const auto* state = mCell != nullptr ? mCell->state.load(std::memory_order_acquire) : nullptr;
         return state != nullptr ? state->loaderLifecycle(mId, JsRuntime::State::LifecycleOp::Load, name)
                                 : jsError("JS runtime is not attached", CommonErrorCode::Inactive);
     }
-    [[nodiscard]] auto unload(std::string_view name) -> Expected<void> override {
+    [[nodiscard]] auto unload(const std::string_view name) -> Expected<void> override {
         const auto* state = mCell != nullptr ? mCell->state.load(std::memory_order_acquire) : nullptr;
         return state != nullptr ? state->loaderLifecycle(mId, JsRuntime::State::LifecycleOp::Unload, name)
                                 : jsError("JS runtime is not attached", CommonErrorCode::Inactive);
     }
-    [[nodiscard]] auto reload(std::string_view name) -> Expected<void> override {
+    [[nodiscard]] auto reload(const std::string_view name) -> Expected<void> override {
         const auto* state = mCell != nullptr ? mCell->state.load(std::memory_order_acquire) : nullptr;
         return state != nullptr ? state->loaderLifecycle(mId, JsRuntime::State::LifecycleOp::Reload, name)
                                 : jsError("JS runtime is not attached", CommonErrorCode::Inactive);
@@ -119,6 +119,8 @@ public:
     [[nodiscard]] static auto create(JsRuntime::State& state, v8::Local<v8::Context> context) -> v8::Local<v8::Object>;
 
 private:
+    static void storage(const v8::FunctionCallbackInfo<v8::Value>& args);
+    static void config(const v8::FunctionCallbackInfo<v8::Value>& args);
     static void load(const v8::FunctionCallbackInfo<v8::Value>& args);
     static void unload(const v8::FunctionCallbackInfo<v8::Value>& args);
     static void reload(const v8::FunctionCallbackInfo<v8::Value>& args);

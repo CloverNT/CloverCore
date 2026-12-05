@@ -1,7 +1,7 @@
 #include <CloverNT/API/Exception.hpp>
 #include <CloverNT/API/Shim/Shim.hpp>
 #include <CloverNT/API/Shim/Thunk.hpp>
-#include <CloverNT/Core/Shim/Internal.hpp>
+#include <CloverNT/Core/Shim.hpp>
 
 #include <QQNT/v8-internal.h>
 #include <QQNT/v8.h>
@@ -41,7 +41,7 @@ namespace {
     }
 
     void registerHandleAndTemplateAliases() {
-        using ::CloverNT::Shim::registerAlias;
+        using CloverNT::Shim::registerAlias;
 
         // v8::HandleScope::CreateHandle: internal::Isolate* <-> v8::Isolate*
         registerAlias({
@@ -294,7 +294,7 @@ namespace {
                         makeMemberAdapter<int(v8::Isolate*, std::uint16_t*, int, int, int) const,
                                           void(v8::Isolate*, std::uint32_t, std::uint32_t, std::uint16_t*, int) const,
                                           [](auto           target,
-                                             void*          self,
+                                             const void*    self,
                                              v8::Isolate*   isolate,
                                              std::uint16_t* buffer,
                                              const int      start,
@@ -339,7 +339,7 @@ namespace {
                         makeMemberAdapter<int(v8::Isolate*, std::uint8_t*, int, int, int) const,
                                           void(v8::Isolate*, std::uint32_t, std::uint32_t, std::uint8_t*, int) const,
                                           [](auto          target,
-                                             void*         self,
+                                             const void*   self,
                                              v8::Isolate*  isolate,
                                              std::uint8_t* buffer,
                                              const int     start,

@@ -1,9 +1,9 @@
 #pragma once
-
 #include <functional>
 #include <map>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include <CloverNT/API/Plugin/Version.hpp>
 
@@ -26,6 +26,7 @@ struct Manifest {
     std::optional<std::string>                      preloadEntry;
     std::optional<std::string>                      rendererEntry;
     std::optional<std::string>                      platform;
+    std::vector<std::string>                        environments;
     bool                                            passive{false};
     std::optional<std::string>                      author;
     std::optional<std::string>                      description;

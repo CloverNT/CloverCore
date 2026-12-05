@@ -3,6 +3,7 @@
 #include <CloverNT/API/Reflect/Marshal.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/ReflectBridge.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/Support.hpp>
+#include <CloverNT/Core/Utils/CoreLogger.hpp>
 
 #include <Alka/Detail/Compat.hpp>
 #include <Alka/Js/Value.hpp>
@@ -47,13 +48,12 @@ namespace {
 
     constexpr std::uint64_t             kJsCallableTag      = 0x434C5652'4A53464EULL; // "CLVRJSFN"
     constexpr std::uint64_t             kJsRemoteTag        = 0x434C5652'4A534F42ULL; // "CLVRJSOB"
-    constexpr Alka::Detail::EmbedderTag kReflectEmbedderTag = 15;
+    constexpr Alka::Detail::EmbedderTag kReflectEmbedderTag = 11;
 
     std::atomic<v8::Isolate*> gReflectAllocatorIsolate{nullptr};
 
     auto reflectLogger() -> Logger& {
-        static auto instance = LoggerRegistry::getInstance().getOrCreate("CloverCore");
-        return *instance;
+        return Core::coreLogger();
     }
 
     class V8SandboxBufferBlock final : public Reflect::BufferControlBlock {
@@ -602,7 +602,7 @@ namespace {
         }
 
         [[nodiscard]] auto invokeAsync(std::vector<Reflect::BridgeValue> args) -> Reflect::BridgeAsync override {
-            auto asyncOut = std::make_shared<Reflect::BridgeAsyncState>();
+            auto asyncOut = Reflect::BridgeAsyncState::create();
             if (!alive()) {
                 asyncOut->reject(Reflect::bridgeError(Reflect::BridgeErrorCode::ObjectRevoked,
                                                       "callback is no longer available"));
@@ -920,7 +920,7 @@ namespace {
 
         [[nodiscard]] auto invokeMethodAsync(const std::string_view method, std::vector<Reflect::BridgeValue> args)
                 -> Reflect::BridgeAsync override {
-            auto        asyncOut = std::make_shared<Reflect::BridgeAsyncState>();
+            auto        asyncOut = Reflect::BridgeAsyncState::create();
             std::string methodStr{method};
             auto        runOnJs = [objCopy      = mObj,
                                    methodName   = std::move(methodStr),
@@ -991,7 +991,7 @@ namespace {
         }
 
         [[nodiscard]] auto getPropertyAsync(const std::string_view key) -> Reflect::BridgeAsync override {
-            auto        asyncOut = std::make_shared<Reflect::BridgeAsyncState>();
+            auto        asyncOut = Reflect::BridgeAsyncState::create();
             std::string keyStr{key};
             auto        runOnJs = [objCopy = mObj, propKey = std::move(keyStr), asyncOut]() mutable {
                 auto entered = objCopy.enter<void>([&](const Alka::ConvertCtx&    cx,
@@ -2330,7 +2330,7 @@ namespace {
 
         if (value->IsPromise()) {
             const auto promise  = value.As<v8::Promise>();
-            auto       asyncOut = std::make_shared<Reflect::BridgeAsyncState>();
+            auto       asyncOut = Reflect::BridgeAsyncState::create();
             if (promise->State() == v8::Promise::kFulfilled) {
                 if (auto inner = fromV8Impl(isolate, context, promise->Result(), activeLease, seen, depth + 1);
                     !inner) {

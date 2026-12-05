@@ -1,6 +1,6 @@
 #include <CloverNT/API/Events/BuiltInEvents.hpp>
 #include <CloverNT/API/Reflect/Reflect.hpp>
-#include <CloverNT/Core/Modules/PluginRuntime/Bridge/AlkaBindings.hpp>
+#include <CloverNT/Core/Bindings/Registry.hpp>
 
 #include <Alka/Ts/Generator.hpp>
 

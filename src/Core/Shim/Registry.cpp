@@ -1,6 +1,7 @@
 #include <CloverNT/API/Logger.hpp>
 #include <CloverNT/API/Shim/Shim.hpp>
-#include <CloverNT/Core/Shim/Internal.hpp>
+#include <CloverNT/Core/Shim.hpp>
+#include <CloverNT/Core/Utils/CoreLogger.hpp>
 
 #include <Mortis/Process.hpp>
 
@@ -51,8 +52,7 @@ namespace CloverNT::Core::Shim {
 namespace {
 
     auto logger() -> Logger& {
-        static auto instance = LoggerRegistry::getInstance().getOrCreate("CloverCore");
-        return *instance;
+        return Core::coreLogger();
     }
 
     [[nodiscard]] bool iequals(const std::string_view a, const std::string_view b) noexcept {

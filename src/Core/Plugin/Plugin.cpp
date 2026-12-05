@@ -1,5 +1,5 @@
 #include <CloverNT/API/Plugin/Plugin.hpp>
-#include <CloverNT/Core/Plugin/PluginOwner.hpp>
+#include <CloverNT/Core/PluginOwner.hpp>
 
 #include <atomic>
 #include <mutex>

@@ -55,5 +55,6 @@ execFileSync(process.execPath, [
     join(root, "tsconfig.sdk.json"),
 ], { cwd: root, stdio: "inherit" });
 cpSync(join(root, "src", "clovernt.gen.d.ts"), join(out, "clovernt.gen.d.ts"));
+writeFileSync(join(out, "package.json"), "{\n  \"type\": \"module\"\n}\n");
 
 console.log(`@clovernt/sdk ESM -> ${out}`);

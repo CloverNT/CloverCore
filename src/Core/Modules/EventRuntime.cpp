@@ -6,7 +6,9 @@
 #include <CloverNT/API/Reflect/Class.hpp>
 #include <CloverNT/Core/Modules/EventRuntime.hpp>
 #include <CloverNT/Core/Modules/Manager.hpp>
-#include <CloverNT/Core/Plugin/PluginOwner.hpp>
+#include <CloverNT/Core/PluginOwner.hpp>
+#include <CloverNT/Core/Utils/CoreLogger.hpp>
+#include <CloverNT/Core/Utils/System.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -34,8 +36,7 @@ thread_local std::string_view                                tScopedOwnerPlugin{
 thread_local std::map<std::string, std::size_t, std::less<>> tActiveDispatchPlugins;
 
 auto coreLogger() -> CloverNT::Logger& {
-    static auto instance = CloverNT::LoggerRegistry::getInstance().getOrCreate("CloverCore");
-    return *instance;
+    return CloverNT::Core::coreLogger();
 }
 
 class ThreadDispatchPluginScope final {
@@ -145,9 +146,12 @@ public:
         for (const auto& activity: activities) {
             activity->beginClose();
         }
-        for (const auto& activity: activities) {
-            if (!activity->waitIdleFor(timeoutMs)) {
-                return false;
+        const bool shuttingDown = CloverNT::Core::Utils::System::isProcessShuttingDown();
+        if (!shuttingDown) {
+            for (const auto& activity: activities) {
+                if (!activity->waitIdleFor(timeoutMs)) {
+                    return false;
+                }
             }
         }
         {
@@ -186,13 +190,15 @@ public:
             }
         }
         bool allIdle = true;
-        for (const auto& [name, act]: activities) {
-            if (!act->waitIdleFor(timeoutMs)) {
-                allIdle = false;
-                if (!stuckOut.empty()) {
-                    stuckOut += ", ";
+        if (const bool shuttingDown = CloverNT::Core::Utils::System::isProcessShuttingDown(); !shuttingDown) {
+            for (const auto& [name, act]: activities) {
+                if (!act->waitIdleFor(timeoutMs)) {
+                    allIdle = false;
+                    if (!stuckOut.empty()) {
+                        stuckOut += ", ";
+                    }
+                    stuckOut += name;
                 }
-                stuckOut += name;
             }
         }
         if (allIdle) {
@@ -268,6 +274,22 @@ void PluginActivity::waitIdle() {
     mWaiters.fetch_sub(1, std::memory_order_seq_cst);
 }
 
+auto RevocableObjectCell::create(std::shared_ptr<void>           instance,
+                                 void*                           rawPtr,
+                                 const ClassDescriptor*          descriptor,
+                                 const bool                      isConst,
+                                 std::string                     ownerPlugin,
+                                 std::shared_ptr<PluginActivity> activity,
+                                 std::string                     typeName) -> std::shared_ptr<RevocableObjectCell> {
+    return std::make_shared<RevocableObjectCell>(std::move(instance),
+                                                 rawPtr,
+                                                 descriptor,
+                                                 isConst,
+                                                 std::move(ownerPlugin),
+                                                 std::move(activity),
+                                                 std::move(typeName));
+}
+
 RevocableObjectCell::RevocableObjectCell(std::shared_ptr<void>           instance,
                                          void*                           rawPtr,
                                          const ClassDescriptor*          descriptor,
@@ -331,6 +353,14 @@ void RevocableObjectCell::revoke() noexcept {
         mRawPtr = nullptr;
     }
     doomed.reset();
+}
+
+auto BridgeAsyncState::create() -> BridgeAsync {
+    return std::make_shared<BridgeAsyncState>();
+}
+
+auto CoreBridgeCallable::create(std::shared_ptr<RevocableObjectCell> cell, const InvokeFn invokeFn) -> BridgeCallable {
+    return std::make_shared<CoreBridgeCallable>(std::move(cell), invokeFn);
 }
 
 void BridgeAsyncState::resolve(BridgeValue value) {

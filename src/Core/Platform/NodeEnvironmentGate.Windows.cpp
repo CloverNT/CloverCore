@@ -6,6 +6,7 @@
 #include <CloverNT/API/Plugin/PluginManager.hpp>
 #include <CloverNT/API/Shim/Shim.hpp>
 #include <CloverNT/Core/Platform/NodeEnvironmentGate.hpp>
+#include <CloverNT/Core/Utils/CoreLogger.hpp>
 #include <CloverNT/Core/Utils/System.hpp>
 
 #include <exception>
@@ -21,8 +22,7 @@ namespace CloverNT::Core::Platform {
 namespace {
 
     auto logger() -> Logger& {
-        static auto instance = LoggerRegistry::getInstance().getOrCreate("CloverCore");
-        return *instance;
+        return coreLogger();
     }
 
     using ExecSig = v8::MaybeLocal<v8::Value>(node::Environment*,

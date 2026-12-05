@@ -1,10 +1,13 @@
-#include <CloverNT/API/Bridge/Bridge.hpp>
+#include <CloverNT/API/Bridge.hpp>
 #include <CloverNT/API/Events/EventBus.hpp>
+#include <CloverNT/API/HostEnv.hpp>
 #include <CloverNT/API/Plugin/JsPlugin.hpp>
-#include <CloverNT/Core/Modules/PluginRuntime/Bridge/AlkaBindings.hpp>
+#include <CloverNT/Core/Bindings/Registry.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/Binding.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/Lifecycle.hpp>
-#include <CloverNT/Core/Plugin/PluginOwner.hpp>
+#include <CloverNT/Core/Modules/PluginRuntime/Bridge/ModuleResolver.hpp>
+#include <CloverNT/Core/Modules/PluginRuntime/Bridge/ReflectBridge.hpp>
+#include <CloverNT/Core/PluginOwner.hpp>
 #include <CloverNT/Runtime/Kernel.hpp>
 
 #include <algorithm>
@@ -59,12 +62,30 @@ namespace {
         return exports;
     }
 
-    void warnIfAsync(const std::string& name, const v8::Local<v8::Value> result, const std::string_view what) {
+    void logPromiseRejectionCallback(const v8::FunctionCallbackInfo<v8::Value>& args) {
+        v8::Isolate* const isolate = args.GetIsolate();
+        const auto         context = isolate->GetCurrentContext();
+        const std::string  label   = args.Data()->IsString() ? toUtf8(isolate, args.Data()) : std::string{"plugin"};
+        const std::string  reason  = args.Length() > 0 ? extractValueErrorMessage(isolate, context, args[0])
+                                                       : std::string{"unhandled rejection"};
+        JsRuntime::State::logger().error("{}: async lifecycle Promise rejected: {}", label, reason);
+    }
+
+    void warnIfAsync(v8::Isolate*                 isolate,
+                     const v8::Local<v8::Context> context,
+                     const std::string&           name,
+                     const v8::Local<v8::Value>   result,
+                     const std::string_view       what) {
         if (!result.IsEmpty() && result->IsPromise()) {
-            JsRuntime::State::logger().warn("'{}': {} returned a Promise. The JS plugin lifecycle is synchronous, "
-                                            "so the result is dropped and rejections are never reported.",
+            JsRuntime::State::logger().warn("'{}': {} returned a Promise. Lifecycle hooks are synchronous; use "
+                                            "ctx.onReady(...) for async setup.",
                                             name,
                                             what);
+            const v8::TryCatch tryCatch(isolate);
+            const auto         promise = result.As<v8::Promise>();
+            const auto         label   = v8Str(isolate, name + " (" + std::string{what} + ")");
+            const auto         catchFn = makeFn(context, &logPromiseRejectionCallback, label);
+            (void) promise->Catch(context, catchFn);
         }
     }
 } // namespace
@@ -189,7 +210,7 @@ namespace {
             }
             const auto* cell    = static_cast<JsRuntime::State::SelfCell*>(cellVal.As<v8::External>()->Value());
             const auto* state   = cell != nullptr ? cell->state.load(std::memory_order_acquire) : nullptr;
-            const auto finalCb = args[1].As<v8::Function>();
+            const auto  finalCb = args[1].As<v8::Function>();
 
             if (state == nullptr) {
                 const auto fallback = v8::Object::New(isolate);
@@ -481,6 +502,62 @@ void CloverContext::setInterval(const v8::FunctionCallbackInfo<v8::Value>& args)
     setTimer(args, true);
 }
 
+void CloverContext::config(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    guardedCallback(args, [&] {
+        const auto* binding = liveBinding(args);
+        if (binding == nullptr) {
+            return;
+        }
+        auto*       state = binding->state.load(std::memory_order_acquire);
+        const auto* rec   = binding->record.load(std::memory_order_acquire);
+        if (state == nullptr || rec == nullptr) {
+            return;
+        }
+        v8::Isolate* const                  isolate = args.GetIsolate();
+        const auto                          context = isolate->GetCurrentContext();
+        std::optional<Reflect::BridgeValue> defaults;
+        if (args.Length() >= 1 && args[0]->IsObject() && !args[0]->IsArray()) {
+            if (auto bv = bridgeValueFromV8WithSchema(
+                        isolate, context, args[0], nullptr, nullptr, /*snapshotPlainObjects=*/true);
+                bv) {
+                defaults = std::move(*bv);
+            }
+        }
+        args.GetReturnValue().Set(mintConfig(context, *state, rec->name, defaults));
+    });
+}
+
+void CloverContext::onReady(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    guardedCallback(args, [&] {
+        const auto* binding = liveBinding(args);
+        if (binding == nullptr || args.Length() < 1 || !args[0]->IsFunction()) {
+            return;
+        }
+        auto*       state = binding->state.load(std::memory_order_acquire);
+        const auto* rec   = binding->record.load(std::memory_order_acquire);
+        if (state == nullptr || rec == nullptr) {
+            return;
+        }
+        v8::Isolate* const isolate  = args.GetIsolate();
+        const auto         context  = isolate->GetCurrentContext();
+        const auto&        ownerKey = rec->key.empty() ? rec->name : rec->key;
+
+        if (Host::phase() == "ready") {
+            if (const auto setTimeoutVal = getProp(context, context->Global(), "queueMicrotask");
+                !setTimeoutVal.IsEmpty() && setTimeoutVal->IsFunction()) {
+                v8::Local<v8::Value> cbArg = args[0];
+                (void) setTimeoutVal.As<v8::Function>()->Call(context, context->Global(), 1, &cbArg);
+                return;
+            }
+        }
+
+        if (const auto eventsVal = mintEvents(context, *state, ownerKey);
+            !eventsVal.IsEmpty() && eventsVal->IsObject()) {
+            invokeMethod(context, eventsVal.As<v8::Object>(), "once", {v8Str(isolate, "clovernt:ready"), args[0]});
+        }
+    });
+}
+
 void CloverContext::onUnload(const v8::FunctionCallbackInfo<v8::Value>& args) {
     guardedCallback(args, [&] {
         const auto* binding = liveBinding(args);
@@ -509,11 +586,16 @@ auto CloverContext::create(JsRuntime::State& state, const v8::Local<v8::Context>
     setProp(context, ctxObj, "qqVersion", v8Str(isolate, std::string{Runtime::Kernel::qqVersion()}));
     setProp(context, ctxObj, "coreDir", v8Str(isolate, state.mCoreDir.string()));
     setProp(context, ctxObj, "pluginsDir", v8Str(isolate, std::string{Runtime::Kernel::pluginsDir()}));
+    setProp(context, ctxObj, "configDir", v8Str(isolate, Host::pluginConfigDirectory(record.name).string()));
+    setProp(context, ctxObj, "dataDir", v8Str(isolate, Host::pluginDataDirectory(record.name).string()));
+    setProp(context, ctxObj, "env", mintHostEnv(context, state));
     (void) ctxObj->SetNativeDataProperty(
             context, v8Str(isolate, "plugins"), &pluginsGetter, nullptr, v8::External::New(isolate, state.selfCell()));
     setProp(context, ctxObj, "logger", Logger::create(state, context, record.name));
     if (!state.mElectron.IsEmpty()) {
         setProp(context, ctxObj, "electron", state.mElectron.Get(isolate));
+    } else if (Host::isHeadless()) {
+        setProp(context, ctxObj, "electron", ModuleResolver::buildHeadlessElectronStub(isolate, context));
     }
 
     auto*      bindingPtr = state.allocatePluginBinding(&record);
@@ -531,11 +613,24 @@ auto CloverContext::create(JsRuntime::State& state, const v8::Local<v8::Context>
     setProp(context, ctxObj, "onHeadersReceived", makeFn(context, &CloverContext::onHeadersReceived, bext));
     setProp(context, ctxObj, "setTimeout", makeFn(context, &CloverContext::setTimeout, bext));
     setProp(context, ctxObj, "setInterval", makeFn(context, &CloverContext::setInterval, bext));
+    setProp(context, ctxObj, "config", makeFn(context, &CloverContext::config, bext));
+    setProp(context, ctxObj, "onReady", makeFn(context, &CloverContext::onReady, bext));
     setProp(context, ctxObj, "onUnload", makeFn(context, &CloverContext::onUnload, bext));
     const auto& ownerKey = record.key.empty() ? record.name : record.key;
     setProp(context, ctxObj, "events", mintEvents(context, state, ownerKey));
     setProp(context, ctxObj, "bridge", mintBridge(context, state, ownerKey));
     setProp(context, ctxObj, "packet", mintPacket(context, state));
+    setProp(context, ctxObj, "storage", mintStorage(context, state, record.name));
+    if (const auto cloverGlobal = getProp(context, context->Global(), "clovernt");
+        !cloverGlobal.IsEmpty() && cloverGlobal->IsObject()) {
+        if (const auto ntVal = getProp(context, cloverGlobal.As<v8::Object>(), "nt"); !ntVal.IsEmpty()) {
+            setProp(context, ctxObj, "nt", ntVal);
+        } else {
+            setProp(context, ctxObj, "nt", mintNtClient(context, state));
+        }
+    } else {
+        setProp(context, ctxObj, "nt", mintNtClient(context, state));
+    }
     return ctxObj;
 }
 
@@ -722,7 +817,7 @@ auto PluginLifecycle::load(JsRuntime::State& state, const Plugin::JsPlugin& plug
                 disposer.fn.Reset(isolate, disposeVal.As<v8::Function>());
                 record->disposers.push_back(std::move(disposer));
             } else {
-                warnIfAsync(key, disposeVal, "the plugin entry");
+                warnIfAsync(isolate, context, key, disposeVal, "the plugin entry");
             }
         } else if (entry->IsObject() && !functionProp(context, entry.As<v8::Object>(), "onLoad").IsEmpty()) {
             const auto           object    = entry.As<v8::Object>();
@@ -741,7 +836,7 @@ auto PluginLifecycle::load(JsRuntime::State& state, const Plugin::JsPlugin& plug
                 rollback();
                 return jsError(err, CommonErrorCode::CallbackFailed);
             }
-            warnIfAsync(key, loadResult, "onLoad");
+            warnIfAsync(isolate, context, key, loadResult, "onLoad");
             if (const auto onUnload = functionProp(context, object, "onUnload"); !onUnload.IsEmpty()) {
                 record->onUnload.Reset(isolate, onUnload);
                 record->onUnloadThis.Reset(isolate, object);
@@ -789,7 +884,10 @@ auto PluginLifecycle::unload(JsRuntime::State& state, const std::string_view nam
         const v8::TryCatch         tryCatch(isolate);
         const v8::Local<v8::Value> receiver = record->onUnloadThis.IsEmpty() ? v8::Local<v8::Value>(context->Global())
                                                                              : record->onUnloadThis.Get(isolate);
-        (void) record->onUnload.Get(isolate)->Call(context, receiver, 0, nullptr);
+        v8::Local<v8::Value>       unloadRes;
+        if (record->onUnload.Get(isolate)->Call(context, receiver, 0, nullptr).ToLocal(&unloadRes)) {
+            warnIfAsync(isolate, context, std::string{name}, unloadRes, "onUnload");
+        }
         if (tryCatch.HasCaught()) {
             JsRuntime::State::logger().error(
                     "Plugin '{}' onUnload threw: {}", name, describeException(isolate, context, tryCatch));

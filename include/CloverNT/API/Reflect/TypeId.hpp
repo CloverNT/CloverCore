@@ -188,8 +188,22 @@ namespace Detail {
     }
 
     [[nodiscard]] consteval auto parseMemberValueName(std::string_view payload) noexcept -> std::string_view {
-        while (!payload.empty() && (payload.back() == '}' || payload.back() == ')' || payload.back() == ' ')) {
-            if (payload.back() == ')') {
+        for (;;) {
+            while (!payload.empty() && (payload.back() == '}' || payload.back() == ' ' || payload.back() == '&')) {
+                payload.remove_suffix(1);
+            }
+            bool strippedQualifier = false;
+            for (const std::string_view suffix: {" noexcept", " const", " volatile"}) {
+                if (payload.ends_with(suffix)) {
+                    payload.remove_suffix(suffix.size());
+                    strippedQualifier = true;
+                    break;
+                }
+            }
+            if (strippedQualifier) {
+                continue;
+            }
+            if (!payload.empty() && payload.back() == ')') {
                 int         depth = 0;
                 std::size_t open  = std::string_view::npos;
                 for (std::size_t i = payload.size(); i > 0; --i) {
@@ -204,9 +218,8 @@ namespace Detail {
                     payload = payload.substr(0, open);
                     continue;
                 }
-                break;
             }
-            payload.remove_suffix(1);
+            break;
         }
         std::size_t end = payload.size();
         while (end > 0 && !isIdentChar(payload[end - 1])) {

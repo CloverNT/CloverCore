@@ -1,4 +1,4 @@
-#include <CloverNT/API/Bridge/Bridge.hpp>
+#include <CloverNT/API/Bridge.hpp>
 #include <CloverNT/API/Events/Event.hpp>
 #include <CloverNT/API/Logger.hpp>
 #include <CloverNT/API/Plugin/PluginManager.hpp>
@@ -6,7 +6,7 @@
 #include <CloverNT/Core/Modules/BridgeRuntime.hpp>
 #include <CloverNT/Core/Modules/EventRuntime.hpp>
 #include <CloverNT/Core/Modules/Manager.hpp>
-#include <CloverNT/Core/Plugin/PluginOwner.hpp>
+#include <CloverNT/Core/PluginOwner.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -161,8 +161,8 @@ void testZeroCopyBuffersAndHotUnloadSafety() {
     CHECK(unbridged->data() == rawPtr);
     CHECK(std::fabs(unbridged->span()[4] - 6.0f) < 1e-6f);
 
-    auto                              lease = std::make_shared<Reflect::BorrowLease>();
-    const std::array<std::uint8_t, 4> stackBytes{10, 20, 30, 40};
+    auto                                  lease = std::make_shared<Reflect::BorrowLease>();
+    constexpr std::array<std::uint8_t, 4> stackBytes{10, 20, 30, 40};
     Reflect::ByteView borrowedView{reinterpret_cast<const std::byte*>(stackBytes.data()), stackBytes.size(), lease};
     CHECK(borrowedView.span().has_value());
     lease->revoke();
@@ -179,7 +179,7 @@ void testZeroCopyBuffersAndHotUnloadSafety() {
     {
         const Reflect::ScopedOwnerPlugin ownerGuard{"HotPlugin#native"};
         extBuf = Reflect::ByteBuffer::wrapExternal(
-                pluginSlab.data(), pluginSlab.size(), [&](void* ptr, const std::size_t sz) {
+                pluginSlab.data(), pluginSlab.size(), [&](const void* ptr, const std::size_t sz) {
                     if (ptr == pluginSlab.data() && sz == pluginSlab.size()) {
                         ++deleterCalls;
                     }
@@ -234,8 +234,8 @@ void testCloverWireCodecAndCrossLanguageHash() {
     auto specRes = Reflect::TypedBuffer<float>::copyOf(std::array{1.0f, 2.0f, 4.0f, 8.0f});
     CHECK(specRes.alive());
 
-    const std::array<std::uint8_t, 3> rawArr{0xDE, 0xAD, 0xBE};
-    WireComplexPacket                 pkt{
+    constexpr std::array<std::uint8_t, 3> rawArr{0xDE, 0xAD, 0xBE};
+    WireComplexPacket                     pkt{
             .id       = -9876543210LL,
             .active   = true,
             .name     = "spectrum-frame",
@@ -386,10 +386,9 @@ void testWorkerPoolAsyncAndAutomaticWireRpc() {
     const auto  mainThreadId = std::this_thread::get_id();
     std::atomic ranOffMainThread{false};
 
-    std::vector<Bridge::ScopedHandle> handles;
-
     {
-        const Reflect::ScopedOwnerPlugin owner{"ComputePlugin#native"};
+        std::vector<Bridge::ScopedHandle> handles;
+        const Reflect::ScopedOwnerPlugin  owner{"ComputePlugin#native"};
 
         // Sync C++ handler scheduled onto WorkerPool + exposed to Renderer
         auto heavyId = Bridge::Bridge::handle(
@@ -495,7 +494,7 @@ void testBoundedStreamsCoalescingAndSharedMemory() {
             (void) Bridge::Bridge::clearPlugin("StreamMix");
             (void) Bridge::Bridge::waitPluginIdle("StreamMix");
         }
-    } cleanup{&(*runtime)};
+    } cleanup{&*runtime};
 
     runtime->setJsThreadDispatcher(
             [](const std::function<void()>& task) {

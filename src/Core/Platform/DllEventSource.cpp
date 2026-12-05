@@ -18,8 +18,15 @@ struct DllEventSourceAccess {
 
 namespace {
 
-    std::mutex                    gSubMutex;
-    Runtime::Kernel::Subscription gSubscription;
+    struct DllEventState {
+        std::mutex                    mutex;
+        Runtime::Kernel::Subscription subscription;
+    };
+
+    auto dllEventState() -> DllEventState& {
+        static DllEventState state;
+        return state;
+    }
 
     void CloverNT_KERNEL_CALL onDllLoad(const char* const   baseName,
                                         const char* const   fullPath,
@@ -41,15 +48,17 @@ namespace {
 } // namespace
 
 void startDllEventSource() {
-    std::lock_guard lock(gSubMutex);
-    gSubscription = Runtime::Kernel::onDllLoad(&onDllLoad);
+    auto& [mutex, subscription] = dllEventState();
+    std::lock_guard lock(mutex);
+    subscription = Runtime::Kernel::onDllLoad(&onDllLoad);
 }
 
 void stopDllEventSource() {
+    auto& [mutex, subscription] = dllEventState();
     Runtime::Kernel::Subscription old;
     {
-        std::lock_guard lock(gSubMutex);
-        old = std::move(gSubscription);
+        std::lock_guard lock(mutex);
+        old = std::move(subscription);
     }
     old.reset();
 }

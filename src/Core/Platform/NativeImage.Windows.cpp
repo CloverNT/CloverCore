@@ -1,5 +1,6 @@
 #include <CloverNT/API/Logger.hpp>
 #include <CloverNT/Core/Platform/NativeImage.hpp>
+#include <CloverNT/Core/Utils/CoreLogger.hpp>
 
 #include <atomic>
 #include <charconv>
@@ -25,8 +26,7 @@ namespace CloverNT::Core::Platform {
 namespace {
 
     auto logger() -> Logger& {
-        static auto instance = LoggerRegistry::getInstance().getOrCreate("CloverCore");
-        return *instance;
+        return coreLogger();
     }
 
     [[nodiscard]] auto imageError(const std::string&    message,

@@ -172,7 +172,7 @@ public:
     [[nodiscard]] auto moduleInfo(std::string_view name) const -> std::optional<ModuleStatus>;
 
 private:
-    Manager() = default;
+    Manager();
     ~Manager();
 
     struct ModuleInfoBase;

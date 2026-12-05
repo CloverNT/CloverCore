@@ -41,6 +41,14 @@ public:
         }
     };
 
+    [[nodiscard]] static auto create(std::shared_ptr<void>           instance,
+                                     void*                           rawPtr,
+                                     const ClassDescriptor*          descriptor,
+                                     bool                            isConst,
+                                     std::string                     ownerPlugin,
+                                     std::shared_ptr<PluginActivity> activity,
+                                     std::string typeName = {}) -> std::shared_ptr<RevocableObjectCell>;
+
     RevocableObjectCell(std::shared_ptr<void>           instance,
                         void*                           rawPtr,
                         const ClassDescriptor*          descriptor,
@@ -134,6 +142,8 @@ using BridgeCallable = std::shared_ptr<BridgeCallableImpl>;
 class CloverNT_API CoreBridgeCallable final : public BridgeCallableImpl {
 public:
     using InvokeFn = auto (*)(void* rawFn, std::span<const BridgeValue> args) -> Expected<BridgeValue>;
+
+    [[nodiscard]] static auto create(std::shared_ptr<RevocableObjectCell> cell, InvokeFn invokeFn) -> BridgeCallable;
 
     CoreBridgeCallable(std::shared_ptr<RevocableObjectCell> cell, InvokeFn invokeFn) noexcept;
     CoreBridgeCallable(const CoreBridgeCallable&)            = delete;
@@ -315,6 +325,8 @@ struct DisableAggregate<BridgeValue> : std::true_type {};
 class CloverNT_API BridgeAsyncState final : public std::enable_shared_from_this<BridgeAsyncState> {
 public:
     using Continuation = std::function<void(const Expected<BridgeValue>&)>;
+
+    [[nodiscard]] static auto create() -> BridgeAsync;
 
     BridgeAsyncState()                                   = default;
     BridgeAsyncState(const BridgeAsyncState&)            = delete;

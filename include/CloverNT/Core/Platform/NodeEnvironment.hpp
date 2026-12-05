@@ -1,9 +1,7 @@
 #pragma once
 #include <filesystem>
 
-#include <QQNT/v8-cppgc.h>
-
-#include <QQNT/node.h>
+#include <CloverNT/Core/Platform/V8NodeHeaders.hpp>
 
 namespace CloverNT::Core::Platform {
 

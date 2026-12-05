@@ -1,18 +1,24 @@
-#include <CloverNT/API/Bridge/Bridge.hpp>
+#include <CloverNT/API/Bridge.hpp>
 #include <CloverNT/API/Events/EventBus.hpp>
+#include <CloverNT/API/HostEnv.hpp>
 #include <CloverNT/API/Plugin/JsPlugin.hpp>
 #include <CloverNT/API/Plugin/PluginManager.hpp>
+#include <CloverNT/Core/Bindings/Registry.hpp>
 #include <CloverNT/Core/Modules/BridgeRuntime.hpp>
 #include <CloverNT/Core/Modules/Manager.hpp>
-#include <CloverNT/Core/Modules/PluginRuntime/Bridge/AlkaBindings.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/Binding.hpp>
-#include <CloverNT/Core/Modules/PluginRuntime/Bridge/Electron.hpp>
+#if !defined(CloverNT_HEADLESS_MODE)
+    #include <CloverNT/Core/Modules/PluginRuntime/Bridge/Electron.hpp>
+#endif
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/Lifecycle.hpp>
+#include <CloverNT/Core/Modules/PluginRuntime/Bridge/ModuleResolver.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/ReflectBridge.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/Support.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/JsRuntimeState.hpp>
 #include <CloverNT/Core/Platform/NodeEnvironment.hpp>
-#include <CloverNT/Core/Plugin/PluginOwner.hpp>
+#include <CloverNT/Core/PluginOwner.hpp>
+#include <CloverNT/Core/Utils/CoreLogger.hpp>
+#include <CloverNT/Core/Utils/System.hpp>
 
 #include <atomic>
 #include <cstddef>
@@ -37,21 +43,39 @@ namespace CloverNT::Core::Modules {
 
 namespace {
 
+    struct SelfCellPool {
+        std::mutex                             mutex;
+        std::deque<JsRuntime::State::SelfCell> items;
+    };
+
+    struct PluginBindingPool {
+        std::mutex                                  mutex;
+        std::deque<JsRuntime::State::PluginBinding> items;
+    };
+
+    auto selfCellPool() -> SelfCellPool& {
+        static SelfCellPool pool;
+        return pool;
+    }
+
+    auto pluginBindingPool() -> PluginBindingPool& {
+        static PluginBindingPool pool;
+        return pool;
+    }
+
     auto allocateImmortalSelfCell(JsRuntime::State* owner) -> JsRuntime::State::SelfCell* {
-        static std::mutex                             poolMutex;
-        static std::deque<JsRuntime::State::SelfCell> pool;
-        std::lock_guard                               lock(poolMutex);
-        auto&                                         cell = pool.emplace_back();
+        auto&           pool = selfCellPool();
+        std::lock_guard lock(pool.mutex);
+        auto&           cell = pool.items.emplace_back();
         cell.state.store(owner, std::memory_order_release);
         return &cell;
     }
 
     auto allocateImmortalPluginBinding(JsRuntime::State* owner, JsRuntime::State::JsPluginRecord* record)
             -> JsRuntime::State::PluginBinding* {
-        static std::mutex                                  poolMutex;
-        static std::deque<JsRuntime::State::PluginBinding> pool;
-        std::lock_guard                                    lock(poolMutex);
-        auto&                                              binding = pool.emplace_back();
+        auto&           pool = pluginBindingPool();
+        std::lock_guard lock(pool.mutex);
+        auto&           binding = pool.items.emplace_back();
         binding.state.store(owner, std::memory_order_release);
         binding.record.store(record, std::memory_order_release);
         binding.alive.store(true, std::memory_order_release);
@@ -92,7 +116,7 @@ JsRuntime::State::~State() {
     bool needAbandon = false;
     {
         std::lock_guard lock(mMutex);
-        needAbandon = mIsolate != nullptr && !isOnMainThread();
+        needAbandon = mIsolate != nullptr && (!isOnMainThread() || Utils::System::isProcessShuttingDown());
     }
     if (needAbandon) {
         abandonHandlesOffThread();
@@ -113,7 +137,7 @@ bool JsRuntime::State::isAttached() const {
 
 bool JsRuntime::State::isElectronReady() const noexcept {
     std::lock_guard lock(mMutex);
-    return mAttached && mIsolate != nullptr && !mDetaching && mElectronReady;
+    return mAttached && mIsolate != nullptr && !mDetaching && (mElectronReady || mHeadlessReady);
 }
 
 bool JsRuntime::State::isOnMainThread() const noexcept {
@@ -149,11 +173,44 @@ void JsRuntime::State::attach(node::Environment*           env,
         mAttached   = true;
     }
 
+    {
+        std::lock_guard lock(mMutex);
+        if (mRequire.IsEmpty()) {
+            const v8::TryCatch tryCatch(isolate);
+            if (const auto procVal = getProp(context, context->Global(), "process");
+                !procVal.IsEmpty() && procVal->IsObject()) {
+                if (const auto getBuiltin = getProp(context, procVal.As<v8::Object>(), "getBuiltinModule");
+                    !getBuiltin.IsEmpty() && getBuiltin->IsFunction()) {
+                    v8::Local<v8::Value> modArg = v8::String::NewFromUtf8Literal(isolate, "module");
+                    v8::Local<v8::Value> modVal;
+                    if (getBuiltin.As<v8::Function>()->Call(context, procVal, 1, &modArg).ToLocal(&modVal) &&
+                        modVal->IsObject()) {
+                        mModuleBuiltin.Reset(isolate, modVal.As<v8::Object>());
+                        if (const auto createReq = getProp(context, modVal.As<v8::Object>(), "createRequire");
+                            !createReq.IsEmpty() && createReq->IsFunction()) {
+                            const auto anchor =
+                                    (mCoreDir.empty() ? std::filesystem::current_path() : mCoreDir) / "clover.json";
+                            v8::Local<v8::Value> anchorArg = v8Str(isolate, anchor.string());
+                            v8::Local<v8::Value> reqFn;
+                            if (createReq.As<v8::Function>()->Call(context, modVal, 1, &anchorArg).ToLocal(&reqFn) &&
+                                reqFn->IsFunction()) {
+                                mRequire.Reset(isolate, reqFn.As<v8::Function>());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     if (auto* loop = node::GetCurrentEventLoop(isolate); loop != nullptr) {
         if (!mAsyncInited) {
             auto* handle = new uv_async_t{};
             handle->data = this;
             if (uv_async_init(loop, handle, &State::onLifecycleAsync) == 0) {
+                if (Host::isHeadless()) {
+                    uv_unref(reinterpret_cast<uv_handle_t*>(handle));
+                }
                 std::lock_guard lock(mMutex);
                 mLifecycleAsync = handle;
                 mAsyncInited    = true;
@@ -209,10 +266,53 @@ void JsRuntime::State::attach(node::Environment*           env,
                 });
     }
 
-    node::AddLinkedBinding(env, "clovernt", &bridge::LinkedBinding::registerBinding, mSelfCell);
+    if (env != nullptr) {
+        node::AddLinkedBinding(env, "clovernt", &bridge::LinkedBinding::registerBinding, mSelfCell);
+    }
 
     bridge::Clovernt::install(*this);
-    bridge::ElectronRuntime::installDetection(*this);
+    bridge::CloverContext::setShuttingDown(false);
+    bridge::ModuleResolver::install(*this);
+    {
+        std::lock_guard lock(mMutex);
+        mHeadlessReady = Host::isHeadless();
+    }
+}
+
+void JsRuntime::State::driveQueuedPlugins() {
+    std::vector<std::shared_ptr<Plugin::JsPlugin>> snapshot;
+    {
+        std::lock_guard lock(mMutex);
+        if (!mAttached || mIsolate == nullptr || mDetaching) {
+            return;
+        }
+        snapshot = mQueue;
+    }
+    if (!snapshot.empty() && mCallbacks.onLoadStarting) {
+        mCallbacks.onLoadStarting();
+    }
+    for (const auto& plugin: snapshot) {
+        if (!plugin) {
+            continue;
+        }
+        const std::string key = Plugin::Detail::ownerKeyOf(*plugin);
+        bool              alreadyLoaded;
+        {
+            std::lock_guard lock(mMutex);
+            alreadyLoaded = mRecords.contains(key);
+        }
+        if (alreadyLoaded) {
+            continue;
+        }
+        const auto res = runOnMainThread([this, plugin] { return bridge::PluginLifecycle::load(*this, *plugin); });
+        if (mCallbacks.onPluginResult) {
+            mCallbacks.onPluginResult(
+                    key, res.has_value(), res ? std::string_view{} : std::string_view{res.error().message});
+        }
+    }
+    if (mCallbacks.onPluginsDone) {
+        mCallbacks.onPluginsDone();
+    }
 }
 
 void JsRuntime::State::onAlkaAsync(uv_async_t* handle) {
@@ -220,7 +320,7 @@ void JsRuntime::State::onAlkaAsync(uv_async_t* handle) {
     if (self == nullptr) {
         return;
     }
-    v8::Isolate*     isolate = nullptr;
+    v8::Isolate*     isolate;
     Alka::Dispatcher dispatcher;
     {
         std::lock_guard lock(self->mMutex);
@@ -367,7 +467,7 @@ void JsRuntime::State::detach() {
         mDetaching = true;
     }
 
-    if (!isOnMainThread()) {
+    if (!isOnMainThread() || Utils::System::isProcessShuttingDown()) {
         if (mSelfCell != nullptr) {
             mSelfCell->state.store(nullptr, std::memory_order_release);
         }
@@ -392,8 +492,10 @@ void JsRuntime::State::detach() {
             }
         }
         clearAllJsSubscriptions();
-        logger().error(
-                "JsRuntime::detach called off the JS main thread; neutralized callbacks and deferred V8 teardown");
+        if (!Utils::System::isProcessShuttingDown()) {
+            logger().error(
+                    "JsRuntime::detach called off the JS main thread; neutralized callbacks and deferred V8 teardown");
+        }
         drainLifecycleQueue(jsError("JS runtime detached", CommonErrorCode::Inactive));
         return;
     }
@@ -613,6 +715,7 @@ void JsRuntime::State::detachState() {
     mRendererEntriesHandled = false;
     mProcessTickCallback.Reset();
     mElectronReady = false;
+    mHeadlessReady = false;
 
     mShutdownHookRegistered = false;
     mShutdownUnloadDone     = false;
@@ -734,7 +837,7 @@ auto JsRuntime::State::dispatchLifecycle(const LifecycleOp op, const std::string
 }
 
 auto JsRuntime::State::runOnMainThread(std::function<Expected<void>()> action) const -> Expected<void> {
-    v8::Isolate* isolate = nullptr;
+    v8::Isolate* isolate;
     {
         std::lock_guard lock(mMutex);
         if (mIsolate == nullptr || !mAsyncInited || mDetaching) {
@@ -929,7 +1032,7 @@ auto JsRuntime::State::loaderUnitLifecycle(const std::string_view              i
 }
 
 int JsRuntime::State::runEventLoopOnce() const {
-    v8::Isolate* isolate = nullptr;
+    v8::Isolate* isolate;
     {
         std::lock_guard lock(mMutex);
         isolate = mIsolate;
@@ -978,9 +1081,41 @@ auto JsRuntime::State::requireModule(const v8::Local<v8::Context> context, const
         !userRequireValue->IsFunction()) {
         return {};
     }
-    // userRequire(entry) -> plugin exports (may throw)
+    // userRequire(entry) -> plugin exports (may throw on async ESM)
     v8::Local<v8::Value> entryArgs[] = {pathValue};
-    return userRequireValue.As<v8::Function>()->Call(context, context->Global(), 1, entryArgs);
+    {
+        v8::TryCatch         reqCatch(isolate);
+        v8::Local<v8::Value> syncLoaded;
+        if (userRequireValue.As<v8::Function>()->Call(context, context->Global(), 1, entryArgs).ToLocal(&syncLoaded)) {
+            return syncLoaded;
+        }
+        std::string code;
+        if (reqCatch.HasCaught() && !reqCatch.Exception().IsEmpty() && reqCatch.Exception()->IsObject()) {
+            if (const auto codeVal = getProp(context, reqCatch.Exception().As<v8::Object>(), "code");
+                !codeVal.IsEmpty() && codeVal->IsString()) {
+                code = toUtf8(isolate, codeVal);
+            }
+        }
+        if (code != "ERR_REQUIRE_ESM" && code != "ERR_REQUIRE_ASYNC_MODULE") {
+            reqCatch.ReThrow();
+            return {};
+        }
+    }
+
+    const std::string     importBootstrap = "(function(req, p) {\n"
+                                            "  const { pathToFileURL } = req('node:url');\n"
+                                            "  return globalThis.clovernt.deasync.await(import(pathToFileURL(p).href));\n"
+                                            "})";
+    v8::Local<v8::Script> script;
+    if (!v8::Script::Compile(context, v8Str(isolate, importBootstrap)).ToLocal(&script)) {
+        return {};
+    }
+    v8::Local<v8::Value> loaderFn;
+    if (!script->Run(context).ToLocal(&loaderFn) || !loaderFn->IsFunction()) {
+        return {};
+    }
+    v8::Local<v8::Value> loaderArgs[2] = {userRequireValue, pathValue};
+    return loaderFn.As<v8::Function>()->Call(context, context->Global(), 2, loaderArgs);
 }
 
 v8::Local<v8::Value> JsRuntime::State::buildPluginInfoArray(const v8::Local<v8::Context> context) const {
@@ -1108,8 +1243,12 @@ void JsRuntime::State::reloadAllWindows() const {
 }
 
 Logger& JsRuntime::State::logger() {
-    static auto instance = LoggerRegistry::getInstance().getOrCreate("CloverCore");
-    return *instance;
+    return Core::coreLogger();
+}
+
+void JsRuntime::ensureStaticPools() {
+    (void) selfCellPool();
+    (void) pluginBindingPool();
 }
 
 LoggerHandle& JsRuntime::State::loggerHandle(const std::string& scope) {
@@ -1149,6 +1288,10 @@ void JsRuntime::attach(const Platform::EnvironmentContext& environment) const {
 
 void JsRuntime::detach() const {
     mState->detach();
+}
+
+void JsRuntime::driveQueuedPlugins() const {
+    mState->driveQueuedPlugins();
 }
 
 auto JsRuntime::enqueue(std::shared_ptr<Plugin::JsPlugin> plugin) const -> Expected<void> {

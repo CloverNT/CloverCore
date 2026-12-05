@@ -1,4 +1,6 @@
+#include <CloverNT/API/HostEnv.hpp>
 #include <CloverNT/API/Logger.hpp>
+#include <CloverNT/Core/Utils/System.hpp>
 #include <CloverNT/Runtime/Kernel.h>
 
 #include <atomic>
@@ -34,8 +36,14 @@ namespace {
         static const ConsoleEmitFn fn = []() -> ConsoleEmitFn {
 #if defined(_WIN32)
             if (HMODULE kernel = ::GetModuleHandleW(L"CloverLoader.dll")) {
-                return reinterpret_cast<ConsoleEmitFn>(
-                        reinterpret_cast<void*>(::GetProcAddress(kernel, "CloverConsoleEmit")));
+                if (auto* const f = ::GetProcAddress(kernel, "CloverConsoleEmit")) {
+                    return reinterpret_cast<ConsoleEmitFn>(reinterpret_cast<void*>(f));
+                }
+            }
+            if (HMODULE hostExe = ::GetModuleHandleW(nullptr)) {
+                if (auto* const f = ::GetProcAddress(hostExe, "CloverConsoleEmit")) {
+                    return reinterpret_cast<ConsoleEmitFn>(reinterpret_cast<void*>(f));
+                }
             }
             return nullptr;
 #else
@@ -75,18 +83,43 @@ namespace {
 
     class ConsoleConsumer final : public LogConsumer {
     public:
-        void consume(LogMessage const& message, const std::string_view, const std::string_view) override {
-            auto line = LogProtocol::encode(message.level, message.title, message.text);
-            if (const auto emit = consoleEmit()) {
+        void consume(LogMessage const& message, const std::string_view, const std::string_view coloredLine) override {
+            if (Host::isHeadless()) {
+                using LogWriteFn = void(CloverNT_KERNEL_CALL*)(CloverLogLevel, const char*, const char*);
+                static const auto hostLogWrite =
+                        reinterpret_cast<LogWriteFn>(Host::resolveHostSymbol("CloverLogWrite"));
+                if (hostLogWrite != nullptr) {
+                    const auto mapped = static_cast<CloverLogLevel>(static_cast<int>(message.level) + 1);
+                    const auto cat    = message.title.empty() ? "CloverCore" : message.title.c_str();
+                    hostLogWrite(mapped, cat, message.text.c_str());
+                    return;
+                }
+            } else if (const auto emit = consoleEmit()) {
+                auto line = LogProtocol::encode(message.level, message.title, message.text);
                 line.push_back('\n');
                 emit(line.c_str());
                 return;
             }
+            if (Core::Utils::System::isProcessShuttingDown()) {
+                std::unique_lock lock(mMutex, std::try_to_lock);
+                if (lock.owns_lock()) {
+                    std::cout << coloredLine << '\n';
+                    std::cout.flush();
+                }
+                return;
+            }
             std::lock_guard lock(mMutex);
-            std::cout << line << std::endl;
+            std::cout << coloredLine << std::endl;
         }
 
         void flush() override {
+            if (Core::Utils::System::isProcessShuttingDown()) {
+                std::unique_lock lock(mMutex, std::try_to_lock);
+                if (lock.owns_lock()) {
+                    std::cout.flush();
+                }
+                return;
+            }
             std::lock_guard lock(mMutex);
             std::cout.flush();
         }
@@ -136,6 +169,15 @@ namespace {
         LogDispatcher() : mState(std::make_shared<State>()), mWorker([state = mState] { run(state); }) {}
 
         ~LogDispatcher() {
+            if (Core::Utils::System::isProcessShuttingDown()) {
+                if (std::unique_lock lock(mState->mutex, std::try_to_lock); lock.owns_lock()) {
+                    mState->stopping = true;
+                }
+                if (mWorker.joinable()) {
+                    mWorker.detach();
+                }
+                return;
+            }
             {
                 std::lock_guard lock(mState->mutex);
                 mState->stopping = true;
@@ -156,6 +198,10 @@ namespace {
         }
 
         void enqueue(DispatchItem item) const {
+            if (Core::Utils::System::isProcessShuttingDown()) {
+                dispatchItem(item);
+                return;
+            }
             bool runInline = false;
             {
                 std::lock_guard lock(mState->mutex);
@@ -173,6 +219,16 @@ namespace {
         }
 
         [[nodiscard]] bool flush() const {
+            if (Core::Utils::System::isProcessShuttingDown()) {
+                std::deque<DispatchItem> pending;
+                if (const std::unique_lock lock(mState->mutex, std::try_to_lock); lock.owns_lock()) {
+                    pending = std::move(mState->queue);
+                }
+                for (const auto& item: pending) {
+                    dispatchItem(item);
+                }
+                return true;
+            }
             std::unique_lock lock(mState->mutex);
             if (mState->workerThreadId == std::this_thread::get_id()) {
                 return false;
@@ -257,7 +313,12 @@ void LogConsumer::flush() {}
 Logger::Logger(const std::string_view title) : mTitle(title) {
 #ifdef CloverNT_DEBUG
     mMinLevel = LogLevel::Debug;
+#else
+    if (Host::isHeadless()) {
+        mMinLevel = LogLevel::Debug;
+    }
 #endif
+    (void) dispatcher();
     setOutputConsole(true);
 }
 

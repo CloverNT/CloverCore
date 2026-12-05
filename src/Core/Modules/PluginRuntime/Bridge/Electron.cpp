@@ -4,7 +4,8 @@
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/Binding.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/Electron.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/Lifecycle.hpp>
-#include <CloverNT/Core/Plugin/PluginOwner.hpp>
+#include <CloverNT/Core/Modules/PluginRuntime/Bridge/ModuleResolver.hpp>
+#include <CloverNT/Core/PluginOwner.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -67,103 +68,7 @@ std::string loggable(std::string text, const std::size_t limit) {
 } // namespace
 
 void ElectronRuntime::installDetection(JsRuntime::State& state) {
-    v8::Isolate* isolate = state.mIsolate;
-    if (isolate == nullptr || state.mRequire.IsEmpty()) {
-        return;
-    }
-    v8::HandleScope    handleScope(isolate);
-    const auto         context = state.mContext.Get(isolate);
-    v8::Context::Scope contextScope(context);
-
-    // module = require('module')
-    v8::Local<v8::Value> moduleArgs[] = {v8::String::NewFromUtf8Literal(isolate, "module")};
-    v8::Local<v8::Value> moduleValue;
-    if (!state.mRequire.Get(isolate)->Call(context, context->Global(), 1, moduleArgs).ToLocal(&moduleValue) ||
-        !moduleValue->IsObject()) {
-        JsRuntime::State::logger().error("could not resolve 'module' builtin; electron detection not installed");
-        return;
-    }
-    const auto module = moduleValue.As<v8::Object>();
-    state.mModuleBuiltin.Reset(isolate, module);
-
-    if (const auto cacheVal = getProp(context, module, "_cache"); !cacheVal.IsEmpty() && cacheVal->IsObject()) {
-        state.mModuleCache.Reset(isolate, cacheVal.As<v8::Object>());
-    }
-
-    const auto loadVal = getProp(context, module, "_load");
-    if (loadVal.IsEmpty() || !loadVal->IsFunction()) {
-        JsRuntime::State::logger().error("module._load unavailable; electron detection not installed");
-        return;
-    }
-    const auto originalLoad = loadVal.As<v8::Function>();
-    state.mOriginalModuleLoad.Reset(isolate, originalLoad);
-
-    const auto hookData = v8::Array::New(isolate, 3);
-    (void) hookData->Set(context, 0, v8::External::New(isolate, state.selfCell()));
-    (void) hookData->Set(context, 1, originalLoad);
-    (void) hookData->Set(context, 2, module);
-
-    const auto patched = makeFn(context, &ElectronRuntime::onModuleLoad, hookData);
-    state.mPatchedModuleLoad.Reset(isolate, patched);
-    state.mModuleLoadPatched = true;
-    (void) module->Set(context, v8Str(isolate, "_load"), patched);
-}
-
-void ElectronRuntime::onModuleLoad(const v8::FunctionCallbackInfo<v8::Value>& args) {
-    guardedCallback(args, [&] {
-        v8::Isolate* isolate = args.GetIsolate();
-        const auto   context = isolate->GetCurrentContext();
-        if (!args.Data()->IsArray()) {
-            return;
-        }
-        const auto           hookData = args.Data().As<v8::Array>();
-        v8::Local<v8::Value> cellVal;
-        v8::Local<v8::Value> origVal;
-        v8::Local<v8::Value> modVal;
-        if (!hookData->Get(context, 0).ToLocal(&cellVal) || !hookData->Get(context, 1).ToLocal(&origVal) ||
-            !hookData->Get(context, 2).ToLocal(&modVal) || !origVal->IsFunction() || !modVal->IsObject()) {
-            return;
-        }
-
-        std::vector<v8::Local<v8::Value>> argv;
-        argv.reserve(static_cast<std::size_t>(args.Length()));
-        for (int i = 0; i < args.Length(); ++i) {
-            argv.push_back(args[i]);
-        }
-
-        const auto           original      = origVal.As<v8::Function>();
-        const auto           moduleBuiltin = modVal.As<v8::Object>();
-        v8::Local<v8::Value> exported;
-        if (!original->Call(context, moduleBuiltin, static_cast<int>(argv.size()), argv.empty() ? nullptr : argv.data())
-                     .ToLocal(&exported)) {
-            return;
-        }
-        args.GetReturnValue().Set(exported);
-
-        const auto* cell = cellVal->IsExternal()
-                                   ? static_cast<JsRuntime::State::SelfCell*>(cellVal.As<v8::External>()->Value())
-                             : nullptr;
-        auto* self = cell != nullptr ? cell->state.load(std::memory_order_acquire) : nullptr;
-        if (self == nullptr || self->mElectronReady || args.Length() < 1 || !args[0]->IsString() ||
-            !exported->IsObject()) {
-            return;
-        }
-        if (toUtf8(isolate, args[0]) != "electron") {
-            return;
-        }
-        const auto electron = exported.As<v8::Object>();
-        if (const auto appVal = getProp(context, electron, "app"); appVal.IsEmpty() || !appVal->IsObject()) {
-            return;
-        }
-        if (const auto curLoad = getProp(context, moduleBuiltin, "_load");
-            !curLoad.IsEmpty() && !self->mPatchedModuleLoad.IsEmpty() &&
-            curLoad->StrictEquals(self->mPatchedModuleLoad.Get(isolate))) {
-            (void) moduleBuiltin->Set(context, v8Str(isolate, "_load"), original);
-        }
-        self->mModuleLoadPatched = false;
-        self->mPatchedModuleLoad.Reset();
-        onElectronReady(*self, electron);
-    });
+    ModuleResolver::install(state);
 }
 
 void ElectronRuntime::onElectronReady(JsRuntime::State&           state, const v8::Local<v8::Object> electron) {
@@ -369,7 +274,7 @@ void ElectronRuntime::onAppQuitEvent(const v8::FunctionCallbackInfo<v8::Value>& 
 }
 
 void ElectronRuntime::registerShutdownHook(JsRuntime::State& state) {
-    v8::Isolate* isolate = nullptr;
+    v8::Isolate* isolate;
     {
         std::lock_guard lock(state.mMutex);
         if (state.mShutdownHookRegistered || state.mIsolate == nullptr || state.mApp.IsEmpty()) {

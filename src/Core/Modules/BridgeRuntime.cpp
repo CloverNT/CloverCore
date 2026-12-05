@@ -1,9 +1,10 @@
-#include <CloverNT/Core/Modules/BridgeRuntime.hpp>
-
 #include <CloverNT/API/Events/EventBus.hpp>
 #include <CloverNT/API/Logger.hpp>
+#include <CloverNT/Core/Modules/BridgeRuntime.hpp>
 #include <CloverNT/Core/Modules/Manager.hpp>
-#include <CloverNT/Core/Plugin/PluginOwner.hpp>
+#include <CloverNT/Core/PluginOwner.hpp>
+#include <CloverNT/Core/Utils/CoreLogger.hpp>
+#include <CloverNT/Core/Utils/System.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -28,8 +29,7 @@ namespace CloverNT::Core::Modules {
 namespace {
 
     auto bridgeLogger() -> Logger& {
-        static auto instance = LoggerRegistry::getInstance().getOrCreate("CloverCore");
-        return *instance;
+        return Core::coreLogger();
     }
 
     [[nodiscard]] auto effectiveOwnerKey(const std::string_view rawOwner) -> std::string {
@@ -535,30 +535,60 @@ auto BridgeRuntime::onUnload() -> Expected<void> {
 }
 
 void BridgeRuntime::startWorkerPool() {
-    std::lock_guard lock(mWorkerMutex);
-    if (mWorkerRunning) {
+    std::lock_guard lifecycleLock(mWorkerLifecycleMutex);
+    if (!mWorkerPool) {
+        mWorkerPool = std::make_shared<WorkerPoolState>();
+    }
+    std::lock_guard poolLock(mWorkerPool->mutex);
+    if (mWorkerPool->running) {
         return;
     }
-    mWorkerRunning       = true;
+    mWorkerPool->running = true;
     const unsigned hc    = std::thread::hardware_concurrency();
     const unsigned count = std::clamp(hc > 0 ? hc / 2 : 2u, 2u, 8u);
     mWorkers.reserve(count);
     for (unsigned i = 0; i < count; ++i) {
-        mWorkers.emplace_back([this] { workerLoop(); });
+        mWorkers.emplace_back([pool = mWorkerPool] { workerLoop(pool); });
     }
 }
 
 void BridgeRuntime::stopWorkerPool() noexcept {
-    std::vector<std::thread> workers;
+    std::shared_ptr<WorkerPoolState> pool;
+    std::vector<std::thread>         workers;
+    const bool                       shuttingDown = Utils::System::isProcessShuttingDown();
     {
-        std::lock_guard lock(mWorkerMutex);
-        if (!mWorkerRunning && mWorkers.empty()) {
+        std::lock_guard lifecycleLock(mWorkerLifecycleMutex);
+        pool    = mWorkerPool;
+        workers = std::move(mWorkers);
+        if (shuttingDown) {
+            mWorkerPool = std::make_shared<WorkerPoolState>();
+        }
+    }
+    if (!pool) {
+        return;
+    }
+
+    if (shuttingDown) {
+        if (std::unique_lock poolLock(pool->mutex, std::try_to_lock); poolLock.owns_lock()) {
+            pool->running = false;
+            pool->tasks.clear();
+        }
+        for (auto& worker: workers) {
+            if (worker.joinable()) {
+                worker.detach();
+            }
+        }
+        return;
+    }
+
+    {
+        std::lock_guard poolLock(pool->mutex);
+        if (!pool->running && workers.empty()) {
             return;
         }
-        mWorkerRunning = false;
-        workers        = std::move(mWorkers);
+        pool->running = false;
     }
-    mWorkerCv.notify_all();
+    pool->cv.notify_all();
     const auto selfId = std::this_thread::get_id();
     for (auto& worker: workers) {
         if (!worker.joinable()) {
@@ -570,24 +600,27 @@ void BridgeRuntime::stopWorkerPool() noexcept {
             worker.join();
         }
     }
-    std::lock_guard lock(mWorkerMutex);
-    mWorkerTasks.clear();
+    std::lock_guard poolLock(pool->mutex);
+    pool->tasks.clear();
 }
 
-void BridgeRuntime::workerLoop() {
+void BridgeRuntime::workerLoop(std::shared_ptr<WorkerPoolState> pool) {
+    if (!pool) {
+        return;
+    }
     for (;;) {
         std::function<void()> task;
         {
-            std::unique_lock lock(mWorkerMutex);
-            mWorkerCv.wait(lock, [this] { return !mWorkerRunning || !mWorkerTasks.empty(); });
-            if (mWorkerTasks.empty()) {
-                if (!mWorkerRunning) {
+            std::unique_lock lock(pool->mutex);
+            pool->cv.wait(lock, [&pool] { return !pool->running || !pool->tasks.empty(); });
+            if (pool->tasks.empty()) {
+                if (!pool->running) {
                     return;
                 }
                 continue;
             }
-            task = std::move(mWorkerTasks.front());
-            mWorkerTasks.pop_front();
+            task = std::move(pool->tasks.front());
+            pool->tasks.pop_front();
         }
         try {
             if (task) {
@@ -605,14 +638,22 @@ bool BridgeRuntime::postToWorkerPool(std::function<void()> task) {
     if (!task) {
         return false;
     }
+    std::shared_ptr<WorkerPoolState> pool;
     {
-        std::lock_guard lock(mWorkerMutex);
-        if (!mWorkerRunning) {
+        std::lock_guard lifecycleLock(mWorkerLifecycleMutex);
+        pool = mWorkerPool;
+    }
+    if (!pool) {
+        return false;
+    }
+    {
+        std::lock_guard poolLock(pool->mutex);
+        if (!pool->running) {
             return false;
         }
-        mWorkerTasks.push_back(std::move(task));
+        pool->tasks.push_back(std::move(task));
     }
-    mWorkerCv.notify_one();
+    pool->cv.notify_one();
     return true;
 }
 
@@ -962,7 +1003,7 @@ auto BridgeRuntime::callRpcAsync(const std::string_view            callerOwnerKe
                                  const std::string_view            targetPlugin,
                                  const std::string_view            name,
                                  std::vector<Reflect::BridgeValue> args) -> Reflect::BridgeAsync {
-    auto outState = std::make_shared<Reflect::BridgeAsyncState>();
+    auto outState = Reflect::BridgeAsyncState::create();
     if (auto valid = validateEndpointName(name); !valid) {
         outState->reject(std::move(valid).error());
         return outState;
@@ -1070,7 +1111,7 @@ auto BridgeRuntime::callRpcWireAsync(const std::string_view              callerO
                                      const std::string_view              targetPlugin,
                                      const std::string_view              name,
                                      const std::span<const std::uint8_t> requestFrame) -> Reflect::BridgeAsync {
-    auto outState = std::make_shared<Reflect::BridgeAsyncState>();
+    auto outState = Reflect::BridgeAsyncState::create();
     if (auto valid = validateEndpointName(name); !valid) {
         outState->reject(std::move(valid).error());
         return outState;
@@ -1356,7 +1397,7 @@ bool BridgeRuntime::closeSharedMemory(const std::string_view callerOwnerKey, con
 auto BridgeRuntime::invokeFromRenderer(const std::string_view            targetPlugin,
                                        const std::string_view            name,
                                        std::vector<Reflect::BridgeValue> args) -> Reflect::BridgeAsync {
-    auto outState = std::make_shared<Reflect::BridgeAsyncState>();
+    auto outState = Reflect::BridgeAsyncState::create();
     if (targetPlugin.empty()) {
         outState->reject(
                 Reflect::bridgeError(Reflect::BridgeErrorCode::InvalidArgument, "target plugin name cannot be empty"));
@@ -1417,7 +1458,7 @@ auto BridgeRuntime::invokeFromRenderer(const std::string_view            targetP
 auto BridgeRuntime::invokeWireFromRenderer(const std::string_view    targetPlugin,
                                            const std::string_view    name,
                                            std::vector<std::uint8_t> requestFrame) -> Reflect::BridgeAsync {
-    auto outState = std::make_shared<Reflect::BridgeAsyncState>();
+    auto outState = Reflect::BridgeAsyncState::create();
     if (targetPlugin.empty()) {
         outState->reject(
                 Reflect::bridgeError(Reflect::BridgeErrorCode::InvalidArgument, "target plugin name cannot be empty"));
@@ -1604,7 +1645,7 @@ auto BridgeRuntime::waitPluginIdle(const std::string_view ownerKey) -> Expected<
             return unexpected(ErrorCategory::Bridge, CommonErrorCode::OperationFailed, eventIdle.error().message);
         }
         const auto activity = Reflect::acquirePluginActivity(ownerKey);
-        if (activity && !activity->waitIdleFor(5000)) {
+        if (!Utils::System::isProcessShuttingDown() && activity && !activity->waitIdleFor(5000)) {
             return unexpected(ErrorCategory::Bridge,
                               CommonErrorCode::OperationFailed,
                               "timed out waiting for active Bridge callbacks of plugin '" + std::string(ownerKey) +
@@ -1727,7 +1768,7 @@ namespace Detail {
                           std::vector<Reflect::BridgeValue> args) -> Reflect::BridgeAsync {
         auto runtime = requireBridgeRuntime();
         if (!runtime) {
-            auto state = std::make_shared<Reflect::BridgeAsyncState>();
+            auto state = Reflect::BridgeAsyncState::create();
             state->reject(runtime.error());
             return state;
         }
@@ -1751,7 +1792,7 @@ namespace Detail {
                               const std::span<const std::uint8_t> requestFrame) -> Reflect::BridgeAsync {
         auto runtime = requireBridgeRuntime();
         if (!runtime) {
-            auto state = std::make_shared<Reflect::BridgeAsyncState>();
+            auto state = Reflect::BridgeAsyncState::create();
             state->reject(runtime.error());
             return state;
         }

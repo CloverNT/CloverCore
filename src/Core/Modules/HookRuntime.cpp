@@ -1,6 +1,7 @@
 #include <CloverNT/API/Plugin/PluginManager.hpp>
 #include <CloverNT/Core/Modules/HookRuntime.hpp>
-#include <CloverNT/Core/Plugin/PluginOwner.hpp>
+#include <CloverNT/Core/PluginOwner.hpp>
+#include <CloverNT/Core/Utils/System.hpp>
 #include <CloverNT/Runtime/Kernel.h>
 
 #include <cstddef>
@@ -352,9 +353,12 @@ auto HookRuntime::onUnload() -> Expected<void> {
         }
     }
 
+    const bool shuttingDown = Utils::System::isProcessShuttingDown();
     for (auto& payload: payloads) {
         if (payload) {
-            payload->quiesce();
+            if (!shuttingDown) {
+                payload->quiesce();
+            }
             payload.reset();
         }
     }
@@ -736,9 +740,12 @@ auto HookRuntime::clearPluginResources(const std::string_view pluginName) -> Exp
         }
     }
 
+    const bool shuttingDown = Utils::System::isProcessShuttingDown();
     for (auto& payload: payloads) {
         if (payload) {
-            payload->quiesce();
+            if (!shuttingDown) {
+                payload->quiesce();
+            }
             payload.reset();
         }
     }

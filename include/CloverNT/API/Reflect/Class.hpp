@@ -72,6 +72,7 @@ struct FieldPointerTraits {
 };
 
 template <class C, class M>
+    requires(!std::is_function_v<M>)
 struct FieldPointerTraits<M C::*> {
     static constexpr bool isFieldPointer = true;
     using ClassType                      = C;

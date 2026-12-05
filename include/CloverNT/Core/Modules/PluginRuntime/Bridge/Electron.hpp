@@ -6,10 +6,9 @@ namespace CloverNT::Core::Modules::bridge {
 class ElectronRuntime {
 public:
     static void installDetection(JsRuntime::State& state);
+    static void onElectronReady(JsRuntime::State& state, v8::Local<v8::Object> electron);
 
 private:
-    static void onModuleLoad(const v8::FunctionCallbackInfo<v8::Value>& args);
-    static void onElectronReady(JsRuntime::State& state, v8::Local<v8::Object> electron);
     static void onSessionCreated(JsRuntime::State& state, v8::Local<v8::Object> session);
     static void registerShutdownHook(JsRuntime::State& state);
     static void driveJsLoad(JsRuntime::State& state);

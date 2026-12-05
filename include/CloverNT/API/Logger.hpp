@@ -187,20 +187,11 @@ public:
 
     template <typename... Args>
     void debug(std::format_string<Args...> fmt, Args&&... args) const {
-#ifdef CloverNT_DEBUG
         log(LogLevel::Debug, fmt, std::forward<Args>(args)...);
-#else
-        (void) fmt;
-        (void) sizeof...(args);
-#endif
     }
 
     void debug(const std::string_view message) const noexcept {
-#ifdef CloverNT_DEBUG
         log(LogLevel::Debug, message);
-#else
-        (void) message;
-#endif
     }
 
     template <typename... Args>

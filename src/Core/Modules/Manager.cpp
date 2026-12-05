@@ -1,6 +1,8 @@
 #include <CloverNT/API/Exception.hpp>
 #include <CloverNT/API/Logger.hpp>
 #include <CloverNT/Core/Modules/Manager.hpp>
+#include <CloverNT/Core/Utils/CoreLogger.hpp>
+#include <CloverNT/Core/Utils/System.hpp>
 
 #include <format>
 #include <memory>
@@ -17,8 +19,7 @@ namespace CloverNT::Core::Modules {
 namespace {
 
     Logger& logger() {
-        static auto instance = LoggerRegistry::getInstance().getOrCreate("CloverCore");
-        return *instance;
+        return coreLogger();
     }
 
     [[nodiscard]] auto aggregateModuleErrors(const std::string_view operation, std::vector<std::string> const& errors)
@@ -40,6 +41,11 @@ namespace {
     }
 
 } // namespace
+
+Manager::Manager() {
+    Utils::System::initializeProcessShutdownProbe();
+    (void) coreLogger();
+}
 
 Manager::~Manager() {
     (void) destroy();

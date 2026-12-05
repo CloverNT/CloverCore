@@ -21,10 +21,7 @@
 #include <unordered_set>
 #include <vector>
 
-#include <QQNT/v8-cppgc.h>
-
-#include <QQNT/node.h>
-#include <QQNT/uv.h>
+#include <CloverNT/Core/Platform/V8NodeHeaders.hpp>
 
 namespace CloverNT::Plugin {
 class JsPlugin;
@@ -69,6 +66,7 @@ struct JsRuntime::State {
 
     [[nodiscard]] auto enqueue(std::shared_ptr<Plugin::JsPlugin> plugin) -> Expected<void>;
     void               forget(std::string_view name);
+    void               driveQueuedPlugins();
     [[nodiscard]] auto loadPlugin(std::string_view name) -> Expected<void>;
     [[nodiscard]] auto unloadPlugin(std::string_view name) -> Expected<void>;
     [[nodiscard]] auto reloadPlugin(std::string_view name) -> Expected<void>;
@@ -147,6 +145,7 @@ struct JsRuntime::State {
     bool                                mRendererEntriesHandled{};
     v8::Global<v8::Function>            mProcessTickCallback;
     bool                                mElectronReady{};
+    bool                                mHeadlessReady{};
     std::vector<v8::Global<v8::Object>> mSessions;
 
     struct WebRequestHeadersEntry {

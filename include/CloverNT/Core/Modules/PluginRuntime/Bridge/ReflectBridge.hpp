@@ -1,10 +1,9 @@
 #pragma once
-
 #include <CloverNT/API/Expected.hpp>
 #include <CloverNT/API/Reflect/BridgeValue.hpp>
 #include <CloverNT/API/Reflect/TypeId.hpp>
 
-#include <QQNT/v8-cppgc.h>
+#include <CloverNT/Core/Platform/V8NodeHeaders.hpp>
 
 #include <cstddef>
 

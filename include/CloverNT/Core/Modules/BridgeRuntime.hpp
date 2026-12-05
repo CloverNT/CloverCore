@@ -1,5 +1,5 @@
 #pragma once
-#include <CloverNT/API/Bridge/Bridge.hpp>
+#include <CloverNT/API/Bridge.hpp>
 #include <CloverNT/Core/Modules/ModuleBase.hpp>
 
 #include <atomic>
@@ -176,9 +176,16 @@ private:
         std::weak_ptr<StreamChannel> channel;
     };
 
-    void startWorkerPool();
-    void stopWorkerPool() noexcept;
-    void workerLoop();
+    struct WorkerPoolState {
+        std::mutex                        mutex;
+        std::condition_variable           cv;
+        std::deque<std::function<void()>> tasks;
+        bool                              running{false};
+    };
+
+    void        startWorkerPool();
+    void        stopWorkerPool() noexcept;
+    static void workerLoop(std::shared_ptr<WorkerPoolState> pool);
 
     mutable std::shared_mutex                                       mMutex;
     std::map<std::string, PluginNamespace, std::less<>>             mNamespaces;
@@ -191,11 +198,9 @@ private:
     IsOnJsThreadFn            mIsOnJsThread;
     RendererStreamSink        mRendererSink;
 
-    std::mutex                        mWorkerMutex;
-    std::condition_variable           mWorkerCv;
-    std::deque<std::function<void()>> mWorkerTasks;
-    std::vector<std::thread>          mWorkers;
-    bool                              mWorkerRunning{false};
+    std::mutex                       mWorkerLifecycleMutex;
+    std::shared_ptr<WorkerPoolState> mWorkerPool{std::make_shared<WorkerPoolState>()};
+    std::vector<std::thread>         mWorkers;
 };
 
 } // namespace CloverNT::Core::Modules

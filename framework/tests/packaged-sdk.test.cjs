@@ -26,7 +26,10 @@ test("published SDK resolves in a downstream plugin without exposing framework D
 
     const sdk = await import(pathToFileURL(join(output, "sdk", "index.js")).href);
     assert.deepEqual(Object.keys(sdk).sort(), [
+        "ChatType",
         "EventPriority",
+        "MessageBuilder",
+        "Peers",
         "Wire",
         "WireError",
         "WireErrorCode",
@@ -43,8 +46,10 @@ test("published SDK resolves in a downstream plugin without exposing framework D
         "encodeWireError",
         "encodeWireVoid",
         "fnv1a64",
+        "nt",
         "openCloverSettings",
         "registerSettingsPage",
+        "seg",
         "unregisterSettingsPage",
     ]);
     assert.equal(sdk.definePlugin(setup), setup);
@@ -55,17 +60,45 @@ test("published SDK resolves in a downstream plugin without exposing framework D
     assert.ok(sdk.EventPriority.Normal < sdk.EventPriority.High);
     assert.ok(sdk.EventPriority.High < sdk.EventPriority.Highest);
 
+    const built = new sdk.MessageBuilder()
+        .reply(42)
+        .at(10001, "Alice")
+        .text(" hello ")
+        .face(14)
+        .image("file:///demo.png", {summary: "[Demo]"})
+        .build();
+    assert.equal(built.length, 5);
+    assert.equal(built[0].type, "reply");
+    assert.equal(built[1].type, "at");
+    assert.equal(built[1].uin, 10001n);
+    assert.equal(built[2].text, " hello ");
+    assert.equal(sdk.Peers.group(987654).chatType, sdk.ChatType.Group);
+    assert.equal(sdk.Peers.group(987654).peerUid, "987654");
+
+    const unsubNoop = sdk.registerSettingsPage({
+        id: "headless-safe", title: "Safe", render: () => {
+        }
+    });
+    assert.equal(typeof unsubNoop, "function");
+    unsubNoop();
+    assert.equal(sdk.unregisterSettingsPage("headless-safe"), false);
+    assert.equal(sdk.openCloverSettings(), false);
+
     const sampleSchema = sdk.Wire.struct({ seq: sdk.Wire.u32, tag: sdk.Wire.str });
     const encodedSample = sdk.encodeWire(sampleSchema, { seq: 7, tag: "sdk" });
     assert.deepEqual(sdk.decodeWire(sampleSchema, encodedSample), { seq: 7, tag: "sdk" });
 
     writeFileSync(join(consumer, "consumer.ts"), [
-        "import {clovernt, decodeWire, definePlugin, encodeWire, EventPriority, registerSettingsPage, Wire, type Bridge, type CloverBuiltinEventMap, type CloverContext, type CloverRendererBridgeApi, type InferWire, type LoadedPlugin, type Packet, type SettingsPageConfig, type SettingsPagePlacement} from \"@clovernt/sdk\";",
+        "import {ChatType, clovernt, decodeWire, definePlugin, encodeWire, EventPriority, MessageBuilder, nt, Peers, registerSettingsPage, seg, Wire, type Bridge, type CloverBuiltinEventMap, type CloverContext, type CloverRendererBridgeApi, type EnvironmentInfo, type InferWire, type LoadedPlugin, type NtClientApi, type Packet, type SettingsPageConfig, type SettingsPagePlacement} from \"@clovernt/sdk\";",
+        "import {nt as subpathNt} from \"@clovernt/sdk/nt\";",
+        "import {MessageBuilder as SubpathBuilder, seg as subpathSeg} from \"@clovernt/sdk/msg\";",
         "import {cloverntRenderer, type CloverFontSettings, type CloverPanelHandle, type CloverPluginInfo, type CloverRuntimeInfo} from \"@clovernt/sdk\";",
+        "void subpathNt; void SubpathBuilder; void subpathSeg;",
         "const SampleWire = Wire.struct({seq: Wire.u32, label: Wire.optional(Wire.str)});",
         "type SamplePayload = InferWire<typeof SampleWire>;",
         "const _wireRoundtrip: SamplePayload = decodeWire(SampleWire, encodeWire(SampleWire, {seq: 1, label: \"ok\"})); void _wireRoundtrip;",
         "const _checkBuiltinTopic: keyof CloverBuiltinEventMap = \"clovernt:packet-send\"; void _checkBuiltinTopic;",
+        "const _checkGroupTopic: keyof CloverBuiltinEventMap = \"clovernt:group-message\"; void _checkGroupTopic;",
         "declare module \"@clovernt/sdk\" {",
         "    interface CloverEventMap {",
         "        \"demo:rpc\": [req: string, reply: (ok: boolean) => number];",
@@ -74,8 +107,27 @@ test("published SDK resolves in a downstream plugin without exposing framework D
         "}",
         "definePlugin((ctx: CloverContext) => {",
         "    const pluginBridge: Bridge = ctx.bridge; void pluginBridge;",
+        "    const env: EnvironmentInfo = ctx.env; const hasUI: boolean = env.hasUI; void hasUI;",
+        "    const ntClient: NtClientApi = ctx.nt; void ntClient; void nt;",
+        "    ctx.storage.set(\"counter\", 1);",
+        "    const cfg = ctx.config({ prefix: \"!\", enabled: true });",
+        "    const prefix: string = cfg.get(\"prefix\"); cfg.set(\"enabled\", false); void prefix;",
+        "    ctx.onReady((readyEv) => { void readyEv?.uin; });",
         "    ctx.logger.info(ctx.name);",
         "    ctx.events.once(\"ready\", () => {}, EventPriority.Normal);",
+        "    ctx.events.on(\"clovernt:group-message\", async (msg, ev) => {",
+        "        const gId: bigint = msg.groupId; void gId;",
+        "        if (ev.canCancel && msg.rawText === \"block\") ev.cancel();",
+        "        await msg.reply(new MessageBuilder().at(msg.senderUin).text(\" pong \").add(seg.face(14)));",
+        "        await msg.react(66);",
+        "        await msg.recall();",
+        "        await ctx.nt.msg.sendMessage(Peers.group(Number(msg.groupId)), [seg.text(\"ok\"), seg.dice(6)]);",
+        "        void ChatType.Group;",
+        "    });",
+        "    ctx.events.on(\"clovernt:ready\", (_ready, ev) => {",
+        "        // @ts-expect-error clovernt:ready is non-cancellable.",
+        "        ev.cancel();",
+        "    });",
         "    const offSend = ctx.events.on(\"clovernt:packet-send\", (pkt, ev) => {",
         "        pkt.body = new Uint8Array([1, 2, 3]);",
         "        if (ev.canCancel) ev.cancel();",
@@ -120,6 +172,8 @@ test("published SDK resolves in a downstream plugin without exposing framework D
         "    ctx.events.emit(\"demo:rpc\", 123);",
         "    // @ts-expect-error Plugins cannot spoof clovernt:* kernel topics.",
         "    ctx.events.emit(\"clovernt:packet-send\", {} as Packet);",
+        "    // @ts-expect-error Plugins cannot spoof clovernt:group-message kernel topics.",
+        "    ctx.events.emit(\"clovernt:group-message\", {} as any);",
         "    // @ts-expect-error Plugins cannot emit arbitrary clovernt:* reserved namespace topics.",
         "    ctx.events.emit(\"clovernt:fake-kernel-event\", 1);",
         "});",
@@ -131,12 +185,15 @@ test("published SDK resolves in a downstream plugin without exposing framework D
         "const placement: SettingsPagePlacement = \"sidebar\"; registerSettingsPage({...page, id: \"s\", placement})();",
         "// @ts-expect-error Pages are placed in the panel or the sidebar only.",
         "registerSettingsPage({...page, placement: \"toolbar\"});",
-        "const panel: CloverPanelHandle = cloverntRenderer.ui.mount(document.body, {route: \"plugins\"}); panel.onChange(() => void panel.title)(); panel.navigate(\"fonts\"); panel.dispose();",
-        "cloverntRenderer.ui.setHost({open: (target: string) => void target}, {about: false}); cloverntRenderer.ui.setHost(null);",
-        "const offPages: () => void = cloverntRenderer.ui.onSettingsPagesChange((pages) => void pages.length); offPages(); const dev: boolean = cloverntRenderer.ui.isDeveloperMode(); void dev;",
-        "const listed: Promise<CloverPluginInfo[]> = cloverntRenderer.runtime.plugins(); const runtimeInfo: Promise<CloverRuntimeInfo> = cloverntRenderer.runtime.info(); void listed; void runtimeInfo;",
-        "void cloverntRenderer.runtime.reloadPlugin(\"cloverjs:Greeting\"); void cloverntRenderer.runtime.openFolder({plugin: \"Greeting\"});",
-        "const chosen: Promise<CloverFontSettings> = cloverntRenderer.fonts.set(\"mono\", {family: \"Cascadia Code\"}); void chosen;",
+        "declare const rendererHostEl: HTMLElement;",
+        "if (typeof document !== \"undefined\") {",
+        "    const panel: CloverPanelHandle = cloverntRenderer.ui.mount(rendererHostEl, {route: \"plugins\"}); panel.onChange(() => void panel.title)(); panel.navigate(\"fonts\"); panel.dispose();",
+        "    cloverntRenderer.ui.setHost({open: (target: string) => void target}, {about: false}); cloverntRenderer.ui.setHost(null);",
+        "    const offPages: () => void = cloverntRenderer.ui.onSettingsPagesChange((pages) => void pages.length); offPages(); const dev: boolean = cloverntRenderer.ui.isDeveloperMode(); void dev;",
+        "    const listed: Promise<CloverPluginInfo[]> = cloverntRenderer.runtime.plugins(); const runtimeInfo: Promise<CloverRuntimeInfo> = cloverntRenderer.runtime.info(); void listed; void runtimeInfo;",
+        "    void cloverntRenderer.runtime.reloadPlugin(\"cloverjs:Greeting\"); void cloverntRenderer.runtime.openFolder({plugin: \"Greeting\"});",
+        "    const chosen: Promise<CloverFontSettings> = cloverntRenderer.fonts.set(\"mono\", {family: \"Cascadia Code\"}); void chosen;",
+        "}",
         "// @ts-expect-error Guard controls stay on CloverNT's developer page.",
         "void cloverntRenderer.runtime.setGuard;",
         "// @ts-expect-error The fonts are \"ui\" and \"mono\".",

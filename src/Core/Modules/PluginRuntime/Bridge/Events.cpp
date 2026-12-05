@@ -1,5 +1,5 @@
 #include <CloverNT/API/Events/EventBus.hpp>
-#include <CloverNT/Core/Modules/PluginRuntime/Bridge/AlkaBindings.hpp>
+#include <CloverNT/Core/Bindings/Registry.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/Events.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/ReflectBridge.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/Support.hpp>
@@ -52,6 +52,71 @@ namespace {
             return false;
         }
         return false;
+    }
+
+    [[nodiscard]] bool isMessageEventTopic(const std::string_view topic) noexcept {
+        return topic == "clovernt:message" || topic == "clovernt:private-message" ||
+               topic == "clovernt:group-message" || topic == "clovernt:temp-message";
+    }
+
+    void decorateJsMessageEvent(v8::Isolate*           isolate,
+                                v8::Local<v8::Context> context,
+                                const std::string_view topic,
+                                v8::Local<v8::Value>   arg0) {
+        if (!isMessageEventTopic(topic) || arg0.IsEmpty() || !arg0->IsObject()) {
+            return;
+        }
+        static constexpr auto kDecorateSrc =
+                "(function(ev) {\n"
+                "  if (!ev || typeof ev !== 'object' || typeof ev.reply === 'function') return;\n"
+                "  const peerOf = () => ({ chatType: ev.chatType, peerUid: ev.peerUid, guildId: '' });\n"
+                "  Object.defineProperties(ev, {\n"
+                "    reply: {\n"
+                "      enumerable: false,\n"
+                "      value: function(content, quoteSource = true) {\n"
+                "        const msgApi = globalThis.clovernt && globalThis.clovernt.nt && globalThis.clovernt.nt.msg;\n"
+                "        if (!msgApi) return Promise.reject(new Error('QQNT msg service unavailable'));\n"
+                "        if (!quoteSource || (!ev.messageId && !ev.msgId)) {\n"
+                "          return msgApi.sendMessage(peerOf(), content);\n"
+                "        }\n"
+                "        const replySeg = { type: 'reply', messageId: ev.messageId, msgId: ev.msgId, msgSeq: ev.msgSeq "
+                "};\n"
+                "        const body = typeof content === 'string'\n"
+                "          ? [{ type: 'text', text: content }]\n"
+                "          : Array.isArray(content)\n"
+                "            ? content\n"
+                "            : (content && typeof content.build === 'function') ? content.build() : [content];\n"
+                "        return msgApi.sendMessage(peerOf(), [replySeg, ...body]);\n"
+                "      }\n"
+                "    },\n"
+                "    recall: {\n"
+                "      enumerable: false,\n"
+                "      value: function() {\n"
+                "        const msgApi = globalThis.clovernt && globalThis.clovernt.nt && globalThis.clovernt.nt.msg;\n"
+                "        if (!msgApi) return Promise.reject(new Error('QQNT msg service unavailable'));\n"
+                "        return msgApi.recallMessage(peerOf(), ev.msgId);\n"
+                "      }\n"
+                "    },\n"
+                "    react: {\n"
+                "      enumerable: false,\n"
+                "      value: function(emojiId, set = true) {\n"
+                "        const msgApi = globalThis.clovernt && globalThis.clovernt.nt && globalThis.clovernt.nt.msg;\n"
+                "        if (!msgApi) return Promise.reject(new Error('QQNT msg service unavailable'));\n"
+                "        return msgApi.setEmojiLike(peerOf(), ev.msgId, String(emojiId), set);\n"
+                "      }\n"
+                "    }\n"
+                "  });\n"
+                "})";
+        v8::Local<v8::Script> script;
+        if (!v8::Script::Compile(context, v8Str(isolate, kDecorateSrc)).ToLocal(&script)) {
+            return;
+        }
+        v8::Local<v8::Value> fnVal;
+        if (!script->Run(context).ToLocal(&fnVal) || !fnVal->IsFunction()) {
+            return;
+        }
+        v8::Local<v8::Value> argv[1] = {arg0};
+        (void) fnVal.As<v8::Function>()->Call(context, context->Global(), 1, argv);
     }
 
 } // namespace
@@ -138,7 +203,10 @@ void JsListenerSlot::dispatch(Event::EventInvocation& inv) {
         }
 
         const std::size_t payloadCount = argv.size();
-        const bool        allowCancel  = inv.isCancellable() && priority() != Event::EventPriority::Monitor;
+        if (payloadCount > 0) {
+            decorateJsMessageEvent(isolate, context, inv.topic(), argv[0]);
+        }
+        const bool allowCancel = inv.isCancellable() && priority() != Event::EventPriority::Monitor;
 
         JsEventControl   ctrl(std::string(inv.topic()),
                               std::string(inv.sourcePlugin()),
@@ -270,6 +338,9 @@ void JsListenerSlot::dispatch(Event::EventInvocation& inv) {
             argv.push_back(*jsArg);
         }
 
+        if (!argv.empty()) {
+            decorateJsMessageEvent(isolate, context, topicStr, argv[0]);
+        }
         JsEventControl   ctrl(topicStr, sourceStr, Event::DeliveryMode::Async, /*canCancel=*/false, nullptr);
         Alka::ConvertCtx cx{isolate, context};
         argv.push_back(Alka::toJs(cx, &ctrl));

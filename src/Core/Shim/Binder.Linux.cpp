@@ -4,8 +4,11 @@
 
 #include <CloverNT/API/Logger.hpp>
 #include <CloverNT/API/Shim/Shim.hpp>
-#include <CloverNT/Core/Shim/Internal.hpp>
+#include <CloverNT/Core/Shim.hpp>
+#include <CloverNT/Core/Utils/CoreLogger.hpp>
 #include <CloverNT/Core/Utils/System.hpp>
+
+#include <Mortis/Process.hpp>
 
 #include <algorithm>
 #include <cstddef>
@@ -19,16 +22,13 @@
 #include <dlfcn.h>
 #include <elf.h>
 #include <link.h>
-#include <sys/mman.h>
-#include <unistd.h>
 
 namespace CloverNT::Core::Shim {
 
 namespace {
 
     auto logger() -> Logger& {
-        static auto instance = LoggerRegistry::getInstance().getOrCreate("CloverCore");
-        return *instance;
+        return coreLogger();
     }
 
     [[nodiscard]] bool isStrictEnvEnabled() noexcept {
@@ -104,14 +104,7 @@ namespace {
     }
 
     [[nodiscard]] bool writeGotSlot(void** const slot, void* const value) noexcept {
-        const auto pageSize = static_cast<std::uintptr_t>(sysconf(_SC_PAGESIZE));
-        const auto addr     = reinterpret_cast<std::uintptr_t>(slot);
-        if (auto* page = reinterpret_cast<void*>(addr & ~(pageSize - 1u));
-            mprotect(page, pageSize, PROT_READ | PROT_WRITE) != 0) {
-            return false;
-        }
-        *slot = value;
-        return true;
+        return Mortis::Process::Write(reinterpret_cast<std::uintptr_t>(slot), value).has_value();
     }
 
     [[nodiscard]] bool isJumpSlotReloc(const std::uint32_t relocType) noexcept {

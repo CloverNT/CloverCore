@@ -32,6 +32,10 @@ struct ParsedManifest {
 [[nodiscard]] bool versionMatches(Plugin::Manifest const& real, std::optional<Plugin::Version> const& required);
 [[nodiscard]] bool supportsPlatform(Plugin::Manifest const& manifest);
 [[nodiscard]] bool supportsPlatform(std::optional<std::string> const& platform);
+[[nodiscard]] bool supportsEnvironment(Plugin::Manifest const& manifest);
+[[nodiscard]] bool supportsEnvironment(std::vector<std::string> const& environments);
+[[nodiscard]] bool supportsCurrentRuntime(Plugin::Manifest const& manifest);
+[[nodiscard]] bool supportsCurrentRuntime(PluginRuntime::SubPluginSpec const& spec);
 [[nodiscard]] bool manifestDependsOn(Plugin::Manifest const& manifest, std::string_view dependencyName);
 
 [[nodiscard]] auto loadParsedManifest(std::filesystem::path const& directory) -> Expected<ParsedManifest>;

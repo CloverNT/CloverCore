@@ -17,6 +17,10 @@ namespace CloverNT::Core::Platform {
 struct DllEventSourceAccess;
 } // namespace CloverNT::Core::Platform
 
+namespace CloverNT::Core::NtEngine {
+struct NtEventRouterAccess;
+} // namespace CloverNT::Core::NtEngine
+
 namespace CloverNT::Event {
 
 enum class EventPriority : std::int8_t {
@@ -118,6 +122,7 @@ class KernelPublishToken final {
     friend class Core::Modules::EventRuntime;
     friend struct Core::Event::PacketBridgeAccess;
     friend struct Core::Platform::DllEventSourceAccess;
+    friend struct Core::NtEngine::NtEventRouterAccess;
 };
 
 template <Reflect::FixedString Topic,

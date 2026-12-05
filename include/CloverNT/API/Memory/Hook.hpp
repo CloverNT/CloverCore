@@ -22,7 +22,7 @@ namespace CloverNT::Memory::Hook {
 
 struct Options {
     std::weak_ptr<Plugin::Plugin> owner;
-    int priority{};
+    int                           priority{};
 };
 
 class CloverNT_API Handle {
@@ -341,6 +341,7 @@ namespace Detail {
         virtual auto invoke(OriginalFunction<R(Args...)>& original, Args... args) -> R = 0;
 
     private:
+        std::shared_ptr<SlotPool<R(Args...)>> mPool{SlotPool<R(Args...)>::sharedInstance()};
         alignas(std::atomic_ref<void*>::required_alignment) mutable void* mOriginal{};
         FnPtr mRawFunction{};
         int   mSlotIndex{-1};
@@ -373,9 +374,14 @@ namespace Detail {
         using State = HookState<R(Args...)>;
         using FnPtr = R (*)(Args...);
 
-        static auto instance() -> SlotPool& {
-            static SlotPool pool;
+        static auto sharedInstance() -> std::shared_ptr<SlotPool> {
+            struct SharedSlotPool final : SlotPool {};
+            static auto pool = std::make_shared<SharedSlotPool>();
             return pool;
+        }
+
+        static auto instance() -> SlotPool& {
+            return *sharedInstance();
         }
 
         [[nodiscard]] auto allocate(std::shared_ptr<State> const& state) -> std::optional<std::pair<int, FnPtr>> {
@@ -476,16 +482,16 @@ namespace Detail {
 
     template <typename R, typename... Args>
     HookState<R(Args...)>::~HookState() {
-        if (mSlotIndex >= 0) {
-            SlotPool<R(Args...)>::instance().release(mSlotIndex);
+        if (mSlotIndex >= 0 && mPool) {
+            mPool->release(mSlotIndex);
             mSlotIndex = -1;
         }
     }
 
     template <typename R, typename... Args>
     void HookState<R(Args...)>::quiesce() noexcept {
-        if (mSlotIndex >= 0) {
-            SlotPool<R(Args...)>::instance().drain(mSlotIndex);
+        if (mSlotIndex >= 0 && mPool) {
+            mPool->drain(mSlotIndex);
         }
     }
 

@@ -144,7 +144,7 @@ private:
 namespace Detail {
     template <class CoroT>
     struct AsyncPromiseBase {
-        BridgeAsync state = std::make_shared<BridgeAsyncState>();
+        BridgeAsync state = BridgeAsyncState::create();
 
         [[nodiscard]] auto get_return_object() noexcept -> Async<CoroT> {
             return Async<CoroT>{state};
@@ -212,14 +212,14 @@ class Async {
 public:
     using promise_type = Detail::AsyncPromise<T>;
 
-    Async() : mState(std::make_shared<BridgeAsyncState>()) {}
+    Async() : mState(BridgeAsyncState::create()) {}
 
     explicit Async(BridgeAsync state) noexcept : mState(std::move(state)) {}
 
     template <class U = T>
         requires(!std::is_void_v<U>)
     [[nodiscard]] static auto resolved(const U& value) -> Async {
-        auto state = std::make_shared<BridgeAsyncState>();
+        auto state = BridgeAsyncState::create();
         if (auto converted = toBridge(value); converted) {
             state->resolve(std::move(*converted));
         } else {
@@ -231,13 +231,13 @@ public:
     template <class U = T>
         requires std::is_void_v<U>
     [[nodiscard]] static auto resolved() -> Async {
-        auto state = std::make_shared<BridgeAsyncState>();
+        auto state = BridgeAsyncState::create();
         state->resolve(BridgeValue{nullptr});
         return Async{std::move(state)};
     }
 
     [[nodiscard]] static auto rejected(Error error) -> Async {
-        auto state = std::make_shared<BridgeAsyncState>();
+        auto state = BridgeAsyncState::create();
         state->reject(std::move(error));
         return Async{std::move(state)};
     }
@@ -320,7 +320,7 @@ struct DisableAggregate<Async<T>> : std::true_type {};
 
 template <class T = void>
 [[nodiscard]] auto makeAsync() -> std::pair<Async<T>, AsyncResolver<T>> {
-    auto state = std::make_shared<BridgeAsyncState>();
+    auto state = BridgeAsyncState::create();
     return {Async<T>{state}, AsyncResolver<T>{state}};
 }
 
@@ -467,14 +467,14 @@ namespace Detail {
         using DecayedFn = std::decay_t<Fn>;
         auto holder     = std::make_shared<DecayedFn>(std::move(fn));
         auto activity   = acquirePluginActivity(ownerPlugin);
-        auto cell       = std::make_shared<RevocableObjectCell>(holder,
-                                                                holder.get(),
-                                                                nullptr,
-                                                                /*isConst=*/
-                                                                false,
-                                                                ownerPlugin,
-                                                                std::move(activity),
-                                                                "Callable");
+        auto cell       = RevocableObjectCell::create(holder,
+                                                      holder.get(),
+                                                      nullptr,
+                                                      /*isConst=*/
+                                                      false,
+                                                      ownerPlugin,
+                                                      std::move(activity),
+                                                      "Callable");
         registerPluginObjectCell(ownerPlugin, cell);
 
         const CoreBridgeCallable::InvokeFn invokeFn =
@@ -492,7 +492,7 @@ namespace Detail {
             });
         };
 
-        return std::make_shared<CoreBridgeCallable>(std::move(cell), invokeFn);
+        return CoreBridgeCallable::create(std::move(cell), invokeFn);
     }
 
 } // namespace Detail
@@ -1113,16 +1113,19 @@ namespace Detail {
                                     FastScalarSlot out{};
                                     if constexpr (std::is_void_v<RetT>) {
                                         if constexpr (Traits::isConst) {
-                                            (static_cast<const C*>(self)->*kFn)(*std::get<Is>(converted)...);
+                                            (static_cast<const C*>(self)->*(Desc::pointer))(
+                                                    *std::get<Is>(converted)...);
                                         } else {
-                                            (static_cast<C*>(self)->*kFn)(*std::get<Is>(converted)...);
+                                            (static_cast<C*>(self)->*(Desc::pointer))(*std::get<Is>(converted)...);
                                         }
                                     } else {
                                         const auto r = [&] {
                                             if constexpr (Traits::isConst) {
-                                                return (static_cast<const C*>(self)->*kFn)(*std::get<Is>(converted)...);
+                                                return (static_cast<const C*>(self)->*(Desc::pointer))(
+                                                        *std::get<Is>(converted)...);
                                             } else {
-                                                return (static_cast<C*>(self)->*kFn)(*std::get<Is>(converted)...);
+                                                return (static_cast<C*>(self)->*(Desc::pointer))(
+                                                        *std::get<Is>(converted)...);
                                             }
                                         }();
                                         if constexpr (constexpr FastScalarKind kInnerRet = fastScalarKindOf<RetT>();
@@ -1228,12 +1231,12 @@ namespace Detail {
                             auto instance = std::apply([](auto&... a) { return std::make_shared<C>(std::move(a)...); },
                                                        *unpacked);
                             auto owner    = currentOwnerPluginName();
-                            auto cell     = std::make_shared<RevocableObjectCell>(instance,
-                                                                                  instance.get(),
-                                                                                  classDescriptorOf<C>(),
-                                                                                  false,
-                                                                                  owner,
-                                                                                  acquirePluginActivity(owner));
+                            auto cell     = RevocableObjectCell::create(instance,
+                                                                        instance.get(),
+                                                                        classDescriptorOf<C>(),
+                                                                        false,
+                                                                        owner,
+                                                                        acquirePluginActivity(owner));
                             registerPluginObjectCell(owner, cell);
                             return cell;
                         } catch (const std::exception& ex) {
@@ -1344,6 +1347,20 @@ struct MarshalTraits<std::nullptr_t> {
             return bridgeUnexpected(BridgeErrorCode::TypeMismatch, "expected null, got " + std::string(v.kindName()));
         }
         return nullptr;
+    }
+};
+
+template <>
+struct MarshalTraits<std::nullopt_t> {
+    static auto toBridge(std::nullopt_t, MarshalContext&) -> Expected<BridgeValue> {
+        return BridgeValue{nullptr};
+    }
+
+    static auto fromBridge(const BridgeValue& v, MarshalContext&) -> Expected<std::nullopt_t> {
+        if (!v.isNull()) {
+            return bridgeUnexpected(BridgeErrorCode::TypeMismatch, "expected null, got " + std::string(v.kindName()));
+        }
+        return std::nullopt;
     }
 };
 
@@ -2184,12 +2201,12 @@ struct MarshalTraits<std::shared_ptr<T>> {
             return BridgeValue{nullptr};
         }
         auto owner = currentOwnerPluginName();
-        auto cell  = std::make_shared<RevocableObjectCell>(std::const_pointer_cast<Clean>(v),
-                                                           const_cast<Clean*>(v.get()),
-                                                           classDescriptorOf<Clean>(),
-                                                           std::is_const_v<T>,
-                                                           owner,
-                                                           acquirePluginActivity(owner));
+        auto cell  = RevocableObjectCell::create(std::const_pointer_cast<Clean>(v),
+                                                 const_cast<Clean*>(v.get()),
+                                                 classDescriptorOf<Clean>(),
+                                                 std::is_const_v<T>,
+                                                 owner,
+                                                 acquirePluginActivity(owner));
         registerPluginObjectCell(owner, cell);
         return BridgeValue{std::move(cell)};
     }

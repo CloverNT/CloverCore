@@ -1,18 +1,105 @@
 import type {
     CloverBuiltinEventName,
     CloverBuiltinEventSpecs,
+    ContactPinChangeEvent,
     EventControl,
+    FriendAddEvent,
+    FriendDeleteEvent,
+    FriendFileUploadEvent,
+    FriendPokeEvent,
+    FriendRequestInfo,
+    FriendTypingEvent,
+    GroupAdminChangeEvent,
+    GroupCardChangeEvent,
+    GroupDisbandEvent,
+    GroupEssenceChangeEvent,
+    GroupFileUploadEvent,
+    GroupHonorChangeEvent,
+    GroupLuckyKingEvent,
+    GroupMemberDecreaseEvent,
+    GroupMemberIncreaseEvent,
+    GroupMuteEvent,
+    GroupNameChangeEvent,
+    GroupPokeEvent,
+    GroupReactionEvent,
+    GroupRequestInfo,
+    GroupTitleChangeEvent,
+    GroupWholeMuteEvent,
+    KickedOfflineEvent,
+    LoginConnectedEvent,
+    LoginDisconnectedEvent,
+    LoginFailedEvent,
+    LoginQrCodeEvent,
+    LoginQrCodeScannedEvent,
+    LoginVerifyRequiredEvent,
+    MessageEvent as NativeMessageEvent,
+    MessageRecalledEvent,
     EventPriority as NativeEventPriority,
+    ProfileLikeEvent,
+    ReadyEvent,
+    SendMessageResult,
 } from "../clovernt.gen";
+import type {Sendable} from "./msg";
 
-export type { CloverBuiltinEventName, CloverBuiltinEventSpecs, EventControl };
+export type {
+    CloverBuiltinEventName,
+    CloverBuiltinEventSpecs,
+    ContactPinChangeEvent,
+    EventControl,
+    FriendAddEvent,
+    FriendDeleteEvent,
+    FriendFileUploadEvent,
+    FriendPokeEvent,
+    FriendRequestInfo,
+    FriendTypingEvent,
+    GroupAdminChangeEvent,
+    GroupCardChangeEvent,
+    GroupDisbandEvent,
+    GroupEssenceChangeEvent,
+    GroupFileUploadEvent,
+    GroupHonorChangeEvent,
+    GroupLuckyKingEvent,
+    GroupMemberDecreaseEvent,
+    GroupMemberIncreaseEvent,
+    GroupMuteEvent,
+    GroupNameChangeEvent,
+    GroupPokeEvent,
+    GroupReactionEvent,
+    GroupRequestInfo,
+    GroupTitleChangeEvent,
+    GroupWholeMuteEvent,
+    KickedOfflineEvent,
+    LoginConnectedEvent,
+    LoginDisconnectedEvent,
+    LoginFailedEvent,
+    LoginQrCodeEvent,
+    LoginQrCodeScannedEvent,
+    LoginVerifyRequiredEvent,
+    MessageRecalledEvent,
+    ProfileLikeEvent,
+    ReadyEvent,
+};
+
+export interface MessageEvent extends NativeMessageEvent {
+    reply: (content: Sendable, quoteSource?: boolean) => Promise<SendMessageResult>;
+    recall: () => Promise<void>;
+    react: (emojiId: string | number, set?: boolean) => Promise<void>;
+}
+
+type DecoratedMessageTopics
+    = | "clovernt:message"
+    | "clovernt:private-message"
+    | "clovernt:group-message"
+    | "clovernt:temp-message";
 
 export type ReadonlyEventContext = Omit<EventControl, "cancel">;
 
 export type CancellableEventContext = EventControl;
 
 export type CloverBuiltinEventMap = {
-    [K in CloverBuiltinEventName]: CloverBuiltinEventSpecs[K]["args"];
+    [K in CloverBuiltinEventName]: K extends DecoratedMessageTopics
+        ? [messageEvent: MessageEvent]
+        : CloverBuiltinEventSpecs[K]["args"];
 };
 
 export interface CloverEventMap extends CloverBuiltinEventMap {

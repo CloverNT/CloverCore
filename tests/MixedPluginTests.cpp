@@ -4,9 +4,10 @@
 #include <CloverNT/API/Plugin/NativePlugin.hpp>
 #include <CloverNT/API/Plugin/Plugin.hpp>
 #include <CloverNT/API/Plugin/PluginLoader.hpp>
+#include <CloverNT/API/Plugin/PluginManager.hpp>
 #include <CloverNT/API/Utils/System.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/PluginResolver.hpp>
-#include <CloverNT/Core/Plugin/PluginOwner.hpp>
+#include <CloverNT/Core/PluginOwner.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -22,6 +23,12 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+
+namespace CloverNT::Plugin {
+auto PluginManager::currentPlugin() -> std::shared_ptr<Plugin> {
+    return nullptr;
+}
+} // namespace CloverNT::Plugin
 
 namespace {
 
@@ -354,7 +361,7 @@ void testResolveLoadSetWithMixedPlatformUnits() {
                 "version":"1.0.0",
                 "dependencies":{"BaseDep":"1.0.0"},
                 "plugins":[
-                    {"id":"ui","type":"js","rendererEntry":"ui.js","platform":")") +
+                    {"id":"backend","type":"js","entry":"main.js","rendererEntry":"ui.js","platform":")") +
                                                                    curPlat + R"("}
                 ]
             })");
@@ -431,6 +438,85 @@ void testMixedPluginContainerBasics() {
     CHECK(mixed.jsUnits().empty());
 }
 
+void testEnvironmentAndStorageFacilities() {
+    using namespace CloverNT;
+    using namespace CloverNT::Core::Modules;
+
+    TempDir    temp("clover-env-storage");
+    const auto curPlat = std::string(Utils::System::GetCurrentPlatformName());
+
+    const auto uiOnlyDir      = writePluginManifest(temp.path,
+                                                    "PureUiMixed",
+                                                    std::string(R"({
+                "name":"PureUiMixed",
+                "type":"mixed",
+                "version":"1.0.0",
+                "plugins":[
+                    {"id":"ui","type":"js","rendererEntry":"ui.js","platform":")") +
+                                                            curPlat + R"("}
+                ]
+            })");
+    const auto desktopOnlyDir = writePluginManifest(
+            temp.path,
+            "DesktopOnly",
+            R"({"name":"DesktopOnly","type":"js","version":"1.0.0","entry":"index.js","environments":["desktop"]})");
+    const auto headlessOnlyDir = writePluginManifest(
+            temp.path,
+            "HeadlessOnly",
+            R"({"name":"HeadlessOnly","type":"js","version":"1.0.0","entry":"index.js","environments":["headless"]})");
+    const auto universalDir = writePluginManifest(
+            temp.path,
+            "UniversalPlugin",
+            R"({"name":"UniversalPlugin","type":"js","version":"1.0.0","entry":"index.js","environments":["any"]})");
+
+    const auto uiParsed       = Resolver::loadParsedManifest(uiOnlyDir);
+    const auto desktopParsed  = Resolver::loadParsedManifest(desktopOnlyDir);
+    const auto headlessParsed = Resolver::loadParsedManifest(headlessOnlyDir);
+    const auto univParsed     = Resolver::loadParsedManifest(universalDir);
+    CHECK(uiParsed.has_value());
+    CHECK(desktopParsed.has_value());
+    CHECK(headlessParsed.has_value());
+    CHECK(univParsed.has_value());
+
+    Resolver::ManifestMap manifests;
+    manifests.emplace(
+            std::string(Resolver::CorePluginName),
+            PluginRuntime::ManifestEntry{.manifest = Resolver::makeCoreManifest(), .directory = {}, .subPlugins = {}});
+    manifests.emplace("PureUiMixed",
+                      PluginRuntime::ManifestEntry{.manifest   = uiParsed->manifest,
+                                                   .directory  = uiOnlyDir,
+                                                   .subPlugins = uiParsed->subPlugins});
+    manifests.emplace("DesktopOnly",
+                      PluginRuntime::ManifestEntry{
+                              .manifest = desktopParsed->manifest, .directory = desktopOnlyDir, .subPlugins = {}});
+    manifests.emplace("HeadlessOnly",
+                      PluginRuntime::ManifestEntry{
+                              .manifest = headlessParsed->manifest, .directory = headlessOnlyDir, .subPlugins = {}});
+    manifests.emplace("UniversalPlugin",
+                      PluginRuntime::ManifestEntry{
+                              .manifest = univParsed->manifest, .directory = universalDir, .subPlugins = {}});
+
+    const auto [selected, log] = Resolver::resolveLoadSet(manifests);
+    CHECK(selected.contains("UniversalPlugin"));
+    if (Host::isHeadless()) {
+        CHECK(!selected.contains("PureUiMixed"));
+        CHECK(!selected.contains("DesktopOnly"));
+        CHECK(selected.contains("HeadlessOnly"));
+    } else {
+        CHECK(selected.contains("PureUiMixed"));
+        CHECK(selected.contains("DesktopOnly"));
+        CHECK(!selected.contains("HeadlessOnly"));
+    }
+
+    // Verify PluginStorage atomic JSON persistence
+    Storage::PluginStorage store{"TestPlugin", temp.path / "kv.json"};
+    CHECK(store.set("count", std::int64_t{42}).has_value());
+    CHECK(store.set("greeting", std::string{"hello"}).has_value());
+    CHECK(store.getOr<std::int64_t>("count", 0) == 42);
+    CHECK(store.getOr<std::string>("greeting", "") == "hello");
+    CHECK(store.keys().size() == 2);
+}
+
 } // namespace
 
 int main() {
@@ -440,6 +526,7 @@ int main() {
         testMixedManifestParsingAndValidation();
         testResolveLoadSetWithMixedPlatformUnits();
         testMixedPluginContainerBasics();
+        testEnvironmentAndStorageFacilities();
 
         std::cout << "[PASS] CloverPluginTests passed all " << gAssertions << " assertions.\n";
         return 0;

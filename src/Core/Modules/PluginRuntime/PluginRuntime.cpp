@@ -1,13 +1,16 @@
-#include <CloverNT/API/Bridge/Bridge.hpp>
+#include <CloverNT/API/Bridge.hpp>
 #include <CloverNT/API/Events/EventBus.hpp>
 #include <CloverNT/API/Exception.hpp>
+#include <CloverNT/API/HostEnv.hpp>
 #include <CloverNT/API/Logger.hpp>
 #include <CloverNT/API/Plugin/JsPlugin.hpp>
 #include <CloverNT/API/Plugin/MixedPlugin.hpp>
 #include <CloverNT/API/Plugin/NativePlugin.hpp>
 #include <CloverNT/API/Plugin/PluginLoader.hpp>
 #include <CloverNT/API/Plugin/PluginManager.hpp>
-#include <CloverNT/API/Shim/Shim.hpp>
+#if !defined(CloverNT_HEADLESS_MODE)
+    #include <CloverNT/API/Shim/Shim.hpp>
+#endif
 #include <CloverNT/API/Utils/System.hpp>
 #include <CloverNT/Core/Modules/HookRuntime.hpp>
 #include <CloverNT/Core/Modules/Manager.hpp>
@@ -16,7 +19,8 @@
 #include <CloverNT/Core/Modules/PluginRuntime/PluginResolver.hpp>
 #include <CloverNT/Core/Platform/NativeImage.hpp>
 #include <CloverNT/Core/Platform/NodeEnvironment.hpp>
-#include <CloverNT/Core/Plugin/PluginOwner.hpp>
+#include <CloverNT/Core/PluginOwner.hpp>
+#include <CloverNT/Core/Utils/CoreLogger.hpp>
 #include <CloverNT/Core/Utils/System.hpp>
 #include <CloverNT/Runtime/Kernel.h>
 
@@ -65,8 +69,7 @@ namespace {
     };
 
     auto logger() -> Logger& {
-        static auto instance = LoggerRegistry::getInstance().getOrCreate("CloverCore");
-        return *instance;
+        return Core::coreLogger();
     }
 
     void logInfo(std::string const& message) {
@@ -169,15 +172,16 @@ namespace {
         std::optional<std::filesystem::path> preloadEntry;
         std::optional<std::filesystem::path> rendererEntry;
         bool                                 entryError = false;
+        const bool                           headless   = Host::isHeadless();
         if (!manifest.entry.empty()) {
             mainEntry  = resolveEntry(manifest.entry);
             entryError = entryError || !mainEntry;
         }
-        if (manifest.preloadEntry) {
+        if (!headless && manifest.preloadEntry) {
             preloadEntry = resolveEntry(*manifest.preloadEntry);
             entryError   = entryError || !preloadEntry;
         }
-        if (manifest.rendererEntry) {
+        if (!headless && manifest.rendererEntry) {
             rendererEntry = resolveEntry(*manifest.rendererEntry);
             entryError    = entryError || !rendererEntry;
         }
@@ -196,6 +200,7 @@ namespace {
         unit.preloadEntry     = spec.preloadEntry;
         unit.rendererEntry    = spec.rendererEntry;
         unit.platform         = spec.platform;
+        unit.environments     = spec.environments;
         for (auto const& [k, v]: spec.extraInfo) {
             unit.extraInfo[k] = v;
         }
@@ -225,7 +230,7 @@ namespace {
             -> std::vector<Core::Modules::PluginRuntime::SubPluginSpec> {
         std::vector<Core::Modules::PluginRuntime::SubPluginSpec> active;
         for (auto const& spec: specs) {
-            if (Core::Modules::Resolver::supportsPlatform(spec.platform)) {
+            if (Core::Modules::Resolver::supportsCurrentRuntime(spec)) {
                 active.push_back(spec);
             }
         }
@@ -236,10 +241,10 @@ namespace {
                              std::map<std::string, std::shared_ptr<Plugin::Plugin>, std::less<>> const& loadedPlugins,
                              const std::string_view ignoreSelf = {}) -> Expected<void> {
         namespace Resolver = Core::Modules::Resolver;
-        if (!Resolver::supportsPlatform(manifest)) {
+        if (!Resolver::supportsCurrentRuntime(manifest)) {
             return unexpected(makeError(ErrorCategory::Plugin,
                                         CommonErrorCode::Unsupported,
-                                        manifest.name + " does not support this platform"));
+                                        manifest.name + " does not support this platform or environment"));
         }
         for (const auto& [dependency, requiredVersion]: manifest.dependencies) {
             if (dependency == ignoreSelf) {
@@ -560,9 +565,25 @@ auto PluginRuntime::onEnable() -> Expected<void> {
 }
 
 auto PluginRuntime::onDisable() -> Expected<void> {
-    auto result = unloadLoadedPlugins();
+    const bool shuttingDown = Utils::System::isProcessShuttingDown();
+    auto       result       = shuttingDown ? unloadForProcessExit() : unloadLoadedPlugins();
     mJs->detach();
+    if (shuttingDown) {
+        return {};
+    }
     return result;
+}
+
+void PluginRuntime::attachJsEnvironment(const Platform::EnvironmentContext& environment) {
+    mJs->attach(environment);
+}
+
+void PluginRuntime::detachJsEnvironment() {
+    mJs->detach();
+}
+
+void PluginRuntime::driveQueuedJsPlugins() {
+    mJs->driveQueuedPlugins();
 }
 
 auto PluginRuntime::getPlugin(const std::string_view name) const -> std::shared_ptr<Plugin::Plugin> {
@@ -1160,10 +1181,12 @@ auto PluginRuntime::loadNativeUnit(Plugin::Manifest             manifest,
     }
     plugin->mImageDirectory = std::move(image.value());
 
+#if !defined(CloverNT_HEADLESS_MODE)
     if (auto bound = Shim::bindModule(static_cast<ModuleHandle>(plugin->nativeHandle()), {.moduleLabel = ownerStr});
         !bound) {
         return fail("failed to bind V8/Node imports: " + bound.error().message, CommonErrorCode::Unsupported);
     }
+#endif
 
     auto loadCallback = plugin->mLibrary.getSymbol<Plugin::NativePlugin::Callback>("clovernt_plugin_load");
     if (!loadCallback) {
@@ -1591,7 +1614,7 @@ auto PluginRuntime::teardownUnit(std::shared_ptr<Plugin::Plugin> const& unit,
                 callbackError = ownerStr + " unload failed: " + result.error().message;
             }
         }
-    } else if (Platform::NodeEnvironment::isRunnable()) {
+    } else if (!Utils::System::isProcessShuttingDown() && Platform::NodeEnvironment::isRunnable()) {
         if (auto result = mJs->unloadPlugin(ownerStr);
             !result && result.error().code != static_cast<std::int32_t>(CommonErrorCode::Inactive)) {
             callbackOk    = false;
@@ -2572,7 +2595,9 @@ auto PluginRuntime::clearState() -> Expected<void> {
         }
     }
 
-    auto unloadResult = unloadLoadedPluginsImpl(TeardownMode::RuntimeShutdown);
+    const auto mode =
+            Utils::System::isProcessShuttingDown() ? TeardownMode::ProcessExit : TeardownMode::RuntimeShutdown;
+    auto unloadResult = unloadLoadedPluginsImpl(mode);
 
     {
         std::lock_guard lock(mMutex);

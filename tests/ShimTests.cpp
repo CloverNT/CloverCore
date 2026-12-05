@@ -1,6 +1,7 @@
+#include <CloverNT/API/Plugin/PluginManager.hpp>
 #include <CloverNT/API/Shim/Shim.hpp>
 #include <CloverNT/API/Shim/Thunk.hpp>
-#include <CloverNT/Core/Shim/Internal.hpp>
+#include <CloverNT/Core/Shim.hpp>
 
 #include <QQNT/v8-internal.h>
 #include <QQNT/v8.h>
@@ -11,10 +12,17 @@
 #include <cstring>
 #include <exception>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
+
+namespace CloverNT::Plugin {
+auto PluginManager::currentPlugin() -> std::shared_ptr<Plugin> {
+    return nullptr;
+}
+} // namespace CloverNT::Plugin
 
 namespace {
 

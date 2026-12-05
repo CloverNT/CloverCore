@@ -2,8 +2,18 @@ cmake_minimum_required(VERSION 4.0)
 include(FetchContent)
 include(cmake/Version.cmake)
 
+set(CLOVER_RUNTIME_MODE "desktop" CACHE STRING "CloverCore target runtime mode (desktop or headless)")
+set_property(CACHE CLOVER_RUNTIME_MODE PROPERTY STRINGS desktop headless)
+if (NOT CLOVER_RUNTIME_MODE STREQUAL "desktop" AND NOT CLOVER_RUNTIME_MODE STREQUAL "headless")
+    message(FATAL_ERROR "Invalid CLOVER_RUNTIME_MODE='${CLOVER_RUNTIME_MODE}' (expected 'desktop' or 'headless')")
+endif ()
+
+if (CLOVER_RUNTIME_MODE STREQUAL "headless" AND WIN32)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
+endif ()
+
 project(CloverCore VERSION ${CLOVERNT_VERSION})
-message(STATUS "CloverCore ${CLOVERNT_VERSION_STRING} (numeric ${CLOVERNT_VERSION})")
+message(STATUS "CloverCore ${CLOVERNT_VERSION_STRING} (mode=${CLOVER_RUNTIME_MODE}, numeric=${CLOVERNT_VERSION})")
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -12,13 +22,19 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
 if (CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
-    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:/EHsc>)
+    add_compile_options(
+            $<$<COMPILE_LANGUAGE:CXX>:/EHsc>
+            $<$<COMPILE_LANGUAGE:CXX>:/utf-8>
+            $<$<COMPILE_LANGUAGE:CXX>:/Zc:__cplusplus>)
 endif ()
 
 add_compile_definitions(CLOVERNT_VERSION_STRING="${CLOVERNT_VERSION_STRING}")
 add_compile_definitions(CLOVERNT_VERSION_FULL="${CLOVERNT_VERSION_FULL}")
 
-## Platform / arch macros
+if (CLOVER_RUNTIME_MODE STREQUAL "headless")
+    add_compile_definitions(CloverNT_HEADLESS_MODE=1)
+endif ()
+
 if (WIN32)
     set(CloverNT_SYSTEM_MACRO CloverNT_SYSTEM_WINDOWS)
 else ()
@@ -41,31 +57,52 @@ endif ()
 
 set(LIBCXX_GITHUB_REPO "CloverNT/libcxx-build")
 set(LIBCXX_ABI_NAMESPACE "__Cr")
-set(QQNT_SDK_REPO "CloverNT/qqnt-sdk")
-set(QQNT_SDK_VERSION "9.9.32-50969")
-if (NOT WIN32)
-    set(QQNT_SDK_LINK_LIBS OFF)
-endif ()
 include(cmake/Libc++.cmake)
-include(cmake/QQNTSdk.cmake)
-include(cmake/Shim.cmake)
 use_libcxx_globally()
 
-# workaround
 if (WIN32 AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC"
         AND NOT EXISTS "${LIBCXX_ROOT}/include/c++/v1/generator")
-    file(WRITE "${CMAKE_BINARY_DIR}/_libcxx_guard/generator"
-            "// \n")
+    file(WRITE "${CMAKE_BINARY_DIR}/_libcxx_guard/generator" "// \n")
     include_directories(SYSTEM "${CMAKE_BINARY_DIR}/_libcxx_guard")
 endif ()
 
-FetchContent_Declare(
-        CloverLoaderSDK
-        GIT_REPOSITORY https://github.com/CloverNT/CloverLoader-Release.git
-        GIT_TAG main
-        GIT_SHALLOW TRUE
-        EXCLUDE_FROM_ALL
-)
+if (CLOVER_RUNTIME_MODE STREQUAL "desktop")
+    set(QQNT_SDK_REPO "CloverNT/qqnt-sdk")
+    set(QQNT_SDK_VERSION "9.9.32-50969")
+    if (NOT WIN32)
+        set(QQNT_SDK_LINK_LIBS OFF)
+    endif ()
+    include(cmake/QQNTSdk.cmake)
+    include(cmake/Shim.cmake)
+    set(CLOVER_NODE_TARGET QQNT::QQNT)
+else ()
+    include(cmake/LibNode.cmake)
+    set(CLOVER_NODE_TARGET libnode::libnode)
+endif ()
+
+set(CLOVERLOADER_SDK_DIR "" CACHE PATH "Optional path to a locally installed CloverLoader SDK prefix")
+if (NOT "${CLOVERLOADER_SDK_DIR}" STREQUAL "")
+    file(TO_CMAKE_PATH "${CLOVERLOADER_SDK_DIR}" _cloverloader_sdk_norm)
+    if (NOT EXISTS "${_cloverloader_sdk_norm}/include/CloverNT/Runtime/Kernel.h")
+        message(FATAL_ERROR "CLOVERLOADER_SDK_DIR='${_cloverloader_sdk_norm}' does not contain include/CloverNT/Runtime/Kernel.h")
+    endif ()
+    add_library(CloverNT_Runtime_Local INTERFACE)
+    target_include_directories(CloverNT_Runtime_Local SYSTEM INTERFACE "${_cloverloader_sdk_norm}/include")
+    if (WIN32)
+        target_link_libraries(CloverNT_Runtime_Local INTERFACE "${_cloverloader_sdk_norm}/lib/CloverLoader.lib")
+    endif ()
+    add_library(CloverNT::Runtime ALIAS CloverNT_Runtime_Local)
+else ()
+    FetchContent_Declare(
+            CloverLoaderSDK
+            GIT_REPOSITORY https://github.com/CloverNT/CloverLoader-Release.git
+            GIT_TAG main
+            GIT_SHALLOW TRUE
+            EXCLUDE_FROM_ALL
+    )
+    FetchContent_MakeAvailable(CloverLoaderSDK)
+endif ()
+
 FetchContent_Declare(
         libhat
         GIT_REPOSITORY https://github.com/BasedInc/libhat.git
@@ -89,7 +126,7 @@ FetchContent_Declare(
         GIT_SHALLOW TRUE
         EXCLUDE_FROM_ALL
 )
-set(ALKA_V8_TARGET QQNT::QQNT)
+set(ALKA_V8_TARGET ${CLOVER_NODE_TARGET})
 set(ALKA_BUILD_ENGINE OFF)
 FetchContent_Declare(
         Alka
@@ -98,7 +135,7 @@ FetchContent_Declare(
         GIT_SHALLOW TRUE
         EXCLUDE_FROM_ALL
 )
-FetchContent_MakeAvailable(CloverLoaderSDK libhat nlohmann_json Mortis Alka)
+FetchContent_MakeAvailable(libhat nlohmann_json Mortis Alka)
 target_compile_definitions(Alka PUBLIC ALKA_CONTEXT_EMBEDDER_SLOT=30 ALKA_HAS_CPPGC=0)
 
 if (WIN32)
@@ -108,12 +145,18 @@ endif ()
 include_directories(include)
 
 set(CLOVER_API_SOURCES
+        src/API/Buffer.cpp
         src/API/Exception.cpp
+        src/API/HostEnv.cpp
         src/API/Logger.cpp
+        src/API/Nt/MessageBuilder.cpp
+        src/API/Nt/Services.cpp
+        src/API/Storage/PluginConfig.cpp
+        src/API/Storage/PluginStorage.cpp
         src/API/Utils/DynamicLibrary.cpp
         src/API/Utils/System.cpp
-        $<$<PLATFORM_ID:Windows>:src/API/Exception/Exception.Windows.cpp>
-        $<$<PLATFORM_ID:Linux>:src/API/Exception/Exception.Linux.cpp>
+        $<$<PLATFORM_ID:Windows>:src/API/Exception.Windows.cpp>
+        $<$<PLATFORM_ID:Linux>:src/API/Exception.Linux.cpp>
         $<$<PLATFORM_ID:Windows>:src/API/Utils/DynamicLibrary.Windows.cpp>
         $<$<PLATFORM_ID:Linux>:src/API/Utils/DynamicLibrary.Linux.cpp>
         $<$<PLATFORM_ID:Windows>:src/API/Utils/System.Windows.cpp>
@@ -127,9 +170,53 @@ set(CLOVER_SHIM_SOURCES
         $<$<PLATFORM_ID:Linux>:src/Core/Shim/Binder.Linux.cpp>
 )
 
-set(CLOVER_CORE_SOURCES
-        ${CLOVER_SHIM_SOURCES}
-        src/Core/Reflect/Buffer.cpp
+set(CLOVER_BINDINGS_SOURCES
+        src/Core/Bindings/Registry.cpp
+        src/Core/Bindings/RuntimeBinding.cpp
+        src/Core/Bindings/EventBinding.cpp
+        src/Core/Bindings/BridgeBinding.cpp
+        src/Core/Bindings/PacketBinding.cpp
+        src/Core/Bindings/StorageBinding.cpp
+        src/Core/Bindings/Nt/CommonBinding.cpp
+        src/Core/Bindings/Nt/AuthBinding.cpp
+        src/Core/Bindings/Nt/MsgBinding.cpp
+        src/Core/Bindings/Nt/GroupBinding.cpp
+        src/Core/Bindings/Nt/FriendBinding.cpp
+        src/Core/Bindings/Nt/FileBinding.cpp
+        src/Core/Bindings/Nt/UserBinding.cpp
+        src/Core/Bindings/Nt/RecentBinding.cpp
+        src/Core/Bindings/Nt/EmojiBinding.cpp
+        src/Core/Bindings/Nt/ExtendedBinding.cpp
+        src/Core/Bindings/Nt/SystemBinding.cpp
+)
+
+set(CLOVER_NT_PURE_SOURCES
+        src/Core/Nt/Protocol/ProtoWire.cpp
+        src/Core/Nt/Protocol/MediaInspector.cpp
+        src/Core/Nt/Store/NtStore.cpp
+        src/Core/Nt/Store/ResourceResolver.cpp
+)
+
+set(CLOVER_NT_SOURCES
+        ${CLOVER_NT_PURE_SOURCES}
+        src/Core/Nt/Protocol/KernelPacketFallback.cpp
+        src/Core/Nt/Protocol/MessageCodec.cpp
+        src/Core/Nt/Session/O3Controller.cpp
+        src/Core/Nt/Session/NtSessionBridge.cpp
+        src/Core/Nt/Session/NtKernelDispatcher.cpp
+        src/Core/Nt/Session/NtEventRouter.cpp
+        src/Core/Nt/Services/AuthAndUserService.cpp
+        src/Core/Nt/Services/MsgService.cpp
+        src/Core/Nt/Services/GroupAndFriendService.cpp
+        src/Core/Nt/Services/FileRecentEmojiSystemService.cpp
+        src/Core/Nt/Services/ExtendedDomainServices.cpp
+)
+
+set(CLOVER_CORE_COMMON_SOURCES
+        ${CLOVER_BINDINGS_SOURCES}
+        ${CLOVER_NT_SOURCES}
+        src/Core/Bootstrap.cpp
+        src/Core/Memory.cpp
         src/Core/Modules/EventRuntime.cpp
         src/Core/Modules/BridgeRuntime.cpp
         src/Core/Modules/HookRuntime.cpp
@@ -138,19 +225,15 @@ set(CLOVER_CORE_SOURCES
         src/Core/Modules/PluginRuntime/PluginResolver.cpp
         src/Core/Modules/PluginRuntime/JsRuntime.cpp
         src/Core/Modules/PluginRuntime/Bridge/Binding.cpp
-        src/Core/Modules/PluginRuntime/Bridge/AlkaBindings.cpp
         src/Core/Modules/PluginRuntime/Bridge/Lifecycle.cpp
-        src/Core/Modules/PluginRuntime/Bridge/Electron.cpp
+        src/Core/Modules/PluginRuntime/Bridge/ModuleResolver.cpp
         src/Core/Modules/PluginRuntime/Bridge/Events.cpp
         src/Core/Modules/PluginRuntime/Bridge/ReflectBridge.cpp
-        src/Core/Event/PacketBridge.cpp
         src/Core/Platform/DllEventSource.cpp
-        src/Core/Platform/NodeEnvironmentGate.cpp
-        $<$<PLATFORM_ID:Windows>:src/Core/Platform/NodeEnvironmentGate.Windows.cpp>
-        $<$<PLATFORM_ID:Linux>:src/Core/Platform/NodeEnvironmentGate.Linux.cpp>
+        src/Core/Platform/NodeEnvironment.cpp
+        src/Core/Platform/PacketBridge.cpp
         $<$<PLATFORM_ID:Windows>:src/Core/Platform/NativeImage.Windows.cpp>
         $<$<PLATFORM_ID:Linux>:src/Core/Platform/NativeImage.Linux.cpp>
-        src/Core/Memory/Memory.cpp
         src/Core/Plugin/JsPlugin.cpp
         src/Core/Plugin/MixedPlugin.cpp
         src/Core/Plugin/NativePlugin.cpp
@@ -158,31 +241,49 @@ set(CLOVER_CORE_SOURCES
         src/Core/Plugin/PluginBase.cpp
         src/Core/Plugin/Version.cpp
 )
+
+if (CLOVER_RUNTIME_MODE STREQUAL "desktop")
+    set(CLOVER_CORE_MODE_SOURCES
+            src/Core/Library.cpp
+            ${CLOVER_SHIM_SOURCES}
+            src/Core/Modules/PluginRuntime/Bridge/Electron.cpp
+            src/Core/Platform/NodeEnvironmentGate.cpp
+            $<$<PLATFORM_ID:Windows>:src/Core/Platform/NodeEnvironmentGate.Windows.cpp>
+            $<$<PLATFORM_ID:Linux>:src/Core/Platform/NodeEnvironmentGate.Linux.cpp>
+    )
+else ()
+    set(CLOVER_CORE_MODE_SOURCES
+            src/Core/HeadlessBoot.cpp
+    )
+endif ()
+
 add_library(CloverCore SHARED
-        src/Core/Library.cpp
-        ${CLOVER_CORE_SOURCES}
+        ${CLOVER_CORE_MODE_SOURCES}
+        ${CLOVER_CORE_COMMON_SOURCES}
         ${CLOVER_API_SOURCES}
 )
 target_include_directories(CloverCore PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
         $<INSTALL_INTERFACE:include>)
 target_compile_definitions(CloverCore
-    PRIVATE
+        PRIVATE
         CloverNT_EXPORTS
         CloverNT_CORE_BUILD
-    PUBLIC
+        PUBLIC
         $<$<CONFIG:Debug>:CloverNT_DEBUG>
         ${CloverNT_SYSTEM_MACRO}
         ${CloverNT_ARCH_MACRO}
 )
 target_link_libraries(CloverCore PRIVATE
-        libhat Mortis nlohmann_json::nlohmann_json QQNT::QQNT Alka::Alka CloverNT::Runtime)
+        libhat Mortis nlohmann_json::nlohmann_json ${CLOVER_NODE_TARGET} Alka::Alka CloverNT::Runtime)
 if (WIN32)
-    target_link_libraries(CloverCore PRIVATE dbghelp)
+    target_link_libraries(CloverCore PRIVATE dbghelp winhttp)
 else ()
     target_link_libraries(CloverCore PRIVATE dl)
 endif ()
-clovernt_target_enable_shim(CloverCore)
+if (CLOVER_RUNTIME_MODE STREQUAL "desktop")
+    clovernt_target_enable_shim(CloverCore)
+endif ()
 set_target_properties(CloverCore PROPERTIES
         PREFIX "" # libCloverCore.so -> CloverCore.so
         C_VISIBILITY_PRESET hidden
@@ -220,88 +321,71 @@ endif ()
 option(CLOVERNT_BUILD_TESTS "Build CloverCore native unit tests" ON)
 if (CLOVERNT_BUILD_TESTS)
     enable_testing()
-    add_executable(CloverEventTests
+
+    add_library(CloverTestBase OBJECT
+            src/Core/Modules/EventRuntime.cpp
+            src/Core/Modules/Manager.cpp
+            src/Core/Plugin/Plugin.cpp
+            src/Core/Plugin/Version.cpp
+            ${CLOVER_API_SOURCES}
+    )
+    target_compile_definitions(CloverTestBase PUBLIC
+            CloverNT_API_STATIC
+            $<$<CONFIG:Debug>:CloverNT_DEBUG>
+            ${CloverNT_SYSTEM_MACRO}
+            ${CloverNT_ARCH_MACRO}
+    )
+    target_link_libraries(CloverTestBase PUBLIC nlohmann_json::nlohmann_json CloverNT::Runtime)
+    if (WIN32)
+        target_link_libraries(CloverTestBase PUBLIC dbghelp)
+    else ()
+        target_link_libraries(CloverTestBase PUBLIC dl)
+    endif ()
+
+    function(clover_add_core_test target)
+        add_executable(${target} ${ARGN} $<TARGET_OBJECTS:CloverTestBase>)
+        target_link_libraries(${target} PRIVATE CloverTestBase)
+        add_test(NAME ${target} COMMAND ${target})
+    endfunction()
+
+    clover_add_core_test(CloverEventTests
             tests/EventAndReflectTests.cpp
-            src/Core/Reflect/Buffer.cpp
-            src/Core/Modules/EventRuntime.cpp
-            src/Core/Modules/Manager.cpp
-            src/Core/Plugin/Plugin.cpp
-            src/Core/Plugin/Version.cpp
-            ${CLOVER_API_SOURCES})
-    target_link_libraries(CloverEventTests PRIVATE CloverNT::Runtime)
-    if (WIN32)
-        target_link_libraries(CloverEventTests PRIVATE dbghelp)
-    else ()
-        target_link_libraries(CloverEventTests PRIVATE dl)
-    endif ()
-    target_compile_definitions(CloverEventTests PRIVATE
-            CloverNT_API_STATIC
-            $<$<CONFIG:Debug>:CloverNT_DEBUG>
-            ${CloverNT_SYSTEM_MACRO}
-            ${CloverNT_ARCH_MACRO})
-    add_test(NAME CloverEventTests COMMAND CloverEventTests)
+    )
 
-    add_executable(CloverBridgeTests
+    clover_add_core_test(CloverBridgeTests
             tests/BridgeAndTransportTests.cpp
-            src/Core/Reflect/Buffer.cpp
-            src/Core/Modules/EventRuntime.cpp
             src/Core/Modules/BridgeRuntime.cpp
-            src/Core/Modules/Manager.cpp
-            src/Core/Plugin/Plugin.cpp
-            src/Core/Plugin/Version.cpp
-            ${CLOVER_API_SOURCES})
-    target_link_libraries(CloverBridgeTests PRIVATE CloverNT::Runtime)
-    if (WIN32)
-        target_link_libraries(CloverBridgeTests PRIVATE dbghelp)
-    else ()
-        target_link_libraries(CloverBridgeTests PRIVATE dl)
-    endif ()
-    target_compile_definitions(CloverBridgeTests PRIVATE
-            CloverNT_API_STATIC
-            $<$<CONFIG:Debug>:CloverNT_DEBUG>
-            ${CloverNT_SYSTEM_MACRO}
-            ${CloverNT_ARCH_MACRO})
-    add_test(NAME CloverBridgeTests COMMAND CloverBridgeTests)
+    )
 
-    add_executable(CloverPluginTests
+    clover_add_core_test(CloverPluginTests
             tests/MixedPluginTests.cpp
             src/Core/Modules/PluginRuntime/PluginResolver.cpp
             src/Core/Plugin/JsPlugin.cpp
             src/Core/Plugin/MixedPlugin.cpp
             src/Core/Plugin/NativePlugin.cpp
-            src/Core/Plugin/Plugin.cpp
-            src/Core/Plugin/Version.cpp
-            ${CLOVER_API_SOURCES})
-    target_link_libraries(CloverPluginTests PRIVATE nlohmann_json::nlohmann_json CloverNT::Runtime)
-    if (WIN32)
-        target_link_libraries(CloverPluginTests PRIVATE dbghelp)
-    else ()
-        target_link_libraries(CloverPluginTests PRIVATE dl)
-    endif ()
-    target_compile_definitions(CloverPluginTests PRIVATE
-            CloverNT_API_STATIC
-            $<$<CONFIG:Debug>:CloverNT_DEBUG>
-            ${CloverNT_SYSTEM_MACRO}
-            ${CloverNT_ARCH_MACRO})
-    add_test(NAME CloverPluginTests COMMAND CloverPluginTests)
+            src/Core/Plugin/PluginBase.cpp
+    )
 
-    add_executable(CloverShimTests
-            tests/ShimTests.cpp
-            ${CLOVER_SHIM_SOURCES}
-            ${CLOVER_API_SOURCES})
-    target_include_directories(CloverShimTests PRIVATE
-            $<TARGET_PROPERTY:QQNT::QQNT,INTERFACE_INCLUDE_DIRECTORIES>)
-    target_link_libraries(CloverShimTests PRIVATE Mortis CloverNT::Runtime)
+    clover_add_core_test(CloverNtProtocolTests
+            tests/NtProtocolTests.cpp
+            ${CLOVER_NT_PURE_SOURCES}
+    )
     if (WIN32)
-        target_link_libraries(CloverShimTests PRIVATE delayimp dbghelp)
-    else ()
-        target_link_libraries(CloverShimTests PRIVATE dl)
+        target_link_libraries(CloverNtProtocolTests PRIVATE winhttp)
     endif ()
-    target_compile_definitions(CloverShimTests PRIVATE
-            CloverNT_API_STATIC
-            $<TARGET_PROPERTY:QQNT::QQNT,INTERFACE_COMPILE_DEFINITIONS>
-            $<$<CONFIG:Debug>:CloverNT_DEBUG>
-            ${CloverNT_SYSTEM_MACRO}
-            ${CloverNT_ARCH_MACRO})
-    add_test(NAME CloverShimTests COMMAND CloverShimTests)
+
+    if (CLOVER_RUNTIME_MODE STREQUAL "desktop")
+        clover_add_core_test(CloverShimTests
+                tests/ShimTests.cpp
+                ${CLOVER_SHIM_SOURCES}
+        )
+        target_include_directories(CloverShimTests PRIVATE
+                $<TARGET_PROPERTY:QQNT::QQNT,INTERFACE_INCLUDE_DIRECTORIES>)
+        target_link_libraries(CloverShimTests PRIVATE Mortis)
+        if (WIN32)
+            target_link_libraries(CloverShimTests PRIVATE delayimp)
+        endif ()
+        target_compile_definitions(CloverShimTests PRIVATE
+                $<TARGET_PROPERTY:QQNT::QQNT,INTERFACE_COMPILE_DEFINITIONS>)
+    endif ()
 endif ()

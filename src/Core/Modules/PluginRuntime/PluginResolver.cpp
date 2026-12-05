@@ -1,3 +1,4 @@
+#include <CloverNT/API/HostEnv.hpp>
 #include <CloverNT/API/Utils/System.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/PluginResolver.hpp>
 
@@ -84,6 +85,31 @@ namespace {
             return manifestError(keyName + " must be a non-empty string");
         }
         out = json.at(keyName).get<std::string>();
+        return {};
+    }
+
+    Expected<void>
+    readEnvironments(nlohmann::json const& json, const std::string_view key, std::vector<std::string>& out) {
+        const auto keyName = std::string(key);
+        if (!json.contains(keyName) || json.at(keyName).is_null()) {
+            return {};
+        }
+        const auto& val = json.at(keyName);
+        if (val.is_string()) {
+            if (const auto text = val.get<std::string>(); !text.empty()) {
+                out.push_back(text);
+            }
+            return {};
+        }
+        if (!val.is_array()) {
+            return manifestError(keyName + " must be an array of strings");
+        }
+        for (const auto& elem: val) {
+            if (!elem.is_string() || elem.get<std::string>().empty()) {
+                return manifestError(keyName + " entries must be non-empty strings");
+            }
+            out.push_back(elem.get<std::string>());
+        }
         return {};
     }
 
@@ -207,6 +233,9 @@ namespace {
             if (auto res = readOptionalString(item, "platform", spec.platform); !res) {
                 return manifestError(prefix + "." + res.error().message);
             }
+            if (auto res = readEnvironments(item, "environments", spec.environments); !res) {
+                return manifestError(prefix + "." + res.error().message);
+            }
 
             if (spec.type == "native") {
                 if (auto res = readRequiredString(item, "entry", spec.entry); !res) {
@@ -297,7 +326,7 @@ namespace {
             }
             for (auto const& [k, v]: item.items()) {
                 if (k == "id" || k == "type" || k == "entry" || k == "preloadEntry" || k == "rendererEntry" ||
-                    k == "platform" || k == "extraInfo") {
+                    k == "platform" || k == "environments" || k == "extraInfo") {
                     continue;
                 }
                 if (v.is_string()) {
@@ -305,7 +334,7 @@ namespace {
                 }
             }
 
-            if (supportsPlatform(spec.platform)) {
+            if (supportsCurrentRuntime(spec)) {
                 activeUnits.push_back(std::move(spec));
             }
         }
@@ -333,6 +362,43 @@ bool supportsPlatform(std::optional<std::string> const& platform) {
 
 bool supportsPlatform(Plugin::Manifest const& manifest) {
     return supportsPlatform(manifest.platform);
+}
+
+bool supportsEnvironment(std::vector<std::string> const& environments) {
+    if (environments.empty()) {
+        return true;
+    }
+    const auto current = Host::runtimeModeName();
+    for (const auto& env: environments) {
+        if (env == "any" || env == "*" || env == current) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool supportsEnvironment(Plugin::Manifest const& manifest) {
+    return supportsEnvironment(manifest.environments);
+}
+
+bool supportsCurrentRuntime(PluginRuntime::SubPluginSpec const& spec) {
+    if (!supportsPlatform(spec.platform) || !supportsEnvironment(spec.environments)) {
+        return false;
+    }
+    if (Host::isHeadless() && spec.type == "js" && spec.entry.empty()) {
+        return false;
+    }
+    return true;
+}
+
+bool supportsCurrentRuntime(Plugin::Manifest const& manifest) {
+    if (!supportsPlatform(manifest) || !supportsEnvironment(manifest)) {
+        return false;
+    }
+    if (Host::isHeadless() && manifest.type == "js" && manifest.entry.empty()) {
+        return false;
+    }
+    return true;
 }
 
 bool manifestDependsOn(Plugin::Manifest const& manifest, const std::string_view dependencyName) {
@@ -412,6 +478,9 @@ auto loadParsedManifest(std::filesystem::path const& directory) -> Expected<Pars
         }
     }
     if (auto result = readOptionalString(json, "platform", manifest.platform); !result) {
+        return unexpected(result.error());
+    }
+    if (auto result = readEnvironments(json, "environments", manifest.environments); !result) {
         return unexpected(result.error());
     }
     if (auto result = readOptionalString(json, "author", manifest.author); !result) {
@@ -508,10 +577,10 @@ auto resolveLoadSet(ManifestMap const& manifests) -> LoadSet {
 
             auto const& entryObj = manifestIt->second;
             auto const& manifest = entryObj.manifest;
-            bool        remove   = !supportsPlatform(manifest) ||
+            bool        remove   = !supportsCurrentRuntime(manifest) ||
                                    (manifest.type == "mixed" && !manifest.passive && entryObj.subPlugins.empty());
             if (remove) {
-                errorLog += manifest.name + " skipped because platform is not compatible\n";
+                errorLog += manifest.name + " skipped because platform or environment is not compatible\n";
             }
 
             for (auto const& [dependency, version]: manifest.dependencies) {

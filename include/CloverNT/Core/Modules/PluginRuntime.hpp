@@ -22,6 +22,10 @@ class MixedPlugin;
 class NativePlugin;
 } // namespace CloverNT::Plugin
 
+namespace CloverNT::Core::Platform {
+struct EnvironmentContext;
+} // namespace CloverNT::Core::Platform
+
 namespace CloverNT::Core::Modules {
 
 class JsRuntime;
@@ -35,6 +39,7 @@ public:
         std::optional<std::string>                      preloadEntry;
         std::optional<std::string>                      rendererEntry;
         std::optional<std::string>                      platform;
+        std::vector<std::string>                        environments;
         std::map<std::string, std::string, std::less<>> extraInfo;
     };
 
@@ -71,6 +76,13 @@ public:
     [[nodiscard]] auto registerLoader(std::shared_ptr<Plugin::PluginLoader> loader) -> Expected<void>;
     [[nodiscard]] auto unregisterLoader(std::string_view id) -> Expected<void>;
 
+    void               attachJsEnvironment(const Platform::EnvironmentContext& environment);
+    void               detachJsEnvironment();
+    void               driveQueuedJsPlugins();
+    [[nodiscard]] auto jsRuntime() const noexcept -> JsRuntime* {
+        return mJs.get();
+    }
+
 private:
     enum class TeardownMode { HotUnload, BulkUnload, RuntimeShutdown, ProcessExit };
 
@@ -80,8 +92,8 @@ private:
                                     bool*                                  outCommitted = nullptr) -> Expected<void>;
     [[nodiscard]] auto teardownMixedPlugin(std::shared_ptr<Plugin::MixedPlugin> const& mixed, TeardownMode mode)
             -> Expected<void>;
-    [[nodiscard]] auto teardownPlugin(std::shared_ptr<Plugin::Plugin> const& plugin,
-                                      TeardownMode                           mode) -> Expected<void>;
+    [[nodiscard]] auto teardownPlugin(std::shared_ptr<Plugin::Plugin> const& plugin, TeardownMode mode)
+            -> Expected<void>;
     [[nodiscard]] auto loadNativeUnit(Plugin::Manifest             manifest,
                                       std::filesystem::path const& directory,
                                       std::string_view ownerKey) -> Expected<std::shared_ptr<Plugin::NativePlugin>>;

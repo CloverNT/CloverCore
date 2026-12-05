@@ -5,7 +5,7 @@
 #include <CloverNT/Core/Modules/EventRuntime.hpp>
 #include <CloverNT/Core/Modules/Manager.hpp>
 
-#include <CloverNT/Core/Plugin/PluginOwner.hpp>
+#include <CloverNT/Core/PluginOwner.hpp>
 
 #include <atomic>
 #include <cstdint>
@@ -605,9 +605,9 @@ void testSingleChannelEventBus() {
             .injected   = false,
     };
 
-    const Nt::Packet* observedAddress = nullptr;
     {
-        auto sub = Event::EventBus::on<Event::Events::PacketSend>(
+        const Nt::Packet* observedAddress = nullptr;
+        auto              sub             = Event::EventBus::on<Event::Events::PacketSend>(
                 [&](const Nt::Packet& pkt) { observedAddress = &pkt; }, Event::EventPriority::Highest, "CloverCore");
         CHECK(sub.has_value());
 
@@ -652,7 +652,7 @@ void testSingleChannelEventBus() {
     Event::ScopedSubscription subNormalJs{dynId};
 
     auto subLowCancel = Event::EventBus::on<Event::Events::PacketSend>(
-            [&](const Nt::Packet& pkt, Event::InterceptEventContext<true>& ctx) {
+            [&](const Nt::Packet& pkt, const Event::InterceptEventContext<true>& ctx) {
                 order.emplace_back("low-cpp-cancel");
                 CHECK(pkt.seq == 777);
                 CHECK(pkt.command == "trpc.modified.ByJs");
@@ -852,7 +852,7 @@ void testMixedSubUnitOwnerKeyIsolation() {
 }
 
 void testVoidEventTopicAndLoggerFlush() {
-    static_assert(std::tuple_size_v<Event::Events::All> == 6);
+    static_assert(std::tuple_size_v<Event::Events::All> == 44);
 
     using VoidPing = Event::EventTopic<"void-plugin:ping", void, false, true, false>;
     const Reflect::ScopedOwnerPlugin ownerScope{"void-plugin"};
@@ -861,7 +861,7 @@ void testVoidEventTopicAndLoggerFlush() {
     bool monitorSeen = false;
 
     auto subNormal = Event::EventBus::on<VoidPing>(
-            [&](Event::InterceptEventContext<true>& ctx) {
+            [&](const Event::InterceptEventContext<true>& ctx) {
                 ++hits;
                 if (hits == 2) {
                     CHECK(ctx.cancel());

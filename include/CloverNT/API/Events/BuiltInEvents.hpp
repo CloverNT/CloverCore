@@ -1,6 +1,6 @@
 #pragma once
-
 #include <CloverNT/API/Events/EventTopic.hpp>
+#include <CloverNT/API/Events/NtEvents.hpp>
 #include <CloverNT/API/Nt/Packet.hpp>
 
 #include <cstdint>
@@ -58,7 +58,50 @@ namespace Events {
                                   /*Cancellable=*/false,
                                   /*KernelOnly=*/true>;
 
-    using All = std::tuple<DllLoad, PacketSend, PacketRecv, O3Send, O3Recv, Credential>;
+    using All = std::tuple<DllLoad,
+                           PacketSend,
+                           PacketRecv,
+                           O3Send,
+                           O3Recv,
+                           Credential,
+                           Ready,
+                           LoginQrCode,
+                           LoginQrCodeScanned,
+                           LoginVerifyRequired,
+                           LoginConnected,
+                           LoginDisconnected,
+                           LoginFailed,
+                           KickedOffline,
+                           Message,
+                           PrivateMessage,
+                           GroupMessage,
+                           TempMessage,
+                           MessageSent,
+                           MessageRecalled,
+                           GroupMemberIncrease,
+                           GroupMemberDecrease,
+                           GroupAdminChange,
+                           GroupMute,
+                           GroupWholeMute,
+                           GroupNameChange,
+                           GroupCardChange,
+                           GroupTitleChange,
+                           GroupEssenceChange,
+                           GroupReaction,
+                           GroupPoke,
+                           GroupFileUpload,
+                           GroupLuckyKing,
+                           GroupHonorChange,
+                           GroupDisband,
+                           FriendAdd,
+                           FriendDelete,
+                           FriendPoke,
+                           FriendFileUpload,
+                           FriendTyping,
+                           ProfileLike,
+                           ContactPinChange,
+                           FriendRequest,
+                           GroupRequest>;
 
 } // namespace Events
 

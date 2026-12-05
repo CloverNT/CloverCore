@@ -1,9 +1,9 @@
 #include <CloverNT/API/Nt/Packet.hpp>
 #include <CloverNT/API/Plugin/JsPlugin.hpp>
 #include <CloverNT/API/Plugin/PluginManager.hpp>
+#include <CloverNT/Core/Bindings/Registry.hpp>
 #include <CloverNT/Core/Modules/BridgeRuntime.hpp>
 #include <CloverNT/Core/Modules/Manager.hpp>
-#include <CloverNT/Core/Modules/PluginRuntime/Bridge/AlkaBindings.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/Binding.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/ReflectBridge.hpp>
 #include <CloverNT/Runtime/Kernel.hpp>
@@ -222,7 +222,7 @@ void LinkedBinding::bridgeInvoke(const v8::FunctionCallbackInfo<v8::Value>& args
                                                    isolate, context, elem, paramSchema, nullptr, needsSnapshot)
                                          : bridgeValueFromV8(isolate, context, elem, nullptr);
                 if (!converted) {
-                    asyncState = std::make_shared<Reflect::BridgeAsyncState>();
+                    asyncState = Reflect::BridgeAsyncState::create();
                     asyncState->reject(
                             Reflect::prependErrorPath(std::move(converted).error(), "arg[" + std::to_string(i) + "]"));
                     break;
@@ -619,12 +619,16 @@ auto Clovernt::create(JsRuntime::State& state, const v8::Local<v8::Context> cont
     setProp(context, clover, "qqVersion", v8Str(isolate, qqVersionString()));
     setProp(context, clover, "coreDir", v8Str(isolate, state.mCoreDir.string()));
     setProp(context, clover, "pluginsDir", v8Str(isolate, pluginsDirString()));
+    setProp(context, clover, "env", mintHostEnv(context, state));
     setProp(context, clover, "log", makeFn(context, &Logger::factory, ext));
     (void) clover->SetNativeDataProperty(context, v8Str(isolate, "plugins"), &pluginsGetter, nullptr, ext);
     setProp(context, clover, "deasync", Deasync::create(state, context));
     setProp(context, clover, "events", mintEvents(context, state, "CloverCore"));
     setProp(context, clover, "bridge", mintBridge(context, state, "CloverCore"));
     setProp(context, clover, "packet", mintPacket(context, state));
+    setProp(context, clover, "nt", mintNtClient(context, state));
+    setProp(context, clover, "storage", makeFn(context, &Clovernt::storage, ext));
+    setProp(context, clover, "config", makeFn(context, &Clovernt::config, ext));
     setProp(context, clover, "loadPlugin", makeFn(context, &Clovernt::load, ext));
     setProp(context, clover, "unloadPlugin", makeFn(context, &Clovernt::unload, ext));
     setProp(context, clover, "reloadPlugin", makeFn(context, &Clovernt::reload, ext));
@@ -642,6 +646,39 @@ void pluginsGetter(v8::Local<v8::Name>, const v8::PropertyCallbackInfo<v8::Value
             return;
         }
         info.GetReturnValue().Set(state->buildPluginInfoArray(info.GetIsolate()->GetCurrentContext()));
+    });
+}
+
+void Clovernt::storage(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    guardedCallback(args, [&] {
+        auto* state = stateOf(args);
+        if (state == nullptr || args.Length() < 1 || !args[0]->IsString()) {
+            return;
+        }
+        v8::Isolate* const isolate    = args.GetIsolate();
+        const std::string  pluginName = toUtf8(isolate, args[0]);
+        args.GetReturnValue().Set(mintStorage(isolate->GetCurrentContext(), *state, pluginName));
+    });
+}
+
+void Clovernt::config(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    guardedCallback(args, [&] {
+        auto* state = stateOf(args);
+        if (state == nullptr || args.Length() < 1 || !args[0]->IsString()) {
+            return;
+        }
+        v8::Isolate* const                  isolate    = args.GetIsolate();
+        const auto                          context    = isolate->GetCurrentContext();
+        const std::string                   pluginName = toUtf8(isolate, args[0]);
+        std::optional<Reflect::BridgeValue> defaults;
+        if (args.Length() >= 2 && args[1]->IsObject() && !args[1]->IsArray()) {
+            if (auto bv = bridgeValueFromV8WithSchema(
+                        isolate, context, args[1], nullptr, nullptr, /*snapshotPlainObjects=*/true);
+                bv) {
+                defaults = std::move(*bv);
+            }
+        }
+        args.GetReturnValue().Set(mintConfig(context, *state, pluginName, defaults));
     });
 }
 
