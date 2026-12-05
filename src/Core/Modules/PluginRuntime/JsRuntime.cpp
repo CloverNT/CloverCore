@@ -92,6 +92,9 @@ namespace {
         v8::Global<v8::Object>                                                                 moduleCache;
         v8::Global<v8::Function>                                                               originalModuleLoad;
         v8::Global<v8::Function>                                                               patchedModuleLoad;
+        v8::Global<v8::Object>                                                                 processObj;
+        v8::Global<v8::Function>                                                               originalProcessDlopen;
+        v8::Global<v8::Function>                                                               patchedProcessDlopen;
         v8::Global<v8::Function>                                                               rendererLogListener;
         v8::Global<v8::Function>                                                               sessionCreatedListener;
         v8::Global<v8::Function>                                                               appQuitListener;
@@ -428,6 +431,9 @@ void JsRuntime::State::abandonHandlesOffThread() noexcept {
         leaked->moduleCache            = std::move(mModuleCache);
         leaked->originalModuleLoad     = std::move(mOriginalModuleLoad);
         leaked->patchedModuleLoad      = std::move(mPatchedModuleLoad);
+        leaked->processObj             = std::move(mProcessObj);
+        leaked->originalProcessDlopen  = std::move(mOriginalProcessDlopen);
+        leaked->patchedProcessDlopen   = std::move(mPatchedProcessDlopen);
         leaked->rendererLogListener    = std::move(mRendererLogListener);
         leaked->sessionCreatedListener = std::move(mSessionCreatedListener);
         leaked->appQuitListener        = std::move(mAppQuitListener);
@@ -612,6 +618,14 @@ void JsRuntime::State::detachState() {
                 (void) mod->Set(context, v8Str(mIsolate, "_load"), mOriginalModuleLoad.Get(mIsolate));
             }
         }
+        if (mProcessDlopenPatched && !mProcessObj.IsEmpty() && !mOriginalProcessDlopen.IsEmpty()) {
+            const auto proc      = mProcessObj.Get(mIsolate);
+            const auto curDlopen = getProp(context, proc, "dlopen");
+            if (!curDlopen.IsEmpty() && !mPatchedProcessDlopen.IsEmpty() &&
+                curDlopen->StrictEquals(mPatchedProcessDlopen.Get(mIsolate))) {
+                (void) proc->Set(context, v8Str(mIsolate, "dlopen"), mOriginalProcessDlopen.Get(mIsolate));
+            }
+        }
 
         if (!bridge::CloverContext::isShuttingDown()) {
             if (!mIpcMain.IsEmpty()) {
@@ -709,6 +723,10 @@ void JsRuntime::State::detachState() {
     mOriginalModuleLoad.Reset();
     mPatchedModuleLoad.Reset();
     mModuleLoadPatched = false;
+    mProcessObj.Reset();
+    mOriginalProcessDlopen.Reset();
+    mPatchedProcessDlopen.Reset();
+    mProcessDlopenPatched = false;
     mRendererLogListener.Reset();
     mSessionCreatedListener.Reset();
     mAppQuitListener.Reset();

@@ -17,6 +17,7 @@ public:
 
 private:
     static void onModuleLoad(const v8::FunctionCallbackInfo<v8::Value>& args);
+    static void onProcessDlopen(const v8::FunctionCallbackInfo<v8::Value>& args);
 };
 
 } // namespace CloverNT::Core::Modules::bridge

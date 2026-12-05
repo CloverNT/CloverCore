@@ -35,6 +35,20 @@ namespace {
         return spec.ends_with("/wrapper.node") || spec.ends_with("\\wrapper.node");
     }
 
+    void notifyWrapperObserver(v8::Isolate*                 isolate,
+                               const v8::Local<v8::Context> context,
+                               const v8::Local<v8::Object>  exportsObj) {
+        ModuleResolver::WrapperLoadedCallback cb;
+        {
+            auto&           holder = observerHolder();
+            std::lock_guard lock(holder.mutex);
+            cb = holder.callback;
+        }
+        if (cb) {
+            cb(isolate, context, exportsObj);
+        }
+    }
+
     [[nodiscard]] bool isVirtualCloverSpecifier(const std::string_view spec) noexcept {
         return spec == "@clovernt/sdk" || spec.starts_with("@clovernt/sdk/") || spec.starts_with("clover:");
     }
@@ -486,6 +500,26 @@ void ModuleResolver::install(JsRuntime::State& state) {
     state.mModuleLoadPatched = true;
     (void) moduleObj->Set(context, v8Str(isolate, "_load"), patched);
 
+    if (const auto procVal = getProp(context, context->Global(), "process");
+        !procVal.IsEmpty() && procVal->IsObject()) {
+        const auto procObj = procVal.As<v8::Object>();
+        if (const auto dlopenVal = getProp(context, procObj, "dlopen");
+            !dlopenVal.IsEmpty() && dlopenVal->IsFunction()) {
+            const auto origDlopen = dlopenVal.As<v8::Function>();
+            state.mProcessObj.Reset(isolate, procObj);
+            state.mOriginalProcessDlopen.Reset(isolate, origDlopen);
+
+            const auto dlopenData = v8::Array::New(isolate, 2);
+            (void) dlopenData->Set(context, 0, v8::External::New(isolate, state.selfCell()));
+            (void) dlopenData->Set(context, 1, origDlopen);
+
+            const auto patchedDlopen = makeFn(context, &ModuleResolver::onProcessDlopen, dlopenData);
+            state.mPatchedProcessDlopen.Reset(isolate, patchedDlopen);
+            state.mProcessDlopenPatched = true;
+            (void) procObj->Set(context, v8Str(isolate, "dlopen"), patchedDlopen);
+        }
+    }
+
     installEsmHooksIfAvailable(isolate, context, moduleObj);
     NtEngine::NtSessionBridge::instance().installDesktopObserver();
 }
@@ -603,15 +637,54 @@ void ModuleResolver::onModuleLoad(const v8::FunctionCallbackInfo<v8::Value>& arg
 #endif
 
         if (isWrapperSpecifier(request)) {
-            WrapperLoadedCallback cb;
-            {
-                auto&           holder = observerHolder();
-                std::lock_guard lock(holder.mutex);
-                cb = holder.callback;
-            }
-            if (cb) {
-                cb(isolate, context, exported.As<v8::Object>());
-            }
+            notifyWrapperObserver(isolate, context, exported.As<v8::Object>());
+        }
+    });
+}
+
+void ModuleResolver::onProcessDlopen(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    guardedCallback(args, [&] {
+        v8::Isolate* isolate = args.GetIsolate();
+        const auto   context = isolate->GetCurrentContext();
+        if (!args.Data()->IsArray()) {
+            return;
+        }
+        const auto           hookData = args.Data().As<v8::Array>();
+        v8::Local<v8::Value> cellVal;
+        v8::Local<v8::Value> origVal;
+        if (!hookData->Get(context, 0).ToLocal(&cellVal) || !hookData->Get(context, 1).ToLocal(&origVal) ||
+            !origVal->IsFunction()) {
+            return;
+        }
+
+        const auto* cell = cellVal->IsExternal()
+                                   ? static_cast<JsRuntime::State::SelfCell*>(cellVal.As<v8::External>()->Value())
+                                   : nullptr;
+        const auto* self = cell != nullptr ? cell->state.load(std::memory_order_acquire) : nullptr;
+        const auto  orig = origVal.As<v8::Function>();
+
+        std::vector<v8::Local<v8::Value>> argv;
+        argv.reserve(static_cast<std::size_t>(args.Length()));
+        for (int i = 0; i < args.Length(); ++i) {
+            argv.push_back(args[i]);
+        }
+
+        v8::Local<v8::Value> retVal;
+        if (!orig->Call(context, args.This(), static_cast<int>(argv.size()), argv.empty() ? nullptr : argv.data())
+                     .ToLocal(&retVal)) {
+            return;
+        }
+        args.GetReturnValue().Set(retVal);
+
+        if (self == nullptr || args.Length() < 2 || !args[0]->IsObject() || !args[1]->IsString()) {
+            return;
+        }
+        if (!isWrapperSpecifier(toUtf8(isolate, args[1]))) {
+            return;
+        }
+        if (const auto exportsVal = getProp(context, args[0].As<v8::Object>(), "exports");
+            !exportsVal.IsEmpty() && exportsVal->IsObject()) {
+            notifyWrapperObserver(isolate, context, exportsVal.As<v8::Object>());
         }
     });
 }

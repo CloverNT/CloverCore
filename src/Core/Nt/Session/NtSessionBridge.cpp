@@ -934,42 +934,75 @@ void NtSessionBridge::onWrapperExportsAvailable(v8::Isolate*           isolate,
     }
     const auto sessCls = sessClsVal.As<v8::Object>();
 
-    v8::Local<v8::Value> getArgs[1] = {v8Str(isolate, "nt_1")};
-    if (auto existing = callMethod(context, sessCls, "getNTWrapperSession", getArgs);
-        existing && (*existing)->IsObject()) {
-        const auto           existingObj = existing->As<v8::Object>();
-        v8::Local<v8::Value> pArgs[1]    = {v8::Integer::New(isolate, 0)};
-        if (auto accPath = callMethod(context, existingObj, "getAccountPath", pArgs);
-            accPath && (*accPath)->IsString() && !toUtf8(isolate, *accPath).empty()) {
-            onSessionInitialized(isolate, context, existingObj);
-            return;
-        }
-    }
-
     static constexpr auto kHookSrc =
-            "(function(cls, onReady) {\n"
-            "  if (cls.__cloverSessionObserved) return;\n"
-            "  Object.defineProperty(cls, '__cloverSessionObserved', { value: true });\n"
-            "  const origGet = cls.getNTWrapperSession;\n"
+            "(function(exportsObj, origCls, onReady) {\n"
+            "  const origGet = origCls.getNTWrapperSession;\n"
             "  if (typeof origGet !== 'function') return;\n"
-            "  const wrapSess = function(sess, sid) {\n"
+            "  const isReady = (s) => {\n"
+            "    try { return Boolean(s && (s.getMsgService?.() || s.getAccountPath?.(0))); }\n"
+            "    catch (_) { return false; }\n"
+            "  };\n"
+            "  const fire = (s, cfg, uid) => {\n"
+            "    try { onReady(s, cfg || null, String(uid || '')); } catch (_) {}\n"
+            "  };\n"
+            "  try {\n"
+            "    const cur = origGet.call(origCls, 'nt_1');\n"
+            "    if (isReady(cur)) { fire(cur, null, ''); return; }\n"
+            "  } catch (_) {}\n"
+            "  if (exportsObj.__cloverSessionObserved) return;\n"
+            "  Object.defineProperty(exportsObj, '__cloverSessionObserved', { value: true });\n"
+            "  const wrapSess = (sess, sid) => {\n"
             "    if (!sess || typeof sess !== 'object' || String(sid || '').startsWith('gpro')) return sess;\n"
-            "    if (typeof sess.init === 'function' && !sess.__cloverWrappedInit) {\n"
-            "      Object.defineProperty(sess, '__cloverWrappedInit', { value: true });\n"
+            "    if (isReady(sess)) { fire(sess, null, ''); return sess; }\n"
+            "    if (typeof sess.init === 'function' && !sess.__cloverWrappedInit && Object.isExtensible(sess)) {\n"
             "      const origInit = sess.init;\n"
-            "      sess.init = function(...initArgs) {\n"
-            "        const r = origInit.apply(this, initArgs);\n"
-            "        try { onReady(sess, initArgs[0]); } catch (_) {}\n"
-            "        return r;\n"
-            "      };\n"
+            "      Object.defineProperty(sess, '__cloverWrappedInit', { value: true });\n"
+            "      Object.defineProperty(sess, 'init', {\n"
+            "        configurable: true,\n"
+            "        writable: true,\n"
+            "        value: function(...initArgs) {\n"
+            "          const cfg = initArgs[0];\n"
+            "          const args = initArgs.slice();\n"
+            "          const listener = args[3];\n"
+            "          if (listener && (typeof listener === 'object' || typeof listener === 'function')) {\n"
+            "            args[3] = new Proxy({}, {\n"
+            "              get(_t, prop) {\n"
+            "                const fn = Reflect.get(listener, prop, listener);\n"
+            "                if (prop !== 'onSessionInitComplete') {\n"
+            "                  return typeof fn === 'function' ? fn.bind(listener) : fn;\n"
+            "                }\n"
+            "                return (...cbArgs) => {\n"
+            "                  const res = typeof fn === 'function' ? fn.apply(listener, cbArgs) : undefined;\n"
+            "                  const a0 = cbArgs[0];\n"
+            "                  const code = (a0 && typeof a0 === 'object') ? Number(a0.result ?? 0) : Number(a0 ?? "
+            "0);\n"
+            "                  const uid = (a0 && typeof a0 === 'object') ? String(a0.uid ?? '') : String(cbArgs[2] ?? "
+            "'');\n"
+            "                  if (code === 0) fire(sess, cfg, uid);\n"
+            "                  return res;\n"
+            "                };\n"
+            "              }\n"
+            "            });\n"
+            "          }\n"
+            "          const r = origInit.apply(this, args);\n"
+            "          if (isReady(sess)) fire(sess, cfg, '');\n"
+            "          return r;\n"
+            "        }\n"
+            "      });\n"
             "    }\n"
             "    return sess;\n"
             "  };\n"
-            "  cls.getNTWrapperSession = function(...args) {\n"
-            "    const sess = origGet.apply(this, args);\n"
-            "    return wrapSess(sess, args[0]);\n"
-            "  };\n"
-            "  try { wrapSess(origGet.call(cls, 'nt_1'), 'nt_1'); } catch (_) {}\n"
+            "  const hookedGet = (...args) => wrapSess(origGet.apply(origCls, args), args[0]);\n"
+            "  const clsProxy = new Proxy(function() {}, {\n"
+            "    get(_t, prop) {\n"
+            "      if (prop === 'getNTWrapperSession') return hookedGet;\n"
+            "      const val = Reflect.get(origCls, prop, origCls);\n"
+            "      return typeof val === 'function' ? val.bind(origCls) : val;\n"
+            "    }\n"
+            "  });\n"
+            "  Object.defineProperty(exportsObj, 'NodeIQQNTWrapperSession', {\n"
+            "    value: clsProxy, writable: true, enumerable: true, configurable: true\n"
+            "  });\n"
             "})";
     v8::Local<v8::Script> script;
     if (!v8::Script::Compile(context, v8Str(isolate, kHookSrc)).ToLocal(&script)) {
@@ -985,23 +1018,38 @@ void NtSessionBridge::onWrapperExportsAvailable(v8::Isolate*           isolate,
                  +[](const v8::FunctionCallbackInfo<v8::Value>& info) {
                      auto* const iso = info.GetIsolate();
                      const auto  ctx = iso->GetCurrentContext();
-                     if (info.Length() >= 1 && info[0]->IsObject()) {
-                         if (info.Length() >= 2 && info[1]->IsObject()) {
-                             const auto cfg = info[1].As<v8::Object>();
-                             const auto uin = toInt64(ctx, getProp(ctx, cfg, "selfUin"));
-                             const auto uid = toUtf8(iso, getProp(ctx, cfg, "selfUid"));
-                             if (uin > 0 || !uid.empty()) {
-                                 NtStore::instance().setSelfAccount(uin, uid, {}, true);
-                             }
+                     if (info.Length() < 1 || !info[0]->IsObject()) {
+                         return;
+                     }
+                     const auto curSelf = NtStore::instance().getSelfAccount();
+                     auto       uin     = curSelf.uin;
+                     auto       uid     = curSelf.uid;
+                     if (info.Length() >= 2 && info[1]->IsObject()) {
+                         const auto cfg = info[1].As<v8::Object>();
+                         if (const auto cfgUin = toInt64(ctx, getProp(ctx, cfg, "selfUin")); cfgUin > 0) {
+                             uin = cfgUin;
                          }
+                         if (const auto cfgUid = toUtf8(iso, getProp(ctx, cfg, "selfUid")); !cfgUid.empty()) {
+                             uid = cfgUid;
+                         }
+                     }
+                     if (info.Length() >= 3 && info[2]->IsString()) {
+                         if (const auto cbUid = toUtf8(iso, info[2]); !cbUid.empty()) {
+                             uid = cbUid;
+                         }
+                     }
+                     if (uin > 0 || !uid.empty()) {
+                         NtStore::instance().setSelfAccount(uin, uid, curSelf.nickname, true);
+                     }
+                     if (!NtSessionBridge::instance().isSessionReady()) {
                          NtSessionBridge::instance().onSessionInitialized(iso, ctx, info[0].As<v8::Object>());
                      }
                  })
                  .ToLocal(&cb)) {
         return;
     }
-    v8::Local<v8::Value> hookArgs[2] = {sessCls, cb};
-    (void) hookFn.As<v8::Function>()->Call(context, context->Global(), 2, hookArgs);
+    v8::Local<v8::Value> hookArgs[3] = {exports, sessCls, cb};
+    (void) hookFn.As<v8::Function>()->Call(context, context->Global(), 3, hookArgs);
 }
 
 void NtSessionBridge::onSessionInitialized(v8::Isolate*           isolate,
@@ -1015,19 +1063,49 @@ void NtSessionBridge::onSessionInitialized(v8::Isolate*           isolate,
     NtEventRouter::instance().attachToSession(isolate, context, sessionObj);
 
     {
-        auto curSelf = NtStore::instance().getSelfAccount();
-        if (!curSelf.uid.empty() && (curSelf.uin <= 0 || curSelf.nickname.empty())) {
-            if (const auto base = queryCachedBaseProfileSync(isolate, context, curSelf.uid)) {
-                const auto resolvedUin = curSelf.uin > 0 ? curSelf.uin : base->uin;
-                if (const auto resolvedNick = !curSelf.nickname.empty() ? curSelf.nickname : base->nickname;
-                    resolvedUin > 0 || !resolvedNick.empty()) {
-                    NtStore::instance().setSelfAccount(resolvedUin, curSelf.uid, resolvedNick, true);
-                }
-            } else if (curSelf.uin <= 0) {
-                if (const auto uin = resolveUinFromKernelSync(isolate, context, curSelf.uid); uin > 0) {
-                    NtStore::instance().setSelfAccount(uin, curSelf.uid, curSelf.nickname, true);
+        const auto   curSelf = NtStore::instance().getSelfAccount();
+        std::int64_t uin     = curSelf.uin;
+        std::string  uid     = curSelf.uid;
+        std::string  nick    = curSelf.nickname;
+
+        if (const auto authVal = getProp(context, context->Global(), "authData");
+            !authVal.IsEmpty() && authVal->IsObject() && !authVal->IsNull()) {
+            const auto authObj = authVal.As<v8::Object>();
+            if (uin <= 0) {
+                uin = toInt64(context, getProp(context, authObj, "uin"));
+            }
+            if (uid.empty()) {
+                uid = toUtf8(isolate, getProp(context, authObj, "uid"));
+            }
+            if (nick.empty()) {
+                nick = toUtf8(isolate, getProp(context, authObj, "nickName"));
+                if (nick.empty()) {
+                    nick = toUtf8(isolate, getProp(context, authObj, "nickname"));
                 }
             }
+        }
+
+        if (uid.empty() && uin > 0) {
+            uid = resolveUidFromKernelSync(isolate, context, uin);
+        }
+        if (!uid.empty() && (uin <= 0 || nick.empty())) {
+            if (const auto base = queryCachedBaseProfileSync(isolate, context, uid)) {
+                if (uin <= 0) {
+                    uin = base->uin;
+                }
+                if (nick.empty()) {
+                    nick = base->nickname;
+                }
+            }
+            if (uin <= 0) {
+                uin = resolveUinFromKernelSync(isolate, context, uid);
+            }
+        }
+
+        if (uin > 0 || !uid.empty() || !nick.empty()) {
+            NtStore::instance().setSelfAccount(uin, uid, nick, true);
+        } else {
+            NtStore::instance().setOnline(true);
         }
     }
 

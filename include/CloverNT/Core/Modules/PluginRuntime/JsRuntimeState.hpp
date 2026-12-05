@@ -139,6 +139,10 @@ struct JsRuntime::State {
     v8::Global<v8::Function>            mOriginalModuleLoad;
     v8::Global<v8::Function>            mPatchedModuleLoad;
     bool                                mModuleLoadPatched{};
+    v8::Global<v8::Object>              mProcessObj;
+    v8::Global<v8::Function>            mOriginalProcessDlopen;
+    v8::Global<v8::Function>            mPatchedProcessDlopen;
+    bool                                mProcessDlopenPatched{};
     v8::Global<v8::Function>            mRendererLogListener;
     v8::Global<v8::Function>            mSessionCreatedListener;
     v8::Global<v8::Function>            mAppQuitListener;
