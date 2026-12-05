@@ -32,8 +32,9 @@ void forEachV8MapOrObject(v8::Isolate*                                          
 [[nodiscard]] auto resolveKernelService(v8::Isolate* isolate, v8::Local<v8::Context> ctx, std::string_view serviceName)
         -> v8::Local<v8::Object>;
 
-[[nodiscard]] auto invokeKernelJson(std::string serviceName, std::string methodName, const std::string& argsJson = "[]")
-        -> Async::Future<std::string>;
+[[nodiscard]] auto invokeKernelJson(std::string_view serviceName,
+                                    std::string_view methodName,
+                                    std::string_view argsJson = "[]") -> Async::Future<std::string>;
 
 template <class BuildArgsFn>
 [[nodiscard]] auto callKernelVoid(const std::string_view serviceName,

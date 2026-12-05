@@ -1644,7 +1644,7 @@ auto SystemService::getVersionInfo() const -> VersionInfo {
     return VersionInfo{
             .appName         = "CloverNT",
             .appVersion      = CLOVERNT_VERSION_FULL,
-            .protocolVersion = CloverQQVersion(),
+            .protocolVersion = env.qqVersion,
             .runtimeMode     = env.mode,
             .qqVersion       = env.qqVersion,
             .buildId         = env.buildId,

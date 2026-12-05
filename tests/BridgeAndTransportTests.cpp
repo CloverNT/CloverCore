@@ -386,9 +386,9 @@ void testWorkerPoolAsyncAndAutomaticWireRpc() {
     const auto  mainThreadId = std::this_thread::get_id();
     std::atomic ranOffMainThread{false};
 
+    std::vector<Bridge::ScopedHandle> handles;
     {
-        std::vector<Bridge::ScopedHandle> handles;
-        const Reflect::ScopedOwnerPlugin  owner{"ComputePlugin#native"};
+        const Reflect::ScopedOwnerPlugin owner{"ComputePlugin#native"};
 
         // Sync C++ handler scheduled onto WorkerPool + exposed to Renderer
         auto heavyId = Bridge::Bridge::handle(

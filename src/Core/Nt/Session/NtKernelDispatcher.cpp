@@ -324,8 +324,9 @@ auto resolveKernelService(v8::Isolate* isolate, const v8::Local<v8::Context> ctx
     return {};
 }
 
-auto invokeKernelJson(const std::string& serviceName, const std::string& methodName, const std::string& argsJson)
-        -> Async::Future<std::string> {
+auto invokeKernelJson(const std::string_view serviceName,
+                      const std::string_view methodName,
+                      const std::string_view argsJson) -> Async::Future<std::string> {
     nlohmann::json parsedArgs = nlohmann::json::array();
     if (!argsJson.empty()) {
         parsedArgs = nlohmann::json::parse(argsJson, nullptr, false);

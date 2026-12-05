@@ -143,10 +143,11 @@ jobs:
           -D CMAKE_C_COMPILER=clang-${{ env.LLVM_VERSION }} -D CMAKE_CXX_COMPILER=clang++-${{ env.LLVM_VERSION }}
           -D CLOVERNT_GENERATE_DTS=OFF
 
-      - name: Build & Test Desktop
-        run: |
-          cmake --build build-desktop
-          ctest --test-dir build-desktop --output-on-failure
+      - name: Build Desktop
+        run: cmake --build build-desktop
+
+      - name: Test Desktop
+        run: ctest --test-dir build-desktop --output-on-failure
 
       - name: Configure Headless (Windows)
         if: matrix.target.os == 'windows'
@@ -166,10 +167,11 @@ jobs:
           -D CMAKE_C_COMPILER=clang-${{ env.LLVM_VERSION }} -D CMAKE_CXX_COMPILER=clang++-${{ env.LLVM_VERSION }}
           -D CLOVERNT_GENERATE_DTS=OFF
 
-      - name: Build & Test Headless
-        run: |
-          cmake --build build-headless
-          ctest --test-dir build-headless --output-on-failure
+      - name: Build Headless
+        run: cmake --build build-headless
+
+      - name: Test Headless
+        run: ctest --test-dir build-headless --output-on-failure
 
       - name: Download framework
         uses: actions/download-artifact@v7

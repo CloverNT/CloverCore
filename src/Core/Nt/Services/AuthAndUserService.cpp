@@ -154,7 +154,7 @@ bool NtEngineServiceBackend::isOnline() const noexcept {
 
 auto NtEngineServiceBackend::invokeKernel(std::string serviceName, std::string methodName, std::string argsJson)
         -> Async::Future<std::string> {
-    return invokeKernelJson(std::move(serviceName), std::move(methodName), std::move(argsJson));
+    return invokeKernelJson(serviceName, methodName, argsJson);
 }
 
 auto NtEngineServiceBackend::getSelfInfo() -> Async::Future<Nt::AccountInfo> {

@@ -335,7 +335,10 @@ if (CLOVERNT_BUILD_TESTS)
             ${CloverNT_SYSTEM_MACRO}
             ${CloverNT_ARCH_MACRO}
     )
-    target_link_libraries(CloverTestBase PUBLIC nlohmann_json::nlohmann_json CloverNT::Runtime)
+    target_include_directories(CloverTestBase SYSTEM PUBLIC
+            $<TARGET_PROPERTY:CloverNT::Runtime,INTERFACE_INCLUDE_DIRECTORIES>
+    )
+    target_link_libraries(CloverTestBase PUBLIC nlohmann_json::nlohmann_json)
     if (WIN32)
         target_link_libraries(CloverTestBase PUBLIC dbghelp)
     else ()
