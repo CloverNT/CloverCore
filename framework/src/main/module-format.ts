@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 
 import { type Node, parse } from "acorn";
@@ -24,6 +24,15 @@ export function safeRealpathWithin(candidatePath: string, rootDir: string): stri
     }
 }
 
+function isRegularFile(filePath: string): boolean {
+    try {
+        return statSync(filePath).isFile();
+    }
+    catch {
+        return false;
+    }
+}
+
 export function locateSdkDir(coreDir: string): string | null {
     if (!coreDir) {
         return null;
@@ -43,53 +52,95 @@ export function locateSdkDir(coreDir: string): string | null {
     return null;
 }
 
-export function resolveBuiltinSdkSubpath(specifier: string): string | null {
-    if (specifier === "@clovernt/sdk") {
-        return "sdk/index.js";
+function sanitizeBuiltinSubpath(raw: string): string | null {
+    if (!raw || raw.startsWith("/") || raw.endsWith("/")) {
+        return null;
     }
-    if (specifier.startsWith("@clovernt/sdk/")) {
-        let sub = specifier.slice("@clovernt/sdk/".length);
-        if (!sub || sub.includes("..") || sub.includes("\\")) {
+    for (let i = 0; i < raw.length; i += 1) {
+        const code = raw.charCodeAt(i);
+        const ch = raw[i];
+        if (code <= 0x1F || ch === "\\" || ch === ":" || ch === "?" || ch === "#" || ch === "%") {
             return null;
         }
-        if (!sub.endsWith(".js")) {
-            sub += ".js";
-        }
-        return sub.startsWith("shared/")
-            ? sub
-            : `sdk/${sub}`;
     }
-    switch (specifier) {
-        case "clover:core":
-            return "sdk/builtins/core.js";
-        case "clover:nt":
-            return "sdk/builtins/nt.js";
-        case "clover:events":
-            return "sdk/builtins/events.js";
-        case "clover:bridge":
-            return "sdk/builtins/bridge.js";
-        case "clover:packet":
-            return "sdk/builtins/packet.js";
-        case "clover:storage":
-            return "sdk/builtins/storage.js";
-        case "clover:renderer":
-            return "sdk/builtins/renderer.js";
-        case "clover:settings":
-            return "sdk/settings.js";
-        default:
+    for (const seg of raw.split("/")) {
+        if (!seg || seg === "." || seg === "..") {
             return null;
+        }
     }
+    if (raw.endsWith(".d") || raw.endsWith(".d.js") || raw.endsWith(".d.mjs") || raw.endsWith(".d.ts")) {
+        return null;
+    }
+    return raw;
 }
 
-export function resolveBuiltinSdkFile(sdkDir: string | null, specifier: string): string | null {
+function appendBuiltinSubpathCandidates(out: string[], prefix: string, subpath: string): void {
+    const base = `${prefix}${subpath}`;
+    if (subpath.endsWith(".js") || subpath.endsWith(".mjs") || subpath.endsWith(".cjs")) {
+        out.push(base);
+        return;
+    }
+    out.push(`${base}.js`, `${base}/index.js`);
+}
+
+export function resolveBuiltinSdkCandidates(specifier: string, isHeadless = false): string[] {
+    if (isHeadless && specifier === "electron") {
+        return ["sdk/builtins/electron-headless.js"];
+    }
+    if (specifier === "@clovernt/sdk") {
+        return ["sdk/index.js"];
+    }
+    if (specifier.startsWith("@clovernt/sdk/")) {
+        const sub = sanitizeBuiltinSubpath(specifier.slice("@clovernt/sdk/".length));
+        if (!sub) {
+            return [];
+        }
+        const candidates: string[] = [];
+        appendBuiltinSubpathCandidates(candidates, "sdk/", sub);
+        appendBuiltinSubpathCandidates(candidates, "", sub);
+        return candidates;
+    }
+    if (specifier.startsWith("clover:")) {
+        const sub = sanitizeBuiltinSubpath(specifier.slice("clover:".length));
+        if (!sub) {
+            return [];
+        }
+        const candidates: string[] = [];
+        appendBuiltinSubpathCandidates(candidates, "sdk/builtins/", sub);
+        appendBuiltinSubpathCandidates(candidates, "sdk/", sub);
+        return candidates;
+    }
+    return [];
+}
+
+export function resolveBuiltinSdkSubpath(specifier: string, sdkDir?: string | null, isHeadless = false): string | null {
+    const candidates = resolveBuiltinSdkCandidates(specifier, isHeadless);
+    if (candidates.length === 0) {
+        return null;
+    }
+    if (!sdkDir) {
+        return candidates[0];
+    }
+    for (const rel of candidates) {
+        const resolved = safeRealpathWithin(join(sdkDir, rel), sdkDir);
+        if (resolved && isRegularFile(resolved)) {
+            return rel;
+        }
+    }
+    return null;
+}
+
+export function resolveBuiltinSdkFile(sdkDir: string | null, specifier: string, isHeadless = false): string | null {
     if (!sdkDir) {
         return null;
     }
-    const rel = resolveBuiltinSdkSubpath(specifier);
-    if (!rel) {
-        return null;
+    for (const rel of resolveBuiltinSdkCandidates(specifier, isHeadless)) {
+        const resolved = safeRealpathWithin(join(sdkDir, rel), sdkDir);
+        if (resolved && isRegularFile(resolved)) {
+            return resolved;
+        }
     }
-    return safeRealpathWithin(join(sdkDir, rel), sdkDir);
+    return null;
 }
 
 function findNearestPackageType(filePath: string, stopDir?: string): ModuleFormat | null {

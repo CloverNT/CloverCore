@@ -4,6 +4,7 @@
 #include <CloverNT/API/Plugin/JsPlugin.hpp>
 #include <CloverNT/Core/Bindings/Registry.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/Binding.hpp>
+#include <CloverNT/Core/Modules/PluginRuntime/Bridge/EsmLoader.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/Lifecycle.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/ModuleResolver.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/ReflectBridge.hpp>
@@ -989,6 +990,10 @@ auto PluginLifecycle::load(JsRuntime::State& state, const Plugin::JsPlugin& plug
                     JsRuntime::State::unregisterPreloadOn(context, session.Get(isolate), record->preloadId);
                 }
             }
+            if (state.mEsmLoader && record->esmGraph) {
+                state.mEsmLoader->clearGraph(*record->esmGraph);
+                record->esmGraph.reset();
+            }
             if (!state.mModuleCache.IsEmpty()) {
                 for (const auto  cache = state.mModuleCache.Get(isolate);
                      auto const& cacheKey: newKeys(objectOwnKeys(context, cache), before)) {
@@ -1001,7 +1006,7 @@ auto PluginLifecycle::load(JsRuntime::State& state, const Plugin::JsPlugin& plug
         };
 
         const JsRuntime::State::ActiveOwnerScope ownerScope(state, key);
-        const auto loaded = state.loadEntryModule(context, *record->mainPath, record->epoch, record->format);
+        const auto loaded = state.loadEntryModule(context, *record->mainPath, *record);
         if (!loaded) {
             rollback();
             return unexpected(loaded.error());
@@ -1104,6 +1109,10 @@ auto PluginLifecycle::unload(JsRuntime::State& state, const std::string_view nam
         }
     }
 
+    if (state.mEsmLoader && record->esmGraph) {
+        state.mEsmLoader->clearGraph(*record->esmGraph);
+        record->esmGraph.reset();
+    }
     purgeCache(state, context, *record);
     state.notifyLifecycleHook("unload", *record);
 

@@ -11,6 +11,7 @@
 #if !defined(CloverNT_HEADLESS_MODE)
     #include <CloverNT/Core/Modules/PluginRuntime/Bridge/Electron.hpp>
 #endif
+#include <CloverNT/Core/Modules/PluginRuntime/Bridge/EsmLoader.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/Lifecycle.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/ModuleResolver.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/ReflectBridge.hpp>
@@ -107,10 +108,14 @@ namespace {
         std::vector<std::unique_ptr<JsRuntime::State::WebRequestHeadersMux>>                   headersMuxes;
         std::map<std::string, std::unique_ptr<JsRuntime::State::JsPluginRecord>, std::less<>>  records;
         std::map<std::string, std::shared_ptr<JsRuntime::State::LoaderCallbacks>, std::less<>> loaders;
+        std::unique_ptr<bridge::EsmLoader>                                                     esmLoader;
         Alka::Dispatcher                                                                       alkaDispatcher;
     };
 
 } // namespace
+
+JsRuntime::State::JsPluginRecord::JsPluginRecord()  = default;
+JsRuntime::State::JsPluginRecord::~JsPluginRecord() = default;
 
 JsRuntime::State::State(Callbacks callbacks)
     : mSelfCell(allocateImmortalSelfCell(this)), mCallbacks(std::move(callbacks)) {}
@@ -280,6 +285,15 @@ void JsRuntime::State::attach(node::Environment*           env,
     bridge::Clovernt::install(*this);
     bridge::CloverContext::setShuttingDown(false);
     bridge::ModuleResolver::install(*this);
+    mEsmLoader = std::make_unique<bridge::EsmLoader>(*this);
+    mEsmLoader->attach(isolate, context);
+    if (Host::isHeadless() && mElectron.IsEmpty()) {
+        const v8::TryCatch   tryCatch(isolate);
+        v8::Local<v8::Value> stubVal;
+        if (mEsmLoader->loadSdkBuiltinSync(context, "electron").ToLocal(&stubVal) && stubVal->IsObject()) {
+            mElectron.Reset(isolate, stubVal.As<v8::Object>());
+        }
+    }
     {
         std::lock_guard lock(mMutex);
         mHeadlessReady = Host::isHeadless();
@@ -353,46 +367,6 @@ auto JsRuntime::State::currentReloadEpoch(const std::string_view key) const -> s
     std::lock_guard lock(mMutex);
     if (const auto it = mReloadEpochs.find(std::string{key}); it != mReloadEpochs.end()) {
         return it->second;
-    }
-    return 0;
-}
-
-auto JsRuntime::State::resolveEpochForPath(const std::filesystem::path& filePath,
-                                           std::optional<std::string>*  outFormat) const -> std::uint64_t {
-    if (filePath.empty()) {
-        return 0;
-    }
-    std::lock_guard lock(mMutex);
-    if (!mCoreDir.empty() && CloverNT::Utils::System::IsPathInside(filePath, mCoreDir)) {
-        return 0;
-    }
-    if (!mActiveOwnerStack.empty()) {
-        const auto& activeKey = mActiveOwnerStack.back();
-        for (const auto& plugin: mQueue) {
-            if (plugin && Plugin::Detail::ownerKeyOf(*plugin) == activeKey &&
-                CloverNT::Utils::System::IsPathInside(filePath, plugin->directory())) {
-                if (outFormat != nullptr) {
-                    *outFormat = plugin->manifest().format;
-                }
-                if (const auto it = mReloadEpochs.find(activeKey); it != mReloadEpochs.end()) {
-                    return it->second;
-                }
-                return 0;
-            }
-        }
-    }
-    for (const auto& plugin: mQueue) {
-        if (!plugin || !CloverNT::Utils::System::IsPathInside(filePath, plugin->directory())) {
-            continue;
-        }
-        const std::string key = Plugin::Detail::ownerKeyOf(*plugin);
-        if (outFormat != nullptr) {
-            *outFormat = plugin->manifest().format;
-        }
-        if (const auto it = mReloadEpochs.find(key); it != mReloadEpochs.end()) {
-            return it->second;
-        }
-        return 0;
     }
     return 0;
 }
@@ -647,7 +621,12 @@ void JsRuntime::State::abandonHandlesOffThread() noexcept {
         leaked->headersMuxes            = std::move(mHeadersMuxes);
         leaked->records                 = std::move(mRecords);
         leaked->loaders                 = std::move(mLoaders);
+        if (mEsmLoader) {
+            mEsmLoader->abandonOffThread();
+            leaked->esmLoader = std::move(mEsmLoader);
+        }
         leaked->alkaDispatcher          = std::move(mAlkaDispatcher);
+        mLoadingRecord                  = nullptr;
 
         mEnv      = nullptr;
         mIsolate  = nullptr;
@@ -815,6 +794,11 @@ void JsRuntime::State::detachState() {
         const v8::Context::Scope contextScope(context);
         const v8::TryCatch       tryCatch(mIsolate);
 
+        if (mEsmLoader) {
+            mEsmLoader->detach(mIsolate);
+            mEsmLoader.reset();
+        }
+
         if (mModuleLoadPatched && !mModuleBuiltin.IsEmpty() && !mOriginalModuleLoad.IsEmpty()) {
             const auto mod = mModuleBuiltin.Get(mIsolate);
             if (const auto curLoad = getProp(context, mod, "_load");
@@ -922,6 +906,8 @@ void JsRuntime::State::detachState() {
         }
     }
     mBindings.clear();
+    mEsmLoader.reset();
+    mLoadingRecord = nullptr;
     mHeadersMuxes.clear();
     mRecords.clear();
     for (auto& session: mSessions) {
@@ -1315,109 +1301,28 @@ auto JsRuntime::State::requireModule(const v8::Local<v8::Context> context, const
     return userRequireValue.As<v8::Function>()->Call(context, context->Global(), 1, entryArgs);
 }
 
-auto JsRuntime::State::loadEntryModule(const v8::Local<v8::Context>      context,
-                                       const std::filesystem::path&      entryPath,
-                                       const std::uint64_t               epoch,
-                                       const std::optional<std::string>& format) const -> Expected<ModuleLoadOutcome> {
-    v8::Isolate* const isolate  = mIsolate != nullptr ? mIsolate : v8::Isolate::GetCurrent();
-    const std::string  pathStr  = entryPath.string();
-    const auto         ext      = entryPath.extension().string();
-    const bool         forceCjs = (ext == ".cjs") || (format && *format == "cjs" && ext != ".mjs");
-    const bool         forceEsm = (ext == ".mjs") || (format && *format == "esm" && ext != ".cjs");
+auto JsRuntime::State::loadEntryModule(const v8::Local<v8::Context> context,
+                                       const std::filesystem::path& entryPath,
+                                       JsPluginRecord&              record) -> Expected<ModuleLoadOutcome> {
+    if (!mEsmLoader) {
+        return jsError("ESM loader is not initialized", CommonErrorCode::Inactive);
+    }
+    JsPluginRecord* prevLoading;
+    {
+        std::lock_guard lock(mMutex);
+        prevLoading    = mLoadingRecord;
+        mLoadingRecord = &record;
+    }
+    struct LoadingGuard {
+        State&          state;
+        JsPluginRecord* prev;
+        ~LoadingGuard() {
+            std::lock_guard lock(state.mMutex);
+            state.mLoadingRecord = prev;
+        }
+    } guard{.state = *this, .prev = prevLoading};
 
-    if (forceCjs || (epoch == 0 && !forceEsm)) {
-        const v8::TryCatch   reqCatch(isolate);
-        v8::Local<v8::Value> syncExports;
-        if (requireModule(context, pathStr).ToLocal(&syncExports)) {
-            return ModuleLoadOutcome{.isAsync = false, .exports = syncExports};
-        }
-        std::string errCode;
-        if (reqCatch.HasCaught() && !reqCatch.Exception().IsEmpty() && reqCatch.Exception()->IsObject()) {
-            if (const auto codeVal = getProp(context, reqCatch.Exception().As<v8::Object>(), "code");
-                !codeVal.IsEmpty() && codeVal->IsString()) {
-                errCode = toUtf8(isolate, codeVal);
-            }
-        }
-        if (forceCjs || (errCode != "ERR_REQUIRE_ESM" && errCode != "ERR_REQUIRE_ASYNC_MODULE" &&
-                         errCode != "ERR_INTERNAL_ASSERTION")) {
-            if (reqCatch.HasCaught()) {
-                logger().error(
-                        "Module '{}' failed to load: {}", pathStr, describeException(isolate, context, reqCatch));
-            }
-            return jsError(reqCatch.HasCaught() ? extractExceptionMessage(isolate, context, reqCatch)
-                                                : "module require failed",
-                           CommonErrorCode::CallbackFailed);
-        }
-    } else if (epoch == 0 && forceEsm && ext == ".mjs") {
-        const v8::TryCatch   reqCatch(isolate);
-        v8::Local<v8::Value> syncExports;
-        if (requireModule(context, pathStr).ToLocal(&syncExports)) {
-            return ModuleLoadOutcome{.isAsync = false, .exports = syncExports};
-        }
-        std::string errCode;
-        if (reqCatch.HasCaught() && !reqCatch.Exception().IsEmpty() && reqCatch.Exception()->IsObject()) {
-            if (const auto codeVal = getProp(context, reqCatch.Exception().As<v8::Object>(), "code");
-                !codeVal.IsEmpty() && codeVal->IsString()) {
-                errCode = toUtf8(isolate, codeVal);
-            }
-        }
-        if (errCode != "ERR_REQUIRE_ESM" && errCode != "ERR_REQUIRE_ASYNC_MODULE" &&
-            errCode != "ERR_INTERNAL_ASSERTION") {
-            if (reqCatch.HasCaught()) {
-                logger().error(
-                        "Module '{}' failed to load: {}", pathStr, describeException(isolate, context, reqCatch));
-            }
-            return jsError(reqCatch.HasCaught() ? extractExceptionMessage(isolate, context, reqCatch)
-                                                : "ESM require failed",
-                           CommonErrorCode::CallbackFailed);
-        }
-    }
-
-    static constexpr std::string_view kImportSrc =
-            "(function(p, epoch) {\n"
-            "  const { pathToFileURL } = process.getBuiltinModule('node:url');\n"
-            "  const Module = process.getBuiltinModule('node:module');\n"
-            "  if (typeof Module.__cloverntImport !== 'function') {\n"
-            "    const helper = new Module('clovernt:esm-importer');\n"
-            "    helper._compile('module.exports = (href) => import(href);', 'clovernt-esm-importer.cjs');\n"
-            "    Module.__cloverntImport = helper.exports;\n"
-            "  }\n"
-            "  const u = pathToFileURL(p);\n"
-            "  if (epoch > 0) u.searchParams.set('v', String(epoch));\n"
-            "  return Module.__cloverntImport(u.href);\n"
-            "})";
-    const v8::TryCatch    impCatch(isolate);
-    v8::Local<v8::Script> script;
-    if (!v8::Script::Compile(context, v8Str(isolate, kImportSrc)).ToLocal(&script)) {
-        return jsError(extractExceptionMessage(isolate, context, impCatch), CommonErrorCode::CallbackFailed);
-    }
-    v8::Local<v8::Value> fnVal;
-    if (!script->Run(context).ToLocal(&fnVal) || !fnVal->IsFunction()) {
-        return jsError("failed to compile dynamic import bootstrap", CommonErrorCode::CallbackFailed);
-    }
-    v8::Local<v8::Value> argv[2] = {v8Str(isolate, pathStr), v8::Number::New(isolate, static_cast<double>(epoch))};
-    v8::Local<v8::Value> retVal;
-    if (!fnVal.As<v8::Function>()->Call(context, context->Global(), 2, argv).ToLocal(&retVal) || !retVal->IsPromise()) {
-        if (impCatch.HasCaught()) {
-            logger().error("Module '{}' import() threw: {}", pathStr, describeException(isolate, context, impCatch));
-        }
-        return jsError(impCatch.HasCaught() ? extractExceptionMessage(isolate, context, impCatch)
-                                            : "dynamic import() did not return a Promise",
-                       CommonErrorCode::CallbackFailed);
-    }
-
-    const auto promise = retVal.As<v8::Promise>();
-    isolate->PerformMicrotaskCheckpoint();
-    if (promise->State() == v8::Promise::kFulfilled) {
-        return ModuleLoadOutcome{.isAsync = false, .exports = promise->Result()};
-    }
-    if (promise->State() == v8::Promise::kRejected) {
-        const auto errVal = promise->Result();
-        const auto msg    = extractValueErrorMessage(isolate, context, errVal);
-        logger().error("Module '{}' ESM evaluation failed: {}", pathStr, msg);
-        return jsError(msg.empty() ? "ESM evaluation rejected" : msg, CommonErrorCode::CallbackFailed);
-    }
-    return ModuleLoadOutcome{.isAsync = true, .promise = promise};
+    return mEsmLoader->loadPluginEntry(context, entryPath, record);
 }
 
 v8::Local<v8::Value> JsRuntime::State::buildPluginInfoArray(const v8::Local<v8::Context> context) const {

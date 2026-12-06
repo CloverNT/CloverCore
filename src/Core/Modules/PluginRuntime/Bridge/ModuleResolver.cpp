@@ -1,21 +1,19 @@
 #include <CloverNT/API/HostEnv.hpp>
-#include <CloverNT/API/Plugin/JsPlugin.hpp>
-#include <CloverNT/API/Utils/System.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/Binding.hpp>
 #if !defined(CloverNT_HEADLESS_MODE)
     #include <CloverNT/Core/Modules/PluginRuntime/Bridge/Electron.hpp>
 #endif
+#include <CloverNT/Core/Modules/PluginRuntime/Bridge/EsmLoader.hpp>
+#include <CloverNT/Core/Modules/PluginRuntime/Bridge/EsmResolver.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/ModuleResolver.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/Support.hpp>
 #include <CloverNT/Core/Nt/Session/NtSessionBridge.hpp>
 
-#include <cctype>
 #include <filesystem>
 #include <mutex>
-#include <optional>
 #include <string>
 #include <string_view>
-#include <system_error>
+#include <utility>
 #include <vector>
 
 namespace CloverNT::Core::Modules::bridge {
@@ -52,167 +50,7 @@ namespace {
         }
     }
 
-    [[nodiscard]] int hexDigit(const char ch) noexcept {
-        if (ch >= '0' && ch <= '9') {
-            return ch - '0';
-        }
-        if (ch >= 'a' && ch <= 'f') {
-            return ch - 'a' + 10;
-        }
-        if (ch >= 'A' && ch <= 'F') {
-            return ch - 'A' + 10;
-        }
-        return -1;
-    }
-
-    [[nodiscard]] auto percentDecode(const std::string_view input) -> std::string {
-        std::string out;
-        out.reserve(input.size());
-        for (std::size_t i = 0; i < input.size(); ++i) {
-            if (input[i] == '%' && i + 2 < input.size()) {
-                const int hi = hexDigit(input[i + 1]);
-                const int lo = hexDigit(input[i + 2]);
-                if (hi >= 0 && lo >= 0) {
-                    out.push_back(static_cast<char>((hi << 4) | lo));
-                    i += 2;
-                    continue;
-                }
-            }
-            out.push_back(input[i]);
-        }
-        return out;
-    }
-
-    [[nodiscard]] auto locateSdkRoot(const JsRuntime::State& state) -> std::filesystem::path {
-        std::filesystem::path coreDir;
-        {
-            std::lock_guard lock(state.mMutex);
-            coreDir = state.mCoreDir;
-        }
-        if (coreDir.empty()) {
-            return {};
-        }
-        const std::filesystem::path candidates[] = {
-                coreDir / "framework" / "sdk",
-                coreDir / "framework" / "dist" / "sdk",
-                coreDir.parent_path() / "framework" / "dist" / "sdk",
-                coreDir.parent_path().parent_path() / "framework" / "dist" / "sdk",
-                coreDir.parent_path().parent_path().parent_path() / "framework" / "dist" / "sdk",
-        };
-        std::error_code ec;
-        for (const auto& candidate: candidates) {
-            if (std::filesystem::is_regular_file(candidate / "sdk" / "index.js", ec) && !ec) {
-                return candidate.lexically_normal();
-            }
-        }
-        return {};
-    }
-
-    [[nodiscard]] auto mapBuiltinRelativePath(const std::string_view spec) -> std::string {
-        if (Host::isHeadless() && spec == "electron") {
-            return "sdk/builtins/electron-headless.js";
-        }
-        if (spec == "@clovernt/sdk") {
-            return "sdk/index.js";
-        }
-        if (spec.starts_with("@clovernt/sdk/")) {
-            auto sub = std::string{spec.substr(std::string_view{"@clovernt/sdk/"}.size())};
-            if (sub.empty() || sub.find("..") != std::string::npos || sub.find('\\') != std::string::npos) {
-                return {};
-            }
-            if (!sub.ends_with(".js")) {
-                sub += ".js";
-            }
-            if (sub.starts_with("shared/")) {
-                return sub;
-            }
-            return "sdk/" + sub;
-        }
-        if (spec == "clover:core") {
-            return "sdk/builtins/core.js";
-        }
-        if (spec == "clover:nt") {
-            return "sdk/builtins/nt.js";
-        }
-        if (spec == "clover:events") {
-            return "sdk/builtins/events.js";
-        }
-        if (spec == "clover:bridge") {
-            return "sdk/builtins/bridge.js";
-        }
-        if (spec == "clover:packet") {
-            return "sdk/builtins/packet.js";
-        }
-        if (spec == "clover:storage") {
-            return "sdk/builtins/storage.js";
-        }
-        if (spec == "clover:renderer") {
-            return "sdk/builtins/renderer.js";
-        }
-        if (spec == "clover:settings") {
-            return "sdk/settings.js";
-        }
-        return {};
-    }
-
-    [[nodiscard]] auto utf8ToPath(const std::string_view text) -> std::filesystem::path {
-        return {
-                std::u8string_view(reinterpret_cast<const char8_t*>(text.data()), text.size())};
-    }
-
 } // namespace
-
-void ModuleResolver::installEsmHooks(JsRuntime::State&            state,
-                                     v8::Isolate*                 isolate,
-                                     const v8::Local<v8::Context> context,
-                                     const v8::Local<v8::Object>  moduleBuiltin) {
-    if (const auto regHooksVal = getProp(context, moduleBuiltin, "registerHooks");
-        regHooksVal.IsEmpty() || !regHooksVal->IsFunction()) {
-        return;
-    }
-    const auto ext             = v8::External::New(isolate, state.selfCell());
-    const auto resolveBuiltinFn = makeFn(context, &ModuleResolver::onResolveBuiltinHook, ext);
-    const auto inspectUrlFn    = makeFn(context, &ModuleResolver::onInspectFileUrlHook, ext);
-    constexpr auto bootstrapSource = std::string_view{
-            "(function(Module, resolveBuiltin, inspectFileUrl) {\n"
-            "  const { pathToFileURL } = process.getBuiltinModule('node:url');\n"
-            "  Module.registerHooks({\n"
-            "    resolve(specifier, ctx, nextResolve) {\n"
-            "      if (typeof specifier === 'string') {\n"
-            "        const mapped = resolveBuiltin(specifier);\n"
-            "        if (typeof mapped === 'string' && mapped.length > 0) {\n"
-            "          return { url: pathToFileURL(mapped).href, shortCircuit: true };\n"
-            "        }\n"
-            "      }\n"
-            "      const resolved = nextResolve(specifier, ctx);\n"
-            "      if (resolved && typeof resolved.url === 'string' && resolved.url.startsWith('file://')) {\n"
-            "        const info = inspectFileUrl(resolved.url);\n"
-            "        if (info && info.epoch > 0) {\n"
-            "          const u = new URL(resolved.url);\n"
-            "          u.searchParams.set('v', String(info.epoch));\n"
-            "          return { ...resolved, url: u.href };\n"
-            "        }\n"
-            "      }\n"
-            "      return resolved;\n"
-            "    },\n"
-            "  });\n"
-            "})"};
-
-    const v8::TryCatch    tryCatch(isolate);
-    v8::Local<v8::Script> compiled;
-    if (!v8::Script::Compile(context, v8Str(isolate, bootstrapSource)).ToLocal(&compiled)) {
-        return;
-    }
-    v8::Local<v8::Value> fnVal;
-    if (!compiled->Run(context).ToLocal(&fnVal) || !fnVal->IsFunction()) {
-        return;
-    }
-    v8::Local<v8::Value> argv[3] = {moduleBuiltin, resolveBuiltinFn, inspectUrlFn};
-    if (fnVal.As<v8::Function>()->Call(context, context->Global(), 3, argv).IsEmpty() && tryCatch.HasCaught()) {
-        JsRuntime::State::logger().error("ModuleResolver::installEsmHooks failed: {}",
-                                         describeException(isolate, context, tryCatch));
-    }
-}
 
 void ModuleResolver::setWrapperObserver(WrapperLoadedCallback observer) {
     auto& [mutex, callback] = observerHolder();
@@ -222,44 +60,16 @@ void ModuleResolver::setWrapperObserver(WrapperLoadedCallback observer) {
 
 auto ModuleResolver::resolveBuiltinToDiskPath(const JsRuntime::State& state, const std::string_view spec)
         -> std::filesystem::path {
-    const auto rel = mapBuiltinRelativePath(spec);
-    if (rel.empty()) {
-        return {};
+    std::filesystem::path coreDir;
+    {
+        std::lock_guard lock(state.mMutex);
+        coreDir = state.mCoreDir;
     }
-    const auto sdkRoot = locateSdkRoot(state);
-    if (sdkRoot.empty()) {
-        return {};
-    }
-    const auto candidate = (sdkRoot / rel).lexically_normal();
-    if (std::error_code ec;
-        !Utils::System::IsPathInside(candidate, sdkRoot) || !std::filesystem::is_regular_file(candidate, ec) || ec) {
-        return {};
-    }
-    return candidate;
+    return EsmResolver::resolveBuiltinToDiskPath(coreDir, spec, Host::isHeadless());
 }
 
-auto ModuleResolver::fileUrlOrPathToPath(std::string_view raw) -> std::filesystem::path {
-    if (raw.empty()) {
-        return {};
-    }
-    if (const auto qPos = raw.find_first_of("?#"); qPos != std::string_view::npos) {
-        raw = raw.substr(0, qPos);
-    }
-    if (raw.starts_with("file://")) {
-        raw = raw.substr(std::string_view{"file://"}.size());
-        if (raw.starts_with("localhost/")) {
-            raw = raw.substr(std::string_view{"localhost"}.size());
-        }
-        std::string decoded = percentDecode(raw);
-#if defined(CloverNT_SYSTEM_WINDOWS)
-        if (decoded.size() >= 3 && decoded[0] == '/' &&
-            std::isalpha(static_cast<unsigned char>(decoded[1])) != 0 && decoded[2] == ':') {
-            decoded.erase(decoded.begin());
-        }
-#endif
-        return utf8ToPath(decoded).lexically_normal();
-    }
-    return utf8ToPath(raw).lexically_normal();
+auto ModuleResolver::fileUrlOrPathToPath(const std::string_view raw) -> std::filesystem::path {
+    return EsmResolver::fileUrlOrPathToPath(raw);
 }
 
 void ModuleResolver::install(JsRuntime::State& state) {
@@ -365,18 +175,6 @@ void ModuleResolver::install(JsRuntime::State& state) {
             (void) procObj->Set(context, v8Str(isolate, "dlopen"), patchedDlopen);
         }
     }
-
-    installEsmHooks(state, isolate, context, moduleObj);
-
-    if (Host::isHeadless() && state.mElectron.IsEmpty()) {
-        if (const auto stubPath = resolveBuiltinToDiskPath(state, "electron"); !stubPath.empty()) {
-            const v8::TryCatch   tryCatch(isolate);
-            v8::Local<v8::Value> stubVal;
-            if (state.requireModule(context, stubPath.string()).ToLocal(&stubVal) && stubVal->IsObject()) {
-                state.mElectron.Reset(isolate, stubVal.As<v8::Object>());
-            }
-        }
-    }
 }
 
 void ModuleResolver::onResolveFilename(const v8::FunctionCallbackInfo<v8::Value>& args) {
@@ -414,7 +212,10 @@ void ModuleResolver::onResolveFilename(const v8::FunctionCallbackInfo<v8::Value>
         }
         v8::Local<v8::Value> resolved;
         if (origVal.As<v8::Function>()
-                    ->Call(context, modVal.As<v8::Object>(), static_cast<int>(argv.size()), argv.empty() ? nullptr : argv.data())
+                    ->Call(context,
+                           modVal.As<v8::Object>(),
+                           static_cast<int>(argv.size()),
+                           argv.empty() ? nullptr : argv.data())
                     .ToLocal(&resolved)) {
             args.GetReturnValue().Set(resolved);
         }
@@ -437,15 +238,24 @@ void ModuleResolver::onModuleLoad(const v8::FunctionCallbackInfo<v8::Value>& arg
             return;
         }
 
-        const auto* cell          = cellVal->IsExternal()
-                                            ? static_cast<JsRuntime::State::SelfCell*>(cellVal.As<v8::External>()->Value())
-                                            : nullptr;
-        auto*       self          = cell != nullptr ? cell->state.load(std::memory_order_acquire) : nullptr;
-        const auto  original      = origVal.As<v8::Function>();
+        const auto* cell     = cellVal->IsExternal()
+                                       ? static_cast<JsRuntime::State::SelfCell*>(cellVal.As<v8::External>()->Value())
+                                       : nullptr;
+        auto*       self     = cell != nullptr ? cell->state.load(std::memory_order_acquire) : nullptr;
+        const auto  original = origVal.As<v8::Function>();
         const auto  moduleBuiltin = modVal.As<v8::Object>();
 
         const std::string request =
-                (args.Length() >= 1 && args[0]->IsString()) ? toUtf8(isolate, args[0]) : std::string{};
+                args.Length() >= 1 && args[0]->IsString() ? toUtf8(isolate, args[0]) : std::string{};
+
+        if (self != nullptr && self->mEsmLoader && !request.empty() &&
+            !resolveBuiltinToDiskPath(*self, request).empty()) {
+            v8::Local<v8::Value> sdkNs;
+            if (self->mEsmLoader->loadSdkBuiltinSync(context, request).ToLocal(&sdkNs)) {
+                args.GetReturnValue().Set(sdkNs);
+            }
+            return;
+        }
 
         std::vector<v8::Local<v8::Value>> argv;
         argv.reserve(static_cast<std::size_t>(args.Length()));
@@ -524,55 +334,6 @@ void ModuleResolver::onProcessDlopen(const v8::FunctionCallbackInfo<v8::Value>& 
             !exportsVal.IsEmpty() && exportsVal->IsObject()) {
             notifyWrapperObserver(isolate, context, exportsVal.As<v8::Object>());
         }
-    });
-}
-
-void ModuleResolver::onResolveBuiltinHook(const v8::FunctionCallbackInfo<v8::Value>& args) {
-    guardedCallback(args, [&] {
-        const auto* state = stateOf(args);
-        if (state == nullptr || args.Length() < 1 || !args[0]->IsString()) {
-            return;
-        }
-        v8::Isolate* const isolate = args.GetIsolate();
-        const std::string  spec    = toUtf8(isolate, args[0]);
-        if (const auto path = resolveBuiltinToDiskPath(*state, spec); !path.empty()) {
-            args.GetReturnValue().Set(v8Str(isolate, path.string()));
-        }
-    });
-}
-
-void ModuleResolver::onInspectFileUrlHook(const v8::FunctionCallbackInfo<v8::Value>& args) {
-    guardedCallback(args, [&] {
-        const auto* state = stateOf(args);
-        if (state == nullptr || args.Length() < 1 || !args[0]->IsString()) {
-            return;
-        }
-        v8::Isolate* const isolate = args.GetIsolate();
-        const auto         context = isolate->GetCurrentContext();
-        const auto         fsPath  = fileUrlOrPathToPath(toUtf8(isolate, args[0]));
-        if (fsPath.empty()) {
-            return;
-        }
-        std::optional<std::string> format;
-        const auto                 epoch = state->resolveEpochForPath(fsPath, &format);
-        if (epoch == 0 && !format) {
-            return;
-        }
-        const auto out = v8::Object::New(isolate);
-        setProp(context, out, "epoch", v8::Number::New(isolate, static_cast<double>(epoch)));
-        if (format) {
-            setProp(context, out, "format", v8Str(isolate, *format));
-        }
-        {
-            std::lock_guard lock(state->mMutex);
-            for (const auto& plugin: state->mQueue) {
-                if (plugin && Utils::System::IsPathInside(fsPath, plugin->directory())) {
-                    setProp(context, out, "dir", v8Str(isolate, plugin->directory().string()));
-                    break;
-                }
-            }
-        }
-        args.GetReturnValue().Set(out);
     });
 }
 

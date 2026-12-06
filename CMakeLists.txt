@@ -234,6 +234,8 @@ set(CLOVER_CORE_COMMON_SOURCES
         src/Core/Modules/PluginRuntime/PluginResolver.cpp
         src/Core/Modules/PluginRuntime/JsRuntime.cpp
         src/Core/Modules/PluginRuntime/Bridge/Binding.cpp
+        src/Core/Modules/PluginRuntime/Bridge/EsmLoader.cpp
+        src/Core/Modules/PluginRuntime/Bridge/EsmResolver.cpp
         src/Core/Modules/PluginRuntime/Bridge/Lifecycle.cpp
         src/Core/Modules/PluginRuntime/Bridge/ModuleResolver.cpp
         src/Core/Modules/PluginRuntime/Bridge/Events.cpp
@@ -393,6 +395,11 @@ if (CLOVERNT_BUILD_TESTS)
             src/Core/Plugin/MixedPlugin.cpp
             src/Core/Plugin/NativePlugin.cpp
             src/Core/Plugin/PluginBase.cpp
+    )
+
+    clover_add_core_test(CloverEsmResolverTests
+            tests/EsmResolverTests.cpp
+            src/Core/Modules/PluginRuntime/Bridge/EsmResolver.cpp
     )
 
     clover_add_core_test(CloverNtProtocolTests

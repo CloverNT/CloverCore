@@ -181,3 +181,39 @@ test("resolveCloverUrlToFile serves active SDK and plugin files with @v<epoch> a
         assert.equal(helpers.resolveCloverUrlToFile(bad, sdkDir, getUnits), null, bad);
     }
 });
+
+test("resolveBuiltinSdkFile generically resolves clover:* and @clovernt/sdk/* with builtins priority and sdk fallback", () => {
+    const sdkDir = fs.mkdtempSync(join(scratch, "sdk-generic-"));
+    fs.mkdirSync(join(sdkDir, "sdk", "builtins"), { recursive: true });
+    fs.mkdirSync(join(sdkDir, "shared"), { recursive: true });
+
+    const ntSdk = join(sdkDir, "sdk", "nt.js");
+    const ntBuiltin = join(sdkDir, "sdk", "builtins", "nt.js");
+    const settingsSdk = join(sdkDir, "sdk", "settings.js");
+    const customBuiltin = join(sdkDir, "sdk", "builtins", "custom-mod.js");
+    const customSdk = join(sdkDir, "sdk", "extra-mod.js");
+    const ambientDecl = join(sdkDir, "sdk", "builtins", "ambient.d.js");
+    const sharedWire = join(sdkDir, "shared", "wire.js");
+
+    for (const f of [
+        ntSdk,
+        ntBuiltin,
+        settingsSdk,
+        customBuiltin,
+        customSdk,
+        ambientDecl,
+        sharedWire,
+    ]) {
+        fs.writeFileSync(f, "export {};\n");
+    }
+
+    assert.equal(helpers.resolveBuiltinSdkFile(sdkDir, "clover:nt"), fs.realpathSync(ntBuiltin));
+    assert.equal(helpers.resolveBuiltinSdkFile(sdkDir, "clover:settings"), fs.realpathSync(settingsSdk));
+    assert.equal(helpers.resolveBuiltinSdkFile(sdkDir, "clover:custom-mod"), fs.realpathSync(customBuiltin));
+    assert.equal(helpers.resolveBuiltinSdkFile(sdkDir, "clover:extra-mod"), fs.realpathSync(customSdk));
+    assert.equal(helpers.resolveBuiltinSdkFile(sdkDir, "@clovernt/sdk/nt"), fs.realpathSync(ntSdk));
+    assert.equal(helpers.resolveBuiltinSdkFile(sdkDir, "@clovernt/sdk/shared/wire"), fs.realpathSync(sharedWire));
+    assert.equal(helpers.resolveBuiltinSdkFile(sdkDir, "clover:ambient.d"), null);
+    assert.equal(helpers.resolveBuiltinSdkFile(sdkDir, "clover:../outside"), null);
+    assert.equal(helpers.resolveBuiltinSdkFile(sdkDir, "clover:missing"), null);
+});
