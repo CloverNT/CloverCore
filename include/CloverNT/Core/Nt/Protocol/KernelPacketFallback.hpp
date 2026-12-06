@@ -1,5 +1,4 @@
 #pragma once
-
 #include <CloverNT/API/Future.hpp>
 #include <CloverNT/API/Nt/Segments.hpp>
 #include <CloverNT/API/Nt/Types.hpp>
@@ -47,5 +46,23 @@ struct MultiForwardArkResult {
                                                  std::string                  prompt  = {},
                                                  std::string                  summary = {},
                                                  std::string source = {}) -> Async::Future<MultiForwardArkResult>;
+
+[[nodiscard]] auto fetchMultiForwardByResId(std::string resId) -> Async::Future<std::vector<Nt::MessageRecord>>;
+
+[[nodiscard]] auto queryGroupFileDownloadUrl0x6d6_2(std::int64_t groupId, std::string fileId, std::int32_t busId = 102)
+        -> Async::Future<std::string>;
+
+[[nodiscard]] auto queryGroupFileInfo0x6d8_0(std::int64_t groupId, std::string fileId)
+        -> Async::Future<std::optional<Nt::GroupFileInfo>>;
+
+[[nodiscard]] auto queryPrivateFileDownloadUrl0xe37_1200(std::string receiverUid,
+                                                         std::string fileUuid,
+                                                         std::string fileHash = {}) -> Async::Future<std::string>;
+
+[[nodiscard]] auto queryNtv2Rkey0x9067_202(bool isGroup) -> Async::Future<std::string>;
+
+[[nodiscard]] auto
+queryThirdPartySig(std::int32_t sigType, std::int64_t appId, std::int32_t clientBid, std::string guid = {})
+        -> Async::Future<std::string>;
 
 } // namespace CloverNT::Core::NtEngine::PacketFallback

@@ -7,8 +7,8 @@
         "noEmit": false,
         "outDir": "dist/sdk"
     },
-    "files": [
-        "src/sdk/index.ts"
-    ],
-    "include": []
+    "include": [
+        "src/sdk/*.ts",
+        "src/sdk/builtins/*.ts"
+    ]
 }

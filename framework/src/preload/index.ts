@@ -2,7 +2,7 @@ import { contextBridge, ipcRenderer, type IpcRendererEvent, webFrame } from "ele
 
 import { errorMessage, unwrapError } from "../shared/errors";
 import { fontCss, type FontSettings } from "../shared/fonts";
-import { Channel, type RendererEntry } from "../shared/ipc";
+import { Channel, type PreloadEntry, type RendererEntry } from "../shared/ipc";
 import { LogLevel, type LogSink, makeLogger } from "../shared/log";
 import { isTrustedOrigin } from "../shared/trust";
 
@@ -92,6 +92,28 @@ if (trusted) {
     if (isTopFrame && electronProcess.contextIsolated) {
         contextBridge.exposeInMainWorld("__clovernt_ipc__", api);
     }
+
+    if (typeof ipcRenderer.sendSync === "function") {
+        try {
+            const preloadEntries = ipcRenderer.sendSync(Channel.PreloadEntries) as PreloadEntry[] | undefined;
+            if (Array.isArray(preloadEntries)) {
+                for (const entry of preloadEntries) {
+                    try {
+                        // eslint-disable-next-line no-eval -- executes main-compiled preload module graph in isolated world
+                        const factory = (0, eval)(entry.code) as (req: NodeRequire, ctx: typeof api) => unknown;
+
+                        factory(require, api);
+                    }
+                    catch (error: unknown) {
+                        sink(LogLevel.Error, `clovernt:${entry.name}`, `preload entry failed: ${errorMessage(error)}`);
+                    }
+                }
+            }
+        }
+        catch (error: unknown) {
+            sink(LogLevel.Error, "clovernt-preload", `loading preload entries failed: ${errorMessage(error)}`);
+        }
+    }
 }
 
 let fontSheet: string | undefined;
@@ -128,12 +150,22 @@ if (trusted && isTopFrame) {
     void ipcRenderer.invoke(Channel.RendererEntries).then(
         async (entries: RendererEntry[]) => {
             await bootstrapReady;
-            for (const { name, source } of entries) {
-                await webFrame.executeJavaScript(`(function(){\n${source}\n})();`).catch((error: unknown) => {
-                    sink(LogLevel.Error, `clovernt:${name}`, `renderer entry failed: ${errorMessage(error)}`);
-                });
-            }
+            const payload = JSON.stringify(entries);
+            await webFrame.executeJavaScript(`window.__cloverntLoadRendererEntries__?.(${payload});`).catch(
+                (error: unknown) => {
+                    sink(LogLevel.Error, "clovernt-preload", `executing renderer entries failed: ${errorMessage(error)}`);
+                },
+            );
         },
         (error: unknown) => sink(LogLevel.Error, "clovernt-preload", `loading renderer entries failed: ${errorMessage(error)}`),
     );
+
+    ipcRenderer.on(Channel.RendererPluginUpdate, (_event, update: unknown) => {
+        void bootstrapReady.then(() => {
+            const payload = JSON.stringify(update);
+            return webFrame.executeJavaScript(`window.__cloverntApplyRendererUpdate__?.(${payload});`);
+        }).catch((error: unknown) => {
+            sink(LogLevel.Error, "clovernt-preload", `applying renderer plugin update failed: ${errorMessage(error)}`);
+        });
+    });
 }

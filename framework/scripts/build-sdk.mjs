@@ -20,7 +20,7 @@ mkdirSync(out, { recursive: true });
 
 await build({
     absWorkingDir: root,
-    entryPoints: ["src/sdk/*.ts", "src/shared/*.ts"],
+    entryPoints: ["src/sdk/*.ts", "src/sdk/builtins/*.ts", "src/shared/*.ts"],
     outbase: "src",
     outdir: "dist/sdk",
     bundle: false,
@@ -55,6 +55,13 @@ execFileSync(process.execPath, [
     join(root, "tsconfig.sdk.json"),
 ], { cwd: root, stdio: "inherit" });
 cpSync(join(root, "src", "clovernt.gen.d.ts"), join(out, "clovernt.gen.d.ts"));
+mkdirSync(join(out, "sdk", "builtins"), { recursive: true });
+cpSync(join(root, "src", "sdk", "builtins", "ambient.d.ts"), join(out, "sdk", "builtins", "ambient.d.ts"));
+const indexDtsPath = join(out, "sdk", "index.d.ts");
+const indexDtsContent = readFileSync(indexDtsPath, "utf8");
+if (!indexDtsContent.includes("./builtins/ambient.d.ts")) {
+    writeFileSync(indexDtsPath, `/// <reference path="./builtins/ambient.d.ts" />\n${indexDtsContent}`);
+}
 writeFileSync(join(out, "package.json"), "{\n  \"type\": \"module\"\n}\n");
 
 console.log(`@clovernt/sdk ESM -> ${out}`);

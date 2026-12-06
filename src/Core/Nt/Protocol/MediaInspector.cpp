@@ -505,9 +505,13 @@ auto inspectImage(const std::span<const std::uint8_t> data) -> ImageInspection {
         info.height     = static_cast<std::int32_t>(readBe32(data.data() + 20));
         info.ntPicType  = 1001;
         info.extension  = "png";
+        info.valid      = (info.width > 0 && info.height > 0);
         std::size_t pos = 8;
-        while (pos + 8 <= data.size()) {
+        while (pos + 12u <= data.size()) {
             const auto len = readBe32(data.data() + pos);
+            if (len > data.size() - pos - 12u) {
+                break;
+            }
             if (std::memcmp(data.data() + pos + 4, "acTL", 4) == 0) {
                 info.ntPicType  = 2001;
                 info.isAnimated = true;
@@ -529,24 +533,43 @@ auto inspectImage(const std::span<const std::uint8_t> data) -> ImageInspection {
         info.ntPicType  = 2000;
         info.extension  = "gif";
         info.isAnimated = true;
+        info.valid      = (info.width > 0 && info.height > 0);
         return info;
     }
 
     // WebP: RIFF....WEBP
-    if (data.size() >= 30 && std::memcmp(data.data(), "RIFF", 4) == 0 && std::memcmp(data.data() + 8, "WEBP", 4) == 0) {
-        info.ntPicType = 1002;
-        info.extension = "webp";
-        if (std::memcmp(data.data() + 12, "VP8X", 4) == 0) {
-            info.width      = static_cast<std::int32_t>((data[24] | (data[25] << 8) | (data[26] << 16)) + 1);
-            info.height     = static_cast<std::int32_t>((data[27] | (data[28] << 8) | (data[29] << 16)) + 1);
-            info.isAnimated = (data[20] & 0x02u) != 0;
-        } else if (std::memcmp(data.data() + 12, "VP8 ", 4) == 0) {
-            info.width  = readLe16(data.data() + 26) & 0x3FFFu;
-            info.height = readLe16(data.data() + 28) & 0x3FFFu;
-        } else if (std::memcmp(data.data() + 12, "VP8L", 4) == 0 && data.size() >= 25) {
-            const std::uint32_t bits = readLe32(data.data() + 21);
-            info.width               = static_cast<std::int32_t>((bits & 0x3FFFu) + 1);
-            info.height              = static_cast<std::int32_t>(((bits >> 14) & 0x3FFFu) + 1);
+    if (data.size() >= 20 && std::memcmp(data.data(), "RIFF", 4) == 0 && std::memcmp(data.data() + 8, "WEBP", 4) == 0) {
+        info.ntPicType  = 1002;
+        info.extension  = "webp";
+        std::size_t pos = 12;
+        while (pos + 8 <= data.size()) {
+            const auto chunkLen = readLe32(data.data() + pos + 4);
+            if (chunkLen > data.size() - pos - 8u) {
+                break;
+            }
+            const auto* cp = data.data() + pos + 8;
+            if (std::memcmp(data.data() + pos, "VP8X", 4) == 0 && chunkLen >= 10) {
+                info.width      = (cp[4] | (cp[5] << 8) | (cp[6] << 16)) + 1;
+                info.height     = (cp[7] | (cp[8] << 8) | (cp[9] << 16)) + 1;
+                info.isAnimated = (cp[0] & 0x02u) != 0;
+                info.valid      = info.width > 0 && info.height > 0;
+                break;
+            }
+            if (std::memcmp(data.data() + pos, "VP8 ", 4) == 0 && chunkLen >= 10 && cp[3] == 0x9Du && cp[4] == 0x01u &&
+                cp[5] == 0x2Au) {
+                info.width  = readLe16(cp + 6) & 0x3FFFu;
+                info.height = readLe16(cp + 8) & 0x3FFFu;
+                info.valid  = info.width > 0 && info.height > 0;
+                break;
+            }
+            if (std::memcmp(data.data() + pos, "VP8L", 4) == 0 && chunkLen >= 5 && cp[0] == 0x2Fu) {
+                const std::uint32_t bits = readLe32(cp + 1);
+                info.width               = static_cast<std::int32_t>((bits & 0x3FFFu) + 1);
+                info.height              = static_cast<std::int32_t>(((bits >> 14) & 0x3FFFu) + 1);
+                info.valid               = info.width > 0 && info.height > 0;
+                break;
+            }
+            pos += 8u + static_cast<std::size_t>(chunkLen) + (chunkLen & 1u);
         }
         return info;
     }
@@ -555,8 +578,9 @@ auto inspectImage(const std::span<const std::uint8_t> data) -> ImageInspection {
     if (data.size() >= 26 && data[0] == 'B' && data[1] == 'M') {
         info.width     = std::abs(static_cast<std::int32_t>(readLe32(data.data() + 18)));
         info.height    = std::abs(static_cast<std::int32_t>(readLe32(data.data() + 22)));
-        info.ntPicType = 1003;
+        info.ntPicType = 1005;
         info.extension = "bmp";
+        info.valid     = (info.width > 0 && info.height > 0);
         return info;
     }
 
@@ -592,6 +616,7 @@ auto inspectImage(const std::span<const std::uint8_t> data) -> ImageInspection {
                 if (segLen >= 7) {
                     info.height = readBe16(data.data() + pos + 3);
                     info.width  = readBe16(data.data() + pos + 5);
+                    info.valid  = (info.width > 0 && info.height > 0);
                 }
                 break;
             }
@@ -610,33 +635,9 @@ auto inspectImageFile(const std::filesystem::path& path) -> ImageInspection {
 
 auto inspectAudio(const std::span<const std::uint8_t> data) -> AudioInspection {
     AudioInspection info{};
-    if (data.size() < 12) {
+    if (data.size() < 6) {
         return info;
     }
-
-    auto computeWaveAmplitudes = [&](const std::size_t payloadOffset) {
-        if (payloadOffset >= data.size()) {
-            return;
-        }
-        const auto payload = data.subspan(payloadOffset);
-        if (payload.empty()) {
-            return;
-        }
-        for (std::size_t w = 0; w < info.waveAmplitudes.size(); ++w) {
-            const std::size_t beg    = (payload.size() * w) / info.waveAmplitudes.size();
-            const std::size_t end    = (std::max) (beg + 1, (payload.size() * (w + 1)) / info.waveAmplitudes.size());
-            std::uint64_t     acc    = 0;
-            std::size_t       cnt    = 0;
-            const std::size_t stride = (std::max<std::size_t>) (1, (end - beg) / 64);
-            for (std::size_t idx = beg; idx < end && idx < payload.size(); idx += stride) {
-                const int centered = std::abs(static_cast<int>(payload[idx]) - 128);
-                acc += static_cast<std::uint64_t>(centered);
-                ++cnt;
-            }
-            const int avg          = cnt > 0 ? static_cast<int>(acc / cnt) : 32;
-            info.waveAmplitudes[w] = std::clamp(20 + avg * 2, 18, 220);
-        }
-    };
 
     // Tencent SILK v3 (optional leading 0x02 before "#!SILK_V3")
     std::size_t silkOffset = 0;
@@ -649,35 +650,49 @@ auto inspectAudio(const std::span<const std::uint8_t> data) -> AudioInspection {
         isSilk     = true;
     }
     if (isSilk) {
-        info.format        = "silk";
-        std::size_t frames = 0;
-        std::size_t pos    = silkOffset;
+        info.format = "silk";
+        info.valid  = true;
+        std::vector<std::uint16_t> frameLengths;
+        std::size_t                pos = silkOffset;
         while (pos + 2 <= data.size()) {
             const auto blockBytes = static_cast<std::int16_t>(readLe16(data.data() + pos));
             pos += 2;
-            if (blockBytes < 0) {
+            if (blockBytes < 0 || pos + static_cast<std::size_t>(blockBytes) > data.size()) {
                 break;
             }
-            if (pos + static_cast<std::size_t>(blockBytes) > data.size()) {
-                break;
-            }
+            frameLengths.push_back(static_cast<std::uint16_t>(blockBytes));
             pos += static_cast<std::size_t>(blockBytes);
-            ++frames;
         }
-        info.durationSeconds = (std::max) (1, static_cast<std::int32_t>(std::ceil(static_cast<double>(frames) * 0.02)));
-        computeWaveAmplitudes(silkOffset);
+        info.durationSeconds =
+                (std::max) (1, static_cast<std::int32_t>(std::ceil(static_cast<double>(frameLengths.size()) * 0.02)));
+        if (!frameLengths.empty()) {
+            for (std::size_t w = 0; w < info.waveAmplitudes.size(); ++w) {
+                const std::size_t beg = (frameLengths.size() * w) / info.waveAmplitudes.size();
+                const std::size_t end =
+                        (std::max) (beg + 1, (frameLengths.size() * (w + 1)) / info.waveAmplitudes.size());
+                std::uint64_t sum = 0;
+                std::size_t   cnt = 0;
+                for (std::size_t i = beg; i < end && i < frameLengths.size(); ++i) {
+                    sum += frameLengths[i];
+                    ++cnt;
+                }
+                const int avgLen       = cnt > 0 ? static_cast<int>(sum / cnt) : 0;
+                info.waveAmplitudes[w] = std::clamp(18 + avgLen * 2, 18, 220);
+            }
+        }
         return info;
     }
 
-    // AMR-NB: "#!AMR\n"
+    // AMR-NB: "#!AMR\n" & AMR-WB: "#!AMR-WB\n"
     if (data.size() >= 6 && std::memcmp(data.data(), "#!AMR\n", 6) == 0) {
-        static constexpr std::array<int, 16> kAmrFrameSizes = {12, 13, 15, 17, 19, 20, 26, 31, 5, 0, 0, 0, 0, 0, 0, 0};
-        info.format                                         = "amr";
-        std::size_t frames                                  = 0;
-        std::size_t pos                                     = 6;
+        static constexpr std::array<int, 16> kAmrNbSizes = {12, 13, 15, 17, 19, 20, 26, 31, 5, 5, 5, 4, 0, 0, 0, 0};
+        info.format                                      = "amr";
+        info.valid                                       = true;
+        std::size_t frames                               = 0;
+        std::size_t pos                                  = 6;
         while (pos < data.size()) {
             const int mode = (data[pos] >> 3) & 0x0F;
-            const int step = 1 + kAmrFrameSizes[mode];
+            const int step = 1 + kAmrNbSizes[mode];
             if (pos + static_cast<std::size_t>(step) > data.size()) {
                 break;
             }
@@ -685,23 +700,53 @@ auto inspectAudio(const std::span<const std::uint8_t> data) -> AudioInspection {
             ++frames;
         }
         info.durationSeconds = (std::max) (1, static_cast<std::int32_t>(std::ceil(static_cast<double>(frames) * 0.02)));
-        computeWaveAmplitudes(6);
+        return info;
+    }
+    if (data.size() >= 9 && std::memcmp(data.data(), "#!AMR-WB\n", 9) == 0) {
+        static constexpr std::array kAmrWbSizes = {17, 23, 32, 36, 40, 46, 50, 58, 60, 5, 0, 0, 0, 0, 0, 0};
+        info.format                             = "amr";
+        info.valid                              = true;
+        std::size_t frames                      = 0;
+        std::size_t pos                         = 9;
+        while (pos < data.size()) {
+            const int mode = (data[pos] >> 3) & 0x0F;
+            const int step = 1 + kAmrWbSizes[mode];
+            if (pos + static_cast<std::size_t>(step) > data.size()) {
+                break;
+            }
+            pos += static_cast<std::size_t>(step);
+            ++frames;
+        }
+        info.durationSeconds = (std::max) (1, static_cast<std::int32_t>(std::ceil(static_cast<double>(frames) * 0.02)));
         return info;
     }
 
     // WAV: RIFF....WAVE
-    if (data.size() >= 44 && std::memcmp(data.data(), "RIFF", 4) == 0 && std::memcmp(data.data(), "RIFF", 4) == 0 &&
-        std::memcmp(data.data() + 8, "WAVE", 4) == 0) {
-        info.format            = "wav";
-        std::uint32_t byteRate = 0;
-        std::uint32_t dataSize = 0;
-        std::size_t   pos      = 12;
+    if (data.size() >= 44 && std::memcmp(data.data(), "RIFF", 4) == 0 && std::memcmp(data.data() + 8, "WAVE", 4) == 0) {
+        info.format                 = "wav";
+        info.valid                  = true;
+        std::uint16_t audioFormat   = 1;
+        std::uint32_t byteRate      = 0;
+        std::uint16_t bitsPerSample = 16;
+        std::size_t   dataOffset    = 0;
+        std::size_t   dataSize      = 0;
+        std::size_t   pos           = 12;
         while (pos + 8 <= data.size()) {
             const auto chunkLen = readLe32(data.data() + pos + 4);
-            if (std::memcmp(data.data() + pos, "fmt ", 4) == 0 && pos + 8 + 12 <= data.size()) {
-                byteRate = readLe32(data.data() + pos + 16);
+            if (chunkLen > data.size() - pos - 8u) {
+                if (std::memcmp(data.data() + pos, "data", 4) == 0) {
+                    dataOffset = pos + 8u;
+                    dataSize   = data.size() - dataOffset;
+                }
+                break;
+            }
+            if (std::memcmp(data.data() + pos, "fmt ", 4) == 0 && chunkLen >= 16) {
+                audioFormat   = readLe16(data.data() + pos + 8);
+                byteRate      = readLe32(data.data() + pos + 16);
+                bitsPerSample = readLe16(data.data() + pos + 22);
             } else if (std::memcmp(data.data() + pos, "data", 4) == 0) {
-                dataSize = chunkLen;
+                dataOffset = pos + 8u;
+                dataSize   = chunkLen;
                 break;
             }
             pos += 8u + static_cast<std::size_t>(chunkLen) + (chunkLen & 1u);
@@ -710,27 +755,138 @@ auto inspectAudio(const std::span<const std::uint8_t> data) -> AudioInspection {
             info.durationSeconds =
                     (std::max) (1, static_cast<std::int32_t>(std::ceil(static_cast<double>(dataSize) / byteRate)));
         }
-        computeWaveAmplitudes(44);
+        if (dataOffset > 0 && dataSize > 0 && dataOffset + dataSize <= data.size()) {
+            const auto pcm        = data.subspan(dataOffset, dataSize);
+            const auto sampleStep = (std::max<std::size_t>) (1, bitsPerSample / 8);
+            const auto totalSamps = pcm.size() / sampleStep;
+            if (totalSamps > 0) {
+                for (std::size_t w = 0; w < info.waveAmplitudes.size(); ++w) {
+                    const std::size_t beg    = totalSamps * w / info.waveAmplitudes.size();
+                    const std::size_t end    = (std::max) (beg + 1, totalSamps * (w + 1) / info.waveAmplitudes.size());
+                    const std::size_t stride = (std::max<std::size_t>) (1, (end - beg) / 64);
+                    double            acc    = 0.0;
+                    std::size_t       cnt    = 0;
+                    for (std::size_t s = beg; s < end && s < totalSamps; s += stride) {
+                        const auto off = s * sampleStep;
+                        double     amp = 0.0;
+                        if (audioFormat == 1 && bitsPerSample == 8) {
+                            amp = std::abs(static_cast<int>(pcm[off]) - 128) / 128.0;
+                        } else if (audioFormat == 1 && bitsPerSample == 16 && off + 2 <= pcm.size()) {
+                            const auto v = static_cast<std::int16_t>(readLe16(pcm.data() + off));
+                            amp          = std::abs(v) / 32768.0;
+                        } else if (audioFormat == 1 && bitsPerSample == 24 && off + 3 <= pcm.size()) {
+                            std::int32_t v = pcm[off] | (pcm[off + 1] << 8) | (pcm[off + 2] << 16);
+                            if (v & 0x800000)
+                                v |= ~0xFFFFFF;
+                            amp = std::abs(v) / 8388608.0;
+                        } else if (audioFormat == 3 && bitsPerSample == 32 && off + 4 <= pcm.size()) {
+                            float fv = 0.0f;
+                            std::memcpy(&fv, pcm.data() + off, 4);
+                            amp = std::clamp(static_cast<double>(std::fabs(fv)), 0.0, 1.0);
+                        }
+                        acc += amp;
+                        ++cnt;
+                    }
+                    const double norm      = cnt > 0 ? (acc / static_cast<double>(cnt)) : 0.0;
+                    info.waveAmplitudes[w] = std::clamp(static_cast<int>(std::lround(18.0 + norm * 202.0)), 18, 220);
+                }
+            }
+        }
         return info;
     }
 
-    // OGG: "OggS"
-    if (std::memcmp(data.data(), "OggS", 4) == 0) {
-        info.format          = "ogg";
-        info.durationSeconds = (std::max) (1, static_cast<std::int32_t>(data.size() / 4000));
-        computeWaveAmplitudes(28);
+    // OGG (Opus / Vorbis): "OggS"
+    if (data.size() >= 28 && std::memcmp(data.data(), "OggS", 4) == 0) {
+        info.format                   = "ogg";
+        info.valid                    = true;
+        std::uint32_t      sampleRate = 48000;
+        const std::uint8_t segs0      = data[26];
+        if (27u + segs0 + 16u <= data.size()) {
+            const auto* pkt0 = data.data() + 27u + segs0;
+            if (std::memcmp(pkt0, "OpusHead", 8) == 0) {
+                sampleRate = 48000;
+            } else if (pkt0[0] == 0x01 && std::memcmp(pkt0 + 1, "vorbis", 6) == 0) {
+                const auto sr = readLe32(pkt0 + 12);
+                if (sr > 0) {
+                    sampleRate = sr;
+                }
+            }
+        }
+        // Scan backwards for last OggS page header to read 64-bit granule_position at +6..13
+        for (std::size_t i = data.size() - 14; i > 0; --i) {
+            if (data[i] == 'O' && data[i + 1] == 'g' && data[i + 2] == 'g' && data[i + 3] == 'S' && data[i + 4] == 0) {
+                const std::uint64_t granule = static_cast<std::uint64_t>(readLe32(data.data() + i + 6)) |
+                                              (static_cast<std::uint64_t>(readLe32(data.data() + i + 10)) << 32);
+                if (granule > 0 && granule != ~std::uint64_t{0} && sampleRate > 0) {
+                    info.durationSeconds = (std::max) (1,
+                                                       static_cast<std::int32_t>(
+                                                               std::ceil(static_cast<double>(granule) / sampleRate)));
+                    break;
+                }
+            }
+        }
         return info;
     }
 
-    // MP3 / ID3
-    if ((data[0] == 'I' && data[1] == 'D' && data[2] == '3') || (data[0] == 0xFF && (data[1] & 0xE0u) == 0xE0u)) {
-        info.format          = "mp3";
-        info.durationSeconds = (std::max) (1, static_cast<std::int32_t>(data.size() / 16000));
-        computeWaveAmplitudes(10);
-        return info;
+    // MP3 / ID3v2
+    std::size_t mp3Pos = 0;
+    if (data.size() >= 10 && data[0] == 'I' && data[1] == 'D' && data[2] == '3') {
+        const std::size_t tagSize =
+                ((static_cast<std::size_t>(data[6] & 0x7Fu) << 21) | (static_cast<std::size_t>(data[7] & 0x7Fu) << 14) |
+                 (static_cast<std::size_t>(data[8] & 0x7Fu) << 7) | static_cast<std::size_t>(data[9] & 0x7Fu));
+        mp3Pos = 10u + tagSize;
+    }
+    while (mp3Pos + 4 <= data.size()) {
+        if (data[mp3Pos] == 0xFF && (data[mp3Pos + 1] & 0xE0u) == 0xE0u) {
+            const int verBits   = (data[mp3Pos + 1] >> 3) & 0x03;
+            const int layerBits = (data[mp3Pos + 1] >> 1) & 0x03;
+            const int brIdx     = (data[mp3Pos + 2] >> 4) & 0x0F;
+            const int srIdx     = (data[mp3Pos + 2] >> 2) & 0x03;
+            if (verBits != 1 && layerBits == 1 && brIdx > 0 && brIdx < 15 && srIdx < 3) { // Layer III
+                static constexpr int kBitratesV1[16] = {
+                        0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0};
+                static constexpr int kBitratesV2[16] = {
+                        0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0};
+                static constexpr int kSampleRates[3] = {44100, 48000, 32000};
+                const bool           isMpeg1         = (verBits == 3);
+                const int            kbps            = isMpeg1 ? kBitratesV1[brIdx] : kBitratesV2[brIdx];
+                int                  sr              = kSampleRates[srIdx];
+                if (verBits == 2)
+                    sr /= 2;
+                else if (verBits == 0)
+                    sr /= 4;
+                const int samplesPerFrame = isMpeg1 ? 1152 : 576;
+
+                info.format = "mp3";
+                info.valid  = true;
+                // Check Xing / Info VBR frame count inside first frame
+                const bool isMono = ((data[mp3Pos + 3] >> 6) & 0x03) == 3;
+                if (const auto xingOff = mp3Pos + 4u + (isMpeg1 ? (isMono ? 17u : 32u) : (isMono ? 9u : 17u));
+                    xingOff + 12 <= data.size() && (std::memcmp(data.data() + xingOff, "Xing", 4) == 0 ||
+                                                    std::memcmp(data.data() + xingOff, "Info", 4) == 0)) {
+                    if (const auto flags = readBe32(data.data() + xingOff + 4); (flags & 0x01u) != 0) {
+                        if (const auto frames = readBe32(data.data() + xingOff + 8); frames > 0 && sr > 0) {
+                            info.durationSeconds =
+                                    (std::max) (1,
+                                                static_cast<std::int32_t>(
+                                                        std::ceil(static_cast<double>(frames) * samplesPerFrame / sr)));
+                            return info;
+                        }
+                    }
+                }
+                if (kbps > 0) {
+                    const auto audioBytes = data.size() - mp3Pos;
+                    info.durationSeconds =
+                            (std::max) (1,
+                                        static_cast<std::int32_t>(
+                                                std::ceil(static_cast<double>(audioBytes) * 8.0 / (kbps * 1000.0))));
+                }
+                return info;
+            }
+        }
+        ++mp3Pos;
     }
 
-    computeWaveAmplitudes(0);
     return info;
 }
 
@@ -774,33 +930,45 @@ auto inspectVideo(const std::span<const std::uint8_t> data) -> VideoInspection {
             if (std::memcmp(type, "moov", 4) == 0 || std::memcmp(type, "trak", 4) == 0) {
                 self(self, payloadPos, payloadEnd);
             } else if (std::memcmp(type, "mvhd", 4) == 0 && payloadPos + 20 <= payloadEnd) {
-                const std::uint8_t version = data[payloadPos];
-                if (version == 0 && payloadPos + 20 <= payloadEnd) {
+                if (const std::uint8_t version = data[payloadPos]; version == 0 && payloadPos + 20 <= payloadEnd) {
                     const auto timescale = readBe32(data.data() + payloadPos + 12);
-                    const auto duration  = readBe32(data.data() + payloadPos + 16);
-                    if (timescale > 0 && duration > 0) {
+                    if (const auto duration = readBe32(data.data() + payloadPos + 16); timescale > 0 && duration > 0) {
                         info.durationSeconds = (std::max) (1,
                                                            static_cast<std::int32_t>(std::llround(
                                                                    static_cast<double>(duration) / timescale)));
+                        info.valid           = true;
                     }
                 } else if (version == 1 && payloadPos + 32 <= payloadEnd) {
                     const auto timescale = readBe32(data.data() + payloadPos + 20);
-                    const auto duration  = readBe64(data.data() + payloadPos + 24);
-                    if (timescale > 0 && duration > 0) {
+                    if (const auto duration = readBe64(data.data() + payloadPos + 24); timescale > 0 && duration > 0) {
                         info.durationSeconds = (std::max) (1,
                                                            static_cast<std::int32_t>(std::llround(
                                                                    static_cast<double>(duration) / timescale)));
+                        info.valid           = true;
                     }
                 }
             } else if (std::memcmp(type, "tkhd", 4) == 0 && info.width == 0 && info.height == 0) {
                 const std::uint8_t version = data[payloadPos];
+                const std::size_t  matOff  = (version == 1) ? (payloadPos + 52) : (payloadPos + 40);
                 const std::size_t  whOff   = (version == 1) ? (payloadPos + 88) : (payloadPos + 76);
                 if (whOff + 8 <= payloadEnd) {
                     const auto wFixed = readBe32(data.data() + whOff);
                     const auto hFixed = readBe32(data.data() + whOff + 4);
                     if (wFixed > 0 && hFixed > 0) {
-                        info.width  = static_cast<std::int32_t>(wFixed >> 16);
-                        info.height = static_cast<std::int32_t>(hFixed >> 16);
+                        auto w = static_cast<std::int32_t>(wFixed >> 16);
+                        auto h = static_cast<std::int32_t>(hFixed >> 16);
+                        if (matOff + 20 <= payloadEnd) {
+                            const auto a = static_cast<std::int32_t>(readBe32(data.data() + matOff));
+                            const auto b = static_cast<std::int32_t>(readBe32(data.data() + matOff + 4));
+                            const auto c = static_cast<std::int32_t>(readBe32(data.data() + matOff + 12));
+                            const auto d = static_cast<std::int32_t>(readBe32(data.data() + matOff + 16));
+                            if (a == 0 && b != 0 && c != 0 && d == 0) {
+                                std::swap(w, h);
+                            }
+                        }
+                        info.width  = w;
+                        info.height = h;
+                        info.valid  = true;
                     }
                 }
             }
@@ -817,33 +985,47 @@ auto inspectVideoFile(const std::filesystem::path& path) -> VideoInspection {
     if (!ifs) {
         return VideoInspection{};
     }
-    const auto totalSize = static_cast<std::size_t>(ifs.tellg());
-    if (totalSize == 0) {
+    const auto endPos = ifs.tellg();
+    if (endPos <= 0) {
         return VideoInspection{};
     }
-    if (totalSize <= 8u * 1024u * 1024u) {
-        std::vector<std::uint8_t> buf(totalSize);
-        ifs.seekg(0, std::ios::beg);
-        ifs.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(totalSize));
-        return inspectVideo(buf);
-    }
-    std::vector<std::uint8_t> head(2u * 1024u * 1024u);
-    ifs.seekg(0, std::ios::beg);
-    ifs.read(reinterpret_cast<char*>(head.data()), static_cast<std::streamsize>(head.size()));
-    auto res = inspectVideo(head);
-    if (res.durationSeconds > 1 || res.width > 0) {
-        return res;
-    }
-    constexpr std::size_t     tailLen = 2u * 1024u * 1024u;
-    std::vector<std::uint8_t> tail(tailLen);
-    ifs.seekg(static_cast<std::streamoff>(totalSize - tailLen), std::ios::beg);
-    ifs.read(reinterpret_cast<char*>(tail.data()), static_cast<std::streamsize>(tail.size()));
-    for (std::size_t i = 4; i + 8 <= tail.size(); ++i) {
-        if (std::memcmp(tail.data() + i, "moov", 4) == 0) {
-            return inspectVideo(std::span<const std::uint8_t>{tail.data() + i - 4, tail.size() - (i - 4)});
+    const auto totalSize = static_cast<std::uint64_t>(endPos);
+    auto       readBe64  = [](const std::uint8_t* p) noexcept -> std::uint64_t {
+        return (static_cast<std::uint64_t>(readBe32(p)) << 32) | static_cast<std::uint64_t>(readBe32(p + 4));
+    };
+
+    std::uint64_t pos = 0;
+    while (pos + 8u <= totalSize) {
+        std::uint8_t hdr[16]{};
+        ifs.seekg(static_cast<std::streamoff>(pos), std::ios::beg);
+        if (!ifs.read(reinterpret_cast<char*>(hdr), 8)) {
+            break;
         }
+        std::uint64_t boxSize = readBe32(hdr);
+        std::uint64_t hdrSize = 8;
+        if (boxSize == 1) {
+            if (pos + 16u > totalSize || !ifs.read(reinterpret_cast<char*>(hdr + 8), 8)) {
+                break;
+            }
+            boxSize = readBe64(hdr + 8);
+            hdrSize = 16;
+        } else if (boxSize == 0) {
+            boxSize = totalSize - pos;
+        }
+        if (boxSize < hdrSize || pos + boxSize > totalSize) {
+            break;
+        }
+        if (std::memcmp(hdr + 4, "moov", 4) == 0 && boxSize <= 64u * 1024u * 1024u) {
+            std::vector<std::uint8_t> moovBuf(boxSize);
+            ifs.seekg(static_cast<std::streamoff>(pos), std::ios::beg);
+            if (ifs.read(reinterpret_cast<char*>(moovBuf.data()), static_cast<std::streamsize>(moovBuf.size()))) {
+                return inspectVideo(moovBuf);
+            }
+            break;
+        }
+        pos += boxSize;
     }
-    return res;
+    return VideoInspection{};
 }
 
 auto renderPngQrToTerminal(const std::span<const std::uint8_t> pngBytes) -> Expected<std::string> {
@@ -852,29 +1034,34 @@ auto renderPngQrToTerminal(const std::span<const std::uint8_t> pngBytes) -> Expe
         return unexpected(makeError(ErrorCategory::General, CommonErrorCode::ParseFailed, "invalid PNG signature"));
     }
 
-    std::uint32_t             width     = 0;
-    std::uint32_t             height    = 0;
-    std::uint8_t              bitDepth  = 0;
-    std::uint8_t              colorType = 0;
+    std::uint32_t             width           = 0;
+    std::uint32_t             height          = 0;
+    std::uint8_t              bitDepth        = 0;
+    std::uint8_t              colorType       = 0;
+    std::uint8_t              interlaceMethod = 0;
     std::vector<std::uint8_t> palette;
+    std::vector<std::uint8_t> trns;
     std::vector<std::uint8_t> idatCompressed;
 
     std::size_t pos = 8;
-    while (pos + 8 <= pngBytes.size()) {
+    while (pos + 12u <= pngBytes.size()) {
         const std::uint32_t len = readBe32(pngBytes.data() + pos);
-        if (pos + 12u + len > pngBytes.size()) {
+        if (len > pngBytes.size() - pos - 12u) {
             break;
         }
         const std::uint8_t* typePtr  = pngBytes.data() + pos + 4;
         const std::uint8_t* chunkPtr = pngBytes.data() + pos + 8;
 
         if (std::memcmp(typePtr, "IHDR", 4) == 0 && len >= 13) {
-            width     = readBe32(chunkPtr);
-            height    = readBe32(chunkPtr + 4);
-            bitDepth  = chunkPtr[8];
-            colorType = chunkPtr[9];
+            width           = readBe32(chunkPtr);
+            height          = readBe32(chunkPtr + 4);
+            bitDepth        = chunkPtr[8];
+            colorType       = chunkPtr[9];
+            interlaceMethod = chunkPtr[12];
         } else if (std::memcmp(typePtr, "PLTE", 4) == 0) {
             palette.assign(chunkPtr, chunkPtr + len);
+        } else if (std::memcmp(typePtr, "tRNS", 4) == 0) {
+            trns.assign(chunkPtr, chunkPtr + len);
         } else if (std::memcmp(typePtr, "IDAT", 4) == 0) {
             idatCompressed.insert(idatCompressed.end(), chunkPtr, chunkPtr + len);
         } else if (std::memcmp(typePtr, "IEND", 4) == 0) {
@@ -885,6 +1072,10 @@ auto renderPngQrToTerminal(const std::span<const std::uint8_t> pngBytes) -> Expe
 
     if (width == 0 || height == 0 || idatCompressed.empty()) {
         return unexpected(makeError(ErrorCategory::General, CommonErrorCode::ParseFailed, "incomplete PNG chunks"));
+    }
+    if (interlaceMethod != 0) {
+        return unexpected(
+                makeError(ErrorCategory::General, CommonErrorCode::Unsupported, "interlaced PNG unsupported"));
     }
 
     auto rawStream = zlibDecompress(idatCompressed);
@@ -943,7 +1134,8 @@ auto renderPngQrToTerminal(const std::span<const std::uint8_t> pngBytes) -> Expe
         }
     }
 
-    std::vector dark(static_cast<std::size_t>(width) * height, false);
+    const std::size_t sampleBytes = (bitDepth == 16) ? 2u : 1u;
+    std::vector       dark(static_cast<std::size_t>(width) * height, false);
     for (std::uint32_t y = 0; y < height; ++y) {
         const std::uint8_t* row = recon.data() + y * stride;
         for (std::uint32_t x = 0; x < width; ++x) {
@@ -955,24 +1147,32 @@ auto renderPngQrToTerminal(const std::span<const std::uint8_t> pngBytes) -> Expe
                 const int         mask          = (1 << bitDepth) - 1;
                 const int         idx           = (row[byteIdx] >> shift) & mask;
                 if (colorType == 3 && static_cast<std::size_t>(idx * 3 + 2) < palette.size()) {
-                    luma = (palette[idx * 3] + palette[idx * 3 + 1] + palette[idx * 3 + 2]) / 3;
+                    if (const int alpha = static_cast<std::size_t>(idx) < trns.size() ? trns[idx] : 255; alpha >= 128) {
+                        luma = (palette[idx * 3] + palette[idx * 3 + 1] + palette[idx * 3 + 2]) / 3;
+                    }
                 } else {
                     luma = (idx * 255) / mask;
                 }
             } else {
                 const std::size_t px = static_cast<std::size_t>(x) * bpp;
-                if (colorType == 0 || colorType == 4) {
+                if (colorType == 0) {
                     luma = row[px];
+                } else if (colorType == 4) {
+                    const int alpha = row[px + sampleBytes];
+                    luma            = (alpha < 128) ? 255 : row[px];
                 } else if (colorType == 3) {
                     if (const int idx = row[px]; static_cast<std::size_t>(idx * 3 + 2) < palette.size()) {
-                        luma = (palette[idx * 3] + palette[idx * 3 + 1] + palette[idx * 3 + 2]) / 3;
+                        const int alpha = static_cast<std::size_t>(idx) < trns.size() ? trns[idx] : 255;
+                        if (alpha >= 128) {
+                            luma = (palette[idx * 3] + palette[idx * 3 + 1] + palette[idx * 3 + 2]) / 3;
+                        }
                     }
                 } else {
-                    const int alpha = (colorType == 6) ? row[px + 3] : 255;
+                    const int alpha = (colorType == 6) ? row[px + 3 * sampleBytes] : 255;
                     if (alpha < 128) {
                         luma = 255;
                     } else {
-                        luma = (row[px] * 299 + row[px + 1] * 587 + row[px + 2] * 114) / 1000;
+                        luma = (row[px] * 299 + row[px + sampleBytes] * 587 + row[px + 2 * sampleBytes] * 114) / 1000;
                     }
                 }
             }

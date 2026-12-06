@@ -30,9 +30,11 @@ export const Channel = {
     BridgeSubscribe: "clovernt:bridge:subscribe",
     BridgeUnsubscribe: "clovernt:bridge:unsubscribe",
     BridgeStreamBatch: "clovernt:bridge:stream-batch",
-    // Handled by the native runtime.
+    // Handled by the native runtime / framework main.
     Log: "clovernt:log",
+    PreloadEntries: "clovernt:preload-entries",
     RendererEntries: "clovernt:renderer-entries",
+    RendererPluginUpdate: "clovernt:renderer-plugin-update",
 } as const;
 
 export type PluginKind = CloverPluginKind;
@@ -68,10 +70,29 @@ export type OpenTargetRequest =
     | { kind: "plugin"; name: string }
     | { kind: "external"; url: string };
 
-export interface RendererEntry {
+export type RendererEntry =
+    | {
+        name: string;
+        mode: "esm";
+        moduleUrl: string;
+        epoch: number;
+    }
+    | {
+        name: string;
+        mode: "script";
+        source: string;
+        epoch: number;
+    };
+
+export interface PreloadEntry {
     name: string;
-    source: string;
+    code: string;
+    epoch: number;
 }
+
+export type RendererPluginUpdateEvent =
+    | { action: "unload"; name: string }
+    | { action: "load"; entry: RendererEntry };
 
 export interface InvokeMap {
     [Channel.GetRuntimeInfo]: { args: []; result: RuntimeInfo };
@@ -99,4 +120,5 @@ export interface EventMap {
     [Channel.GuardChanged]: [lockedMask: number | null];
     [Channel.FontsChanged]: [fonts: FontSettings];
     [Channel.BridgeStreamBatch]: [subId: number, batch: unknown[]];
+    [Channel.RendererPluginUpdate]: [update: RendererPluginUpdateEvent];
 }

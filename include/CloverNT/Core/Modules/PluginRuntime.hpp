@@ -38,6 +38,7 @@ public:
         std::string                                     entry;
         std::optional<std::string>                      preloadEntry;
         std::optional<std::string>                      rendererEntry;
+        std::optional<std::string>                      format;
         std::optional<std::string>                      platform;
         std::vector<std::string>                        environments;
         std::map<std::string, std::string, std::less<>> extraInfo;

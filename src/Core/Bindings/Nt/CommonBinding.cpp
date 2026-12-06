@@ -1,6 +1,7 @@
 #include <CloverNT/Core/Bindings/Nt/CommonBinding.hpp>
 #include <CloverNT/Core/Nt/Session/NtSessionBridge.hpp>
 
+#include <charconv>
 #include <cmath>
 #include <map>
 #include <string>
@@ -69,12 +70,30 @@ namespace {
             });
         }
         if (type == "reply") {
-            const auto messageId = NtEngine::toInt32(ctx,
-                                                     NtEngine::getProp(ctx, obj, "messageId"),
-                                                     NtEngine::toInt32(ctx, NtEngine::getProp(ctx, obj, "id")));
-            auto       msgId     = NtEngine::toUtf8(iso, NtEngine::getProp(ctx, obj, "msgId"));
-            if (msgId.empty() && messageId == 0) {
-                msgId = NtEngine::toUtf8(iso, NtEngine::getProp(ctx, obj, "id"));
+            std::int32_t messageId = 0;
+            if (const auto midProp = NtEngine::getProp(ctx, obj, "messageId");
+                !midProp.IsEmpty() && !midProp->IsUndefined() && !midProp->IsNull()) {
+                if (const auto parsed = NtEngine::toInt64(ctx, midProp, 0); parsed > 0 && parsed <= INT32_MAX) {
+                    messageId = static_cast<std::int32_t>(parsed);
+                }
+            }
+            auto msgId = NtEngine::toUtf8(iso, NtEngine::getProp(ctx, obj, "msgId"));
+            if (const auto idProp = NtEngine::getProp(ctx, obj, "id");
+                !idProp.IsEmpty() && !idProp->IsUndefined() && !idProp->IsNull()) {
+                const auto   idStr      = NtEngine::toUtf8(iso, idProp);
+                std::int64_t parsedId   = 0;
+                bool         isExactInt = !idStr.empty();
+                if (isExactInt) {
+                    const auto* begin    = idStr.data();
+                    const auto* end      = idStr.data() + idStr.size();
+                    const auto [ptr, ec] = std::from_chars(begin, end, parsedId);
+                    isExactInt           = ec == std::errc{} && ptr == end;
+                }
+                if (messageId == 0 && isExactInt && parsedId > 0 && parsedId <= INT32_MAX) {
+                    messageId = static_cast<std::int32_t>(parsedId);
+                } else if (msgId.empty() && !idStr.empty()) {
+                    msgId = idStr;
+                }
             }
             return Nt::toSegment(Nt::ReplySeg{
                     .messageId = messageId,
@@ -290,7 +309,8 @@ auto parseJsPeer(const Alka::ConvertCtx& cx, const v8::Local<v8::Value> value) -
     const auto obj = value.As<v8::Object>();
     const auto ct  = NtEngine::getProp(cx.mContext, obj, "chatType");
     const auto uid = NtEngine::getProp(cx.mContext, obj, "peerUid");
-    if (ct.IsEmpty() || !ct->IsNumber() || uid.IsEmpty() || (!uid->IsString() && !uid->IsNumber())) {
+    if (ct.IsEmpty() || !ct->IsNumber() || uid.IsEmpty() ||
+        (!uid->IsString() && !uid->IsNumber() && !uid->IsBigInt())) {
         return std::unexpected(Alka::ConvertError{"Peer requires numeric 'chatType' and 'peerUid'"});
     }
     return Nt::Peer{

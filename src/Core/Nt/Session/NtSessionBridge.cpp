@@ -2,6 +2,7 @@
 #include <CloverNT/API/HostEnv.hpp>
 #include <CloverNT/API/Logger.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/ModuleResolver.hpp>
+#include <CloverNT/Core/Nt/Protocol/KernelPacketFallback.hpp>
 #include <CloverNT/Core/Nt/Protocol/MediaInspector.hpp>
 #include <CloverNT/Core/Nt/Services/NtEngineServiceBackend.hpp>
 #include <CloverNT/Core/Nt/Session/NtEventRouter.hpp>
@@ -14,6 +15,7 @@
 #include <Alka/Alka.hpp>
 #include <nlohmann/json.hpp>
 
+#include <charconv>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
@@ -167,9 +169,11 @@ auto toInt64(const v8::Local<v8::Context> ctx, const v8::Local<v8::Value> val, c
     if (val->IsString()) {
         const auto s = toUtf8(v8::Isolate::GetCurrent(), val);
         if (!s.empty()) {
-            try {
-                return std::stoll(s);
-            } catch (...) {}
+            std::int64_t parsed  = fallback;
+            const auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), parsed);
+            if (ec == std::errc{} && ptr == s.data() + s.size()) {
+                return parsed;
+            }
         }
     }
     return fallback;
@@ -330,16 +334,43 @@ auto checkNtCallResult(v8::Isolate*                 isolate,
         return {};
     }
     const auto   obj     = val.As<v8::Object>();
-    std::int32_t code    = 0;
+    std::int64_t code    = 0;
     bool         hasCode = false;
-    if (const auto r = getProp(ctx, obj, "result"); !r.IsEmpty() && (r->IsNumber() || r->IsBigInt())) {
-        code    = toInt32(ctx, r, 0);
+    auto         tryParseStrictInt64 = [&](const v8::Local<v8::Value> v, std::int64_t& out) -> bool {
+        if (v.IsEmpty() || v->IsUndefined() || v->IsNull()) {
+            return false;
+        }
+        if (v->IsNumber()) {
+            out = static_cast<std::int64_t>(v.As<v8::Number>()->Value());
+            return true;
+        }
+        if (v->IsBigInt()) {
+            bool lossless = false;
+            out           = v.As<v8::BigInt>()->Int64Value(&lossless);
+            return true;
+        }
+        if (v->IsString()) {
+            const auto s = toUtf8(isolate, v);
+            if (!s.empty()) {
+                std::int64_t parsed  = 0;
+                const auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), parsed);
+                if (ec == std::errc{} && ptr == s.data() + s.size()) {
+                    out = parsed;
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+
+    const auto rProp = getProp(ctx, obj, "result");
+    if (tryParseStrictInt64(rProp, code)) {
         hasCode = true;
-    } else if (const auto ec = getProp(ctx, obj, "errCode"); !ec.IsEmpty() && (ec->IsNumber() || ec->IsBigInt())) {
-        code    = toInt32(ctx, ec, 0);
+    } else if (tryParseStrictInt64(getProp(ctx, obj, "errCode"), code)) {
         hasCode = true;
-    } else if (const auto c = getProp(ctx, obj, "code"); !c.IsEmpty() && (c->IsNumber() || c->IsBigInt())) {
-        code    = toInt32(ctx, c, 0);
+    } else if (tryParseStrictInt64(getProp(ctx, obj, "code"), code)) {
+        hasCode = true;
+    } else if (tryParseStrictInt64(getProp(ctx, obj, "errorCode"), code)) {
         hasCode = true;
     }
     if (hasCode && code != 0) {
@@ -347,37 +378,118 @@ auto checkNtCallResult(v8::Isolate*                 isolate,
         if (errMsg.empty()) {
             errMsg = toUtf8(isolate, getProp(ctx, obj, "wording"));
         }
+        if (errMsg.empty()) {
+            errMsg = toUtf8(isolate, getProp(ctx, obj, "errMs"));
+        }
+        if (errMsg.empty()) {
+            if (const auto lei = getProp(ctx, obj, "loginErrorInfo"); !lei.IsEmpty() && lei->IsObject()) {
+                const auto leiObj = lei.As<v8::Object>();
+                errMsg            = toUtf8(isolate, getProp(ctx, leiObj, "errMsg"));
+                if (errMsg.empty()) {
+                    errMsg = toUtf8(isolate, getProp(ctx, leiObj, "tipsContent"));
+                }
+            }
+        }
         return unexpected(makeError(ErrorCategory::General,
                                     CommonErrorCode::OperationFailed,
                                     std::format("{} failed (code={}): {}", opName, code, errMsg)));
     }
+
+    if (!rProp.IsEmpty() && rProp->IsObject() && !rProp->IsArray()) {
+        const auto   rObj  = rProp.As<v8::Object>();
+        std::int64_t rCode = 0;
+        if (tryParseStrictInt64(getProp(ctx, rObj, "errorCode"), rCode) && rCode != 0) {
+            auto msg = toUtf8(isolate, getProp(ctx, rObj, "wording"));
+            if (msg.empty()) {
+                msg = toUtf8(isolate, getProp(ctx, obj, "errMsg"));
+            }
+            return unexpected(makeError(ErrorCategory::General,
+                                        CommonErrorCode::OperationFailed,
+                                        std::format("{} failed (errorCode={}): {}", opName, rCode, msg)));
+        }
+    }
+
+    if (const auto rspVal = getProp(ctx, obj, "response");
+        !rspVal.IsEmpty() && rspVal->IsObject() && !rspVal->IsArray()) {
+        const auto   rspObj  = rspVal.As<v8::Object>();
+        std::int64_t rspCode = 0;
+        if (tryParseStrictInt64(getProp(ctx, rspObj, "result"), rspCode) && rspCode != 0) {
+            auto msg = toUtf8(isolate, getProp(ctx, rspObj, "errMs"));
+            if (msg.empty()) {
+                msg = toUtf8(isolate, getProp(ctx, rspObj, "errMsg"));
+            }
+            return unexpected(makeError(ErrorCategory::General,
+                                        CommonErrorCode::OperationFailed,
+                                        std::format("{} failed (result={}): {}", opName, rspCode, msg)));
+        }
+    }
+
+    if (const auto rspVal = getProp(ctx, obj, "rsp"); !rspVal.IsEmpty() && rspVal->IsObject() && !rspVal->IsArray()) {
+        const auto   rspObj  = rspVal.As<v8::Object>();
+        std::int64_t rspCode = 0;
+        if ((tryParseStrictInt64(getProp(ctx, rspObj, "err_code"), rspCode) ||
+             tryParseStrictInt64(getProp(ctx, rspObj, "errorCode"), rspCode)) &&
+            rspCode != 0) {
+            auto msg = toUtf8(isolate, getProp(ctx, rspObj, "err_msg"));
+            if (msg.empty()) {
+                msg = toUtf8(isolate, getProp(ctx, rspObj, "errMsg"));
+            }
+            return unexpected(makeError(ErrorCategory::General,
+                                        CommonErrorCode::OperationFailed,
+                                        std::format("{} failed (rsp.code={}): {}", opName, rspCode, msg)));
+        }
+    }
+
+    for (const std::string_view sigWrap: {"pt4tokens", "openidInfo", "sigInfo"}) {
+        if (const auto sw = getProp(ctx, obj, sigWrap); !sw.IsEmpty() && sw->IsObject()) {
+            if (const auto ei = getProp(ctx, sw.As<v8::Object>(), "errorInfo"); !ei.IsEmpty() && ei->IsObject()) {
+                std::int64_t eCode = 0;
+                if (tryParseStrictInt64(getProp(ctx, ei.As<v8::Object>(), "errCode"), eCode) && eCode != 0) {
+                    const auto msg = toUtf8(isolate, getProp(ctx, ei.As<v8::Object>(), "errMsg"));
+                    return unexpected(makeError(ErrorCategory::General,
+                                                CommonErrorCode::OperationFailed,
+                                                std::format("{} failed (errCode={}): {}", opName, eCode, msg)));
+                }
+            }
+        }
+    }
+
     auto checkCommonResult = [&](const v8::Local<v8::Value> crVal) -> Expected<void> {
         if (crVal.IsEmpty() || !crVal->IsObject()) {
             return {};
         }
-        const auto crObj = crVal.As<v8::Object>();
-        if (const auto retCode = getProp(ctx, crObj, "retCode");
-            !retCode.IsEmpty() && (retCode->IsNumber() || retCode->IsBigInt())) {
-            if (const auto rc = toInt32(ctx, retCode, 0); rc != 0) {
-                auto msg = toUtf8(isolate, getProp(ctx, crObj, "clientWording"));
-                if (msg.empty()) {
-                    msg = toUtf8(isolate, getProp(ctx, crObj, "retMsg"));
-                }
-                return unexpected(makeError(ErrorCategory::General,
-                                            CommonErrorCode::OperationFailed,
-                                            std::format("{} failed (retCode={}): {}", opName, rc, msg)));
+        const auto   crObj = crVal.As<v8::Object>();
+        if (std::int64_t rc = 0; tryParseStrictInt64(getProp(ctx, crObj, "retCode"), rc) && rc != 0) {
+            auto msg = toUtf8(isolate, getProp(ctx, crObj, "clientWording"));
+            if (msg.empty()) {
+                msg = toUtf8(isolate, getProp(ctx, crObj, "retMsg"));
             }
+            return unexpected(makeError(ErrorCategory::General,
+                                        CommonErrorCode::OperationFailed,
+                                        std::format("{} failed (retCode={}): {}", opName, rc, msg)));
         }
         return {};
     };
-    if (auto ok = checkCommonResult(getProp(ctx, obj, "groupFileCommonResult")); !ok) {
-        return ok;
+    for (const std::string_view directCommonKey:
+         {"groupFileCommonResult", "groupSpaceResult", "groupFileInfoResult"}) {
+        if (auto ok = checkCommonResult(getProp(ctx, obj, directCommonKey)); !ok) {
+            return ok;
+        }
     }
     for (const std::string_view wrapperKey:
          {"resultWithGroupItem", "renameGroupFileResult", "moveGroupFileResult", "transGroupFileResult"}) {
         if (const auto sub = getProp(ctx, obj, wrapperKey); !sub.IsEmpty() && sub->IsObject()) {
-            if (auto ok = checkCommonResult(getProp(ctx, sub.As<v8::Object>(), "result")); !ok) {
+            const auto subObj = sub.As<v8::Object>();
+            if (auto ok = checkCommonResult(getProp(ctx, subObj, "result")); !ok) {
                 return ok;
+            }
+            if (const auto failList = getProp(ctx, subObj, "failFileIdList");
+                !failList.IsEmpty() && failList->IsArray() && failList.As<v8::Array>()->Length() > 0) {
+                return unexpected(makeError(ErrorCategory::General,
+                                            CommonErrorCode::OperationFailed,
+                                            std::format("{} failed for {} file(s)",
+                                                        opName,
+                                                        failList.As<v8::Array>()->Length())));
             }
         }
     }
@@ -557,22 +669,22 @@ auto queryCachedBaseProfileSync(v8::Isolate* isolate, const v8::Local<v8::Contex
     if (entry.IsEmpty()) {
         return std::nullopt;
     }
-    const auto core =
-            getProp(ctx, entry, "coreInfo")->IsObject() ? getProp(ctx, entry, "coreInfo").As<v8::Object>() : entry;
-    const auto base =
-            getProp(ctx, entry, "baseInfo")->IsObject() ? getProp(ctx, entry, "baseInfo").As<v8::Object>() : entry;
+    const auto        coreVal = getProp(ctx, entry, "coreInfo");
+    const auto        baseVal = getProp(ctx, entry, "baseInfo");
     CachedBaseProfile out{};
-    out.uin      = toInt64(ctx, getProp(ctx, core, "uin"), toInt64(ctx, getProp(ctx, entry, "uin"), 0));
-    out.nickname = toUtf8(isolate, getProp(ctx, core, "nick"));
-    if (out.nickname.empty()) {
-        out.nickname = toUtf8(isolate, getProp(ctx, entry, "nick"));
+    out.uin = toInt64(ctx, getProp(ctx, entry, "uin"), 0);
+    if (coreVal->IsObject()) {
+        const auto core = coreVal.As<v8::Object>();
+        if (out.uin <= 0) {
+            out.uin = toInt64(ctx, getProp(ctx, core, "uin"), 0);
+        }
+        out.nickname = toUtf8(isolate, getProp(ctx, core, "nick"));
     }
-    out.sex   = toInt32(ctx, getProp(ctx, base, "sex"), 0);
-    out.age   = toInt32(ctx, getProp(ctx, base, "age"), 0);
-    out.level = toInt32(ctx, getProp(ctx, base, "qqLevel"), 0);
-    out.area  = formatProfileArea(toUtf8(isolate, getProp(ctx, base, "country")),
-                                  toUtf8(isolate, getProp(ctx, base, "province")),
-                                  toUtf8(isolate, getProp(ctx, base, "city")));
+    if (baseVal->IsObject()) {
+        const auto base = baseVal.As<v8::Object>();
+        out.sex         = toInt32(ctx, getProp(ctx, base, "sex"), 0);
+        out.age         = toInt32(ctx, getProp(ctx, base, "age"), 0);
+    }
     if (out.uin > 0) {
         NtStore::instance().recordUidUin(uidStr, out.uin);
     }
@@ -775,6 +887,15 @@ auto NtSessionBridge::startHeadless() -> Expected<void> {
     v8::Local<v8::Value> engArgs[2] = {desktopCfg, globalAdapter};
     (void) callMethod(ctx, engine, "initWithDeskTopConfig", engArgs);
 
+    if (auto tpVal = callMethod(ctx, engine, "getThirdPartySigService"); tpVal && (*tpVal)->IsObject()) {
+        const auto tpCfg = v8::Object::New(isolate);
+        setPropStr(ctx, tpCfg, "commonPath", ntGlobal.string());
+        setPropStr(ctx, tpCfg, "openidPath", ntGlobal.string());
+        setPropStr(ctx, tpCfg, "bid", appId.empty() ? "537328836" : appId);
+        v8::Local<v8::Value> tpArgs[1] = {tpCfg};
+        (void) callMethod(ctx, (*tpVal).As<v8::Object>(), "initConfig", tpArgs);
+    }
+
     if (const auto startupCls = getProp(ctx, exports, "NodeIQQNTStartupSessionWrapper"); startupCls->IsObject()) {
         if (auto startupVal = callMethod(ctx, startupCls.As<v8::Object>(), "create");
             startupVal && (*startupVal)->IsObject()) {
@@ -783,6 +904,8 @@ auto NtSessionBridge::startHeadless() -> Expected<void> {
                 std::lock_guard lock(mMutex);
                 mStartupSession.Reset(isolate, startupObj);
             }
+            mNtSessionId   = "nt_1";
+            mGproSessionId = "gpro_1";
             if (auto idListVal = callMethod(ctx, startupObj, "getSessionIdList"); idListVal && (*idListVal)->IsMap()) {
                 const auto           idMap = (*idListVal).As<v8::Map>();
                 v8::Local<v8::Value> ntIdVal;
@@ -935,22 +1058,69 @@ void NtSessionBridge::onWrapperExportsAvailable(v8::Isolate*           isolate,
     const auto sessCls = sessClsVal.As<v8::Object>();
 
     static constexpr auto kHookSrc =
-            "(function(exportsObj, origCls, onReady) {\n"
+            "(function(exportsObj, origCls, onReady, onGproReady) {\n"
             "  const origGet = origCls.getNTWrapperSession;\n"
             "  if (typeof origGet !== 'function') return;\n"
             "  const isReady = (s) => {\n"
-            "    try { return Boolean(s && (s.getMsgService?.() || s.getAccountPath?.(0))); }\n"
-            "    catch (_) { return false; }\n"
+            "    try {\n"
+            "      if (!s) return false;\n"
+            "      if (s.getAccountPath?.(0)) return true;\n"
+            "      return Boolean(globalThis.authData?.uid && s.getMsgService?.());\n"
+            "    } catch (_) { return false; }\n"
             "  };\n"
             "  const fire = (s, cfg, uid) => {\n"
             "    try { onReady(s, cfg || null, String(uid || '')); } catch (_) {}\n"
             "  };\n"
-            "  try {\n"
-            "    const cur = origGet.call(origCls, 'nt_1');\n"
-            "    if (isReady(cur)) { fire(cur, null, ''); return; }\n"
-            "  } catch (_) {}\n"
             "  if (exportsObj.__cloverSessionObserved) return;\n"
             "  Object.defineProperty(exportsObj, '__cloverSessionObserved', { value: true });\n"
+            "  const origGproCls = exportsObj.NodeIQQGProWrapperSession;\n"
+            "  if (origGproCls && typeof origGproCls.getGProWrapperSession === 'function') {\n"
+            "    const origGetGpro = origGproCls.getGProWrapperSession;\n"
+            "    const wrapGpro = (gpSess, gpSid) => {\n"
+            "      if (!gpSess || typeof gpSess !== 'object') return gpSess;\n"
+            "      try { onGproReady(gpSess, String(gpSid || ''), ''); } catch (_) {}\n"
+            "      if (typeof gpSess.init === 'function' && !gpSess.__cloverWrappedInit && Object.isExtensible(gpSess)) {\n"
+            "        const origGpInit = gpSess.init;\n"
+            "        Object.defineProperty(gpSess, '__cloverWrappedInit', { value: true });\n"
+            "        Object.defineProperty(gpSess, 'init', {\n"
+            "          configurable: true,\n"
+            "          writable: true,\n"
+            "          value: function(...gpInitArgs) {\n"
+            "            const args = gpInitArgs.slice();\n"
+            "            const listener = args[2];\n"
+            "            if (listener && (typeof listener === 'object' || typeof listener === 'function')) {\n"
+            "              args[2] = new Proxy({}, {\n"
+            "                get(_t, prop) {\n"
+            "                  const fn = Reflect.get(listener, prop, listener);\n"
+            "                  if (prop !== 'onGetSelfTinyId') {\n"
+            "                    return typeof fn === 'function' ? fn.bind(listener) : fn;\n"
+            "                  }\n"
+            "                  return (...cbArgs) => {\n"
+            "                    const res = typeof fn === 'function' ? fn.apply(listener, cbArgs) : undefined;\n"
+            "                    try { onGproReady(gpSess, String(gpSid || ''), String(cbArgs[0] ?? '')); } catch (_) {}\n"
+            "                    return res;\n"
+            "                  };\n"
+            "                }\n"
+            "              });\n"
+            "            }\n"
+            "            return origGpInit.apply(this, args);\n"
+            "          }\n"
+            "        });\n"
+            "      }\n"
+            "      return gpSess;\n"
+            "    };\n"
+            "    const hookedGetGpro = (...args) => wrapGpro(origGetGpro.apply(origGproCls, args), args[0]);\n"
+            "    const gproClsProxy = new Proxy(function() {}, {\n"
+            "      get(_t, prop) {\n"
+            "        if (prop === 'getGProWrapperSession') return hookedGetGpro;\n"
+            "        const val = Reflect.get(origGproCls, prop, origGproCls);\n"
+            "        return typeof val === 'function' ? val.bind(origGproCls) : val;\n"
+            "      }\n"
+            "    });\n"
+            "    Object.defineProperty(exportsObj, 'NodeIQQGProWrapperSession', {\n"
+            "      value: gproClsProxy, writable: true, enumerable: true, configurable: true\n"
+            "    });\n"
+            "  }\n"
             "  const wrapSess = (sess, sid) => {\n"
             "    if (!sess || typeof sess !== 'object' || String(sid || '').startsWith('gpro')) return sess;\n"
             "    if (isReady(sess)) { fire(sess, null, ''); return sess; }\n"
@@ -964,7 +1134,9 @@ void NtSessionBridge::onWrapperExportsAvailable(v8::Isolate*           isolate,
             "          const cfg = initArgs[0];\n"
             "          const args = initArgs.slice();\n"
             "          const listener = args[3];\n"
-            "          if (listener && (typeof listener === 'object' || typeof listener === 'function')) {\n"
+            "          const hasListener = Boolean(listener && (typeof listener === 'object' || typeof listener === "
+            "'function'));\n"
+            "          if (hasListener) {\n"
             "            args[3] = new Proxy({}, {\n"
             "              get(_t, prop) {\n"
             "                const fn = Reflect.get(listener, prop, listener);\n"
@@ -985,7 +1157,7 @@ void NtSessionBridge::onWrapperExportsAvailable(v8::Isolate*           isolate,
             "            });\n"
             "          }\n"
             "          const r = origInit.apply(this, args);\n"
-            "          if (isReady(sess)) fire(sess, cfg, '');\n"
+            "          if (!hasListener && isReady(sess)) fire(sess, cfg, '');\n"
             "          return r;\n"
             "        }\n"
             "      });\n"
@@ -1048,8 +1220,37 @@ void NtSessionBridge::onWrapperExportsAvailable(v8::Isolate*           isolate,
                  .ToLocal(&cb)) {
         return;
     }
-    v8::Local<v8::Value> hookArgs[3] = {exports, sessCls, cb};
-    (void) hookFn.As<v8::Function>()->Call(context, context->Global(), 3, hookArgs);
+    v8::Local<v8::Function> gpCb;
+    if (!v8::Function::New(
+                 context,
+                 +[](const v8::FunctionCallbackInfo<v8::Value>& info) {
+                     auto* const iso = info.GetIsolate();
+                     if (info.Length() >= 1 && info[0]->IsObject()) {
+                         auto&           self = NtSessionBridge::instance();
+                         std::lock_guard lock(self.mMutex);
+                         self.mSessionGpro.Reset(iso, info[0].As<v8::Object>());
+                         if (info.Length() >= 2 && info[1]->IsString()) {
+                             if (auto sid = toUtf8(iso, info[1]); !sid.empty()) {
+                                 self.mGproSessionId = std::move(sid);
+                             }
+                         }
+                     }
+                     if (info.Length() >= 3 && info[2]->IsString()) {
+                         if (auto tinyId = toUtf8(iso, info[2]); !tinyId.empty() && tinyId != "0") {
+                             NtStore::instance().setGuildSelfTinyId(std::move(tinyId));
+                         }
+                     }
+                 })
+                 .ToLocal(&gpCb)) {
+        return;
+    }
+    v8::Local<v8::Value> hookArgs[4] = {
+            exports,
+            sessCls,
+            cb,
+            gpCb,
+    };
+    (void) hookFn.As<v8::Function>()->Call(context, context->Global(), 4, hookArgs);
 }
 
 void NtSessionBridge::onSessionInitialized(v8::Isolate*           isolate,
@@ -1058,6 +1259,41 @@ void NtSessionBridge::onSessionInitialized(v8::Isolate*           isolate,
     {
         std::lock_guard lock(mMutex);
         mSession.Reset(isolate, sessionObj);
+    }
+    if (!Host::isHeadless()) {
+        static std::atomic sTpSigInited{false};
+        if (!sTpSigInited.exchange(true, std::memory_order_acq_rel)) {
+            if (const auto eng = engine(isolate); !eng.IsEmpty()) {
+                if (auto tpVal = callMethod(context, eng, "getThirdPartySigService"); tpVal && (*tpVal)->IsObject()) {
+                    std::string          tpPath;
+                    v8::Local<v8::Value> pArgs[1] = {v8::Integer::New(isolate, 0)};
+                    if (auto ap = callMethod(context, sessionObj, "getAccountPath", pArgs); ap && (*ap)->IsString()) {
+                        tpPath = toUtf8(isolate, *ap);
+                    }
+                    if (tpPath.empty()) {
+                        std::error_code ec;
+                        const auto fallbackDir = std::filesystem::path{Host::environment().dataDir} / "nt" / "global";
+                        std::filesystem::create_directories(fallbackDir, ec);
+                        tpPath = fallbackDir.string();
+                    }
+                    std::string defaultBid = "537328836";
+                    if (const auto envAppId = Host::environment().appId; !envAppId.empty()) {
+                        std::int32_t parsed  = 0;
+                        const auto [ptr, ec] =
+                                std::from_chars(envAppId.data(), envAppId.data() + envAppId.size(), parsed);
+                        if (ec == std::errc{} && ptr == envAppId.data() + envAppId.size() && parsed > 0) {
+                            defaultBid = envAppId;
+                        }
+                    }
+                    const auto tpCfg = v8::Object::New(isolate);
+                    setPropStr(context, tpCfg, "commonPath", tpPath);
+                    setPropStr(context, tpCfg, "openidPath", tpPath);
+                    setPropStr(context, tpCfg, "bid", defaultBid);
+                    v8::Local<v8::Value> tpArgs[1] = {tpCfg};
+                    (void) callMethod(context, (*tpVal).As<v8::Object>(), "initConfig", tpArgs);
+                }
+            }
+        }
     }
     mSessionReady.store(true, std::memory_order_release);
     NtEventRouter::instance().attachToSession(isolate, context, sessionObj);
@@ -1109,13 +1345,24 @@ void NtSessionBridge::onSessionInitialized(v8::Isolate*           isolate,
         }
     }
 
-    if (const auto exp = wrapperExports(isolate); !exp.IsEmpty()) {
-        if (const auto gpSessCls = getProp(context, exp, "NodeIQQGProWrapperSession"); gpSessCls->IsObject()) {
-            v8::Local<v8::Value> gArgs[1] = {v8Str(isolate, mGproSessionId)};
-            if (auto gpSess = callMethod(context, gpSessCls.As<v8::Object>(), "getGProWrapperSession", gArgs);
-                gpSess && (*gpSess)->IsObject()) {
-                std::lock_guard lock(mMutex);
-                mSessionGpro.Reset(isolate, gpSess->As<v8::Object>());
+    {
+        bool        needGproLookup = false;
+        std::string gproSid;
+        {
+            std::lock_guard lock(mMutex);
+            needGproLookup = mSessionGpro.IsEmpty() && !mGproSessionId.empty();
+            gproSid        = mGproSessionId;
+        }
+        if (needGproLookup) {
+            if (const auto exp = wrapperExports(isolate); !exp.IsEmpty()) {
+                if (const auto gpSessCls = getProp(context, exp, "NodeIQQGProWrapperSession"); gpSessCls->IsObject()) {
+                    v8::Local<v8::Value> gArgs[1] = {v8Str(isolate, gproSid)};
+                    if (auto gpSess = callMethod(context, gpSessCls.As<v8::Object>(), "getGProWrapperSession", gArgs);
+                        gpSess && (*gpSess)->IsObject()) {
+                        std::lock_guard lock(mMutex);
+                        mSessionGpro.Reset(isolate, gpSess->As<v8::Object>());
+                    }
+                }
             }
         }
     }
@@ -1158,8 +1405,23 @@ auto NtSessionBridge::wrapperUtil(v8::Isolate* isolate, const v8::Local<v8::Cont
 }
 
 auto NtSessionBridge::engine(v8::Isolate* isolate) const -> v8::Local<v8::Object> {
-    std::lock_guard lock(mMutex);
-    return mEngine.IsEmpty() ? v8::Local<v8::Object>{} : mEngine.Get(isolate);
+    {
+        std::lock_guard lock(mMutex);
+        if (!mEngine.IsEmpty()) {
+            return mEngine.Get(isolate);
+        }
+    }
+    if (isolate != nullptr && v8::Isolate::TryGetCurrent() == isolate) {
+        const auto ctx = isolate->GetCurrentContext();
+        if (const auto exp = wrapperExports(isolate); !ctx.IsEmpty() && !exp.IsEmpty()) {
+            if (const auto engCls = getProp(ctx, exp, "NodeIQQNTWrapperEngine"); engCls->IsObject()) {
+                if (const auto engVal = callMethod(ctx, engCls.As<v8::Object>(), "get"); engVal && (*engVal)->IsObject()) {
+                    return engVal->As<v8::Object>();
+                }
+            }
+        }
+    }
+    return {};
 }
 
 auto NtSessionBridge::loginService(v8::Isolate* isolate) const -> v8::Local<v8::Object> {
@@ -1189,18 +1451,20 @@ auto NtSessionBridge::session(v8::Isolate* isolate) const -> v8::Local<v8::Objec
 }
 
 auto NtSessionBridge::gproSession(v8::Isolate* isolate) const -> v8::Local<v8::Object> {
+    std::string gproSid;
     {
         std::lock_guard lock(mMutex);
         if (!mSessionGpro.IsEmpty()) {
             return mSessionGpro.Get(isolate);
         }
+        gproSid = mGproSessionId;
     }
-    if (isolate != nullptr && v8::Isolate::TryGetCurrent() == isolate) {
+    if (!gproSid.empty() && isolate != nullptr && v8::Isolate::TryGetCurrent() == isolate) {
         const auto ctx = isolate->GetCurrentContext();
         const auto exp = wrapperExports(isolate);
         if (!ctx.IsEmpty() && !exp.IsEmpty()) {
             if (const auto gpSessCls = getProp(ctx, exp, "NodeIQQGProWrapperSession"); gpSessCls->IsObject()) {
-                v8::Local<v8::Value> gArgs[1] = {v8Str(isolate, mGproSessionId)};
+                v8::Local<v8::Value> gArgs[1] = {v8Str(isolate, gproSid)};
                 if (auto gpSess = callMethod(ctx, gpSessCls.As<v8::Object>(), "getGProWrapperSession", gArgs);
                     gpSess && (*gpSess)->IsObject()) {
                     return (*gpSess).As<v8::Object>();

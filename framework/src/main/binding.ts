@@ -2,6 +2,25 @@ import type { PluginManager } from "../clovernt.gen";
 import type { GuardSetResult } from "../shared/guard";
 import process from "node:process";
 
+export interface ActiveJsUnit {
+    readonly key: string;
+    readonly name: string;
+    readonly directory: string;
+    readonly format?: "esm" | "cjs";
+    readonly epoch: number;
+    readonly preloadPath?: string;
+    readonly rendererPath?: string;
+}
+
+export interface JsUnitLifecycleEvent {
+    readonly type: "load" | "unload";
+    readonly key: string;
+    readonly name: string;
+    readonly epoch: number;
+    readonly hasPreload: boolean;
+    readonly hasRenderer: boolean;
+}
+
 export interface CloverBinding {
     readonly version: string;
     readonly loaderVersion: string;
@@ -23,6 +42,10 @@ export interface CloverBinding {
     bridgeUnsubscribe: (subId: number) => boolean;
 
     setBridgeStreamSink: (sink: ((subId: number, batch: unknown[]) => void) | null) => void;
+
+    getActiveJsUnits: () => ActiveJsUnit[];
+
+    setLifecycleHook: (hook: ((event: JsUnitLifecycleEvent) => void) | null) => void;
 }
 
 export function loadBinding(): CloverBinding {

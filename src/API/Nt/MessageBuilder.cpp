@@ -2,9 +2,28 @@
 
 #include <nlohmann/json.hpp>
 
+#include <charconv>
+
 namespace CloverNT::Nt {
 
 namespace {
+
+    auto jsonToInt64Opt(const nlohmann::json& v) -> std::optional<std::int64_t> {
+        if (v.is_number_integer()) {
+            return v.get<std::int64_t>();
+        }
+        if (v.is_string()) {
+            const auto& s = v.get_ref<const std::string&>();
+            if (!s.empty()) {
+                std::int64_t out = 0;
+                const auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), out);
+                if (ec == std::errc{} && ptr == s.data() + s.size()) {
+                    return out;
+                }
+            }
+        }
+        return std::nullopt;
+    }
 
     auto segmentToJson(const MessageSegment& s) -> nlohmann::json {
         nlohmann::json j{{"type", s.type}};
@@ -42,15 +61,18 @@ namespace {
     }
 
     auto segmentFromJson(const nlohmann::json& j) -> MessageSegment {
-        MessageSegment s;
+        MessageSegment s = {};
         if (!j.is_object()) {
             return s;
         }
         s.type = j.value("type", "");
         if (j.contains("text") && j["text"].is_string())
             s.text = j["text"].get<std::string>();
-        if (j.contains("uin") && j["uin"].is_number_integer())
-            s.uin = j["uin"].get<std::int64_t>();
+        if (j.contains("uin")) {
+            if (const auto v = jsonToInt64Opt(j["uin"])) {
+                s.uin = *v;
+            }
+        }
         if (j.contains("uid") && j["uid"].is_string())
             s.uid = j["uid"].get<std::string>();
         if (j.contains("name") && j["name"].is_string())
@@ -65,8 +87,11 @@ namespace {
             s.md5 = j["md5"].get<std::string>();
         if (j.contains("summary") && j["summary"].is_string())
             s.summary = j["summary"].get<std::string>();
-        if (j.contains("size") && j["size"].is_number_integer())
-            s.size = j["size"].get<std::int64_t>();
+        if (j.contains("size")) {
+            if (const auto v = jsonToInt64Opt(j["size"])) {
+                s.size = *v;
+            }
+        }
         if (j.contains("width") && j["width"].is_number_integer())
             s.width = j["width"].get<std::int32_t>();
         if (j.contains("height") && j["height"].is_number_integer())
@@ -123,10 +148,14 @@ auto decodeForwardNodesJson(const std::string_view jsonText) -> std::vector<Forw
             continue;
         }
         ForwardNode n;
-        n.senderUin  = item.value("senderUin", std::int64_t{0});
+        if (item.contains("senderUin")) {
+            n.senderUin = jsonToInt64Opt(item["senderUin"]).value_or(0);
+        }
         n.senderUid  = item.value("senderUid", std::string{});
         n.senderName = item.value("senderName", std::string{});
-        n.timestamp  = item.value("timestamp", std::int64_t{0});
+        if (item.contains("timestamp")) {
+            n.timestamp = jsonToInt64Opt(item["timestamp"]).value_or(0);
+        }
         n.messageId  = item.value("messageId", std::int32_t{0});
         n.msgId      = item.value("msgId", std::string{});
         if (item.contains("segments") && item["segments"].is_array()) {

@@ -54,9 +54,16 @@ public:
     [[nodiscard]] static auto unload(JsRuntime::State& state, std::string_view name) -> Expected<void>;
     [[nodiscard]] static auto reload(JsRuntime::State& state, std::string_view name) -> Expected<void>;
 
+    [[nodiscard]] static auto activateLoadedModule(JsRuntime::State&                 state,
+                                                   v8::Local<v8::Context>            context,
+                                                   JsRuntime::State::JsPluginRecord& record,
+                                                   v8::Local<v8::Value>              exports) -> Expected<void>;
+
 private:
     static void
     purgeCache(JsRuntime::State& state, v8::Local<v8::Context> context, const JsRuntime::State::JsPluginRecord& record);
+    static void onAsyncModuleFulfilled(const v8::FunctionCallbackInfo<v8::Value>& args);
+    static void onAsyncModuleRejected(const v8::FunctionCallbackInfo<v8::Value>& args);
 };
 
 } // namespace CloverNT::Core::Modules::bridge

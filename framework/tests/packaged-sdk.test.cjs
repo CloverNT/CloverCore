@@ -65,7 +65,7 @@ test("published SDK resolves in a downstream plugin without exposing framework D
         .at(10001, "Alice")
         .text(" hello ")
         .face(14)
-        .image("file:///demo.png", {summary: "[Demo]"})
+        .image("file:///demo.png", { summary: "[Demo]" })
         .build();
     assert.equal(built.length, 5);
     assert.equal(built[0].type, "reply");
@@ -76,8 +76,10 @@ test("published SDK resolves in a downstream plugin without exposing framework D
     assert.equal(sdk.Peers.group(987654).peerUid, "987654");
 
     const unsubNoop = sdk.registerSettingsPage({
-        id: "headless-safe", title: "Safe", render: () => {
-        }
+        id: "headless-safe",
+        title: "Safe",
+        render: () => {
+        },
     });
     assert.equal(typeof unsubNoop, "function");
     unsubNoop();
@@ -88,12 +90,30 @@ test("published SDK resolves in a downstream plugin without exposing framework D
     const encodedSample = sdk.encodeWire(sampleSchema, { seq: 7, tag: "sdk" });
     assert.deepEqual(sdk.decodeWire(sampleSchema, encodedSample), { seq: 7, tag: "sdk" });
 
+    const builtinNt = await import(pathToFileURL(join(output, "sdk", "builtins", "nt.js")).href);
+    const builtinEvents = await import(pathToFileURL(join(output, "sdk", "builtins", "events.js")).href);
+    const builtinBridge = await import(pathToFileURL(join(output, "sdk", "builtins", "bridge.js")).href);
+    const builtinStorage = await import(pathToFileURL(join(output, "sdk", "builtins", "storage.js")).href);
+    const builtinElectron = await import(pathToFileURL(join(output, "sdk", "builtins", "electron-headless.js")).href);
+    assert.equal(typeof builtinNt.msg, "object");
+    assert.equal(typeof builtinNt.auth, "object");
+    assert.equal(typeof builtinNt.isReady, "function");
+    assert.equal(typeof builtinEvents.on, "function");
+    assert.equal(typeof builtinBridge.handle, "function");
+    assert.equal(typeof builtinStorage.config, "function");
+    assert.equal(builtinElectron.app.isReady(), false);
+    assert.deepEqual(builtinElectron.BrowserWindow.getAllWindows(), []);
+
     writeFileSync(join(consumer, "consumer.ts"), [
         "import {ChatType, clovernt, decodeWire, definePlugin, encodeWire, EventPriority, MessageBuilder, nt, Peers, registerSettingsPage, seg, Wire, type Bridge, type CloverBuiltinEventMap, type CloverContext, type CloverRendererBridgeApi, type EnvironmentInfo, type InferWire, type LoadedPlugin, type NtClientApi, type Packet, type SettingsPageConfig, type SettingsPagePlacement} from \"@clovernt/sdk\";",
         "import {nt as subpathNt} from \"@clovernt/sdk/nt\";",
         "import {MessageBuilder as SubpathBuilder, seg as subpathSeg} from \"@clovernt/sdk/msg\";",
+        "import {msg as virtMsg, auth as virtAuth, isReady as virtReady} from \"clover:nt\";",
+        "import {on as virtOn, EventPriority as VirtPrio} from \"clover:events\";",
+        "import {handle as virtHandle} from \"clover:bridge\";",
+        "import {config as virtConfig, storage as virtStore} from \"clover:storage\";",
         "import {cloverntRenderer, type CloverFontSettings, type CloverPanelHandle, type CloverPluginInfo, type CloverRuntimeInfo} from \"@clovernt/sdk\";",
-        "void subpathNt; void SubpathBuilder; void subpathSeg;",
+        "void subpathNt; void SubpathBuilder; void subpathSeg; void virtMsg; void virtAuth; void virtReady; void virtOn; void VirtPrio; void virtHandle; void virtConfig; void virtStore;",
         "const SampleWire = Wire.struct({seq: Wire.u32, label: Wire.optional(Wire.str)});",
         "type SamplePayload = InferWire<typeof SampleWire>;",
         "const _wireRoundtrip: SamplePayload = decodeWire(SampleWire, encodeWire(SampleWire, {seq: 1, label: \"ok\"})); void _wireRoundtrip;",

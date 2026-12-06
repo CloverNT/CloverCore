@@ -515,6 +515,38 @@ void testEnvironmentAndStorageFacilities() {
     CHECK(store.getOr<std::int64_t>("count", 0) == 42);
     CHECK(store.getOr<std::string>("greeting", "") == "hello");
     CHECK(store.keys().size() == 2);
+
+    // Verify clover.json ESM/CJS format parsing, mixed unit inheritance, and validation
+    const auto esmJsDir = writePluginManifest(
+            temp.path,
+            "EsmPlugin",
+            R"({"name":"EsmPlugin","type":"js","format":"esm","entry":"main.mjs","preloadEntry":"preload.mjs","rendererEntry":"renderer.mjs"})");
+    const auto esmParsed = Resolver::loadParsedManifest(esmJsDir);
+    CHECK(esmParsed.has_value());
+    CHECK(esmParsed->manifest.format.has_value());
+    CHECK(*esmParsed->manifest.format == "esm");
+
+    const auto esmMixedDir = writePluginManifest(
+            temp.path,
+            "EsmMixed",
+            R"({"name":"EsmMixed","type":"mixed","format":"esm","plugins":[{"id":"a","type":"js","entry":"a.js"},{"id":"b","type":"js","format":"cjs","entry":"b.js"}]})");
+    const auto esmMixedParsed = Resolver::loadParsedManifest(esmMixedDir);
+    CHECK(esmMixedParsed.has_value());
+    CHECK(esmMixedParsed->subPlugins.size() == 2);
+    CHECK(esmMixedParsed->subPlugins[0].format == std::optional<std::string>{"esm"});
+    CHECK(esmMixedParsed->subPlugins[1].format == std::optional<std::string>{"cjs"});
+
+    const auto badFormatDir = writePluginManifest(
+            temp.path,
+            "BadFormat",
+            R"({"name":"BadFormat","type":"js","format":"amd","entry":"main.js"})");
+    CHECK(!Resolver::loadParsedManifest(badFormatDir).has_value());
+
+    const auto badNativeFormatDir = writePluginManifest(
+            temp.path,
+            "BadNativeFormat",
+            R"({"name":"BadNativeFormat","type":"native","format":"esm","entry":"core.dll"})");
+    CHECK(!Resolver::loadParsedManifest(badNativeFormatDir).has_value());
 }
 
 } // namespace

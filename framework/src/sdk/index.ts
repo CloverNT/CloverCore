@@ -194,9 +194,9 @@ export type {
     ReadonlyEventContext,
     ReadyEvent,
 } from "./events";
-export {ChatType, MessageBuilder, Peers, seg} from "./msg";
-export type {ChatTypeValue, ForwardNodeInput, PeerInput, Sendable, UinLike} from "./msg";
-export {nt} from "./nt";
+export { ChatType, MessageBuilder, Peers, seg } from "./msg";
+export type { ChatTypeValue, ForwardNodeInput, PeerInput, Sendable, UinLike } from "./msg";
+export { nt } from "./nt";
 export { definePlugin } from "./plugin";
 export type {
     CloverContext,

@@ -13,10 +13,13 @@
 #include <nlohmann/json.hpp>
 
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <filesystem>
 #include <format>
+#include <memory>
 #include <random>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 
@@ -77,17 +80,17 @@ namespace {
             meta.ntPicType = img.ntPicType;
             meta.fileName  = std::format("{}.{}", resolved->md5Hex, img.extension);
         } else if (defaultExt == "mp4") {
-            const auto [durationSeconds, width, height] = inspectVideoFile(resolved->localPath);
-            meta.width                                  = width;
-            meta.height                                 = height;
-            meta.duration                               = durationSeconds;
+            const auto vid = inspectVideoFile(resolved->localPath);
+            meta.width     = vid.width;
+            meta.height    = vid.height;
+            meta.duration  = vid.durationSeconds;
         } else if (defaultExt == "silk") {
             const auto aud = inspectAudioFile(resolved->localPath);
             meta.duration  = aud.durationSeconds;
         }
 
         const auto        transferId = nextTransferId();
-        const std::string localPath  = resolved->localPath.string();
+        const std::string localPath  = pathToUtf8(resolved->localPath);
         const std::string peerUid    = peer.peerUid;
 
         auto waitFut = co_await NtSessionBridge::instance().runAsync<Async::Future<UploadedRichMediaResult>>(
@@ -101,8 +104,7 @@ namespace {
                                 ErrorCategory::Plugin, CommonErrorCode::InvalidState, "RichMediaService unavailable"));
                         return;
                     }
-                    auto uploadDoneFut =
-                            NtEventRouter::instance().awaitRichMediaUpload(iso, ctx, std::to_string(transferId), 30000);
+                    auto uploadDoneFut = NtEventRouter::instance().awaitRichMediaUpload(iso, ctx, localPath, 30000);
 
                     const auto req = v8::Object::New(iso);
                     setProp(ctx, req, "transferId", v8::Integer::NewFromUnsigned(iso, transferId));
@@ -111,34 +113,22 @@ namespace {
                     setPropStr(ctx, req, "peerUid", peerUid);
                     setPropBool(ctx, req, "useNTV2", true);
                     v8::Local<v8::Value> args[1] = {req};
-                    auto                 callRes = callMethod(ctx, rmSvc, "uploadRMFileWithoutMsg", args);
-                    if (!callRes) {
+                    if (auto callRes = callMethod(ctx, rmSvc, "uploadRMFileWithoutMsg", args); !callRes) {
+                        NtEventRouter::instance().cancelRichMediaUpload(localPath, callRes.error());
                         p.reject(callRes.error());
                         return;
                     }
-                    attachV8PromiseContinuation(
-                            iso,
-                            ctx,
-                            *callRes,
-                            [iso, p, uploadDoneFut = std::move(uploadDoneFut)](const v8::Local<v8::Context> c,
-                                                                               v8::Local<v8::Value>         v) mutable {
-                                if (auto ok = checkNtCallResult(iso, c, v, "uploadRMFileWithoutMsg"); !ok) {
-                                    p.reject(ok.error());
-                                    return;
-                                }
-                                p.resolve(std::move(uploadDoneFut));
-                            },
-                            [p](const std::string& err) mutable {
-                                p.reject(makeError(ErrorCategory::General, CommonErrorCode::OperationFailed, err));
-                            });
+                    p.resolve(std::move(uploadDoneFut));
                 });
         if (!waitFut) {
-            co_return std::move(meta);
+            co_return std::nullopt;
         }
-        if (auto uploaded = co_await std::move(*waitFut); uploaded && uploaded->errCode == 0) {
-            meta.fileId    = uploaded->fileId;
-            meta.clientMsg = std::move(uploaded->clientMsg);
+        auto uploaded = co_await std::move(*waitFut);
+        if (!uploaded || uploaded->errCode != 0) {
+            co_return std::nullopt;
         }
+        meta.fileId    = uploaded->fileId;
+        meta.clientMsg = std::move(uploaded->clientMsg);
         co_return std::move(meta);
     }
 
@@ -167,7 +157,7 @@ namespace {
                 "UixConvertService",
                 "getUid",
                 [missing](v8::Isolate* iso, v8::Local<v8::Context> ctx, std::vector<v8::Local<v8::Value>>& args) {
-                    args.emplace_back(makeV8StringArray(iso, ctx, missing));
+                    args.emplace_back(makeV8StringSet(iso, ctx, missing));
                 },
                 [](v8::Isolate* iso, const v8::Local<v8::Context> ctx, const v8::Local<v8::Value> val) {
                     std::map<std::string, std::string> mapOut;
@@ -202,7 +192,7 @@ namespace {
                                const Nt::Peer&           peer,
                                const Nt::MessageSegment& seg,
                                const UploadedNodeMedia*  uploaded) {
-        const bool isGroup = (peer.chatType == static_cast<std::int32_t>(Nt::ChatType::Group));
+        const bool isGroup = peer.chatType == static_cast<std::int32_t>(Nt::ChatType::Group);
         if (uploaded != nullptr && !uploaded->clientMsg.empty()) {
             ProtoWriter commonElem;
             commonElem.writeVarint(1, 48u);
@@ -216,10 +206,12 @@ namespace {
         const std::string md5Str =
                 uploaded && !uploaded->md5HexStr.empty() ? uploaded->md5HexStr : seg.md5.value_or("");
         const auto md5Raw = hexToBytes(md5Str);
-        const auto width  = uploaded && uploaded->width > 0 ? uploaded->width : seg.width.value_or(100);
-        const auto height = uploaded && uploaded->height > 0 ? uploaded->height : seg.height.value_or(100);
-        const auto size   = uploaded && uploaded->fileSize > 0 ? uploaded->fileSize : seg.size.value_or(0);
-        const auto uuid   = uploaded && !uploaded->fileId.empty() ? uploaded->fileId : seg.id.value_or("");
+        const auto width  = uploaded && uploaded->width > 0 ? uploaded->width : seg.width.value_or(0);
+        const auto height = uploaded && uploaded->height > 0 ? uploaded->height : seg.height.value_or(0);
+        const auto picType =
+                static_cast<std::uint32_t>(uploaded && uploaded->ntPicType > 0 ? uploaded->ntPicType : 1000);
+        const auto size  = uploaded && uploaded->fileSize > 0 ? uploaded->fileSize : seg.size.value_or(0);
+        const auto uuid  = uploaded && !uploaded->fileId.empty() ? uploaded->fileId : seg.id.value_or("");
         const auto fname = uploaded && !uploaded->fileName.empty() ? uploaded->fileName
                                                                    : (md5Str.empty() ? "image.jpg" : (md5Str + ".jpg"));
 
@@ -237,9 +229,13 @@ namespace {
                 }
             }
             customFace.writeVarint(7, 66u);
-            customFace.writeVarint(20, 1000u);
-            customFace.writeVarint(22, static_cast<std::uint32_t>(width));
-            customFace.writeVarint(23, static_cast<std::uint32_t>(height));
+            customFace.writeVarint(20, picType);
+            if (width > 0) {
+                customFace.writeVarint(22, static_cast<std::uint32_t>(width));
+            }
+            if (height > 0) {
+                customFace.writeVarint(23, static_cast<std::uint32_t>(height));
+            }
             customFace.writeVarint(25, static_cast<std::uint64_t>(size));
             customFace.writeVarint(26, 0u);
             if (seg.summary && !seg.summary->empty()) {
@@ -258,11 +254,16 @@ namespace {
             if (!uuid.empty()) {
                 notOnlineImg.writeString(3, uuid);
             }
+            notOnlineImg.writeVarint(4, picType);
             if (!md5Raw.empty()) {
                 notOnlineImg.writeBytes(7, md5Raw);
             }
-            notOnlineImg.writeVarint(8, static_cast<std::uint32_t>(height));
-            notOnlineImg.writeVarint(9, static_cast<std::uint32_t>(width));
+            if (height > 0) {
+                notOnlineImg.writeVarint(8, static_cast<std::uint32_t>(height));
+            }
+            if (width > 0) {
+                notOnlineImg.writeVarint(9, static_cast<std::uint32_t>(width));
+            }
             notOnlineImg.writeString(10, uuid);
             notOnlineImg.writeVarint(14, 0u);
             notOnlineImg.writeVarint(15, 1u);
@@ -324,10 +325,34 @@ namespace {
             elem.writeMessage(1, textMsg);
             richText.writeMessage(2, elem);
         } else if (seg.type == "at" || seg.type == "atAll") {
-            ProtoWriter       textMsg;
-            const std::string display =
-                    seg.type == "atAll" ? "@全体成员" : "@" + seg.name.value_or(std::to_string(seg.uin.value_or(0)));
+            ProtoWriter textMsg;
+            std::string display;
+            if (seg.type == "atAll") {
+                display = "@全体成员";
+            } else {
+                display = seg.name.value_or(std::to_string(seg.uin.value_or(0)));
+                if (!display.starts_with('@')) {
+                    display = "@" + display;
+                }
+            }
             textMsg.writeString(1, display);
+            ProtoWriter pbResv;
+            pbResv.writeVarint(3, seg.type == "atAll" ? 1u : 2u);
+            if (seg.type == "at") {
+                if (seg.uin && *seg.uin > 0) {
+                    pbResv.writeVarint(4, static_cast<std::uint64_t>(*seg.uin));
+                }
+                if (seg.uid && !seg.uid->empty()) {
+                    pbResv.writeString(9, *seg.uid);
+                } else if (seg.uin && *seg.uin > 0) {
+                    if (const auto uid = NtStore::instance().getUid(*seg.uin); !uid.empty()) {
+                        pbResv.writeString(9, uid);
+                    }
+                }
+            } else {
+                pbResv.writeString(9, "all");
+            }
+            textMsg.writeMessage(12, pbResv);
             ProtoWriter elem;
             elem.writeMessage(1, textMsg);
             richText.writeMessage(2, elem);
@@ -434,13 +459,35 @@ namespace {
         } else if (seg.type == "reply") {
             ProtoWriter  srcMsg;
             std::int64_t seq = seg.size.value_or(0);
+            std::int64_t uin = seg.uin.value_or(0);
+            std::int64_t ts  = 0;
+            if (seg.id && !seg.id->empty()) {
+                std::int64_t parsed  = 0;
+                const auto [ptr, ec] = std::from_chars(seg.id->data(), seg.id->data() + seg.id->size(), parsed);
+                std::optional<StoredMessageRef> stored;
+                if (ec == std::errc{} && ptr == seg.id->data() + seg.id->size() && parsed > 0 && parsed <= INT32_MAX) {
+                    stored = NtStore::instance().lookupMessageById(static_cast<std::int32_t>(parsed));
+                }
+                if (!stored) {
+                    stored = NtStore::instance().lookupMessageByRawMsgId(*seg.id);
+                }
+                if (stored) {
+                    if (seq <= 0)
+                        seq = stored->msgSeq;
+                    if (uin <= 0)
+                        uin = stored->senderUin;
+                    ts = stored->timestamp;
+                }
+            }
             if (seq > 0) {
                 srcMsg.writeVarint(1, static_cast<std::uint64_t>(seq));
             }
-            if (seg.uin && *seg.uin > 0) {
-                srcMsg.writeVarint(2, static_cast<std::uint64_t>(*seg.uin));
+            if (uin > 0) {
+                srcMsg.writeVarint(2, static_cast<std::uint64_t>(uin));
             }
-            srcMsg.writeVarint(3, static_cast<std::uint64_t>(nowUnixSeconds()));
+            if (ts > 0) {
+                srcMsg.writeVarint(3, static_cast<std::uint64_t>(ts));
+            }
             if (seg.text && !seg.text->empty()) {
                 ProtoWriter origText;
                 origText.writeString(1, *seg.text);
@@ -464,90 +511,41 @@ namespace {
 
 auto sendRawSso(std::string command, std::vector<std::uint8_t> body, const std::uint32_t timeoutMs)
         -> Async::Future<std::vector<std::uint8_t>> {
-    if (NtSessionBridge::instance().isSessionReady()) {
-        return NtSessionBridge::instance().runAsync<std::vector<std::uint8_t>>(
-                [command = std::move(command),
-                 body    = std::move(body)](v8::Isolate*                                     iso,
-                                         const v8::Local<v8::Context>                     ctx,
-                                         const Async::Promise<std::vector<std::uint8_t>>& p) {
-                    const auto msgSvc = NtSessionBridge::instance().getService(iso, ctx, "getMsgService");
-                    if (msgSvc.IsEmpty()) {
-                        p.reject(makeError(ErrorCategory::System,
-                                           CommonErrorCode::InvalidState,
-                                           "MsgService unavailable for SSO"));
-                        return;
-                    }
-                    v8::Local<v8::Value> args[2] = {
-                            v8Str(iso, command),
-                            v8Str(iso, bytesToHex(body)),
-                    };
-                    auto callRes = callMethod(ctx, msgSvc, "sendSsoCmdReqByContend", args);
-                    if (!callRes) {
-                        p.reject(callRes.error());
-                        return;
-                    }
-                    attachV8PromiseContinuation(
-                            iso,
-                            ctx,
-                            *callRes,
-                            [iso, command, p](v8::Local<v8::Context> c, const v8::Local<v8::Value> val) mutable {
-                                if (auto ok = checkNtCallResult(iso, c, val, command); !ok) {
-                                    p.reject(ok.error());
-                                    return;
-                                }
-                                if (val->IsArrayBufferView()) {
-                                    p.resolve(extractV8Bytes(val));
-                                    return;
-                                }
-                                if (val->IsObject()) {
-                                    const auto rspHex = toUtf8(iso, getProp(c, val.As<v8::Object>(), "rsp"));
-                                    p.resolve(hexToBytes(rspHex));
-                                    return;
-                                }
-                                p.resolve(hexToBytes(toUtf8(iso, val)));
-                            },
-                            [p](const std::string& err) mutable {
-                                p.reject(makeError(ErrorCategory::System, CommonErrorCode::OperationFailed, err));
-                            });
-                });
+    if (!Nt::ready()) {
+        return Async::Future<std::vector<std::uint8_t>>::rejected(
+                makeError(ErrorCategory::System, CommonErrorCode::InvalidState, "QQNT SSO transport is not ready"));
     }
-
-    if (Nt::ready()) {
-        auto resp = Nt::call(command, body, std::chrono::milliseconds{timeoutMs});
+    const auto effectiveTimeout = std::chrono::milliseconds{timeoutMs > 0 ? timeoutMs : 10000u};
+    Async::Promise<std::vector<std::uint8_t>> promise;
+    auto                                      future = promise.future();
+    std::thread([p       = std::move(promise),
+                 cmd     = std::move(command),
+                 payload = std::move(body),
+                 effectiveTimeout]() mutable {
+        auto resp = Nt::call(cmd, payload, effectiveTimeout);
         if (!resp) {
-            return Async::Future<std::vector<std::uint8_t>>::rejected(makeError(
-                    ErrorCategory::System, CommonErrorCode::OperationFailed, "SSO call timed out: " + command));
+            p.reject(makeError(ErrorCategory::System, CommonErrorCode::Timeout, "SSO call timed out: " + cmd));
+            return;
         }
-        return Async::Future<std::vector<std::uint8_t>>::resolved(resp->body);
-    }
-
-    return Async::Future<std::vector<std::uint8_t>>::rejected(
-            makeError(ErrorCategory::System, CommonErrorCode::InvalidState, "QQNT SSO transport is not ready"));
+        p.resolve(std::move(resp->body));
+    }).detach();
+    return future;
 }
 
 auto callOidb(const std::uint32_t       cmd,
               const std::uint32_t       serviceType,
               std::vector<std::uint8_t> body,
               const std::uint32_t       timeoutMs) -> Async::Future<std::vector<std::uint8_t>> {
+    std::string               ssoCmd = oidbCommandName(cmd, serviceType);
+    std::vector<std::uint8_t> ssoBuf;
     if (NtSessionBridge::instance().isSessionReady()) {
-        co_return co_await NtSessionBridge::instance().runAsync<std::vector<std::uint8_t>>(
-                [cmd, serviceType, body = std::move(body)](v8::Isolate*                                     iso,
-                                                           v8::Local<v8::Context>                           ctx,
-                                                           const Async::Promise<std::vector<std::uint8_t>>& p) {
-                    const auto util   = NtSessionBridge::instance().wrapperUtil(iso, ctx);
-                    const auto msgSvc = NtSessionBridge::instance().getService(iso, ctx, "getMsgService");
-                    if (msgSvc.IsEmpty()) {
-                        p.reject(makeError(ErrorCategory::System,
-                                           CommonErrorCode::InvalidState,
-                                           "MsgService unavailable for OIDB"));
-                        return;
-                    }
-
-                    std::string               ssoCmd = oidbCommandName(cmd, serviceType);
-                    std::vector<std::uint8_t> ssoBuf;
-                    bool                      usedNativeUtil = false;
-
-                    if (!util.IsEmpty()) {
+        auto built = co_await NtSessionBridge::instance().runAsync<std::pair<std::string, std::vector<std::uint8_t>>>(
+                [cmd, serviceType, body = std::move(body), ssoCmd](
+                        v8::Isolate*                                                       iso,
+                        v8::Local<v8::Context>                                             ctx,
+                        Async::Promise<std::pair<std::string, std::vector<std::uint8_t>>>& p) mutable {
+                    std::vector<std::uint8_t> outBuf;
+                    if (const auto util = NtSessionBridge::instance().wrapperUtil(iso, ctx); !util.IsEmpty()) {
                         v8::Local<v8::Value> cmdArgs[2] = {
                                 v8::Integer::NewFromUnsigned(iso, cmd),
                                 v8::Integer::NewFromUnsigned(iso, serviceType),
@@ -565,91 +563,24 @@ auto callOidb(const std::uint32_t       cmd,
                         };
                         if (auto bufVal = callMethod(ctx, util, "getSsoBufferOfOidbReq", bufArgs);
                             bufVal && (*bufVal)->IsArrayBufferView()) {
-                            ssoBuf         = extractV8Bytes(*bufVal);
-                            usedNativeUtil = !ssoBuf.empty();
+                            outBuf = extractV8Bytes(*bufVal);
                         }
                     }
-                    if (!usedNativeUtil) {
-                        ssoBuf = encodeOidbPacket(cmd, serviceType, body, ntClientVersionTag());
+                    if (outBuf.empty()) {
+                        outBuf = encodeOidbPacket(cmd, serviceType, body, ntClientVersionTag());
                     }
-
-                    v8::Local<v8::Value> sendArgs[2] = {
-                            v8Str(iso, ssoCmd),
-                            v8Str(iso, bytesToHex(ssoBuf)),
-                    };
-                    auto callRes = callMethod(ctx, msgSvc, "sendSsoCmdReqByContend", sendArgs);
-                    if (!callRes) {
-                        p.reject(callRes.error());
-                        return;
-                    }
-                    attachV8PromiseContinuation(
-                            iso,
-                            ctx,
-                            *callRes,
-                            [iso, cmd, serviceType, p](v8::Local<v8::Context> c, v8::Local<v8::Value> val) mutable {
-                                if (auto ok = checkNtCallResult(iso, c, val, "sendSsoCmdReqByContend"); !ok) {
-                                    p.reject(ok.error());
-                                    return;
-                                }
-                                std::vector<std::uint8_t> rawRsp;
-                                if (val->IsArrayBufferView()) {
-                                    rawRsp = extractV8Bytes(val);
-                                } else if (val->IsObject()) {
-                                    rawRsp = hexToBytes(toUtf8(iso, getProp(c, val.As<v8::Object>(), "rsp")));
-                                } else {
-                                    rawRsp = hexToBytes(toUtf8(iso, val));
-                                }
-
-                                if (const auto u = NtSessionBridge::instance().wrapperUtil(iso, c); !u.IsEmpty()) {
-                                    v8::Local<v8::Value> rspArgs[1] = {makeV8Uint8Array(iso, rawRsp)};
-                                    if (auto infoVal = callMethod(c, u, "getOidbRspInfo", rspArgs);
-                                        infoVal && (*infoVal)->IsObject()) {
-                                        const auto infoObj = infoVal->As<v8::Object>();
-                                        if (const auto result = toInt32(c, getProp(c, infoObj, "result"), 0);
-                                            result != 0) {
-                                            auto errMsg = toUtf8(iso, getProp(c, infoObj, "errMsg"));
-                                            if (errMsg.empty()) {
-                                                errMsg = toUtf8(iso, getProp(c, infoObj, "tips"));
-                                            }
-                                            p.reject(makeError(ErrorCategory::System,
-                                                               CommonErrorCode::OperationFailed,
-                                                               std::format("OIDB 0x{:x}_{} failed (result={}): {}",
-                                                                           cmd,
-                                                                           serviceType,
-                                                                           result,
-                                                                           errMsg)));
-                                            return;
-                                        }
-                                        p.resolve(extractV8Bytes(getProp(c, infoObj, "respData")));
-                                        return;
-                                    }
-                                }
-
-                                auto env = decodeOidbPacket(rawRsp);
-                                if (!env) {
-                                    p.reject(env.error());
-                                    return;
-                                }
-                                if (env->result != 0) {
-                                    p.reject(makeError(ErrorCategory::System,
-                                                       CommonErrorCode::OperationFailed,
-                                                       std::format("OIDB 0x{:x}_{} failed (result={}): {}",
-                                                                   cmd,
-                                                                   serviceType,
-                                                                   env->result,
-                                                                   env->errorMsg)));
-                                    return;
-                                }
-                                p.resolve(std::move(env->body));
-                            },
-                            [p](const std::string& err) mutable {
-                                p.reject(makeError(ErrorCategory::System, CommonErrorCode::OperationFailed, err));
-                            });
+                    p.resolve({std::move(ssoCmd), std::move(outBuf)});
                 });
+        if (!built) {
+            co_return unexpected(built.error());
+        }
+        ssoCmd = std::move(built->first);
+        ssoBuf = std::move(built->second);
+    } else {
+        ssoBuf = encodeOidbPacket(cmd, serviceType, body, ntClientVersionTag());
     }
 
-    auto encoded = encodeOidbPacket(cmd, serviceType, body, ntClientVersionTag());
-    auto raw     = co_await sendRawSso(oidbCommandName(cmd, serviceType), std::move(encoded), timeoutMs);
+    auto raw = co_await sendRawSso(std::move(ssoCmd), std::move(ssoBuf), timeoutMs);
     if (!raw) {
         co_return unexpected(raw.error());
     }
@@ -764,21 +695,22 @@ auto uploadAndBuildMultiForwardArk(const Nt::Peer&              peer,
         for (const auto& seg: node.segments) {
             if (seg.type == "image") {
                 const auto mediaSrc = seg.file.value_or(seg.url.value_or(""));
-                // RMBizType: 4 = kCmdTypeGroupImage, 1 = kCmdTypeC2CImage
-                auto upRes = co_await uploadNodeMediaWithoutMsg(peer, mediaSrc, isGroup ? 4 : 1, "jpg");
+                // RMFileBizType: 6 = GroupPic, 5 = C2CPic
+                auto upRes = co_await uploadNodeMediaWithoutMsg(peer, mediaSrc, isGroup ? 6 : 5, "jpg");
                 const UploadedNodeMedia* upPtr = (upRes && *upRes) ? &(**upRes) : nullptr;
                 appendImageProtoElems(richText, peer, seg, upPtr);
                 previewText += seg.summary.value_or("[图片]");
             } else if (seg.type == "video") {
                 const auto mediaSrc = seg.file.value_or(seg.url.value_or(""));
-                // RMBizType: 6 = kCmdTypeGroupVideo, 3 = kCmdTypeC2CVideo
-                auto upRes = co_await uploadNodeMediaWithoutMsg(peer, mediaSrc, isGroup ? 6 : 3, "mp4");
+                // RMFileBizType: 9 = GroupVideo, 8 = C2CVideo
+                auto upRes = co_await uploadNodeMediaWithoutMsg(peer, mediaSrc, isGroup ? 9 : 8, "mp4");
                 const UploadedNodeMedia* upPtr = (upRes && *upRes) ? &(**upRes) : nullptr;
                 appendVideoProtoElem(richText, peer, seg, upPtr);
                 previewText += "[视频]";
             } else if (seg.type == "record") {
                 const auto mediaSrc = seg.file.value_or(seg.url.value_or(""));
-                if (auto upRes = co_await uploadNodeMediaWithoutMsg(peer, mediaSrc, isGroup ? 5 : 2, "silk");
+                // RMFileBizType: 11 = GroupPtt, 10 = C2CPtt
+                if (auto upRes = co_await uploadNodeMediaWithoutMsg(peer, mediaSrc, isGroup ? 11 : 10, "silk");
                     upRes && *upRes && !(*upRes)->clientMsg.empty()) {
                     ProtoWriter commonElem;
                     commonElem.writeVarint(1, 48u);
@@ -820,7 +752,11 @@ auto uploadAndBuildMultiForwardArk(const Nt::Peer&              peer,
                 } else if (seg.type == "atAll") {
                     previewText += "@全体成员";
                 } else if (seg.type == "at") {
-                    previewText += "@" + seg.name.value_or(std::to_string(seg.uin.value_or(0)));
+                    auto atDisp = seg.name.value_or(std::to_string(seg.uin.value_or(0)));
+                    if (!atDisp.starts_with('@')) {
+                        atDisp = "@" + atDisp;
+                    }
+                    previewText += atDisp;
                 } else if (seg.type == "forward") {
                     previewText += "[聊天记录]";
                 } else if (seg.type == "face") {
@@ -927,6 +863,525 @@ auto uploadAndBuildMultiForwardArk(const Nt::Peer&              peer,
             {"view", "contact"},
     };
     co_return MultiForwardArkResult{.resId = std::move(resId), .arkJson = ark.dump()};
+}
+
+auto fetchMultiForwardByResId(std::string resId) -> Async::Future<std::vector<Nt::MessageRecord>> {
+    if (resId.empty()) {
+        co_return unexpected(makeError(ErrorCategory::General, CommonErrorCode::InvalidArgument, "resId is empty"));
+    }
+    const auto  self = NtStore::instance().getSelfAccount();
+    ProtoWriter recvInfo;
+    if (!self.uid.empty()) {
+        ProtoWriter peerInfo;
+        peerInfo.writeString(2, self.uid);
+        recvInfo.writeMessage(1, peerInfo);
+    }
+    recvInfo.writeString(3, resId);
+    recvInfo.writeBool(4, true);
+
+#if defined(CloverNT_SYSTEM_WINDOWS)
+    constexpr bool kIsWindows = true;
+#else
+    constexpr bool kIsWindows = false;
+#endif
+    ProtoWriter ssoReq;
+    ssoReq.writeMessage(1, recvInfo);
+    ssoReq.writeBytes(15, encodeLongMsgClientInfo(kIsWindows));
+
+    auto rsp = co_await sendRawSso(
+            "trpc.group.long_msg_interface.MsgService.SsoRecvLongMsg", std::move(ssoReq).finish(), 30000u);
+    if (!rsp) {
+        co_return unexpected(rsp.error());
+    }
+    const auto recvRsp = ProtoReader::findBytes(*rsp, 1);
+    if (!recvRsp) {
+        co_return unexpected(
+                makeError(ErrorCategory::System, CommonErrorCode::ParseFailed, "SsoRecvLongMsg missing RecvRsp"));
+    }
+    const auto gzBytes = ProtoReader::findBytes(*recvRsp, 4);
+    if (!gzBytes || gzBytes->empty()) {
+        co_return unexpected(
+                makeError(ErrorCategory::System, CommonErrorCode::ParseFailed, "SsoRecvLongMsg empty payload"));
+    }
+    auto decompressed = gzipDecompress(*gzBytes);
+    if (!decompressed) {
+        decompressed = zlibDecompress(*gzBytes);
+    }
+    if (!decompressed) {
+        co_return unexpected(decompressed.error());
+    }
+
+    std::vector<Nt::MessageRecord> out;
+    for (const auto actionBytes: ProtoReader::findAllBytes(*decompressed, 2)) {
+        const auto actionName = ProtoReader::findString(actionBytes, 1).value_or("");
+        if (!actionName.empty() && actionName != "MultiMsg") {
+            continue;
+        }
+        const auto actionData = ProtoReader::findBytes(actionBytes, 2);
+        if (!actionData) {
+            continue;
+        }
+        for (const auto msgBytes: ProtoReader::findAllBytes(*actionData, 1)) {
+            Nt::MessageRecord rec{};
+            if (const auto head = ProtoReader::findBytes(msgBytes, 1)) {
+                rec.senderUin = static_cast<std::int64_t>(ProtoReader::findVarint(*head, 1).value_or(0));
+                rec.senderUid = ProtoReader::findString(*head, 2).value_or("");
+                rec.msgSeq    = static_cast<std::int64_t>(ProtoReader::findVarint(*head, 5).value_or(0));
+                rec.timestamp = static_cast<std::int64_t>(ProtoReader::findVarint(*head, 6).value_or(0));
+                if (const auto grp = ProtoReader::findBytes(*head, 8)) {
+                    rec.chatType   = 2;
+                    rec.subType    = "group";
+                    rec.groupId    = static_cast<std::int64_t>(ProtoReader::findVarint(*grp, 1).value_or(0));
+                    rec.peerUid    = rec.groupId > 0 ? std::to_string(rec.groupId) : std::string{};
+                    rec.senderName = ProtoReader::findString(*grp, 4).value_or("");
+                } else {
+                    rec.chatType = 1;
+                    rec.subType  = "friend";
+                    if (const auto c2c = ProtoReader::findBytes(*head, 14)) {
+                        rec.senderName = ProtoReader::findString(*c2c, 6).value_or("");
+                    }
+                }
+            }
+            if (const auto body = ProtoReader::findBytes(msgBytes, 3)) {
+                if (const auto rt = ProtoReader::findBytes(*body, 1)) {
+                    for (const auto el: ProtoReader::findAllBytes(*rt, 2)) {
+                        if (const auto txt = ProtoReader::findBytes(el, 1)) {
+                            const auto s = ProtoReader::findString(*txt, 1).value_or("");
+                            rec.segments.push_back(Nt::toSegment(Nt::TextSeg{.text = s}));
+                            rec.rawText += s;
+                        } else if (const auto face = ProtoReader::findBytes(el, 2)) {
+                            const auto fid = static_cast<std::int32_t>(ProtoReader::findVarint(*face, 1).value_or(0));
+                            rec.segments.push_back(Nt::toSegment(Nt::FaceSeg{.id = fid}));
+                            rec.rawText += std::format("[表情:{}]", fid);
+                        } else if (const auto cf = ProtoReader::findBytes(el, 8)) {
+                            const auto fname = ProtoReader::findString(*cf, 2).value_or("");
+                            const auto md5B  = ProtoReader::findBytes(*cf, 13);
+                            const auto md5S  = md5B ? bytesToHex(*md5B) : std::string{};
+                            auto       url   = ProtoReader::findString(*cf, 16).value_or("");
+                            if (!url.empty() && url.starts_with('/')) {
+                                url = "https://gchat.qpic.cn" + url;
+                            }
+                            rec.segments.push_back(Nt::toSegment(Nt::ImageSeg{
+                                    .file   = !fname.empty() ? fname : md5S,
+                                    .url    = std::move(url),
+                                    .md5    = md5S,
+                                    .width  = static_cast<std::int32_t>(ProtoReader::findVarint(*cf, 22).value_or(0)),
+                                    .height = static_cast<std::int32_t>(ProtoReader::findVarint(*cf, 23).value_or(0)),
+                                    .size   = static_cast<std::int64_t>(ProtoReader::findVarint(*cf, 25).value_or(0)),
+                            }));
+                            rec.rawText += "[图片]";
+                        } else if (const auto noi = ProtoReader::findBytes(el, 4)) {
+                            const auto fname = ProtoReader::findString(*noi, 1).value_or("");
+                            const auto md5B  = ProtoReader::findBytes(*noi, 7);
+                            const auto md5S  = md5B ? bytesToHex(*md5B) : std::string{};
+                            auto       url   = ProtoReader::findString(*noi, 10).value_or("");
+                            if (!url.empty() && url.starts_with('/')) {
+                                url = "https://c2cpicdw.qpic.cn" + url;
+                            }
+                            rec.segments.push_back(Nt::toSegment(Nt::ImageSeg{
+                                    .file   = !fname.empty() ? fname : md5S,
+                                    .url    = std::move(url),
+                                    .md5    = md5S,
+                                    .width  = static_cast<std::int32_t>(ProtoReader::findVarint(*noi, 9).value_or(0)),
+                                    .height = static_cast<std::int32_t>(ProtoReader::findVarint(*noi, 8).value_or(0)),
+                                    .size   = static_cast<std::int64_t>(ProtoReader::findVarint(*noi, 2).value_or(0)),
+                            }));
+                            rec.rawText += "[图片]";
+                        } else if (const auto la = ProtoReader::findBytes(el, 51)) {
+                            if (const auto rawLa = ProtoReader::findBytes(*la, 1); rawLa && rawLa->size() > 1) {
+                                std::string jsonStr;
+                                if ((*rawLa)[0] == 0x01) {
+                                    if (auto uz = zlibDecompress(rawLa->subspan(1))) {
+                                        jsonStr.assign(reinterpret_cast<const char*>(uz->data()), uz->size());
+                                    }
+                                } else {
+                                    jsonStr.assign(reinterpret_cast<const char*>(rawLa->data() + 1), rawLa->size() - 1);
+                                }
+                                const auto j = nlohmann::json::parse(jsonStr, nullptr, false);
+                                if (j.is_object() && j.value("app", "") == "com.tencent.multimsg" &&
+                                    j.contains("meta") && j["meta"].contains("detail")) {
+                                    Nt::MessageSegment fwd;
+                                    fwd.type = "forward";
+                                    fwd.id   = j["meta"]["detail"].value("resid", "");
+                                    fwd.text = j.value("prompt", "[聊天记录]");
+                                    rec.segments.push_back(std::move(fwd));
+                                    rec.rawText += "[合并转发]";
+                                } else {
+                                    rec.segments.push_back(Nt::toSegment(Nt::JsonSeg{.data = std::move(jsonStr)}));
+                                    rec.rawText += "[卡片消息]";
+                                }
+                            }
+                        } else if (const auto ce = ProtoReader::findBytes(el, 53)) {
+                            const auto svc = ProtoReader::findVarint(*ce, 1).value_or(0);
+                            if (svc == 45) {
+                                if (const auto md = ProtoReader::findBytes(*ce, 2)) {
+                                    const auto c = ProtoReader::findString(*md, 1).value_or("");
+                                    rec.segments.push_back(Nt::toSegment(Nt::MarkdownSeg{.content = c}));
+                                    rec.rawText += c;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            out.push_back(std::move(rec));
+        }
+        break;
+    }
+    co_return out;
+}
+
+auto queryGroupFileDownloadUrl0x6d6_2(const std::int64_t groupId, std::string fileId, const std::int32_t busId)
+        -> Async::Future<std::string> {
+    if (groupId <= 0 || fileId.empty()) {
+        co_return unexpected(
+                makeError(ErrorCategory::General, CommonErrorCode::InvalidArgument, "invalid groupId or fileId"));
+    }
+    ProtoWriter dlReq;
+    dlReq.writeVarint(1, static_cast<std::uint64_t>(groupId));
+    dlReq.writeVarint(2, 3u);
+    dlReq.writeVarint(3, static_cast<std::uint32_t>(busId > 0 ? busId : 102));
+    dlReq.writeString(4, fileId);
+
+    ProtoWriter reqBody;
+    reqBody.writeMessage(3, dlReq);
+
+    auto rsp = co_await callOidb(0x6d6, 2, std::move(reqBody).finish());
+    if (!rsp) {
+        co_return unexpected(rsp.error());
+    }
+    const auto dlRsp = ProtoReader::findBytes(*rsp, 3);
+    if (!dlRsp) {
+        co_return unexpected(
+                makeError(ErrorCategory::System, CommonErrorCode::ParseFailed, "0x6d6_2 missing DownloadFileRspBody"));
+    }
+    if (const auto retCode = static_cast<std::int32_t>(ProtoReader::findVarint(*dlRsp, 1).value_or(0)); retCode != 0) {
+        auto wording = ProtoReader::findString(*dlRsp, 3).value_or("");
+        if (wording.empty()) {
+            wording = ProtoReader::findString(*dlRsp, 2).value_or("");
+        }
+        co_return unexpected(makeError(ErrorCategory::General,
+                                       CommonErrorCode::OperationFailed,
+                                       std::format("0x6d6_2 failed (retCode={}): {}", retCode, wording)));
+    }
+    auto domain = ProtoReader::findString(*dlRsp, 13).value_or("");
+    if (domain.empty()) {
+        domain = ProtoReader::findString(*dlRsp, 5).value_or("");
+    }
+    bool useHttps = !domain.empty();
+    if (domain.empty()) {
+        domain   = ProtoReader::findString(*dlRsp, 4).value_or("");
+        useHttps = false;
+    }
+    const auto urlBytes = ProtoReader::findBytes(*dlRsp, 6);
+    if (domain.empty() || !urlBytes || urlBytes->empty()) {
+        co_return unexpected(
+                makeError(ErrorCategory::System, CommonErrorCode::ParseFailed, "0x6d6_2 returned empty download URL"));
+    }
+    co_return std::format("{}://{}/ftn_handler/{}/?fname=", useHttps ? "https" : "http", domain, bytesToHex(*urlBytes));
+}
+
+auto queryGroupFileInfo0x6d8_0(const std::int64_t groupId, std::string fileId)
+        -> Async::Future<std::optional<Nt::GroupFileInfo>> {
+    if (groupId <= 0 || fileId.empty()) {
+        co_return std::nullopt;
+    }
+    for (const std::uint32_t busId: {102u, 104u}) {
+        ProtoWriter infoReq;
+        infoReq.writeVarint(1, static_cast<std::uint64_t>(groupId));
+        infoReq.writeVarint(2, 3u);
+        infoReq.writeVarint(3, busId);
+        infoReq.writeString(5, fileId);
+
+        ProtoWriter reqBody;
+        reqBody.writeMessage(1, infoReq);
+
+        auto rsp = co_await callOidb(0x6d8, 0, std::move(reqBody).finish());
+        if (!rsp) {
+            if (busId == 104u) {
+                co_return unexpected(rsp.error());
+            }
+            continue;
+        }
+        const auto infoRsp = ProtoReader::findBytes(*rsp, 1);
+        if (!infoRsp) {
+            continue;
+        }
+        const auto retCode = static_cast<std::int32_t>(ProtoReader::findVarint(*infoRsp, 1).value_or(-1));
+        if (retCode != 0) {
+            continue;
+        }
+        const auto fi = ProtoReader::findBytes(*infoRsp, 4);
+        if (!fi) {
+            continue;
+        }
+        Nt::GroupFileInfo out{};
+        out.fileId        = ProtoReader::findString(*fi, 1).value_or(fileId);
+        out.fileName      = ProtoReader::findString(*fi, 2).value_or("");
+        out.fileSize      = static_cast<std::int64_t>(ProtoReader::findVarint(*fi, 3).value_or(0));
+        out.busId         = static_cast<std::int32_t>(ProtoReader::findVarint(*fi, 4).value_or(busId));
+        out.uploadTime    = static_cast<std::int64_t>(ProtoReader::findVarint(*fi, 6).value_or(0));
+        out.deadTime      = static_cast<std::int64_t>(ProtoReader::findVarint(*fi, 7).value_or(0));
+        out.modifyTime    = static_cast<std::int64_t>(ProtoReader::findVarint(*fi, 8).value_or(0));
+        out.downloadTimes = static_cast<std::int32_t>(ProtoReader::findVarint(*fi, 9).value_or(0));
+        if (const auto shaBytes = ProtoReader::findBytes(*fi, 10); shaBytes && !shaBytes->empty()) {
+            out.sha1 = bytesToHex(*shaBytes);
+        }
+        if (const auto md5Bytes = ProtoReader::findBytes(*fi, 12); md5Bytes && !md5Bytes->empty()) {
+            out.md5 = bytesToHex(*md5Bytes);
+        }
+        out.localPath      = ProtoReader::findString(*fi, 13).value_or("");
+        out.uploaderName   = ProtoReader::findString(*fi, 14).value_or("");
+        out.uploaderUin    = static_cast<std::int64_t>(ProtoReader::findVarint(*fi, 15).value_or(0));
+        out.parentFolderId = ProtoReader::findString(*fi, 16).value_or("/");
+        if (out.parentFolderId.empty()) {
+            out.parentFolderId = "/";
+        }
+        co_return out;
+    }
+    co_return std::nullopt;
+}
+
+auto queryPrivateFileDownloadUrl0xe37_1200(std::string receiverUid, std::string fileUuid, std::string fileHash)
+        -> Async::Future<std::string> {
+    if (receiverUid.empty() || fileUuid.empty()) {
+        co_return unexpected(
+                makeError(ErrorCategory::General, CommonErrorCode::InvalidArgument, "missing receiverUid or fileUuid"));
+    }
+    ProtoWriter dlReq;
+    dlReq.writeString(10, receiverUid);
+    dlReq.writeString(20, fileUuid);
+    dlReq.writeVarint(30, 2u);
+    if (!fileHash.empty()) {
+        dlReq.writeString(60, fileHash);
+    }
+    dlReq.writeVarint(101, 3u);
+    dlReq.writeVarint(102, 103u);
+    dlReq.writeVarint(200, 1u);
+
+    ProtoWriter ext;
+    ext.writeVarint(1, 90570u);
+
+    ProtoWriter reqBody;
+    reqBody.writeVarint(1, 1200u);
+    reqBody.writeMessage(14, dlReq);
+    reqBody.writeVarint(101, 3u);
+    reqBody.writeVarint(102, 103u);
+    reqBody.writeVarint(200, 1u);
+    reqBody.writeMessage(99999, ext);
+
+    auto rsp = co_await callOidb(0xe37, 1200, std::move(reqBody).finish());
+    if (!rsp) {
+        co_return unexpected(rsp.error());
+    }
+    const auto subRsp = ProtoReader::findBytes(*rsp, 14);
+    if (!subRsp) {
+        co_return unexpected(
+                makeError(ErrorCategory::System, CommonErrorCode::ParseFailed, "0xe37_1200 missing ApplyDownloadRsp"));
+    }
+    if (const auto retCode = static_cast<std::int32_t>(ProtoReader::findVarint(*subRsp, 10).value_or(0));
+        retCode != 0) {
+        const auto msg = ProtoReader::findString(*subRsp, 20).value_or("");
+        co_return unexpected(makeError(ErrorCategory::General,
+                                       CommonErrorCode::OperationFailed,
+                                       std::format("0xe37_1200 failed (retCode={}): {}", retCode, msg)));
+    }
+    const auto info = ProtoReader::findBytes(*subRsp, 30);
+    if (!info) {
+        co_return unexpected(
+                makeError(ErrorCategory::System, CommonErrorCode::ParseFailed, "0xe37_1200 missing download info"));
+    }
+    const auto isValidHost = [](const std::string_view sv) noexcept -> bool {
+        if (sv.empty() || sv.size() > 253) {
+            return false;
+        }
+        bool hasDot = false;
+        for (const unsigned char ch: sv) {
+            if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' ||
+                ch == ':') {
+                continue;
+            }
+            if (ch == '.') {
+                hasDot = true;
+                continue;
+            }
+            return false;
+        }
+        return hasDot;
+    };
+
+    std::string domain;
+    bool        useHttps = true;
+    auto        dlKey    = ProtoReader::findBytes(*info, 30);
+
+    if (const auto extMsg = ProtoReader::findBytes(*info, 120)) {
+        if (const auto extBody = ProtoReader::findBytes(*extMsg, 102)) {
+            if (auto httpsDns = ProtoReader::findString(*extBody, 11); httpsDns && isValidHost(*httpsDns)) {
+                domain = std::move(*httpsDns);
+            }
+            if (!dlKey || dlKey->empty()) {
+                dlKey = ProtoReader::findBytes(*extBody, 8);
+            }
+        }
+    }
+    if (domain.empty()) {
+        for (const std::uint32_t fieldNo: {130u, 150u, 20u}) {
+            if (auto cand = ProtoReader::findString(*info, fieldNo); cand && isValidHost(*cand)) {
+                domain = std::move(*cand);
+                break;
+            }
+        }
+    }
+    if (domain.empty()) {
+        if (auto ip = ProtoReader::findString(*info, 10); ip && isValidHost(*ip)) {
+            domain   = std::move(*ip);
+            useHttps = false;
+        }
+    }
+    if (domain.empty() || !dlKey || dlKey->empty()) {
+        co_return unexpected(makeError(
+                ErrorCategory::System, CommonErrorCode::ParseFailed, "0xe37_1200 returned empty download domain/key"));
+    }
+    co_return std::format("{}://{}/ftn_handler/{}/?fname=", useHttps ? "https" : "http", domain, bytesToHex(*dlKey));
+}
+
+auto queryNtv2Rkey0x9067_202(const bool isGroup) -> Async::Future<std::string> {
+    ProtoWriter commonHead;
+    commonHead.writeVarint(1, 1u);
+    commonHead.writeVarint(2, 202u);
+
+    ProtoWriter sceneInfo;
+    sceneInfo.writeVarint(101, 2u);
+    sceneInfo.writeVarint(102, 1u);
+    sceneInfo.writeVarint(200, 0u);
+
+    ProtoWriter clientMeta;
+    clientMeta.writeVarint(1, 2u);
+
+    ProtoWriter reqHead;
+    reqHead.writeMessage(1, commonHead);
+    reqHead.writeMessage(2, sceneInfo);
+    reqHead.writeMessage(3, clientMeta);
+
+    ProtoWriter dlRkeyReq;
+    dlRkeyReq.writeVarint(1, 2u);
+    dlRkeyReq.writeVarint(1, 10u);
+    dlRkeyReq.writeVarint(1, 20u);
+
+    ProtoWriter reqBody;
+    reqBody.writeMessage(1, reqHead);
+    reqBody.writeMessage(4, dlRkeyReq);
+
+    auto rsp = co_await callOidb(0x9067, 202, std::move(reqBody).finish());
+    if (!rsp) {
+        co_return unexpected(rsp.error());
+    }
+    const auto rkeyRsp = ProtoReader::findBytes(*rsp, 4);
+    if (!rkeyRsp) {
+        co_return unexpected(
+                makeError(ErrorCategory::System, CommonErrorCode::ParseFailed, "0x9067_202 missing DownloadRKeyRsp"));
+    }
+    const std::uint64_t wantedType = isGroup ? 20u : 10u;
+    std::string         fallbackRkey;
+    for (const auto itemBytes: ProtoReader::findAllBytes(*rkeyRsp, 1)) {
+        auto rkey = ProtoReader::findString(itemBytes, 1).value_or("");
+        if (rkey.empty()) {
+            continue;
+        }
+        const auto rtype = ProtoReader::findVarint(itemBytes, 5).value_or(0);
+        if (rtype == wantedType) {
+            co_return rkey;
+        }
+        if (fallbackRkey.empty()) {
+            fallbackRkey = std::move(rkey);
+        }
+    }
+    if (!fallbackRkey.empty()) {
+        co_return fallbackRkey;
+    }
+    co_return unexpected(
+            makeError(ErrorCategory::System, CommonErrorCode::NotFound, "0x9067_202 returned no matching rkey"));
+}
+
+auto queryThirdPartySig(const std::int32_t sigType,
+                        const std::int64_t appId,
+                        const std::int32_t clientBid,
+                        std::string        guid) -> Async::Future<std::string> {
+    if (appId <= 0 || appId > INT32_MAX) {
+        co_return unexpected(
+                makeError(ErrorCategory::Plugin, CommonErrorCode::InvalidArgument, "appId must be a positive int32"));
+    }
+    if (sigType < 0 || sigType > 4) {
+        co_return unexpected(
+                makeError(ErrorCategory::Plugin, CommonErrorCode::InvalidArgument, "sigType must be in range [0, 4]"));
+    }
+
+    const std::uint32_t effectiveBid = clientBid > 0 ? static_cast<std::uint32_t>(clientBid) : 537328836u;
+
+    if (sigType == 0 || sigType == 1) {
+        ProtoWriter req;
+        req.writeVarint(2, static_cast<std::uint32_t>(appId));
+        req.writeString(3, "");
+        req.writeVarint(4, 0u);
+        req.writeString(8, guid);
+        req.writeVarint(12, effectiveBid);
+
+        const std::uint32_t svc = sigType == 0 ? 12u : 11u;
+        auto                rsp = co_await callOidb(0x9a2, svc, std::move(req).finish());
+        if (!rsp) {
+            co_return unexpected(rsp.error());
+        }
+        const auto sigBytes = ProtoReader::findBytes(*rsp, sigType == 0 ? 10u : 1u);
+        if (!sigBytes || sigBytes->empty()) {
+            co_return unexpected(makeError(ErrorCategory::System,
+                                           CommonErrorCode::ParseFailed,
+                                           std::format("0x9a2_{} returned empty sig", svc)));
+        }
+        co_return bytesToHex(*sigBytes);
+    }
+
+    if (sigType == 2 || sigType == 3) {
+        ProtoWriter req;
+        req.writeVarint(1, static_cast<std::uint32_t>(appId));
+        req.writeString(2, "");
+        req.writeVarint(3, 4u);
+
+        const std::uint32_t svc = sigType == 2 ? 4u : 1u;
+        auto                rsp = co_await callOidb(0x9122, svc, std::move(req).finish());
+        if (!rsp) {
+            co_return unexpected(rsp.error());
+        }
+        const auto nested   = ProtoReader::findBytes(*rsp, sigType == 2 ? 3u : 4u);
+        const auto sigBytes = nested ? ProtoReader::findBytes(*nested, 1u) : std::nullopt;
+        if (!sigBytes || sigBytes->empty()) {
+            co_return unexpected(makeError(ErrorCategory::System,
+                                           CommonErrorCode::ParseFailed,
+                                           std::format("0x9122_{} returned empty openkey", svc)));
+        }
+        const bool isHexText = std::ranges::all_of(*sigBytes, [](const std::uint8_t b) {
+            return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F');
+        });
+        if (isHexText) {
+            std::string out;
+            out.reserve(sigBytes->size());
+            for (const std::uint8_t b: *sigBytes) {
+                out.push_back(static_cast<char>(b >= 'A' && b <= 'F' ? (b - 'A' + 'a') : b));
+            }
+            co_return out;
+        }
+        co_return bytesToHex(*sigBytes);
+    }
+
+    auto rsp = co_await callOidb(0x102a, 3u, {});
+    if (!rsp) {
+        co_return unexpected(rsp.error());
+    }
+    const auto sigBytes = ProtoReader::findBytes(*rsp, 1u);
+    if (!sigBytes || sigBytes->empty()) {
+        co_return unexpected(
+                makeError(ErrorCategory::System, CommonErrorCode::ParseFailed, "0x102a_3 returned empty sig"));
+    }
+    co_return bytesToHex(*sigBytes);
 }
 
 } // namespace CloverNT::Core::NtEngine::PacketFallback

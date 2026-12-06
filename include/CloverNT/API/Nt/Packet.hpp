@@ -2,6 +2,7 @@
 #include <CloverNT/Runtime/Nt.h>
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -27,12 +28,12 @@
 #endif
 
 #ifndef CLOVER_FAMILY_PATCHGUARD
-    #define CLOVER_FAMILY_PATCHGUARD            0x00000004u
+    #define CLOVER_FAMILY_PATCHGUARD 0x00000004u
     #undef CLOVER_FAMILY_ALL
-    #define CLOVER_FAMILY_ALL                   0x00000007u
-    #define CLOVER_PATCHGUARD_NEXT              0x00000008u
-    #define CLOVER_PATCHGUARD_ACTIVE            0x00000001u
-    #define CLOVER_PATCHGUARD_ENABLED           0x00000002u
+    #define CLOVER_FAMILY_ALL 0x00000007u
+    #define CLOVER_PATCHGUARD_NEXT 0x00000008u
+    #define CLOVER_PATCHGUARD_ACTIVE 0x00000001u
+    #define CLOVER_PATCHGUARD_ENABLED 0x00000002u
     #define CLOVER_PATCHGUARD_STATE(lockedMask) (((std::uint32_t) (lockedMask) >> 2) & 0x3u)
 #endif
 
@@ -234,45 +235,65 @@ namespace Codec {
 
 namespace Detail {
 
-    using GetLockedFn  = std::uint32_t(CloverNT_KERNEL_CALL*)();
-    using PacketCallFn = CloverBool(CloverNT_KERNEL_CALL*)(const char*,
-                                                           std::size_t,
-                                                           const std::uint8_t*,
-                                                           std::size_t,
-                                                           std::uint32_t,
-                                                           CloverPacketSink,
-                                                           void*);
+    using PacketReadyFn      = CloverBool(CloverNT_KERNEL_CALL*)();
+    using GetLockedFn        = std::uint32_t(CloverNT_KERNEL_CALL*)();
+    using PacketCredentialFn = CloverBool(CloverNT_KERNEL_CALL*)(CloverPacketSink, void*);
+    using PacketSendFn       = CloverBool(CloverNT_KERNEL_CALL*)(
+            const char*, std::size_t, const std::uint8_t*, std::size_t, std::uint32_t*);
+    using PacketCallFn = CloverBool(CloverNT_KERNEL_CALL*)(
+            const char*, std::size_t, const std::uint8_t*, std::size_t, std::uint32_t, CloverPacketSink, void*);
+    using PacketRecvCmdFn =
+            CloverBool(CloverNT_KERNEL_CALL*)(const char*, std::size_t, std::uint32_t, CloverPacketSink, void*);
+    using PacketRecvSeqFn = CloverBool(CloverNT_KERNEL_CALL*)(std::uint32_t, std::uint32_t, CloverPacketSink, void*);
 
     [[nodiscard]] inline auto resolveLoaderSymbol(const char* const name) noexcept -> void* {
         if (name == nullptr || name[0] == '\0') {
             return nullptr;
         }
 #if defined(CloverNT_SYSTEM_WINDOWS) || defined(_WIN32)
-        HMODULE loaderModule = nullptr;
+        HMODULE addrModule = nullptr;
+    #if !defined(CloverNT_API_STATIC)
         if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                                reinterpret_cast<LPCWSTR>(&CloverPluginsDirectory),
-                               &loaderModule) == 0 ||
-            loaderModule == nullptr) {
-            loaderModule = GetModuleHandleW(L"CloverLoader.dll");
-        }
-        if (loaderModule != nullptr) {
-            if (auto* const fn = GetProcAddress(loaderModule, name); fn != nullptr) {
+                               &addrModule) != 0 &&
+            addrModule != nullptr) {
+            if (auto* const fn = GetProcAddress(addrModule, name); fn != nullptr) {
                 return reinterpret_cast<void*>(fn);
             }
         }
-        if (const auto hostExe = GetModuleHandleW(nullptr); hostExe != nullptr) {
-            return reinterpret_cast<void*>(GetProcAddress(hostExe, name));
+    #endif
+        if (const auto loaderDll = GetModuleHandleW(L"CloverLoader.dll");
+            loaderDll != nullptr && loaderDll != addrModule) {
+            if (auto* const fn = GetProcAddress(loaderDll, name); fn != nullptr) {
+                return reinterpret_cast<void*>(fn);
+            }
+        }
+        if (const auto hostExe = GetModuleHandleW(nullptr); hostExe != nullptr && hostExe != addrModule) {
+            if (auto* const fn = GetProcAddress(hostExe, name); fn != nullptr) {
+                return reinterpret_cast<void*>(fn);
+            }
         }
         return nullptr;
 #else
         if (void* const fn = ::dlsym(RTLD_DEFAULT, name); fn != nullptr) {
             return fn;
         }
+    #if !defined(CloverNT_API_STATIC)
         Dl_info info{};
         if (::dladdr(reinterpret_cast<void*>(&CloverPluginsDirectory), &info) != 0 && info.dli_fname != nullptr) {
             if (void* const handle = ::dlopen(info.dli_fname, RTLD_NOLOAD | RTLD_NOW); handle != nullptr) {
                 void* const fn = ::dlsym(handle, name);
                 ::dlclose(handle);
+                if (fn != nullptr) {
+                    return fn;
+                }
+            }
+        }
+    #endif
+        if (void* const handle = ::dlopen("libCloverLoader.so", RTLD_NOLOAD | RTLD_NOW); handle != nullptr) {
+            void* const fn = ::dlsym(handle, name);
+            ::dlclose(handle);
+            if (fn != nullptr) {
                 return fn;
             }
         }
@@ -280,14 +301,51 @@ namespace Detail {
 #endif
     }
 
+    template <class FnPtr>
+    [[nodiscard]] inline auto cachedLoaderFn(std::atomic<FnPtr>& slot, const char* const name) noexcept -> FnPtr {
+        if (auto* const fn = slot.load(std::memory_order_acquire); fn != nullptr) {
+            return fn;
+        }
+        auto* const resolved = reinterpret_cast<FnPtr>(resolveLoaderSymbol(name));
+        if (resolved != nullptr) {
+            slot.store(resolved, std::memory_order_release);
+        }
+        return resolved;
+    }
+
+    [[nodiscard]] inline auto packetReadyFn() noexcept -> PacketReadyFn {
+        static std::atomic<PacketReadyFn> slot{nullptr};
+        return cachedLoaderFn(slot, "CloverPacketReady");
+    }
+
     [[nodiscard]] inline auto getLockedFn() noexcept -> GetLockedFn {
-        static const auto fn = reinterpret_cast<GetLockedFn>(resolveLoaderSymbol("CloverGetLocked"));
-        return fn;
+        static std::atomic<GetLockedFn> slot{nullptr};
+        return cachedLoaderFn(slot, "CloverGetLocked");
+    }
+
+    [[nodiscard]] inline auto packetCredentialFn() noexcept -> PacketCredentialFn {
+        static std::atomic<PacketCredentialFn> slot{nullptr};
+        return cachedLoaderFn(slot, "CloverPacketCredential");
+    }
+
+    [[nodiscard]] inline auto packetSendFn() noexcept -> PacketSendFn {
+        static std::atomic<PacketSendFn> slot{nullptr};
+        return cachedLoaderFn(slot, "CloverPacketSend");
     }
 
     [[nodiscard]] inline auto packetCallFn() noexcept -> PacketCallFn {
-        static const auto fn = reinterpret_cast<PacketCallFn>(resolveLoaderSymbol("CloverPacketCall"));
-        return fn;
+        static std::atomic<PacketCallFn> slot{nullptr};
+        return cachedLoaderFn(slot, "CloverPacketCall");
+    }
+
+    [[nodiscard]] inline auto packetRecvCmdFn() noexcept -> PacketRecvCmdFn {
+        static std::atomic<PacketRecvCmdFn> slot{nullptr};
+        return cachedLoaderFn(slot, "CloverPacketReceiveByCommand");
+    }
+
+    [[nodiscard]] inline auto packetRecvSeqFn() noexcept -> PacketRecvSeqFn {
+        static std::atomic<PacketRecvSeqFn> slot{nullptr};
+        return cachedLoaderFn(slot, "CloverPacketReceiveBySequence");
     }
 
     inline void CloverNT_KERNEL_CALL packetSink(const std::uint8_t* const data,
@@ -324,7 +382,8 @@ namespace Detail {
 } // namespace Detail
 
 [[nodiscard]] inline auto ready() -> bool {
-    return CloverPacketReady() != 0;
+    const auto fn = Detail::packetReadyFn();
+    return fn != nullptr && fn() != 0;
 }
 
 [[nodiscard]] inline auto guardAvailable() noexcept -> bool {
@@ -362,8 +421,12 @@ namespace Detail {
 }
 
 [[nodiscard]] inline auto credential() -> std::optional<Credential> {
+    const auto fn = Detail::packetCredentialFn();
+    if (fn == nullptr) {
+        return std::nullopt;
+    }
     std::optional<Credential> out;
-    if (CloverPacketCredential(&Detail::credentialSink, &out) == 0) {
+    if (fn(&Detail::credentialSink, &out) == 0) {
         return std::nullopt;
     }
     return out;
@@ -371,8 +434,12 @@ namespace Detail {
 
 [[nodiscard]] inline auto send(const std::string_view command, const std::span<const std::uint8_t> body)
         -> std::optional<std::uint32_t> {
+    const auto fn = Detail::packetSendFn();
+    if (fn == nullptr) {
+        return std::nullopt;
+    }
     std::uint32_t seq = 0;
-    if (CloverPacketSend(command.data(), command.size(), body.data(), body.size(), &seq) == 0) {
+    if (fn(command.data(), command.size(), body.data(), body.size(), &seq) == 0) {
         return std::nullopt;
     }
     return seq;
@@ -380,9 +447,12 @@ namespace Detail {
 
 [[nodiscard]] inline auto receive(const std::string_view          command,
                                   const std::chrono::milliseconds timeout = kDefaultTimeout) -> std::optional<Packet> {
+    const auto fn = Detail::packetRecvCmdFn();
+    if (fn == nullptr) {
+        return std::nullopt;
+    }
     std::optional<Packet> out;
-    if (CloverPacketReceiveByCommand(
-                command.data(), command.size(), Detail::clampTimeoutMs(timeout), &Detail::packetSink, &out) == 0) {
+    if (fn(command.data(), command.size(), Detail::clampTimeoutMs(timeout), &Detail::packetSink, &out) == 0) {
         return std::nullopt;
     }
     return out;
@@ -390,8 +460,12 @@ namespace Detail {
 
 [[nodiscard]] inline auto receive(const std::uint32_t seq, const std::chrono::milliseconds timeout = kDefaultTimeout)
         -> std::optional<Packet> {
+    const auto fn = Detail::packetRecvSeqFn();
+    if (fn == nullptr) {
+        return std::nullopt;
+    }
     std::optional<Packet> out;
-    if (CloverPacketReceiveBySequence(seq, Detail::clampTimeoutMs(timeout), &Detail::packetSink, &out) == 0) {
+    if (fn(seq, Detail::clampTimeoutMs(timeout), &Detail::packetSink, &out) == 0) {
         return std::nullopt;
     }
     return out;
@@ -413,11 +487,11 @@ namespace Detail {
         }
         return out;
     }
-    std::uint32_t seq = 0;
-    if (CloverPacketSend(command.data(), command.size(), body.data(), body.size(), &seq) == 0) {
+    const auto seq = send(command, body);
+    if (!seq) {
         return std::nullopt;
     }
-    return seq != 0 ? receive(seq, timeout) : receive(command, timeout);
+    return *seq != 0 ? receive(*seq, timeout) : receive(command, timeout);
 }
 
 } // namespace CloverNT::Nt

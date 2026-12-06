@@ -1,4 +1,4 @@
-import type {CloverUiApi, SettingsPageConfig} from "../shared/settings";
+import type { CloverUiApi, SettingsPageConfig } from "../shared/settings";
 
 function tryGetRendererUi(): CloverUiApi | undefined {
     const g = globalThis as { clovernt?: { ui?: CloverUiApi; env?: { hasUI?: boolean } } };

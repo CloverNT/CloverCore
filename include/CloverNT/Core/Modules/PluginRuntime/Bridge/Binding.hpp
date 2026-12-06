@@ -99,6 +99,8 @@ private:
     static void bridgeSubscribe(const v8::FunctionCallbackInfo<v8::Value>& args);
     static void bridgeUnsubscribe(const v8::FunctionCallbackInfo<v8::Value>& args);
     static void setBridgeStreamSink(const v8::FunctionCallbackInfo<v8::Value>& args);
+    static void getActiveJsUnits(const v8::FunctionCallbackInfo<v8::Value>& args);
+    static void setLifecycleHook(const v8::FunctionCallbackInfo<v8::Value>& args);
 };
 
 class Deasync {
@@ -130,5 +132,7 @@ private:
 };
 
 void pluginsGetter(v8::Local<v8::Name> property, const v8::PropertyCallbackInfo<v8::Value>& info);
+void eventsGetter(v8::Local<v8::Name> property, const v8::PropertyCallbackInfo<v8::Value>& info);
+void bridgeGetter(v8::Local<v8::Name> property, const v8::PropertyCallbackInfo<v8::Value>& info);
 
 } // namespace CloverNT::Core::Modules::bridge

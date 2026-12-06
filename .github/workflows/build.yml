@@ -1,7 +1,7 @@
 name: build
 
 on:
-  workflow_call: {}
+  workflow_call: { }
 
 env:
   LLVM_VERSION: "22"
@@ -63,33 +63,33 @@ jobs:
       matrix:
         target:
           - {
-              os: windows,
-              arch: x64,
-              runner: windows-latest,
-              label: "Windows x64",
-              slot: "windows-x64",
-            }
+            os: windows,
+            arch: x64,
+            runner: windows-latest,
+            label: "Windows x64",
+            slot: "windows-x64",
+          }
           - {
-              os: windows,
-              arch: arm64,
-              runner: windows-11-arm,
-              label: "Windows ARM64",
-              slot: "windows-arm64",
-            }
+            os: windows,
+            arch: arm64,
+            runner: windows-11-arm,
+            label: "Windows ARM64",
+            slot: "windows-arm64",
+          }
           - {
-              os: linux,
-              arch: x64,
-              runner: ubuntu-latest,
-              label: "Linux x64",
-              slot: "linux-x64",
-            }
+            os: linux,
+            arch: x64,
+            runner: ubuntu-latest,
+            label: "Linux x64",
+            slot: "linux-x64",
+          }
           - {
-              os: linux,
-              arch: arm64,
-              runner: ubuntu-24.04-arm,
-              label: "Linux ARM64",
-              slot: "linux-arm64",
-            }
+            os: linux,
+            arch: arm64,
+            runner: ubuntu-24.04-arm,
+            label: "Linux ARM64",
+            slot: "linux-arm64",
+          }
     runs-on: ${{ matrix.target.runner }}
     env:
       GH_TOKEN: ${{ github.token }}
@@ -179,6 +179,12 @@ jobs:
           name: CloverCore-Framework
           path: framework-dist
 
+      - name: Download SDK
+        uses: actions/download-artifact@v7
+        with:
+          name: CloverNT-SDK
+          path: sdk-dist
+
       - name: Stage (Windows)
         if: matrix.target.os == 'windows'
         shell: pwsh
@@ -186,7 +192,10 @@ jobs:
           New-Item -ItemType Directory -Force out-desktop, out-headless | Out-Null
           Copy-Item -Recurse build-desktop/dist/CloverCore out-desktop/CloverCore
           Copy-Item -Recurse framework-dist out-desktop/CloverCore/framework
+          Copy-Item -Recurse sdk-dist out-desktop/CloverCore/framework/sdk
           Copy-Item -Recurse build-headless/dist/CloverCore out-headless/CloverCore
+          New-Item -ItemType Directory -Force out-headless/CloverCore/framework | Out-Null
+          Copy-Item -Recurse sdk-dist out-headless/CloverCore/framework/sdk
 
       - name: Stage (Linux)
         if: matrix.target.os == 'linux'
@@ -195,8 +204,11 @@ jobs:
           cp -r build-desktop/dist/CloverCore out-desktop/CloverCore
           strip --strip-unneeded out-desktop/CloverCore/CloverCore.so || true
           cp -r framework-dist out-desktop/CloverCore/framework
+          cp -r sdk-dist out-desktop/CloverCore/framework/sdk
           cp -r build-headless/dist/CloverCore out-headless/CloverCore
           strip --strip-unneeded out-headless/CloverCore/CloverCore.so || true
+          mkdir -p out-headless/CloverCore/framework
+          cp -r sdk-dist out-headless/CloverCore/framework/sdk
 
       - name: Upload Desktop
         uses: actions/upload-artifact@v7

@@ -88,6 +88,7 @@ if (NOT "${CLOVERLOADER_SDK_DIR}" STREQUAL "")
     endif ()
     add_library(CloverNT_Runtime_Local INTERFACE)
     target_include_directories(CloverNT_Runtime_Local SYSTEM INTERFACE "${_cloverloader_sdk_norm}/include")
+    target_compile_definitions(CloverNT_Runtime_Local INTERFACE ${CloverNT_SYSTEM_MACRO} ${CloverNT_ARCH_MACRO})
     if (WIN32)
         target_link_libraries(CloverNT_Runtime_Local INTERFACE "${_cloverloader_sdk_norm}/lib/CloverLoader.lib")
     endif ()
@@ -100,7 +101,15 @@ else ()
             GIT_SHALLOW TRUE
             EXCLUDE_FROM_ALL
     )
+    if (NOT WIN32)
+        add_library(CloverNT_Runtime_Local INTERFACE)
+        target_compile_definitions(CloverNT_Runtime_Local INTERFACE ${CloverNT_SYSTEM_MACRO} ${CloverNT_ARCH_MACRO})
+        add_library(CloverNT::Runtime ALIAS CloverNT_Runtime_Local)
+    endif ()
     FetchContent_MakeAvailable(CloverLoaderSDK)
+    if (NOT WIN32)
+        target_include_directories(CloverNT_Runtime_Local SYSTEM INTERFACE "${cloverloadersdk_SOURCE_DIR}/include")
+    endif ()
 endif ()
 
 FetchContent_Declare(
@@ -297,9 +306,26 @@ endif ()
 set(CLOVERCORE_MAIN "CloverCore${CMAKE_SHARED_LIBRARY_SUFFIX}")
 set(CLOVERCORE_DIST "${CMAKE_CURRENT_BINARY_DIR}/dist/CloverCore")
 configure_file("${CMAKE_CURRENT_SOURCE_DIR}/clover.json.in" "${CLOVERCORE_DIST}/clover.json" @ONLY)
+set(_clover_stage_script "${CMAKE_CURRENT_BINARY_DIR}/stage_framework.cmake")
+file(WRITE "${_clover_stage_script}" [=[
+if (CLOVER_RUNTIME_MODE STREQUAL "desktop" AND EXISTS "${FRAMEWORK_DIST_DIR}")
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E copy_directory_if_different
+        "${FRAMEWORK_DIST_DIR}" "${CLOVERCORE_DIST}/framework")
+endif ()
+if (EXISTS "${SDK_DIST_DIR}")
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E copy_directory_if_different
+        "${SDK_DIST_DIR}" "${CLOVERCORE_DIST}/framework/sdk")
+endif ()
+]=])
 add_custom_command(TARGET CloverCore POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E make_directory "${CLOVERCORE_DIST}"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:CloverCore>" "${CLOVERCORE_DIST}/"
+        COMMAND ${CMAKE_COMMAND}
+        "-DCLOVER_RUNTIME_MODE=${CLOVER_RUNTIME_MODE}"
+        "-DFRAMEWORK_DIST_DIR=${CMAKE_CURRENT_SOURCE_DIR}/framework/dist/framework"
+        "-DSDK_DIST_DIR=${CMAKE_CURRENT_SOURCE_DIR}/framework/dist/sdk"
+        "-DCLOVERCORE_DIST=${CLOVERCORE_DIST}"
+        -P "${_clover_stage_script}"
         VERBATIM)
 
 option(CLOVERNT_GENERATE_DTS "Generate framework/src/clovernt.gen.d.ts from the Alka bindings at build time" ON)

@@ -6,6 +6,7 @@
 #include <CloverNT/Core/Modules/Manager.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/Binding.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/ReflectBridge.hpp>
+#include <CloverNT/Core/PluginOwner.hpp>
 #include <CloverNT/Runtime/Kernel.hpp>
 #include <CloverNT/Runtime/Nt.h>
 
@@ -407,6 +408,83 @@ void LinkedBinding::setBridgeStreamSink(const v8::FunctionCallbackInfo<v8::Value
     });
 }
 
+void LinkedBinding::getActiveJsUnits(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    guardedCallback(args, [&] {
+        const auto*        state   = stateOf(args);
+        v8::Isolate* const isolate = args.GetIsolate();
+        const auto         context = isolate->GetCurrentContext();
+        const auto         out     = v8::Array::New(isolate);
+        if (state == nullptr) {
+            args.GetReturnValue().Set(out);
+            return;
+        }
+        struct UnitSnapshot {
+            std::string                          key;
+            std::string                          name;
+            std::filesystem::path                directory;
+            std::optional<std::string>           format;
+            std::uint64_t                        epoch{};
+            std::optional<std::filesystem::path> preloadPath;
+            std::optional<std::filesystem::path> rendererPath;
+        };
+        std::vector<UnitSnapshot> units;
+        {
+            std::lock_guard lock(state->mMutex);
+            units.reserve(state->mRecords.size());
+            for (const auto& [key, rec]: state->mRecords) {
+                if (!rec) {
+                    continue;
+                }
+                units.push_back(UnitSnapshot{
+                        .key          = key,
+                        .name         = rec->name,
+                        .directory    = rec->directory,
+                        .format       = rec->format,
+                        .epoch        = rec->epoch,
+                        .preloadPath  = rec->preloadPath,
+                        .rendererPath = rec->rendererPath,
+                });
+            }
+        }
+        std::uint32_t idx = 0;
+        for (const auto& u: units) {
+            const auto item = v8::Object::New(isolate);
+            setProp(context, item, "key", v8Str(isolate, u.key));
+            setProp(context, item, "name", v8Str(isolate, u.name));
+            setProp(context, item, "directory", v8Str(isolate, u.directory.string()));
+            setProp(context, item, "epoch", v8::Number::New(isolate, static_cast<double>(u.epoch)));
+            if (u.format) {
+                setProp(context, item, "format", v8Str(isolate, *u.format));
+            }
+            if (u.preloadPath) {
+                setProp(context, item, "preloadPath", v8Str(isolate, u.preloadPath->string()));
+            }
+            if (u.rendererPath) {
+                setProp(context, item, "rendererPath", v8Str(isolate, u.rendererPath->string()));
+            }
+            (void) out->Set(context, idx++, item);
+        }
+        args.GetReturnValue().Set(out);
+    });
+}
+
+void LinkedBinding::setLifecycleHook(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    guardedCallback(args, [&] {
+        auto* state = stateOf(args);
+        if (state == nullptr) {
+            return;
+        }
+        std::lock_guard lock(state->mMutex);
+        if (args.Length() < 1 || args[0]->IsNullOrUndefined()) {
+            state->mLifecycleNotifyHook.Reset();
+            return;
+        }
+        if (args[0]->IsFunction()) {
+            state->mLifecycleNotifyHook.Reset(args.GetIsolate(), args[0].As<v8::Function>());
+        }
+    });
+}
+
 void LinkedBinding::registerBinding(const v8::Local<v8::Object>  exports,
                                     const v8::Local<v8::Value>   module,
                                     const v8::Local<v8::Context> context,
@@ -447,6 +525,8 @@ void LinkedBinding::registerBinding(const v8::Local<v8::Object>  exports,
                 exports,
                 "setBridgeStreamSink",
                 makeFn(context, &LinkedBinding::setBridgeStreamSink, external));
+        setProp(context, exports, "getActiveJsUnits", makeFn(context, &LinkedBinding::getActiveJsUnits, external));
+        setProp(context, exports, "setLifecycleHook", makeFn(context, &LinkedBinding::setLifecycleHook, external));
         setProp(context, exports, "pluginManager", PluginManager::instance(*state, context));
     } catch (const std::exception& exception) {
         JsRuntime::State::logger().error("clovernt linked binding registration failed: {}", exception.what());
@@ -623,8 +703,8 @@ auto Clovernt::create(JsRuntime::State& state, const v8::Local<v8::Context> cont
     setProp(context, clover, "log", makeFn(context, &Logger::factory, ext));
     (void) clover->SetNativeDataProperty(context, v8Str(isolate, "plugins"), &pluginsGetter, nullptr, ext);
     setProp(context, clover, "deasync", Deasync::create(state, context));
-    setProp(context, clover, "events", mintEvents(context, state, "CloverCore"));
-    setProp(context, clover, "bridge", mintBridge(context, state, "CloverCore"));
+    (void) clover->SetNativeDataProperty(context, v8Str(isolate, "events"), &eventsGetter, nullptr, ext);
+    (void) clover->SetNativeDataProperty(context, v8Str(isolate, "bridge"), &bridgeGetter, nullptr, ext);
     setProp(context, clover, "packet", mintPacket(context, state));
     setProp(context, clover, "nt", mintNtClient(context, state));
     setProp(context, clover, "storage", makeFn(context, &Clovernt::storage, ext));
@@ -649,14 +729,43 @@ void pluginsGetter(v8::Local<v8::Name>, const v8::PropertyCallbackInfo<v8::Value
     });
 }
 
+void eventsGetter(v8::Local<v8::Name>, const v8::PropertyCallbackInfo<v8::Value>& info) {
+    guardedCallback(info, [&] {
+        auto* state = stateOf(info);
+        if (state == nullptr) {
+            return;
+        }
+        v8::Isolate* const isolate = info.GetIsolate();
+        const auto         context = isolate->GetCurrentContext();
+        info.GetReturnValue().Set(state->scopedEventsForOwner(context, state->resolveCallerOwner(isolate)));
+    });
+}
+
+void bridgeGetter(v8::Local<v8::Name>, const v8::PropertyCallbackInfo<v8::Value>& info) {
+    guardedCallback(info, [&] {
+        auto* state = stateOf(info);
+        if (state == nullptr) {
+            return;
+        }
+        v8::Isolate* const isolate = info.GetIsolate();
+        const auto         context = isolate->GetCurrentContext();
+        info.GetReturnValue().Set(state->scopedBridgeForOwner(context, state->resolveCallerOwner(isolate)));
+    });
+}
+
 void Clovernt::storage(const v8::FunctionCallbackInfo<v8::Value>& args) {
     guardedCallback(args, [&] {
         auto* state = stateOf(args);
-        if (state == nullptr || args.Length() < 1 || !args[0]->IsString()) {
+        if (state == nullptr) {
             return;
         }
-        v8::Isolate* const isolate    = args.GetIsolate();
-        const std::string  pluginName = toUtf8(isolate, args[0]);
+        v8::Isolate* const isolate = args.GetIsolate();
+        std::string        pluginName;
+        if (args.Length() >= 1 && args[0]->IsString() && args[0].As<v8::String>()->Length() > 0) {
+            pluginName = toUtf8(isolate, args[0]);
+        } else {
+            pluginName = std::string(Plugin::Detail::logicalNameOf(state->resolveCallerOwner(isolate)));
+        }
         args.GetReturnValue().Set(mintStorage(isolate->GetCurrentContext(), *state, pluginName));
     });
 }
@@ -664,16 +773,28 @@ void Clovernt::storage(const v8::FunctionCallbackInfo<v8::Value>& args) {
 void Clovernt::config(const v8::FunctionCallbackInfo<v8::Value>& args) {
     guardedCallback(args, [&] {
         auto* state = stateOf(args);
-        if (state == nullptr || args.Length() < 1 || !args[0]->IsString()) {
+        if (state == nullptr) {
             return;
         }
-        v8::Isolate* const                  isolate    = args.GetIsolate();
-        const auto                          context    = isolate->GetCurrentContext();
-        const std::string                   pluginName = toUtf8(isolate, args[0]);
+        v8::Isolate* const   isolate = args.GetIsolate();
+        const auto           context = isolate->GetCurrentContext();
+        std::string          pluginName;
+        v8::Local<v8::Value> defaultsVal;
+        if (args.Length() >= 1 && args[0]->IsString() && args[0].As<v8::String>()->Length() > 0) {
+            pluginName = toUtf8(isolate, args[0]);
+            if (args.Length() >= 2) {
+                defaultsVal = args[1];
+            }
+        } else {
+            pluginName = std::string(Plugin::Detail::logicalNameOf(state->resolveCallerOwner(isolate)));
+            if (args.Length() >= 1 && args[0]->IsObject() && !args[0]->IsArray()) {
+                defaultsVal = args[0];
+            }
+        }
         std::optional<Reflect::BridgeValue> defaults;
-        if (args.Length() >= 2 && args[1]->IsObject() && !args[1]->IsArray()) {
+        if (!defaultsVal.IsEmpty() && defaultsVal->IsObject() && !defaultsVal->IsArray()) {
             if (auto bv = bridgeValueFromV8WithSchema(
-                        isolate, context, args[1], nullptr, nullptr, /*snapshotPlainObjects=*/true);
+                        isolate, context, defaultsVal, nullptr, nullptr, /*snapshotPlainObjects=*/true);
                 bv) {
                 defaults = std::move(*bv);
             }

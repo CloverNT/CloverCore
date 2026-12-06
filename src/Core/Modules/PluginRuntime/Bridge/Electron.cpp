@@ -25,45 +25,45 @@ namespace CloverNT::Core::Modules::bridge {
 
 namespace {
 
-constexpr std::string_view kTrustedOrigin = "app://.";
+    constexpr std::string_view kTrustedOrigin = "app://.";
 
-constexpr std::size_t kMaxLogScopeBytes   = 64;
-constexpr std::size_t kMaxLogMessageBytes = 8 * 1024;
+    constexpr std::size_t kMaxLogScopeBytes   = 64;
+    constexpr std::size_t kMaxLogMessageBytes = 8 * 1024;
 
-bool isTrustedSender(const v8::Local<v8::Context> context, const v8::Local<v8::Value> event) {
-    if (event.IsEmpty() || !event->IsObject()) {
-        return false;
+    bool isTrustedSender(const v8::Local<v8::Context> context, const v8::Local<v8::Value> event) {
+        if (event.IsEmpty() || !event->IsObject()) {
+            return false;
+        }
+        const auto frame = getProp(context, event.As<v8::Object>(), "senderFrame");
+        if (frame.IsEmpty() || !frame->IsObject()) {
+            return false;
+        }
+        const auto origin = getProp(context, frame.As<v8::Object>(), "origin");
+        return !origin.IsEmpty() && origin->IsString() && toUtf8(v8::Isolate::GetCurrent(), origin) == kTrustedOrigin;
     }
-    const auto frame = getProp(context, event.As<v8::Object>(), "senderFrame");
-    if (frame.IsEmpty() || !frame->IsObject()) {
-        return false;
-    }
-    const auto origin = getProp(context, frame.As<v8::Object>(), "origin");
-    return !origin.IsEmpty() && origin->IsString() && toUtf8(v8::Isolate::GetCurrent(), origin) == kTrustedOrigin;
-}
 
-std::string loggable(std::string text, const std::size_t limit) {
-    std::erase_if(text, [](const unsigned char c) { return c < 0x20 || c == 0x7f; });
-    if (text.size() <= limit) {
+    std::string loggable(std::string text, const std::size_t limit) {
+        std::erase_if(text, [](const unsigned char c) { return c < 0x20 || c == 0x7f; });
+        if (text.size() <= limit) {
+            return text;
+        }
+        text.resize(limit);
+        std::size_t lead = text.size();
+        while (lead > 0 && (static_cast<unsigned char>(text[lead - 1]) & 0xC0) == 0x80) {
+            --lead;
+        }
+        if (lead > 0) {
+            const auto byte = static_cast<unsigned char>(text[lead - 1]);
+            if (const std::size_t length = byte < 0x80    ? 1
+                                           : byte >= 0xF0 ? 4
+                                           : byte >= 0xE0 ? 3
+                                                          : 2;
+                text.size() - (lead - 1) < length) {
+                text.resize(lead - 1);
+            }
+        }
         return text;
     }
-    text.resize(limit);
-    std::size_t lead = text.size();
-    while (lead > 0 && (static_cast<unsigned char>(text[lead - 1]) & 0xC0) == 0x80) {
-        --lead;
-    }
-    if (lead > 0) {
-        const auto        byte   = static_cast<unsigned char>(text[lead - 1]);
-        if (const std::size_t length = byte < 0x80    ? 1
-                                       : byte >= 0xF0 ? 4
-                                       : byte >= 0xE0 ? 3
-                                                      : 2;
-            text.size() - (lead - 1) < length) {
-            text.resize(lead - 1);
-        }
-    }
-    return text;
-}
 
 } // namespace
 
@@ -71,7 +71,7 @@ void ElectronRuntime::installDetection(JsRuntime::State& state) {
     ModuleResolver::install(state);
 }
 
-void ElectronRuntime::onElectronReady(JsRuntime::State&           state, const v8::Local<v8::Object> electron) {
+void ElectronRuntime::onElectronReady(JsRuntime::State& state, const v8::Local<v8::Object> electron) {
     v8::Isolate* isolate = state.mIsolate;
     if (isolate == nullptr || state.mElectronReady) {
         return;
@@ -89,17 +89,24 @@ void ElectronRuntime::onElectronReady(JsRuntime::State&           state, const v
 
     const auto ext = v8::External::New(isolate, state.selfCell());
 
+    const bool hasMainFramework = std::invoke([&] {
+        std::error_code ec;
+        return std::filesystem::is_regular_file(state.mCoreDir / "framework" / "clovernt-main.js", ec) && !ec;
+    });
+
     if (!state.mIpcMain.IsEmpty()) {
         const auto ipc           = state.mIpcMain.Get(isolate);
         const auto rendererLogFn = makeFn(context, &ElectronRuntime::rendererLog, ext);
         state.mRendererLogListener.Reset(isolate, rendererLogFn);
         invokeMethod(context, ipc, "on", {v8Str(isolate, "clovernt:log"), rendererLogFn});
-        invokeMethod(
-                context,
-                ipc,
-                "handle",
-                {v8Str(isolate, "clovernt:renderer-entries"), makeFn(context, &ElectronRuntime::rendererEntries, ext)});
-        state.mRendererEntriesHandled = true;
+        if (!hasMainFramework) {
+            invokeMethod(context,
+                         ipc,
+                         "handle",
+                         {v8Str(isolate, "clovernt:renderer-entries"),
+                          makeFn(context, &ElectronRuntime::rendererEntries, ext)});
+            state.mRendererEntriesHandled = true;
+        }
     }
 
     if (!state.mApp.IsEmpty()) {
@@ -123,8 +130,7 @@ void ElectronRuntime::onElectronReady(JsRuntime::State&           state, const v
 
     registerShutdownHook(state);
 
-    if (std::error_code ec;
-        std::filesystem::exists(state.mCoreDir / "framework" / "clovernt-main.js", ec) && !ec) {
+    if (hasMainFramework) {
         const auto         mainScript = state.mCoreDir / "framework" / "clovernt-main.js";
         const v8::TryCatch tryCatch(isolate);
         if (state.requireModule(context, mainScript.string()).IsEmpty()) {
@@ -133,7 +139,7 @@ void ElectronRuntime::onElectronReady(JsRuntime::State&           state, const v
         }
     }
 
-    driveJsLoad(state);
+    state.drivePendingPlugins();
 }
 
 void ElectronRuntime::rendererEntries(const v8::FunctionCallbackInfo<v8::Value>& args) {
@@ -180,9 +186,9 @@ void ElectronRuntime::rendererLog(const v8::FunctionCallbackInfo<v8::Value>& arg
         if (state == nullptr || args.Length() < 4 || !isTrustedSender(context, args[0])) {
             return;
         }
-        const int level = std::clamp(args[1]->Int32Value(context).FromMaybe(static_cast<int>(LogLevel::Info)),
-                                     static_cast<int>(LogLevel::Debug),
-                                     static_cast<int>(LogLevel::Fatal));
+        const int  level   = std::clamp(args[1]->Int32Value(context).FromMaybe(static_cast<int>(LogLevel::Info)),
+                                        static_cast<int>(LogLevel::Debug),
+                                        static_cast<int>(LogLevel::Fatal));
         const auto scope   = loggable(toUtf8(isolate, args[2]), kMaxLogScopeBytes);
         const auto message = loggable(toUtf8(isolate, args[3]), kMaxLogMessageBytes);
         state->resolveRendererLogger(scope.empty() ? "renderer" : scope)->log(static_cast<LogLevel>(level), message);
@@ -216,7 +222,7 @@ void ElectronRuntime::whenReady(const v8::FunctionCallbackInfo<v8::Value>& args)
     });
 }
 
-void ElectronRuntime::onSessionCreated(JsRuntime::State&           state, const v8::Local<v8::Object> session) {
+void ElectronRuntime::onSessionCreated(JsRuntime::State& state, const v8::Local<v8::Object> session) {
     v8::Isolate* isolate = state.mIsolate;
     if (isolate == nullptr) {
         return;
@@ -230,8 +236,11 @@ void ElectronRuntime::onSessionCreated(JsRuntime::State&           state, const 
     state.mSessions.emplace_back();
     state.mSessions.back().Reset(isolate, session);
 
-    JsRuntime::State::registerPreloadOn(
-            context, session, "clovernt-framework", (state.mCoreDir / "framework" / "clovernt-preload.js").string());
+    const auto frameworkPreload = state.mCoreDir / "framework" / "clovernt-preload.js";
+    if (std::error_code ec; std::filesystem::is_regular_file(frameworkPreload, ec) && !ec) {
+        JsRuntime::State::registerPreloadOn(context, session, "clovernt-framework", frameworkPreload.string());
+        return;
+    }
 
     std::vector<std::pair<std::string, std::string>> preloads;
     {
@@ -312,35 +321,6 @@ void ElectronRuntime::registerShutdownHook(JsRuntime::State& state) {
         std::lock_guard lock(state.mMutex);
         state.mAppQuitListener.Reset(isolate, listener);
         state.mShutdownHookRegistered = true;
-    }
-}
-
-void ElectronRuntime::driveJsLoad(JsRuntime::State& state) {
-    std::vector<std::shared_ptr<Plugin::JsPlugin>> snapshot;
-    {
-        std::lock_guard lock(state.mMutex);
-        snapshot = state.mQueue;
-    }
-    if (!snapshot.empty() && state.mCallbacks.onLoadStarting) {
-        state.mCallbacks.onLoadStarting();
-    }
-    for (auto const& plugin: snapshot) {
-        if (!plugin) {
-            continue;
-        }
-        const auto unitKey = Plugin::Detail::ownerKeyOf(*plugin);
-        auto       result  = PluginLifecycle::load(state, *plugin);
-        if (result.has_value() && (plugin->preloadEntry() || plugin->rendererEntry())) {
-            state.reloadAllWindows();
-        }
-        if (state.mCallbacks.onPluginResult) {
-            state.mCallbacks.onPluginResult(unitKey,
-                                            result.has_value(),
-                                            result ? std::string_view{} : std::string_view{result.error().message});
-        }
-    }
-    if (state.mCallbacks.onPluginsDone) {
-        state.mCallbacks.onPluginsDone();
     }
 }
 

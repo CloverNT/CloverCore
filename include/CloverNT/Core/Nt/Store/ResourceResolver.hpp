@@ -26,7 +26,11 @@ struct ResolvedResource {
     ResolvedResource& operator=(ResolvedResource&& other) noexcept;
 };
 
+[[nodiscard]] auto utf8ToPath(std::string_view utf8) -> std::filesystem::path;
+[[nodiscard]] auto pathToUtf8(const std::filesystem::path& path) -> std::string;
+
 [[nodiscard]] auto makeFileUri(const std::filesystem::path& path) -> std::string;
+[[nodiscard]] auto stageTempFileForSend(ResolvedResource& res) -> Expected<std::filesystem::path>;
 
 [[nodiscard]] auto resolveMediaResource(std::string_view input, std::string_view defaultExt = "bin")
         -> Expected<ResolvedResource>;

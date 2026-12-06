@@ -199,6 +199,7 @@ namespace {
         unit.entry            = spec.entry;
         unit.preloadEntry     = spec.preloadEntry;
         unit.rendererEntry    = spec.rendererEntry;
+        unit.format           = spec.format ? spec.format : rootManifest.format;
         unit.platform         = spec.platform;
         unit.environments     = spec.environments;
         for (auto const& [k, v]: spec.extraInfo) {
@@ -221,6 +222,7 @@ namespace {
                 .entry         = spec.entry,
                 .preloadEntry  = spec.preloadEntry,
                 .rendererEntry = spec.rendererEntry,
+                .format        = unitManifest.format,
                 .platform      = spec.platform,
                 .extraInfo     = unitManifest.extraInfo,
         };

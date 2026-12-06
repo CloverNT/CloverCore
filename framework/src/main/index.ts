@@ -5,7 +5,9 @@ import { readAboutAssets } from "./assets";
 import { loadBinding } from "./binding";
 import { installBridgeGateway } from "./bridge-gateway";
 import { handle } from "./ipc";
+import { installPluginEntries } from "./plugin-entries";
 import { collectPlugins, runPluginAction } from "./plugins";
+import { installCloverProtocol } from "./protocol";
 import { buildRuntimeInfo } from "./runtime-info";
 import { completeFonts, readFonts, saveFonts, settingsFile } from "./settings";
 import { openTarget } from "./shell";
@@ -16,7 +18,9 @@ const binding = loadBinding();
 const logger = (globalThis as unknown as { clovernt: { log: (scope: string) => CloverLogger } }).clovernt.log("clovernt-ui");
 const uiSettings = settingsFile(binding.coreDir);
 
+installCloverProtocol(binding);
 installBridgeGateway(binding);
+installPluginEntries(binding, logger);
 
 handle(Channel.GetRuntimeInfo, () => buildRuntimeInfo(binding));
 handle(Channel.GetAboutAssets, () => readAboutAssets());

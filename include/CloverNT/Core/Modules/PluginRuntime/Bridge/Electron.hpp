@@ -11,7 +11,6 @@ public:
 private:
     static void onSessionCreated(JsRuntime::State& state, v8::Local<v8::Object> session);
     static void registerShutdownHook(JsRuntime::State& state);
-    static void driveJsLoad(JsRuntime::State& state);
 
     static void onAppQuitEvent(const v8::FunctionCallbackInfo<v8::Value>& args);
     static void rendererEntries(const v8::FunctionCallbackInfo<v8::Value>& args);

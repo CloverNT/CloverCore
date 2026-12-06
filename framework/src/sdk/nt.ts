@@ -79,7 +79,7 @@ import type {
     VersionInfo,
     WebCredentials,
 } from "../clovernt.gen";
-import {clovernt} from "./runtime";
+import { clovernt } from "./runtime";
 
 export type {
     AccountInfo,
@@ -167,6 +167,8 @@ export const nt: NtClientApi = new Proxy({} as NtClientApi, {
     get(_target, property) {
         const client = clovernt.nt as unknown as Record<string | symbol, unknown>;
         const value = client[property];
-        return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(client) : value;
+        return typeof value === "function"
+            ? (value as (...args: unknown[]) => unknown).bind(client)
+            : value;
     },
 });

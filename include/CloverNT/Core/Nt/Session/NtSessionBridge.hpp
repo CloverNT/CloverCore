@@ -288,8 +288,8 @@ private:
     v8::Global<v8::Object>  mSession;
     v8::Global<v8::Object>  mSessionGpro;
     v8::Global<v8::Object>  mO3Service;
-    std::string             mNtSessionId{"nt_1"};
-    std::string             mGproSessionId{"gpro_1"};
+    std::string             mNtSessionId;
+    std::string             mGproSessionId;
 };
 
 [[nodiscard]] auto startHeadlessSession() -> Expected<void>;

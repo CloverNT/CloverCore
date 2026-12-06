@@ -38,6 +38,8 @@ enum class CommonErrorCode : std::int32_t {
     Unsupported,
     CallbackFailed,
     ParseFailed,
+    Timeout,
+    Cancelled,
 };
 
 struct Error {

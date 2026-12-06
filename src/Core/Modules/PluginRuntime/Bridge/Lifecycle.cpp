@@ -71,23 +71,65 @@ namespace {
         JsRuntime::State::logger().error("{}: async lifecycle Promise rejected: {}", label, reason);
     }
 
-    void warnIfAsync(v8::Isolate*                 isolate,
-                     const v8::Local<v8::Context> context,
-                     const std::string&           name,
-                     const v8::Local<v8::Value>   result,
-                     const std::string_view       what) {
-        if (!result.IsEmpty() && result->IsPromise()) {
-            JsRuntime::State::logger().warn("'{}': {} returned a Promise. Lifecycle hooks are synchronous; use "
-                                            "ctx.onReady(...) for async setup.",
-                                            name,
-                                            what);
-            const v8::TryCatch tryCatch(isolate);
-            const auto         promise = result.As<v8::Promise>();
-            const auto         label   = v8Str(isolate, name + " (" + std::string{what} + ")");
-            const auto         catchFn = makeFn(context, &logPromiseRejectionCallback, label);
+    void onAsyncDisposeResolvedCallback(const v8::FunctionCallbackInfo<v8::Value>& args) {
+        guardedCallback(args, [&] {
+            if (args.Length() < 1 || !args[0]->IsFunction() || !args.Data()->IsExternal()) {
+                return;
+            }
+            const auto* binding = static_cast<PluginBinding*>(args.Data().As<v8::External>()->Value());
+            if (binding == nullptr) {
+                return;
+            }
+            v8::Isolate* const isolate = args.GetIsolate();
+            const auto         context = isolate->GetCurrentContext();
+            const auto         fn      = args[0].As<v8::Function>();
+            if (!binding->alive.load(std::memory_order_acquire)) {
+                const v8::TryCatch tryCatch(isolate);
+                (void) fn->Call(context, context->Global(), 0, nullptr);
+                return;
+            }
+            if (auto* rec = binding->record.load(std::memory_order_acquire); rec != nullptr) {
+                Disposer disposer;
+                disposer.kind = Disposer::Kind::CallFn;
+                disposer.fn.Reset(isolate, fn);
+                rec->disposers.push_back(std::move(disposer));
+            }
+        });
+    }
+
+    void trackAsyncLifecycleResult(v8::Isolate*                 isolate,
+                                   const v8::Local<v8::Context> context,
+                                   const std::string&           name,
+                                   const v8::Local<v8::Value>   result,
+                                   const std::string_view       what,
+                                   PluginBinding*               bindingForDispose = nullptr) {
+        if (result.IsEmpty() || !result->IsPromise()) {
+            return;
+        }
+        const v8::TryCatch tryCatch(isolate);
+        const auto         promise = result.As<v8::Promise>();
+        const auto         label   = v8Str(isolate, name + " (" + std::string{what} + ")");
+        const auto         catchFn = makeFn(context, &logPromiseRejectionCallback, label);
+        if (bindingForDispose != nullptr) {
+            const auto thenFn =
+                    makeFn(context, &onAsyncDisposeResolvedCallback, v8::External::New(isolate, bindingForDispose));
+            (void) promise->Then(context, thenFn, catchFn);
+        } else {
             (void) promise->Catch(context, catchFn);
         }
     }
+
+    [[nodiscard]] bool hasFrameworkPreloadRunner(const JsRuntime::State& state) noexcept {
+        std::error_code ec;
+        return !state.mCoreDir.empty() &&
+               std::filesystem::is_regular_file(state.mCoreDir / "framework" / "clovernt-preload.js", ec) && !ec;
+    }
+
+    struct AsyncModuleContinuation {
+        JsRuntime::State::SelfCell* cell{};
+        std::string                 key;
+        std::uint64_t               token{};
+    };
 } // namespace
 
 void CloverContext::setShuttingDown(const bool value) {
@@ -594,8 +636,6 @@ auto CloverContext::create(JsRuntime::State& state, const v8::Local<v8::Context>
     setProp(context, ctxObj, "logger", Logger::create(state, context, record.name));
     if (!state.mElectron.IsEmpty()) {
         setProp(context, ctxObj, "electron", state.mElectron.Get(isolate));
-    } else if (Host::isHeadless()) {
-        setProp(context, ctxObj, "electron", ModuleResolver::buildHeadlessElectronStub(isolate, context));
     }
 
     auto*      bindingPtr = state.allocatePluginBinding(&record);
@@ -721,6 +761,183 @@ void PluginLifecycle::purgeCache(JsRuntime::State&            state,
             (void) cache->Delete(context, v8Str(isolate, key));
         }
     }
+    if (!record.directory.empty()) {
+        bool dirSharedWithActiveUnit = false;
+        {
+            std::lock_guard lock(state.mMutex);
+            for (const auto& otherRecord: state.mRecords | std::views::values) {
+                if (otherRecord && otherRecord->directory == record.directory) {
+                    dirSharedWithActiveUnit = true;
+                    break;
+                }
+            }
+        }
+        if (!dirSharedWithActiveUnit) {
+            for (const auto& key: objectOwnKeys(context, cache)) {
+                if (const auto keyPath = ModuleResolver::fileUrlOrPathToPath(key);
+                    !keyPath.empty() && Utils::System::IsPathInside(keyPath, record.directory)) {
+                    (void) cache->Delete(context, v8Str(isolate, key));
+                }
+            }
+        }
+    }
+}
+
+auto PluginLifecycle::activateLoadedModule(JsRuntime::State&            state,
+                                           const v8::Local<v8::Context> context,
+                                           JsPluginRecord&              record,
+                                           const v8::Local<v8::Value>   exports) -> Expected<void> {
+    v8::Isolate* const               isolate = state.mIsolate != nullptr ? state.mIsolate : v8::Isolate::GetCurrent();
+    const std::string&               key     = record.key;
+    const v8::TryCatch               tryCatch(isolate);
+    const auto                       ctxObj        = CloverContext::create(state, context, record);
+    JsRuntime::State::PluginBinding* latestBinding = !state.mBindings.empty() ? state.mBindings.back() : nullptr;
+
+    if (const auto entry = resolvePluginExports(context, exports); entry->IsFunction()) {
+        v8::Local<v8::Value> ctxArgs[] = {ctxObj};
+        v8::Local<v8::Value> disposeVal;
+        const bool called = entry.As<v8::Function>()->Call(context, context->Global(), 1, ctxArgs).ToLocal(&disposeVal);
+        if (!called) {
+            if (tryCatch.HasCaught()) {
+                JsRuntime::State::logger().error(
+                        "Plugin '{}' entry threw: {}", key, describeException(isolate, context, tryCatch));
+            }
+            const std::string err =
+                    tryCatch.HasCaught() ? extractExceptionMessage(isolate, context, tryCatch) : "plugin entry threw";
+            CloverContext::invalidateBindings(state, &record);
+            std::vector<std::string> disposeErrors;
+            CloverContext::runDisposers(state, context, record, disposeErrors);
+            return jsError(err, CommonErrorCode::CallbackFailed);
+        }
+        if (disposeVal->IsFunction()) {
+            Disposer disposer;
+            disposer.kind = Disposer::Kind::CallFn;
+            disposer.fn.Reset(isolate, disposeVal.As<v8::Function>());
+            record.disposers.push_back(std::move(disposer));
+        } else {
+            trackAsyncLifecycleResult(isolate, context, key, disposeVal, "plugin entry", latestBinding);
+        }
+        if (exports->IsObject()) {
+            if (const auto namedUnload = functionProp(context, exports.As<v8::Object>(), "onUnload");
+                !namedUnload.IsEmpty() && record.onUnload.IsEmpty()) {
+                record.onUnload.Reset(isolate, namedUnload);
+                record.onUnloadThis.Reset(isolate, exports);
+            }
+        }
+    } else if (entry->IsObject() && !functionProp(context, entry.As<v8::Object>(), "onLoad").IsEmpty()) {
+        const auto           object    = entry.As<v8::Object>();
+        v8::Local<v8::Value> ctxArgs[] = {ctxObj};
+        v8::Local<v8::Value> loadResult;
+        if (!functionProp(context, object, "onLoad")->Call(context, object, 1, ctxArgs).ToLocal(&loadResult)) {
+            if (tryCatch.HasCaught()) {
+                JsRuntime::State::logger().error(
+                        "Plugin '{}' onLoad threw: {}", key, describeException(isolate, context, tryCatch));
+            }
+            const std::string err =
+                    tryCatch.HasCaught() ? extractExceptionMessage(isolate, context, tryCatch) : "plugin onLoad threw";
+            CloverContext::invalidateBindings(state, &record);
+            std::vector<std::string> disposeErrors;
+            CloverContext::runDisposers(state, context, record, disposeErrors);
+            return jsError(err, CommonErrorCode::CallbackFailed);
+        }
+        trackAsyncLifecycleResult(isolate, context, key, loadResult, "onLoad", latestBinding);
+        if (const auto onUnload = functionProp(context, object, "onUnload"); !onUnload.IsEmpty()) {
+            record.onUnload.Reset(isolate, onUnload);
+            record.onUnloadThis.Reset(isolate, object);
+        }
+    } else {
+        if (exports->IsObject()) {
+            const auto obj = exports.As<v8::Object>();
+            if (const auto namedUnload = functionProp(context, obj, "onUnload"); !namedUnload.IsEmpty()) {
+                record.onUnload.Reset(isolate, namedUnload);
+                record.onUnloadThis.Reset(isolate, obj);
+            }
+        }
+        if (exports->IsModuleNamespaceObject()) {
+            JsRuntime::State::logger().debug(
+                    "'{}': ESM entry evaluated with top-level side effects (no default/onLoad export)", key);
+        } else {
+            JsRuntime::State::logger().warn(
+                    "'{}': the main entry exports neither a function nor an object with onLoad, so nothing was "
+                    "called. Export the plugin as `export default` or `export function onLoad`.",
+                    key);
+        }
+    }
+    return {};
+}
+
+void PluginLifecycle::onAsyncModuleFulfilled(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    guardedCallback(args, [&] {
+        const auto* rawCont = dataOf<AsyncModuleContinuation>(args);
+        if (rawCont == nullptr) {
+            return;
+        }
+        const std::unique_ptr<const AsyncModuleContinuation> cont(rawCont);
+        auto* state = cont->cell != nullptr ? cont->cell->state.load(std::memory_order_acquire) : nullptr;
+        if (state == nullptr || state->mIsolate == nullptr || state->mDetaching) {
+            return;
+        }
+        v8::Isolate* const isolate = args.GetIsolate();
+        const auto         context = isolate->GetCurrentContext();
+
+        JsPluginRecord* record = nullptr;
+        {
+            std::lock_guard lock(state->mMutex);
+            if (const auto it = state->mRecords.find(cont->key); it != state->mRecords.end() && it->second &&
+                                                                 it->second->loadingAsync &&
+                                                                 it->second->asyncLoadToken == cont->token) {
+                record               = it->second.get();
+                record->loadingAsync = false;
+            }
+        }
+        if (record == nullptr) {
+            return;
+        }
+
+        const v8::Local<v8::Value> exports = args.Length() > 0 ? args[0] : v8::Undefined(isolate).As<v8::Value>();
+        const JsRuntime::State::ActiveOwnerScope ownerScope(*state, cont->key);
+        if (const auto activated = activateLoadedModule(*state, context, *record, exports); !activated) {
+            JsRuntime::State::logger().error(
+                    "Plugin '{}' async ESM activation failed: {}", cont->key, activated.error().message);
+            (void) unload(*state, cont->key);
+            return;
+        }
+        state->notifyLifecycleHook("load", *record);
+    });
+}
+
+void PluginLifecycle::onAsyncModuleRejected(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    guardedCallback(args, [&] {
+        const auto* rawCont = dataOf<AsyncModuleContinuation>(args);
+        if (rawCont == nullptr) {
+            return;
+        }
+        const std::unique_ptr<const AsyncModuleContinuation> cont(rawCont);
+        auto* state = cont->cell != nullptr ? cont->cell->state.load(std::memory_order_acquire) : nullptr;
+        if (state == nullptr || state->mIsolate == nullptr || state->mDetaching) {
+            return;
+        }
+        v8::Isolate* const isolate = args.GetIsolate();
+        const auto         context = isolate->GetCurrentContext();
+
+        bool shouldAbort = false;
+        {
+            std::lock_guard lock(state->mMutex);
+            if (const auto it = state->mRecords.find(cont->key); it != state->mRecords.end() && it->second &&
+                                                                 it->second->loadingAsync &&
+                                                                 it->second->asyncLoadToken == cont->token) {
+                it->second->loadingAsync = false;
+                shouldAbort              = true;
+            }
+        }
+        if (!shouldAbort) {
+            return;
+        }
+        const std::string reason = args.Length() > 0 ? extractValueErrorMessage(isolate, context, args[0])
+                                                     : std::string{"async ESM evaluation rejected"};
+        JsRuntime::State::logger().error("Plugin '{}' async ESM failed to load: {}", cont->key, reason);
+        (void) unload(*state, cont->key);
+    });
 }
 
 auto PluginLifecycle::load(JsRuntime::State& state, const Plugin::JsPlugin& plugin) -> Expected<void> {
@@ -745,12 +962,16 @@ auto PluginLifecycle::load(JsRuntime::State& state, const Plugin::JsPlugin& plug
     auto record          = std::make_unique<JsPluginRecord>();
     record->key          = key;
     record->name         = name;
+    record->directory    = plugin.directory();
+    record->format       = plugin.manifest().format;
+    record->epoch        = state.currentReloadEpoch(key);
     record->mainPath     = plugin.mainEntry();
     record->preloadPath  = plugin.preloadEntry();
     record->rendererPath = plugin.rendererEntry();
     record->preloadId    = "clovernt:" + key;
 
-    if (record->preloadPath) {
+    const bool registerRawPreload = record->preloadPath && !hasFrameworkPreloadRunner(state);
+    if (registerRawPreload) {
         for (auto& session: state.mSessions) {
             JsRuntime::State::registerPreloadOn(
                     context, session.Get(isolate), record->preloadId, record->preloadPath->string());
@@ -763,7 +984,7 @@ auto PluginLifecycle::load(JsRuntime::State& state, const Plugin::JsPlugin& plug
             before = objectOwnKeys(context, state.mModuleCache.Get(isolate));
         }
         const auto rollback = [&] {
-            if (record->preloadPath) {
+            if (registerRawPreload) {
                 for (auto& session: state.mSessions) {
                     JsRuntime::State::unregisterPreloadOn(context, session.Get(isolate), record->preloadId);
                 }
@@ -774,85 +995,52 @@ auto PluginLifecycle::load(JsRuntime::State& state, const Plugin::JsPlugin& plug
                     (void) cache->Delete(context, v8Str(isolate, cacheKey));
                 }
             }
+            (void) Bridge::Bridge::clearPlugin(key);
+            (void) Event::EventBus::clearPlugin(key);
+            (void) Event::EventBus::waitPluginIdle(key);
         };
 
-        const v8::TryCatch   tryCatch(isolate);
-        v8::Local<v8::Value> exports;
-        if (!state.requireModule(context, record->mainPath->string()).ToLocal(&exports)) {
-            if (tryCatch.HasCaught()) {
-                JsRuntime::State::logger().error(
-                        "Plugin '{}' failed to load: {}", key, describeException(isolate, context, tryCatch));
-            }
-            const std::string err = tryCatch.HasCaught() ? extractExceptionMessage(isolate, context, tryCatch)
-                                                         : "module require failed";
+        const JsRuntime::State::ActiveOwnerScope ownerScope(state, key);
+        const auto loaded = state.loadEntryModule(context, *record->mainPath, record->epoch, record->format);
+        if (!loaded) {
             rollback();
-            return jsError(err, CommonErrorCode::CallbackFailed);
+            return unexpected(loaded.error());
         }
         if (!state.mModuleCache.IsEmpty()) {
             record->cacheKeys = newKeys(objectOwnKeys(context, state.mModuleCache.Get(isolate)), before);
         }
 
-        const auto ctxObj = CloverContext::create(state, context, *record);
-        if (const auto entry = resolvePluginExports(context, exports); entry->IsFunction()) {
-            v8::Local<v8::Value> ctxArgs[] = {ctxObj};
-            v8::Local<v8::Value> disposeVal;
-            const bool           called =
-                    entry.As<v8::Function>()->Call(context, context->Global(), 1, ctxArgs).ToLocal(&disposeVal);
-            if (!called) {
-                if (tryCatch.HasCaught()) {
-                    JsRuntime::State::logger().error(
-                            "Plugin '{}' entry threw: {}", key, describeException(isolate, context, tryCatch));
-                }
-                const std::string err = tryCatch.HasCaught() ? extractExceptionMessage(isolate, context, tryCatch)
-                                                             : "plugin entry threw";
-                CloverContext::invalidateBindings(state, record.get());
-                std::vector<std::string> disposeErrors;
-                CloverContext::runDisposers(state, context, *record, disposeErrors);
-                rollback();
-                return jsError(err, CommonErrorCode::CallbackFailed);
+        if (loaded->isAsync) {
+            record->loadingAsync         = true;
+            const std::uint64_t curToken = ++record->asyncLoadToken;
+            auto*      okData  = new AsyncModuleContinuation{.cell = state.selfCell(), .key = key, .token = curToken};
+            auto*      errData = new AsyncModuleContinuation{.cell = state.selfCell(), .key = key, .token = curToken};
+            const auto onOk =
+                    makeFn(context, &PluginLifecycle::onAsyncModuleFulfilled, v8::External::New(isolate, okData));
+            const auto onErr =
+                    makeFn(context, &PluginLifecycle::onAsyncModuleRejected, v8::External::New(isolate, errData));
+            {
+                std::lock_guard lock(state.mMutex);
+                state.mRecords.emplace(key, std::move(record));
             }
-            if (disposeVal->IsFunction()) {
-                Disposer disposer;
-                disposer.kind = Disposer::Kind::CallFn;
-                disposer.fn.Reset(isolate, disposeVal.As<v8::Function>());
-                record->disposers.push_back(std::move(disposer));
-            } else {
-                warnIfAsync(isolate, context, key, disposeVal, "the plugin entry");
-            }
-        } else if (entry->IsObject() && !functionProp(context, entry.As<v8::Object>(), "onLoad").IsEmpty()) {
-            const auto           object    = entry.As<v8::Object>();
-            v8::Local<v8::Value> ctxArgs[] = {ctxObj};
-            v8::Local<v8::Value> loadResult;
-            if (!functionProp(context, object, "onLoad")->Call(context, object, 1, ctxArgs).ToLocal(&loadResult)) {
-                if (tryCatch.HasCaught()) {
-                    JsRuntime::State::logger().error(
-                            "Plugin '{}' onLoad threw: {}", key, describeException(isolate, context, tryCatch));
-                }
-                const std::string err = tryCatch.HasCaught() ? extractExceptionMessage(isolate, context, tryCatch)
-                                                             : "plugin onLoad threw";
-                CloverContext::invalidateBindings(state, record.get());
-                std::vector<std::string> disposeErrors;
-                CloverContext::runDisposers(state, context, *record, disposeErrors);
-                rollback();
-                return jsError(err, CommonErrorCode::CallbackFailed);
-            }
-            warnIfAsync(isolate, context, key, loadResult, "onLoad");
-            if (const auto onUnload = functionProp(context, object, "onUnload"); !onUnload.IsEmpty()) {
-                record->onUnload.Reset(isolate, onUnload);
-                record->onUnloadThis.Reset(isolate, object);
-            }
-        } else {
-            JsRuntime::State::logger().warn(
-                    "'{}': the main entry exports neither a function nor an object with onLoad, so nothing was "
-                    "called. Export the plugin as `export default` or `export function onLoad`.",
-                    key);
+            const v8::TryCatch tryCatch(isolate);
+            auto               mutablePromise = loaded->promise;
+            (void) mutablePromise->Then(context, onOk, onErr);
+            return {};
+        }
+
+        if (const auto activated = activateLoadedModule(state, context, *record, loaded->exports); !activated) {
+            rollback();
+            return activated;
         }
     }
 
+    const JsPluginRecord* savedPtr = record.get();
     {
         std::lock_guard lock(state.mMutex);
         state.mRecords.emplace(key, std::move(record));
     }
+    state.notifyLifecycleHook("load", *savedPtr);
     return {};
 }
 
@@ -868,9 +1056,12 @@ auto PluginLifecycle::unload(JsRuntime::State& state, const std::string_view nam
         if (it == state.mRecords.end()) {
             return jsError(std::string(name) + " is not loaded", CommonErrorCode::NotFound);
         }
-        record = std::move(it->second);
+        record               = std::move(it->second);
+        record->loadingAsync = false;
+        ++record->asyncLoadToken;
         state.mRecords.erase(it);
     }
+    (void) state.bumpReloadEpoch(name);
 
     const v8::Isolate::Scope isolateScope(isolate);
     v8::HandleScope          handleScope(isolate);
@@ -880,30 +1071,41 @@ auto PluginLifecycle::unload(JsRuntime::State& state, const std::string_view nam
     CloverContext::invalidateBindings(state, record.get());
 
     std::vector<std::string> errors;
-    if (!record->onUnload.IsEmpty()) {
-        const v8::TryCatch         tryCatch(isolate);
-        const v8::Local<v8::Value> receiver = record->onUnloadThis.IsEmpty() ? v8::Local<v8::Value>(context->Global())
-                                                                             : record->onUnloadThis.Get(isolate);
-        v8::Local<v8::Value>       unloadRes;
-        if (record->onUnload.Get(isolate)->Call(context, receiver, 0, nullptr).ToLocal(&unloadRes)) {
-            warnIfAsync(isolate, context, std::string{name}, unloadRes, "onUnload");
+    {
+        const JsRuntime::State::ActiveOwnerScope ownerScope(state, record->key);
+        if (!record->onUnload.IsEmpty()) {
+            const v8::TryCatch         tryCatch(isolate);
+            const v8::Local<v8::Value> receiver = record->onUnloadThis.IsEmpty()
+                                                          ? v8::Local<v8::Value>(context->Global())
+                                                          : record->onUnloadThis.Get(isolate);
+            v8::Local<v8::Value>       unloadRes;
+            if (record->onUnload.Get(isolate)->Call(context, receiver, 0, nullptr).ToLocal(&unloadRes)) {
+                trackAsyncLifecycleResult(isolate, context, std::string{name}, unloadRes, "onUnload");
+            }
+            if (tryCatch.HasCaught()) {
+                JsRuntime::State::logger().error(
+                        "Plugin '{}' onUnload threw: {}", name, describeException(isolate, context, tryCatch));
+                errors.push_back("onUnload: " + extractExceptionMessage(isolate, context, tryCatch));
+            }
         }
-        if (tryCatch.HasCaught()) {
-            JsRuntime::State::logger().error(
-                    "Plugin '{}' onUnload threw: {}", name, describeException(isolate, context, tryCatch));
-            errors.push_back("onUnload: " + extractExceptionMessage(isolate, context, tryCatch));
-        }
+
+        CloverContext::runDisposers(state, context, *record, errors);
     }
 
-    CloverContext::runDisposers(state, context, *record, errors);
+    record->scopedEvents.Reset();
+    record->scopedBridge.Reset();
+    (void) Bridge::Bridge::clearPlugin(record->key);
+    (void) Event::EventBus::clearPlugin(record->key);
+    (void) Event::EventBus::waitPluginIdle(record->key);
 
-    if (record->preloadPath) {
+    if (record->preloadPath && !hasFrameworkPreloadRunner(state)) {
         for (auto& session: state.mSessions) {
             JsRuntime::State::unregisterPreloadOn(context, session.Get(isolate), record->preloadId);
         }
     }
 
     purgeCache(state, context, *record);
+    state.notifyLifecycleHook("unload", *record);
 
     if (!errors.empty()) {
         std::string joined;
@@ -932,11 +1134,12 @@ auto PluginLifecycle::reload(JsRuntime::State& state, const std::string_view nam
     if (!plugin) {
         return jsError("JS plugin is not queued: " + std::string(name), CommonErrorCode::NotFound);
     }
-    const bool touchesRenderer = plugin->preloadEntry().has_value() || plugin->rendererEntry().has_value();
+    const bool touchesPreload  = plugin->preloadEntry().has_value();
+    const bool touchesRenderer = plugin->rendererEntry().has_value();
 
     auto unloaded = unload(state, name);
     auto loaded   = load(state, *plugin);
-    if (touchesRenderer) {
+    if (touchesPreload || (touchesRenderer && !hasFrameworkPreloadRunner(state))) {
         state.reloadAllWindows();
     }
     if (!loaded) {

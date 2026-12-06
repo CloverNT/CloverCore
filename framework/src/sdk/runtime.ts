@@ -1,9 +1,9 @@
-import type {Bridge, HostEnvironment, NtClientApi, PacketApi, PluginStorage} from "../clovernt.gen";
+import type { Bridge, HostEnvironment, NtClientApi, PacketApi, PluginStorage } from "../clovernt.gen";
 import type { CloverLogger } from "../shared/log";
 import type { CloverFontsApi, CloverRendererBridgeApi, CloverRuntimeApi } from "../shared/public";
 import type { CloverUiApi } from "../shared/settings";
 import type { CloverEvents } from "./events";
-import type {LoadedPlugin, LoaderConfig, TypedPluginConfig} from "./plugin";
+import type { LoadedPlugin, LoaderConfig, TypedPluginConfig } from "./plugin";
 
 export interface Deasync {
     loopWhile: (predicate: () => boolean) => void;
@@ -29,10 +29,13 @@ export interface MainCloverApi {
 
     storage: (pluginName?: string) => PluginStorage;
 
-    config: <T extends Record<string, unknown> = Record<string, unknown>>(
-        pluginName?: string,
-        defaults?: T,
-    ) => TypedPluginConfig<T>;
+    config: {
+        <T extends Record<string, unknown> = Record<string, unknown>>(defaults?: T): TypedPluginConfig<T>;
+        <T extends Record<string, unknown> = Record<string, unknown>>(
+            pluginName: string,
+            defaults?: T,
+        ): TypedPluginConfig<T>;
+    };
 
     loadPlugin: (name: string) => boolean;
 

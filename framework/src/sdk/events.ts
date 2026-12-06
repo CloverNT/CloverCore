@@ -32,14 +32,14 @@ import type {
     LoginQrCodeEvent,
     LoginQrCodeScannedEvent,
     LoginVerifyRequiredEvent,
-    MessageEvent as NativeMessageEvent,
     MessageRecalledEvent,
     EventPriority as NativeEventPriority,
+    MessageEvent as NativeMessageEvent,
     ProfileLikeEvent,
     ReadyEvent,
     SendMessageResult,
 } from "../clovernt.gen";
-import type {Sendable} from "./msg";
+import type { Sendable } from "./msg";
 
 export type {
     CloverBuiltinEventName,
@@ -86,8 +86,8 @@ export interface MessageEvent extends NativeMessageEvent {
     react: (emojiId: string | number, set?: boolean) => Promise<void>;
 }
 
-type DecoratedMessageTopics
-    = | "clovernt:message"
+type DecoratedMessageTopics =
+    | "clovernt:message"
     | "clovernt:private-message"
     | "clovernt:group-message"
     | "clovernt:temp-message";

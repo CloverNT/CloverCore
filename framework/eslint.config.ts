@@ -368,6 +368,11 @@ export default antfu({
         "unicorn/prefer-structured-clone": "warn",
     },
 }, {
+    files: ["**/*.{ts,tsx,cts,mts}"],
+    rules: {
+        "no-redeclare": "off",
+    },
+}, {
     files: ["**/*.d.ts"],
     rules: {
         "no-duplicate-imports": "off",

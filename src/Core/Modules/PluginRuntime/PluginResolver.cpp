@@ -79,6 +79,22 @@ namespace {
         return {};
     }
 
+    Expected<void>
+    readOptionalFormat(nlohmann::json const& json, const std::string_view prefix, std::optional<std::string>& out) {
+        if (!json.contains("format") || json.at("format").is_null()) {
+            return {};
+        }
+        if (!json.at("format").is_string()) {
+            return manifestError(std::string(prefix) + "format must be a string");
+        }
+        const auto val = json.at("format").get<std::string>();
+        if (val != "esm" && val != "cjs") {
+            return manifestError(std::string(prefix) + "format must be 'esm' or 'cjs'");
+        }
+        out = val;
+        return {};
+    }
+
     Expected<void> readRequiredString(nlohmann::json const& json, const std::string_view key, std::string& out) {
         const auto keyName = std::string(key);
         if (!json.contains(keyName) || !json.at(keyName).is_string() || json.at(keyName).get<std::string>().empty()) {
@@ -238,6 +254,9 @@ namespace {
             }
 
             if (spec.type == "native") {
+                if (item.contains("format")) {
+                    return manifestError(prefix + ": native sub-plugin cannot declare format");
+                }
                 if (auto res = readRequiredString(item, "entry", spec.entry); !res) {
                     return manifestError(prefix + "." + res.error().message);
                 }
@@ -248,6 +267,9 @@ namespace {
                     return unexpected(res.error());
                 }
             } else if (spec.type == "js") {
+                if (auto res = readOptionalFormat(item, prefix + ".", spec.format); !res) {
+                    return unexpected(res.error());
+                }
                 if (item.contains("entry")) {
                     if (auto res = readRequiredString(item, "entry", spec.entry); !res) {
                         return manifestError(prefix + "." + res.error().message);
@@ -285,6 +307,9 @@ namespace {
                             prefix + ": js sub-plugin must declare at least one of entry/preloadEntry/rendererEntry");
                 }
             } else {
+                if (auto res = readOptionalFormat(item, prefix + ".", spec.format); !res) {
+                    return unexpected(res.error());
+                }
                 if (item.contains("entry")) {
                     if (auto res = readRequiredString(item, "entry", spec.entry); !res) {
                         return manifestError(prefix + "." + res.error().message);
@@ -326,12 +351,15 @@ namespace {
             }
             for (auto const& [k, v]: item.items()) {
                 if (k == "id" || k == "type" || k == "entry" || k == "preloadEntry" || k == "rendererEntry" ||
-                    k == "platform" || k == "environments" || k == "extraInfo") {
+                    k == "format" || k == "platform" || k == "environments" || k == "extraInfo") {
                     continue;
                 }
                 if (v.is_string()) {
                     spec.extraInfo.try_emplace(k, v.get<std::string>());
                 }
+            }
+            if (spec.format) {
+                spec.extraInfo.try_emplace("format", *spec.format);
             }
 
             if (supportsCurrentRuntime(spec)) {
@@ -437,12 +465,18 @@ auto loadParsedManifest(std::filesystem::path const& directory) -> Expected<Pars
         if (json.contains("plugins")) {
             return manifestError("'plugins' array is only allowed for mixed plugins");
         }
+        if (json.contains("format")) {
+            return manifestError("native plugin cannot declare format");
+        }
         if (auto result = readRequiredString(json, "entry", manifest.entry); !result) {
             return unexpected(result.error());
         }
     } else if (manifest.type == "js") {
         if (json.contains("plugins")) {
             return manifestError("'plugins' array is only allowed for mixed plugins");
+        }
+        if (auto result = readOptionalFormat(json, "", manifest.format); !result) {
+            return unexpected(result.error());
         }
         if (json.contains("entry")) {
             if (auto result = readRequiredString(json, "entry", manifest.entry); !result) {
@@ -462,14 +496,26 @@ auto loadParsedManifest(std::filesystem::path const& directory) -> Expected<Pars
         if (json.contains("entry") || json.contains("preloadEntry") || json.contains("rendererEntry")) {
             return manifestError("mixed plugin must declare entries inside 'plugins' array, not at top level");
         }
+        if (auto result = readOptionalFormat(json, "", manifest.format); !result) {
+            return unexpected(result.error());
+        }
         auto units = parseSubPlugins(json, directory);
         if (!units) {
             return unexpected(units.error());
+        }
+        for (auto& u: *units) {
+            if (!u.format && manifest.format && u.type != "native") {
+                u.format = manifest.format;
+                u.extraInfo.try_emplace("format", *manifest.format);
+            }
         }
         parsed.subPlugins = std::move(units.value());
     } else {
         if (json.contains("plugins")) {
             return manifestError("'plugins' array is only allowed for mixed plugins");
+        }
+        if (auto result = readOptionalFormat(json, "", manifest.format); !result) {
+            return unexpected(result.error());
         }
         if (json.contains("entry")) {
             if (auto result = readRequiredString(json, "entry", manifest.entry); !result) {

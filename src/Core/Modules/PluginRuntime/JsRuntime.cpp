@@ -3,6 +3,7 @@
 #include <CloverNT/API/HostEnv.hpp>
 #include <CloverNT/API/Plugin/JsPlugin.hpp>
 #include <CloverNT/API/Plugin/PluginManager.hpp>
+#include <CloverNT/API/Utils/System.hpp>
 #include <CloverNT/Core/Bindings/Registry.hpp>
 #include <CloverNT/Core/Modules/BridgeRuntime.hpp>
 #include <CloverNT/Core/Modules/Manager.hpp>
@@ -92,9 +93,12 @@ namespace {
         v8::Global<v8::Object>                                                                 moduleCache;
         v8::Global<v8::Function>                                                               originalModuleLoad;
         v8::Global<v8::Function>                                                               patchedModuleLoad;
+        v8::Global<v8::Function>                                                               originalResolveFilename;
+        v8::Global<v8::Function>                                                               patchedResolveFilename;
         v8::Global<v8::Object>                                                                 processObj;
         v8::Global<v8::Function>                                                               originalProcessDlopen;
         v8::Global<v8::Function>                                                               patchedProcessDlopen;
+        v8::Global<v8::Function>                                                               lifecycleNotifyHook;
         v8::Global<v8::Function>                                                               rendererLogListener;
         v8::Global<v8::Function>                                                               sessionCreatedListener;
         v8::Global<v8::Function>                                                               appQuitListener;
@@ -283,6 +287,10 @@ void JsRuntime::State::attach(node::Environment*           env,
 }
 
 void JsRuntime::State::driveQueuedPlugins() {
+    drivePendingPlugins();
+}
+
+void JsRuntime::State::drivePendingPlugins() {
     std::vector<std::shared_ptr<Plugin::JsPlugin>> snapshot;
     {
         std::lock_guard lock(mMutex);
@@ -307,7 +315,13 @@ void JsRuntime::State::driveQueuedPlugins() {
         if (alreadyLoaded) {
             continue;
         }
-        const auto res = runOnMainThread([this, plugin] { return bridge::PluginLifecycle::load(*this, *plugin); });
+        const auto res =
+                isOnMainThread()
+                        ? bridge::PluginLifecycle::load(*this, *plugin)
+                        : runOnMainThread([this, plugin] { return bridge::PluginLifecycle::load(*this, *plugin); });
+        if (!Host::isHeadless() && res.has_value() && plugin->preloadEntry()) {
+            reloadAllWindows();
+        }
         if (mCallbacks.onPluginResult) {
             mCallbacks.onPluginResult(
                     key, res.has_value(), res ? std::string_view{} : std::string_view{res.error().message});
@@ -316,6 +330,194 @@ void JsRuntime::State::driveQueuedPlugins() {
     if (mCallbacks.onPluginsDone) {
         mCallbacks.onPluginsDone();
     }
+}
+
+JsRuntime::State::ActiveOwnerScope::ActiveOwnerScope(State& state, std::string owner) : mState(state) {
+    std::lock_guard lock(mState.mMutex);
+    mState.mActiveOwnerStack.push_back(std::move(owner));
+}
+
+JsRuntime::State::ActiveOwnerScope::~ActiveOwnerScope() {
+    std::lock_guard lock(mState.mMutex);
+    if (!mState.mActiveOwnerStack.empty()) {
+        mState.mActiveOwnerStack.pop_back();
+    }
+}
+
+auto JsRuntime::State::bumpReloadEpoch(const std::string_view key) -> std::uint64_t {
+    std::lock_guard lock(mMutex);
+    return ++mReloadEpochs[std::string{key}];
+}
+
+auto JsRuntime::State::currentReloadEpoch(const std::string_view key) const -> std::uint64_t {
+    std::lock_guard lock(mMutex);
+    if (const auto it = mReloadEpochs.find(std::string{key}); it != mReloadEpochs.end()) {
+        return it->second;
+    }
+    return 0;
+}
+
+auto JsRuntime::State::resolveEpochForPath(const std::filesystem::path& filePath,
+                                           std::optional<std::string>*  outFormat) const -> std::uint64_t {
+    if (filePath.empty()) {
+        return 0;
+    }
+    std::lock_guard lock(mMutex);
+    if (!mCoreDir.empty() && CloverNT::Utils::System::IsPathInside(filePath, mCoreDir)) {
+        return 0;
+    }
+    if (!mActiveOwnerStack.empty()) {
+        const auto& activeKey = mActiveOwnerStack.back();
+        for (const auto& plugin: mQueue) {
+            if (plugin && Plugin::Detail::ownerKeyOf(*plugin) == activeKey &&
+                CloverNT::Utils::System::IsPathInside(filePath, plugin->directory())) {
+                if (outFormat != nullptr) {
+                    *outFormat = plugin->manifest().format;
+                }
+                if (const auto it = mReloadEpochs.find(activeKey); it != mReloadEpochs.end()) {
+                    return it->second;
+                }
+                return 0;
+            }
+        }
+    }
+    for (const auto& plugin: mQueue) {
+        if (!plugin || !CloverNT::Utils::System::IsPathInside(filePath, plugin->directory())) {
+            continue;
+        }
+        const std::string key = Plugin::Detail::ownerKeyOf(*plugin);
+        if (outFormat != nullptr) {
+            *outFormat = plugin->manifest().format;
+        }
+        if (const auto it = mReloadEpochs.find(key); it != mReloadEpochs.end()) {
+            return it->second;
+        }
+        return 0;
+    }
+    return 0;
+}
+
+auto JsRuntime::State::resolveCallerOwner(v8::Isolate* isolate) const -> std::string {
+    if (isolate != nullptr) {
+        if (const auto trace = v8::StackTrace::CurrentStackTrace(isolate, 16, v8::StackTrace::kScriptNameOrSourceURL);
+            !trace.IsEmpty()) {
+            const int count = trace->GetFrameCount();
+            for (int i = 0; i < count; ++i) {
+                const auto frame = trace->GetFrame(isolate, static_cast<std::uint32_t>(i));
+                if (frame.IsEmpty()) {
+                    continue;
+                }
+                const auto scriptName = frame->GetScriptNameOrSourceURL();
+                if (scriptName.IsEmpty()) {
+                    continue;
+                }
+                const std::string raw = toUtf8(isolate, scriptName);
+                if (raw.empty() || raw.starts_with("node:")) {
+                    continue;
+                }
+                const auto fsPath = bridge::ModuleResolver::fileUrlOrPathToPath(raw);
+                if (fsPath.empty()) {
+                    continue;
+                }
+                std::lock_guard lock(mMutex);
+                if (!mCoreDir.empty() && CloverNT::Utils::System::IsPathInside(fsPath, mCoreDir)) {
+                    continue;
+                }
+                if (!mActiveOwnerStack.empty()) {
+                    const auto& activeKey = mActiveOwnerStack.back();
+                    for (const auto& plugin: mQueue) {
+                        if (plugin && Plugin::Detail::ownerKeyOf(*plugin) == activeKey &&
+                            CloverNT::Utils::System::IsPathInside(fsPath, plugin->directory())) {
+                            return activeKey;
+                        }
+                    }
+                }
+                for (const auto& plugin: mQueue) {
+                    if (plugin && plugin->mainEntry() && *plugin->mainEntry() == fsPath) {
+                        return Plugin::Detail::ownerKeyOf(*plugin);
+                    }
+                }
+                for (const auto& plugin: mQueue) {
+                    if (plugin && CloverNT::Utils::System::IsPathInside(fsPath, plugin->directory())) {
+                        return Plugin::Detail::ownerKeyOf(*plugin);
+                    }
+                }
+            }
+        }
+    }
+    std::lock_guard lock(mMutex);
+    if (!mActiveOwnerStack.empty()) {
+        return mActiveOwnerStack.back();
+    }
+    return "CloverCore";
+}
+
+auto JsRuntime::State::scopedEventsForOwner(const v8::Local<v8::Context> context, const std::string& owner)
+        -> v8::Local<v8::Value> {
+    v8::Isolate* const isolate = mIsolate != nullptr ? mIsolate : v8::Isolate::GetCurrent();
+    std::lock_guard    lock(mMutex);
+    if (const auto it = mRecords.find(owner); it != mRecords.end() && it->second) {
+        if (it->second->scopedEvents.IsEmpty()) {
+            if (const auto val = bridge::mintEvents(context, *this, owner); !val.IsEmpty() && val->IsObject()) {
+                it->second->scopedEvents.Reset(isolate, val.As<v8::Object>());
+            }
+        }
+        if (!it->second->scopedEvents.IsEmpty()) {
+            return it->second->scopedEvents.Get(isolate);
+        }
+    }
+    return bridge::mintEvents(context, *this, owner);
+}
+
+auto JsRuntime::State::scopedBridgeForOwner(const v8::Local<v8::Context> context, const std::string& owner)
+        -> v8::Local<v8::Value> {
+    v8::Isolate* const isolate = mIsolate != nullptr ? mIsolate : v8::Isolate::GetCurrent();
+    std::lock_guard    lock(mMutex);
+    if (const auto it = mRecords.find(owner); it != mRecords.end() && it->second) {
+        if (it->second->scopedBridge.IsEmpty()) {
+            if (const auto val = bridge::mintBridge(context, *this, owner); !val.IsEmpty() && val->IsObject()) {
+                it->second->scopedBridge.Reset(isolate, val.As<v8::Object>());
+            }
+        }
+        if (!it->second->scopedBridge.IsEmpty()) {
+            return it->second->scopedBridge.Get(isolate);
+        }
+    }
+    return bridge::mintBridge(context, *this, owner);
+}
+
+void JsRuntime::State::notifyLifecycleHook(const std::string_view type, const JsPluginRecord& record) const {
+    v8::Isolate*            isolate;
+    v8::Local<v8::Function> hookFn;
+    v8::Local<v8::Context>  context;
+    {
+        std::lock_guard lock(mMutex);
+        if (mIsolate == nullptr || mDetaching || mContext.IsEmpty() || mLifecycleNotifyHook.IsEmpty()) {
+            return;
+        }
+        isolate = mIsolate;
+    }
+    const v8::Isolate::Scope isolateScope(isolate);
+    v8::HandleScope          handleScope(isolate);
+    {
+        std::lock_guard lock(mMutex);
+        if (mContext.IsEmpty() || mLifecycleNotifyHook.IsEmpty()) {
+            return;
+        }
+        context = mContext.Get(isolate);
+        hookFn  = mLifecycleNotifyHook.Get(isolate);
+    }
+    v8::Context::Scope contextScope(context);
+    const v8::TryCatch tryCatch(isolate);
+    const auto         ev = v8::Object::New(isolate);
+    setProp(context, ev, "type", v8Str(isolate, type));
+    setProp(context, ev, "key", v8Str(isolate, record.key));
+    setProp(context, ev, "name", v8Str(isolate, record.name));
+    setProp(context, ev, "epoch", v8::Number::New(isolate, static_cast<double>(record.epoch)));
+    setProp(context, ev, "hasPreload", v8::Boolean::New(isolate, record.preloadPath.has_value()));
+    setProp(context, ev, "hasRenderer", v8::Boolean::New(isolate, record.rendererPath.has_value()));
+    v8::Local<v8::Value> argv[1] = {ev};
+    (void) hookFn->Call(context, context->Global(), 1, argv);
 }
 
 void JsRuntime::State::onAlkaAsync(uv_async_t* handle) {
@@ -421,28 +623,31 @@ void JsRuntime::State::abandonHandlesOffThread() noexcept {
             loaderIds.push_back(id);
         }
 
-        auto* leaked                   = new AbandonedV8Handles{};
-        leaked->context                = std::move(mContext);
-        leaked->require                = std::move(mRequire);
-        leaked->electron               = std::move(mElectron);
-        leaked->app                    = std::move(mApp);
-        leaked->ipcMain                = std::move(mIpcMain);
-        leaked->moduleBuiltin          = std::move(mModuleBuiltin);
-        leaked->moduleCache            = std::move(mModuleCache);
-        leaked->originalModuleLoad     = std::move(mOriginalModuleLoad);
-        leaked->patchedModuleLoad      = std::move(mPatchedModuleLoad);
-        leaked->processObj             = std::move(mProcessObj);
-        leaked->originalProcessDlopen  = std::move(mOriginalProcessDlopen);
-        leaked->patchedProcessDlopen   = std::move(mPatchedProcessDlopen);
-        leaked->rendererLogListener    = std::move(mRendererLogListener);
-        leaked->sessionCreatedListener = std::move(mSessionCreatedListener);
-        leaked->appQuitListener        = std::move(mAppQuitListener);
-        leaked->processTickCallback    = std::move(mProcessTickCallback);
-        leaked->sessions               = std::move(mSessions);
-        leaked->headersMuxes           = std::move(mHeadersMuxes);
-        leaked->records                = std::move(mRecords);
-        leaked->loaders                = std::move(mLoaders);
-        leaked->alkaDispatcher         = std::move(mAlkaDispatcher);
+        auto* leaked                    = new AbandonedV8Handles{};
+        leaked->context                 = std::move(mContext);
+        leaked->require                 = std::move(mRequire);
+        leaked->electron                = std::move(mElectron);
+        leaked->app                     = std::move(mApp);
+        leaked->ipcMain                 = std::move(mIpcMain);
+        leaked->moduleBuiltin           = std::move(mModuleBuiltin);
+        leaked->moduleCache             = std::move(mModuleCache);
+        leaked->originalModuleLoad      = std::move(mOriginalModuleLoad);
+        leaked->patchedModuleLoad       = std::move(mPatchedModuleLoad);
+        leaked->originalResolveFilename = std::move(mOriginalResolveFilename);
+        leaked->patchedResolveFilename  = std::move(mPatchedResolveFilename);
+        leaked->processObj              = std::move(mProcessObj);
+        leaked->originalProcessDlopen   = std::move(mOriginalProcessDlopen);
+        leaked->patchedProcessDlopen    = std::move(mPatchedProcessDlopen);
+        leaked->lifecycleNotifyHook     = std::move(mLifecycleNotifyHook);
+        leaked->rendererLogListener     = std::move(mRendererLogListener);
+        leaked->sessionCreatedListener  = std::move(mSessionCreatedListener);
+        leaked->appQuitListener         = std::move(mAppQuitListener);
+        leaked->processTickCallback     = std::move(mProcessTickCallback);
+        leaked->sessions                = std::move(mSessions);
+        leaked->headersMuxes            = std::move(mHeadersMuxes);
+        leaked->records                 = std::move(mRecords);
+        leaked->loaders                 = std::move(mLoaders);
+        leaked->alkaDispatcher          = std::move(mAlkaDispatcher);
 
         mEnv      = nullptr;
         mIsolate  = nullptr;
@@ -611,17 +816,25 @@ void JsRuntime::State::detachState() {
         const v8::TryCatch       tryCatch(mIsolate);
 
         if (mModuleLoadPatched && !mModuleBuiltin.IsEmpty() && !mOriginalModuleLoad.IsEmpty()) {
-            const auto mod     = mModuleBuiltin.Get(mIsolate);
-            const auto curLoad = getProp(context, mod, "_load");
-            if (!curLoad.IsEmpty() && !mPatchedModuleLoad.IsEmpty() &&
+            const auto mod = mModuleBuiltin.Get(mIsolate);
+            if (const auto curLoad = getProp(context, mod, "_load");
+                !curLoad.IsEmpty() && !mPatchedModuleLoad.IsEmpty() &&
                 curLoad->StrictEquals(mPatchedModuleLoad.Get(mIsolate))) {
                 (void) mod->Set(context, v8Str(mIsolate, "_load"), mOriginalModuleLoad.Get(mIsolate));
             }
         }
+        if (mResolveFilenamePatched && !mModuleBuiltin.IsEmpty() && !mOriginalResolveFilename.IsEmpty()) {
+            const auto mod = mModuleBuiltin.Get(mIsolate);
+            if (const auto curResolve = getProp(context, mod, "_resolveFilename");
+                !curResolve.IsEmpty() && !mPatchedResolveFilename.IsEmpty() &&
+                curResolve->StrictEquals(mPatchedResolveFilename.Get(mIsolate))) {
+                (void) mod->Set(context, v8Str(mIsolate, "_resolveFilename"), mOriginalResolveFilename.Get(mIsolate));
+            }
+        }
         if (mProcessDlopenPatched && !mProcessObj.IsEmpty() && !mOriginalProcessDlopen.IsEmpty()) {
-            const auto proc      = mProcessObj.Get(mIsolate);
-            const auto curDlopen = getProp(context, proc, "dlopen");
-            if (!curDlopen.IsEmpty() && !mPatchedProcessDlopen.IsEmpty() &&
+            const auto proc = mProcessObj.Get(mIsolate);
+            if (const auto curDlopen = getProp(context, proc, "dlopen");
+                !curDlopen.IsEmpty() && !mPatchedProcessDlopen.IsEmpty() &&
                 curDlopen->StrictEquals(mPatchedProcessDlopen.Get(mIsolate))) {
                 (void) proc->Set(context, v8Str(mIsolate, "dlopen"), mOriginalProcessDlopen.Get(mIsolate));
             }
@@ -723,10 +936,16 @@ void JsRuntime::State::detachState() {
     mOriginalModuleLoad.Reset();
     mPatchedModuleLoad.Reset();
     mModuleLoadPatched = false;
+    mOriginalResolveFilename.Reset();
+    mPatchedResolveFilename.Reset();
+    mResolveFilenamePatched = false;
     mProcessObj.Reset();
     mOriginalProcessDlopen.Reset();
     mPatchedProcessDlopen.Reset();
     mProcessDlopenPatched = false;
+    mLifecycleNotifyHook.Reset();
+    mReloadEpochs.clear();
+    mActiveOwnerStack.clear();
     mRendererLogListener.Reset();
     mSessionCreatedListener.Reset();
     mAppQuitListener.Reset();
@@ -1066,74 +1285,139 @@ int JsRuntime::State::runEventLoopOnce() const {
 
 auto JsRuntime::State::requireModule(const v8::Local<v8::Context> context, const std::string& path) const
         -> v8::MaybeLocal<v8::Value> {
-    v8::Isolate* isolate = mIsolate != nullptr ? mIsolate : v8::Isolate::GetCurrent();
-    if (mRequire.IsEmpty()) {
+    v8::Isolate*          isolate = mIsolate != nullptr ? mIsolate : v8::Isolate::GetCurrent();
+    v8::Local<v8::Object> moduleObj;
+    if (!mModuleBuiltin.IsEmpty()) {
+        moduleObj = mModuleBuiltin.Get(isolate);
+    } else if (!mRequire.IsEmpty()) {
+        v8::Local<v8::Value> moduleArgs[] = {v8::String::NewFromUtf8Literal(isolate, "module")};
+        v8::Local<v8::Value> moduleValue;
+        if (mRequire.Get(isolate)->Call(context, context->Global(), 1, moduleArgs).ToLocal(&moduleValue) &&
+            moduleValue->IsObject()) {
+            moduleObj = moduleValue.As<v8::Object>();
+        }
+    }
+    if (moduleObj.IsEmpty()) {
         return {};
     }
-    const auto            require = mRequire.Get(isolate);
-    v8::Local<v8::String> pathValue;
-    if (!v8::String::NewFromUtf8(isolate, path.c_str()).ToLocal(&pathValue)) {
+    const auto createRequireValue = getProp(context, moduleObj, "createRequire");
+    if (createRequireValue.IsEmpty() || !createRequireValue->IsFunction()) {
         return {};
     }
-
-    // require('module')
-    v8::Local<v8::Value> moduleArgs[] = {v8::String::NewFromUtf8Literal(isolate, "module")};
-    v8::Local<v8::Value> moduleValue;
-    if (!require->Call(context, context->Global(), 1, moduleArgs).ToLocal(&moduleValue) || !moduleValue->IsObject()) {
-        return {};
-    }
-    // module.createRequire
-    v8::Local<v8::Value> createRequireValue;
-    if (!moduleValue.As<v8::Object>()
-                 ->Get(context, v8::String::NewFromUtf8Literal(isolate, "createRequire"))
-                 .ToLocal(&createRequireValue) ||
-        !createRequireValue->IsFunction()) {
-        return {};
-    }
-    // const userRequire = module.createRequire(entry)
-    v8::Local<v8::Value> createRequireArgs[] = {pathValue};
-    v8::Local<v8::Value> userRequireValue;
-    if (!createRequireValue.As<v8::Function>()
-                 ->Call(context, moduleValue, 1, createRequireArgs)
-                 .ToLocal(&userRequireValue) ||
+    const v8::Local<v8::Value> pathValue        = v8Str(isolate, path);
+    v8::Local<v8::Value>       createReqArgs[1] = {pathValue};
+    v8::Local<v8::Value>       userRequireValue;
+    if (!createRequireValue.As<v8::Function>()->Call(context, moduleObj, 1, createReqArgs).ToLocal(&userRequireValue) ||
         !userRequireValue->IsFunction()) {
         return {};
     }
-    // userRequire(entry) -> plugin exports (may throw on async ESM)
-    v8::Local<v8::Value> entryArgs[] = {pathValue};
-    {
-        v8::TryCatch         reqCatch(isolate);
-        v8::Local<v8::Value> syncLoaded;
-        if (userRequireValue.As<v8::Function>()->Call(context, context->Global(), 1, entryArgs).ToLocal(&syncLoaded)) {
-            return syncLoaded;
+    v8::Local<v8::Value> entryArgs[1] = {pathValue};
+    return userRequireValue.As<v8::Function>()->Call(context, context->Global(), 1, entryArgs);
+}
+
+auto JsRuntime::State::loadEntryModule(const v8::Local<v8::Context>      context,
+                                       const std::filesystem::path&      entryPath,
+                                       const std::uint64_t               epoch,
+                                       const std::optional<std::string>& format) const -> Expected<ModuleLoadOutcome> {
+    v8::Isolate* const isolate  = mIsolate != nullptr ? mIsolate : v8::Isolate::GetCurrent();
+    const std::string  pathStr  = entryPath.string();
+    const auto         ext      = entryPath.extension().string();
+    const bool         forceCjs = (ext == ".cjs") || (format && *format == "cjs" && ext != ".mjs");
+    const bool         forceEsm = (ext == ".mjs") || (format && *format == "esm" && ext != ".cjs");
+
+    if (forceCjs || (epoch == 0 && !forceEsm)) {
+        const v8::TryCatch   reqCatch(isolate);
+        v8::Local<v8::Value> syncExports;
+        if (requireModule(context, pathStr).ToLocal(&syncExports)) {
+            return ModuleLoadOutcome{.isAsync = false, .exports = syncExports};
         }
-        std::string code;
+        std::string errCode;
         if (reqCatch.HasCaught() && !reqCatch.Exception().IsEmpty() && reqCatch.Exception()->IsObject()) {
             if (const auto codeVal = getProp(context, reqCatch.Exception().As<v8::Object>(), "code");
                 !codeVal.IsEmpty() && codeVal->IsString()) {
-                code = toUtf8(isolate, codeVal);
+                errCode = toUtf8(isolate, codeVal);
             }
         }
-        if (code != "ERR_REQUIRE_ESM" && code != "ERR_REQUIRE_ASYNC_MODULE") {
-            reqCatch.ReThrow();
-            return {};
+        if (forceCjs || (errCode != "ERR_REQUIRE_ESM" && errCode != "ERR_REQUIRE_ASYNC_MODULE" &&
+                         errCode != "ERR_INTERNAL_ASSERTION")) {
+            if (reqCatch.HasCaught()) {
+                logger().error(
+                        "Module '{}' failed to load: {}", pathStr, describeException(isolate, context, reqCatch));
+            }
+            return jsError(reqCatch.HasCaught() ? extractExceptionMessage(isolate, context, reqCatch)
+                                                : "module require failed",
+                           CommonErrorCode::CallbackFailed);
+        }
+    } else if (epoch == 0 && forceEsm && ext == ".mjs") {
+        const v8::TryCatch   reqCatch(isolate);
+        v8::Local<v8::Value> syncExports;
+        if (requireModule(context, pathStr).ToLocal(&syncExports)) {
+            return ModuleLoadOutcome{.isAsync = false, .exports = syncExports};
+        }
+        std::string errCode;
+        if (reqCatch.HasCaught() && !reqCatch.Exception().IsEmpty() && reqCatch.Exception()->IsObject()) {
+            if (const auto codeVal = getProp(context, reqCatch.Exception().As<v8::Object>(), "code");
+                !codeVal.IsEmpty() && codeVal->IsString()) {
+                errCode = toUtf8(isolate, codeVal);
+            }
+        }
+        if (errCode != "ERR_REQUIRE_ESM" && errCode != "ERR_REQUIRE_ASYNC_MODULE" &&
+            errCode != "ERR_INTERNAL_ASSERTION") {
+            if (reqCatch.HasCaught()) {
+                logger().error(
+                        "Module '{}' failed to load: {}", pathStr, describeException(isolate, context, reqCatch));
+            }
+            return jsError(reqCatch.HasCaught() ? extractExceptionMessage(isolate, context, reqCatch)
+                                                : "ESM require failed",
+                           CommonErrorCode::CallbackFailed);
         }
     }
 
-    const std::string     importBootstrap = "(function(req, p) {\n"
-                                            "  const { pathToFileURL } = req('node:url');\n"
-                                            "  return globalThis.clovernt.deasync.await(import(pathToFileURL(p).href));\n"
-                                            "})";
+    static constexpr std::string_view kImportSrc =
+            "(function(p, epoch) {\n"
+            "  const { pathToFileURL } = process.getBuiltinModule('node:url');\n"
+            "  const Module = process.getBuiltinModule('node:module');\n"
+            "  if (typeof Module.__cloverntImport !== 'function') {\n"
+            "    const helper = new Module('clovernt:esm-importer');\n"
+            "    helper._compile('module.exports = (href) => import(href);', 'clovernt-esm-importer.cjs');\n"
+            "    Module.__cloverntImport = helper.exports;\n"
+            "  }\n"
+            "  const u = pathToFileURL(p);\n"
+            "  if (epoch > 0) u.searchParams.set('v', String(epoch));\n"
+            "  return Module.__cloverntImport(u.href);\n"
+            "})";
+    const v8::TryCatch    impCatch(isolate);
     v8::Local<v8::Script> script;
-    if (!v8::Script::Compile(context, v8Str(isolate, importBootstrap)).ToLocal(&script)) {
-        return {};
+    if (!v8::Script::Compile(context, v8Str(isolate, kImportSrc)).ToLocal(&script)) {
+        return jsError(extractExceptionMessage(isolate, context, impCatch), CommonErrorCode::CallbackFailed);
     }
-    v8::Local<v8::Value> loaderFn;
-    if (!script->Run(context).ToLocal(&loaderFn) || !loaderFn->IsFunction()) {
-        return {};
+    v8::Local<v8::Value> fnVal;
+    if (!script->Run(context).ToLocal(&fnVal) || !fnVal->IsFunction()) {
+        return jsError("failed to compile dynamic import bootstrap", CommonErrorCode::CallbackFailed);
     }
-    v8::Local<v8::Value> loaderArgs[2] = {userRequireValue, pathValue};
-    return loaderFn.As<v8::Function>()->Call(context, context->Global(), 2, loaderArgs);
+    v8::Local<v8::Value> argv[2] = {v8Str(isolate, pathStr), v8::Number::New(isolate, static_cast<double>(epoch))};
+    v8::Local<v8::Value> retVal;
+    if (!fnVal.As<v8::Function>()->Call(context, context->Global(), 2, argv).ToLocal(&retVal) || !retVal->IsPromise()) {
+        if (impCatch.HasCaught()) {
+            logger().error("Module '{}' import() threw: {}", pathStr, describeException(isolate, context, impCatch));
+        }
+        return jsError(impCatch.HasCaught() ? extractExceptionMessage(isolate, context, impCatch)
+                                            : "dynamic import() did not return a Promise",
+                       CommonErrorCode::CallbackFailed);
+    }
+
+    const auto promise = retVal.As<v8::Promise>();
+    isolate->PerformMicrotaskCheckpoint();
+    if (promise->State() == v8::Promise::kFulfilled) {
+        return ModuleLoadOutcome{.isAsync = false, .exports = promise->Result()};
+    }
+    if (promise->State() == v8::Promise::kRejected) {
+        const auto errVal = promise->Result();
+        const auto msg    = extractValueErrorMessage(isolate, context, errVal);
+        logger().error("Module '{}' ESM evaluation failed: {}", pathStr, msg);
+        return jsError(msg.empty() ? "ESM evaluation rejected" : msg, CommonErrorCode::CallbackFailed);
+    }
+    return ModuleLoadOutcome{.isAsync = true, .promise = promise};
 }
 
 v8::Local<v8::Value> JsRuntime::State::buildPluginInfoArray(const v8::Local<v8::Context> context) const {

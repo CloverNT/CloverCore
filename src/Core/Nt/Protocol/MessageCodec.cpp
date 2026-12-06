@@ -6,11 +6,14 @@
 
 #include <nlohmann/json.hpp>
 
+#include <charconv>
 #include <filesystem>
 #include <format>
 #include <map>
+#include <optional>
 #include <random>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -18,23 +21,27 @@ namespace CloverNT::Core::NtEngine::Codec {
 
 namespace {
 
-    [[nodiscard]] bool isStandaloneSegmentType(const std::string_view type) noexcept {
-        return type == "file" || type == "record" || type == "video" || type == "forward" || type == "json" ||
-               type == "xml" || type == "markdown" || type == "dice" || type == "rps" || type == "poke" ||
-               type == "location" || type == "music" || type == "contact";
-    }
-
     [[nodiscard]] auto resolveAuthenticMediaUrl(const std::string_view originUrl, const std::string_view localPath)
             -> std::string {
-        if (!originUrl.empty() && (originUrl.starts_with("http://") || originUrl.starts_with("https://"))) {
-            if (!originUrl.contains("multimedia.nt.qq.com") || originUrl.contains("rkey=")) {
-                return std::string{originUrl};
+        if (!originUrl.empty()) {
+            if (originUrl.starts_with("http://") || originUrl.starts_with("https://")) {
+                if (!originUrl.contains("multimedia.nt.qq.com") || originUrl.contains("rkey=")) {
+                    return std::string{originUrl};
+                }
+            } else if (originUrl.starts_with("/download")) {
+                if (originUrl.contains("rkey=")) {
+                    return "https://multimedia.nt.qq.com.cn" + std::string{originUrl};
+                }
+            } else if (originUrl.starts_with("/gchatpic_new")) {
+                return "https://gchat.qpic.cn" + std::string{originUrl};
+            } else if (originUrl.starts_with("/offpic_new")) {
+                return "https://c2cpicdw.qpic.cn" + std::string{originUrl};
             }
         }
         if (!localPath.empty()) {
-            std::error_code ec;
-            if (std::filesystem::exists(std::filesystem::path{std::string{localPath}}, ec) && !ec) {
-                return makeFileUri(std::filesystem::path{std::string{localPath}});
+            const auto      fsPath = utf8ToPath(localPath);
+            if (std::error_code ec; std::filesystem::exists(fsPath, ec) && !ec) {
+                return makeFileUri(fsPath);
             }
         }
         return {};
@@ -52,7 +59,7 @@ namespace {
             return true;
         }
         if (const auto util = NtSessionBridge::instance().wrapperUtil(isolate, ctx); !util.IsEmpty()) {
-            v8::Local<v8::Value> args[2] = {v8Str(isolate, src.string()), v8Str(isolate, dst.string())};
+            v8::Local<v8::Value> args[2] = {v8Str(isolate, pathToUtf8(src)), v8Str(isolate, pathToUtf8(dst))};
             if (const auto res = callMethod(ctx, util, "copyFile", args); res && toBool(isolate, *res, false)) {
                 return true;
             }
@@ -66,7 +73,9 @@ namespace {
                                                const std::string_view       md5HexStr,
                                                const std::string_view       fileName,
                                                const int                    elementType,
-                                               const int elementSubType = 0) -> std::filesystem::path {
+                                               const int                    elementSubType = 0,
+                                               const int                    thumbSize      = 0)
+            -> std::filesystem::path {
         if (const auto msgSvc = NtSessionBridge::instance().getService(isolate, ctx, "getMsgService");
             !msgSvc.IsEmpty()) {
             const auto info = v8::Object::New(isolate);
@@ -74,15 +83,15 @@ namespace {
             setPropStr(ctx, info, "fileName", fileName);
             setPropInt(ctx, info, "elementType", elementType);
             setPropInt(ctx, info, "elementSubType", elementSubType);
-            setPropInt(ctx, info, "thumbSize", 0);
+            setPropInt(ctx, info, "thumbSize", thumbSize);
             setPropBool(ctx, info, "needCreate", true);
             setPropInt(ctx, info, "downloadType", 1);
-            setPropInt(ctx, info, "fileType", 1);
+            setPropStr(ctx, info, "file_uuid", "");
             v8::Local<v8::Value> args[1] = {info};
             if (const auto res = callMethod(ctx, msgSvc, "getRichMediaFilePathForGuild", args);
                 res && (*res)->IsString()) {
                 if (const auto pathStr = toUtf8(isolate, *res); !pathStr.empty()) {
-                    return std::filesystem::path{pathStr};
+                    return utf8ToPath(pathStr);
                 }
             }
         }
@@ -97,186 +106,16 @@ namespace {
         const auto elem = v8::Object::New(isolate);
         setPropInt(ctx, elem, "elementType", elemType);
         setPropStr(ctx, elem, "elementId", "");
-        static constexpr const char* kAllFields[] = {
-                "textElement",
-                "faceElement",
-                "marketFaceElement",
-                "replyElement",
-                "picElement",
-                "pttElement",
-                "videoElement",
-                "grayTipElement",
-                "arkElement",
-                "fileElement",
-                "liveGiftElement",
-                "markdownElement",
-                "structLongMsgElement",
-                "multiForwardMsgElement",
-                "inlineKeyboardElement",
-        };
-        for (const char* k: kAllFields) {
-            if (fieldKey == k) {
-                setProp(ctx, elem, k, subObj);
-            } else {
-                setProp(ctx, elem, k, v8::Null(isolate));
-            }
-        }
+        setProp(ctx, elem, fieldKey, subObj);
         return elem;
-    }
-
-    [[nodiscard]] auto buildMusicArkJson(const Nt::MessageSegment& seg) -> std::string {
-        std::string platform = "custom";
-        std::string audio;
-        std::string image;
-        if (seg.extra) {
-            if (const auto it = seg.extra->find("platform"); it != seg.extra->end())
-                platform = it->second;
-            if (const auto it = seg.extra->find("audio"); it != seg.extra->end())
-                audio = it->second;
-            if (const auto it = seg.extra->find("image"); it != seg.extra->end())
-                image = it->second;
-        }
-        const std::string jumpUrl = seg.url.value_or("");
-        const std::string title   = seg.name.value_or("音乐分享");
-        const std::string desc    = seg.summary.value_or("");
-
-        std::string  tag   = "音乐";
-        std::int64_t appid = 100497308;
-        if (platform == "163") {
-            tag   = "网易云音乐";
-            appid = 100495085;
-        } else if (platform == "qq") {
-            tag   = "QQ音乐";
-            appid = 100497308;
-        }
-        nlohmann::json ark{
-                {"app", "com.tencent.structmsg"},
-                {"config", {{"autosize", 1}, {"ctime", 0}, {"forward", 1}, {"type", "normal"}}},
-                {"desc", "音乐"},
-                {"meta",
-                 {{"music",
-                   {
-                           {"action", ""},
-                           {"android_pkg_name", ""},
-                           {"app_type", 1},
-                           {"appid", appid},
-                           {"desc", desc},
-                           {"jumpUrl", jumpUrl},
-                           {"musicUrl", audio},
-                           {"preview", image},
-                           {"sourceMsgId", "0"},
-                           {"source_icon", ""},
-                           {"source_url", ""},
-                           {"tag", tag},
-                           {"title", title},
-                   }}}},
-                {"prompt", std::format("[分享]{}", title)},
-                {"ver", "0.0.0.1"},
-                {"view", "music"},
-        };
-        return ark.dump();
-    }
-
-    [[nodiscard]] auto buildLocationArkJson(const Nt::MessageSegment& seg) -> std::string {
-        double lat = 0.0;
-        double lon = 0.0;
-        if (seg.extra) {
-            if (const auto it = seg.extra->find("lat"); it != seg.extra->end()) {
-                try {
-                    lat = std::stod(it->second);
-                } catch (...) {}
-            }
-            if (const auto it = seg.extra->find("lon"); it != seg.extra->end()) {
-                try {
-                    lon = std::stod(it->second);
-                } catch (...) {}
-            }
-        }
-        const std::string name    = seg.name.value_or("位置分享");
-        const std::string address = seg.summary.value_or("");
-        nlohmann::json    ark{
-                {"app", "com.tencent.map"},
-                {"config", {{"autosize", 1}, {"forward", 1}, {"type", "normal"}}},
-                {"desc", "地图"},
-                {"meta",
-                 {{"Location.Search",
-                   {
-                           {"address", address},
-                           {"enum_relation_type", 1},
-                           {"from", "plusPanel"},
-                           {"id", ""},
-                           {"lat", std::to_string(lat)},
-                           {"lng", std::to_string(lon)},
-                           {"name", name},
-                   }}}},
-                {"prompt", std::format("[位置]{}", name)},
-                {"ver", "1.1.2.21"},
-                {"view", "LocationShare"},
-        };
-        return ark.dump();
-    }
-
-    [[nodiscard]] auto buildContactArkJson(const Nt::MessageSegment& seg) -> std::string {
-        std::string contactType = "qq";
-        if (seg.extra) {
-            if (const auto it = seg.extra->find("contactType"); it != seg.extra->end()) {
-                contactType = it->second;
-            }
-        }
-        const auto idNum = seg.uin.value_or(0);
-        const auto id    = std::to_string(idNum);
-        const auto title = seg.name.value_or(id);
-        if (contactType == "group") {
-            nlohmann::json ark{
-                    {"app", "com.tencent.troopsharecard"},
-                    {"config", {{"autosize", 1}, {"forward", 1}, {"type", "normal"}}},
-                    {"desc", "推荐群聊"},
-                    {"meta",
-                     {{"contact",
-                       {
-                               {"avatar", formatGroupAvatarUrl(idNum, 100)},
-                               {"contact", id},
-                               {"jumpUrl",
-                                std::format(
-                                        "mqqapi://card/"
-                                        "show_pslcard?src_type=internal&version=1&uin={}&card_type=group&source=qrcode",
-                                        id)},
-                               {"nickname", title},
-                               {"tag", "推荐群聊"},
-                       }}}},
-                    {"prompt", std::format("[推荐群聊]{}", title)},
-                    {"ver", "0.0.0.1"},
-                    {"view", "contact"},
-            };
-            return ark.dump();
-        }
-        nlohmann::json ark{
-                {"app", "com.tencent.contact.lua"},
-                {"config", {{"autosize", 1}, {"forward", 1}, {"type", "normal"}}},
-                {"desc", "推荐联系人"},
-                {"meta",
-                 {{"contact",
-                   {
-                           {"avatar", formatUserAvatarUrl(idNum, 100)},
-                           {"contact", id},
-                           {"jumpUrl",
-                            std::format(
-                                    "mqqapi://card/show_pslcard?src_type=internal&source=sharecard&version=1&uin={}",
-                                    id)},
-                           {"nickname", title},
-                           {"tag", "推荐联系人"},
-                   }}}},
-                {"prompt", std::format("[推荐联系人]{}", title)},
-                {"ver", "0.0.0.2"},
-                {"view", "contact"},
-        };
-        return ark.dump();
     }
 
 } // namespace
 
-auto hydrateMessageRecord(v8::Isolate* isolate, v8::Local<v8::Context> ctx, v8::Local<v8::Object> rawMsg)
-        -> Nt::MessageRecord {
+auto hydrateMessageRecord(v8::Isolate*           isolate,
+                          v8::Local<v8::Context> ctx,
+                          v8::Local<v8::Object>  rawMsg,
+                          const bool             seedEmojiLikes) -> Nt::MessageRecord {
     Nt::MessageRecord rec;
     if (rawMsg.IsEmpty()) {
         return rec;
@@ -291,18 +130,9 @@ auto hydrateMessageRecord(v8::Isolate* isolate, v8::Local<v8::Context> ctx, v8::
     rec.peerUin     = toInt64(ctx, getProp(ctx, rawMsg, "peerUin"));
     rec.senderUid   = toUtf8(isolate, getProp(ctx, rawMsg, "senderUid"));
     rec.senderUin   = toInt64(ctx, getProp(ctx, rawMsg, "senderUin"));
-    rec.senderName  = toUtf8(isolate, getProp(ctx, rawMsg, "sendNickName"));
-    rec.senderCard  = toUtf8(isolate, getProp(ctx, rawMsg, "sendMemberName"));
-    rec.senderTitle = toUtf8(isolate, getProp(ctx, rawMsg, "memberSpecialTitle"));
-    if (rec.senderTitle.empty()) {
-        rec.senderTitle = toUtf8(isolate, getProp(ctx, rawMsg, "specialTitle"));
-    }
-    rec.senderLevel = toInt32(ctx,
-                              getProp(ctx, rawMsg, "sendMemberLevel"),
-                              toInt32(ctx,
-                                      getProp(ctx, rawMsg, "memberRealLevel"),
-                                      toInt32(ctx, getProp(ctx, rawMsg, "memberLevel"), 0)));
-    rec.groupName   = toUtf8(isolate, getProp(ctx, rawMsg, "peerName"));
+    rec.senderName = toUtf8(isolate, getProp(ctx, rawMsg, "sendNickName"));
+    rec.senderCard = toUtf8(isolate, getProp(ctx, rawMsg, "sendMemberName"));
+    rec.groupName  = toUtf8(isolate, getProp(ctx, rawMsg, "peerName"));
 
     if (!rec.senderUid.empty() && rec.senderUin > 0) {
         NtStore::instance().recordUidUin(rec.senderUid, rec.senderUin);
@@ -311,26 +141,19 @@ auto hydrateMessageRecord(v8::Isolate* isolate, v8::Local<v8::Context> ctx, v8::
     }
 
     if (const auto prof = queryCachedBaseProfileSync(isolate, ctx, rec.senderUid)) {
-        rec.senderSex  = prof->sex;
-        rec.senderAge  = prof->age;
-        rec.senderArea = prof->area;
+        rec.senderSex = prof->sex;
+        rec.senderAge = prof->age;
         if (rec.senderName.empty() && !prof->nickname.empty()) {
             rec.senderName = prof->nickname;
         }
-        if (rec.senderLevel == 0 && prof->level > 0) {
-            rec.senderLevel = prof->level;
-        }
     }
 
-    const bool isGroup = (rec.chatType == static_cast<std::int32_t>(Nt::ChatType::Group));
-    if (isGroup) {
+    if (rec.chatType == static_cast<std::int32_t>(Nt::ChatType::Group)) {
         rec.subType = "group";
         if (rec.peerUin > 0) {
             rec.groupId = rec.peerUin;
         } else {
-            try {
-                rec.groupId = std::stoll(rec.peerUid);
-            } catch (...) {}
+            (void) std::from_chars(rec.peerUid.data(), rec.peerUid.data() + rec.peerUid.size(), rec.groupId);
         }
         if (rec.groupName.empty() && rec.groupId > 0) {
             if (const auto grp = NtStore::instance().getGroup(rec.groupId)) {
@@ -338,15 +161,23 @@ auto hydrateMessageRecord(v8::Isolate* isolate, v8::Local<v8::Context> ctx, v8::
             }
         }
         const auto roleNum = toInt32(ctx, getProp(ctx, rawMsg, "roleType"), 0);
-        rec.senderRole     = (roleNum == 4) ? "owner" : (roleNum == 3 ? "admin" : "member");
-    } else if (rec.chatType == static_cast<std::int32_t>(Nt::ChatType::Temp)) {
+        rec.senderRole     = roleNum == 4 ? "owner" : roleNum == 3 ? "admin" : "member";
+        if (rec.groupId > 0 && !rec.senderUid.empty()) {
+            if (const auto snap = NtStore::instance().getGroupMemberSnapshot(rec.groupId, rec.senderUid)) {
+                rec.senderTitle = snap->specialTitle;
+                rec.senderLevel = snap->level;
+            }
+        }
+    } else if (rec.chatType >= 99 && rec.chatType <= 119) {
         rec.subType = "temp";
         if (rec.peerUin == 0) {
             rec.peerUin = resolveUinFromKernelSync(isolate, ctx, rec.peerUid);
         }
+    } else if (rec.chatType == 4) {
+        rec.subType = "guild";
     } else {
         const auto self = NtStore::instance().getSelfAccount();
-        rec.subType     = (self.uin > 0 && rec.senderUin == self.uin) ? "self" : "friend";
+        rec.subType     = (rec.chatType == 8 || (self.uin > 0 && rec.senderUin == self.uin)) ? "self" : "friend";
         if (rec.peerUin == 0) {
             rec.peerUin = resolveUinFromKernelSync(isolate, ctx, rec.peerUid);
         } else if (!rec.peerUid.empty()) {
@@ -363,6 +194,27 @@ auto hydrateMessageRecord(v8::Isolate* isolate, v8::Local<v8::Context> ctx, v8::
                                                       rec.senderUin,
                                                       rec.senderUid,
                                                       rec.timestamp);
+
+    if (seedEmojiLikes && !rec.msgId.empty()) {
+        if (const auto likesVal = getProp(ctx, rawMsg, "emojiLikesList"); !likesVal.IsEmpty() && likesVal->IsArray()) {
+            const auto likesArr = likesVal.As<v8::Array>();
+            std::vector<std::tuple<std::string, std::int32_t, std::int64_t>> initialLikes;
+            initialLikes.reserve(likesArr->Length());
+            for (std::uint32_t li = 0; li < likesArr->Length(); ++li) {
+                v8::Local<v8::Value> lv;
+                if (!likesArr->Get(ctx, li).ToLocal(&lv) || !lv->IsObject())
+                    continue;
+                const auto lo      = lv.As<v8::Object>();
+                const auto emojiId = toUtf8(isolate, getProp(ctx, lo, "emojiId"));
+                if (!emojiId.empty()) {
+                    initialLikes.emplace_back(emojiId,
+                                              toInt32(ctx, getProp(ctx, lo, "emojiType"), 1),
+                                              toInt64(ctx, getProp(ctx, lo, "likesCnt"), 0));
+                }
+            }
+            NtStore::instance().seedMessageEmojiLikes(rec.msgId, initialLikes);
+        }
+    }
 
     const auto elemsVal = getProp(ctx, rawMsg, "elements");
     if (elemsVal.IsEmpty() || !elemsVal->IsArray()) {
@@ -466,6 +318,7 @@ auto hydrateMessageRecord(v8::Isolate* isolate, v8::Local<v8::Context> ctx, v8::
             const auto sha1     = toUtf8(isolate, getProp(ctx, fObj, "fileSha"));
             const auto size     = toInt64(ctx, getProp(ctx, fObj, "fileSize"));
             const auto bizId    = toInt32(ctx, getProp(ctx, fObj, "fileBizId"), 102);
+            const auto fileModelId = toUtf8(isolate, getProp(ctx, fObj, "fileSubId"));
             NtStore::instance().recordMediaElement(StoredMediaElement{
                     .chatType       = rec.chatType,
                     .peerUid        = rec.peerUid,
@@ -474,6 +327,7 @@ auto hydrateMessageRecord(v8::Isolate* isolate, v8::Local<v8::Context> ctx, v8::
                     .elementType    = 3,
                     .subElementType = bizId,
                     .fileUuid       = fileUuid,
+                    .fileModelId    = fileModelId.empty() ? "0" : fileModelId,
                     .fileName       = fileName,
                     .sourcePath     = filePath,
                     .md5            = md5,
@@ -559,10 +413,29 @@ auto hydrateMessageRecord(v8::Isolate* isolate, v8::Local<v8::Context> ctx, v8::
                     .height      = height,
                     .duration    = duration,
             });
+            std::string thumbPathStr;
+            if (const auto tpVal = getProp(ctx, vObj, "thumbPath"); !tpVal.IsEmpty()) {
+                if (tpVal->IsMap()) {
+                    const auto pairs = tpVal.As<v8::Map>()->AsArray();
+                    for (std::uint32_t ti = 1; ti < pairs->Length(); ti += 2) {
+                        v8::Local<v8::Value> pv;
+                        if (pairs->Get(ctx, ti).ToLocal(&pv) && pv->IsString()) {
+                            if (auto s = toUtf8(isolate, pv); !s.empty()) {
+                                thumbPathStr = std::move(s);
+                                break;
+                            }
+                        }
+                    }
+                } else if (tpVal->IsObject()) {
+                    if (const auto p0 = getProp(ctx, tpVal.As<v8::Object>(), "0"); !p0.IsEmpty() && p0->IsString()) {
+                        thumbPathStr = toUtf8(isolate, p0);
+                    }
+                }
+            }
             const auto vidToken = !fileUuid.empty() ? fileUuid : (!fileName.empty() ? fileName : filePath);
             rec.segments.push_back(Nt::toSegment(Nt::VideoSeg{
                     .file     = vidToken,
-                    .thumb    = {},
+                    .thumb    = std::move(thumbPathStr),
                     .url      = resolveAuthenticMediaUrl({}, filePath),
                     .path     = filePath,
                     .md5      = md5,
@@ -615,13 +488,16 @@ auto hydrateMessageRecord(v8::Isolate* isolate, v8::Local<v8::Context> ctx, v8::
             const auto rVal = getProp(ctx, el, "replyElement");
             if (!rVal->IsObject())
                 break;
-            const auto   rObj      = rVal.As<v8::Object>();
-            const auto   replyId   = toUtf8(isolate, getProp(ctx, rObj, "replayMsgId"));
+            const auto rObj    = rVal.As<v8::Object>();
+            auto       replyId = toUtf8(isolate, getProp(ctx, rObj, "replayMsgId"));
+            if (replyId == "0") {
+                replyId.clear();
+            }
             const auto   replySeq  = toInt64(ctx, getProp(ctx, rObj, "replayMsgSeq"));
             const auto   senderUid = toUtf8(isolate, getProp(ctx, rObj, "senderUidStr"));
             const auto   senderUin = toInt64(ctx, getProp(ctx, rObj, "senderUid"));
             std::int32_t shortId   = 0;
-            if (!replyId.empty() && replyId != "0") {
+            if (!replyId.empty()) {
                 if (const auto s = NtStore::instance().lookupMessageByMsgId(rec.chatType, rec.peerUid, replyId)) {
                     shortId = s->messageId;
                 } else if (const auto sRaw = NtStore::instance().lookupMessageByRawMsgId(replyId)) {
@@ -631,19 +507,54 @@ auto hydrateMessageRecord(v8::Isolate* isolate, v8::Local<v8::Context> ctx, v8::
             if (shortId == 0 && replySeq > 0) {
                 if (const auto s = NtStore::instance().lookupMessageBySeq(rec.chatType, rec.peerUid, replySeq)) {
                     shortId = s->messageId;
+                    if (replyId.empty()) {
+                        replyId = s->msgId;
+                    }
                 }
             }
             const auto resolvedSenderUin =
                     senderUin > 0 ? senderUin : resolveUinFromKernelSync(isolate, ctx, senderUid);
+            std::string senderName;
+            if (rec.groupId > 0 && !senderUid.empty()) {
+                if (const auto snap = NtStore::instance().getGroupMemberSnapshot(rec.groupId, senderUid)) {
+                    senderName = !snap->card.empty() ? snap->card : snap->nickname;
+                }
+            }
+            if (senderName.empty() && !senderUid.empty()) {
+                if (const auto base = queryCachedBaseProfileSync(isolate, ctx, senderUid)) {
+                    senderName = base->nickname;
+                }
+            }
+            if (senderName.empty()) {
+                senderName = toUtf8(isolate, getProp(ctx, rObj, "anonymousNickName"));
+            }
+            auto quoteText = toUtf8(isolate, getProp(ctx, rObj, "sourceMsgText"));
+            if (quoteText.empty()) {
+                if (const auto srcElems = getProp(ctx, rObj, "sourceMsgTextElems");
+                    !srcElems.IsEmpty() && srcElems->IsArray()) {
+                    const auto sArr = srcElems.As<v8::Array>();
+                    for (std::uint32_t si = 0; si < sArr->Length(); ++si) {
+                        v8::Local<v8::Value> sv;
+                        if (!sArr->Get(ctx, si).ToLocal(&sv) || !sv->IsObject())
+                            continue;
+                        const auto sObj = sv.As<v8::Object>();
+                        if (auto txt = toUtf8(isolate, getProp(ctx, sObj, "textElemContent")); !txt.empty()) {
+                            quoteText += txt;
+                        } else if (const auto fe = getProp(ctx, sObj, "faceElem"); !fe.IsEmpty() && fe->IsObject()) {
+                            quoteText += toUtf8(isolate, getProp(ctx, fe.As<v8::Object>(), "faceText"));
+                        }
+                    }
+                }
+            }
             rec.quote = Nt::QuotedMessage{
                     .messageId  = shortId,
                     .msgId      = replyId,
                     .msgSeq     = replySeq,
                     .senderUin  = resolvedSenderUin,
                     .senderUid  = senderUid,
-                    .senderName = toUtf8(isolate, getProp(ctx, rObj, "senderNickName")),
+                    .senderName = std::move(senderName),
                     .timestamp  = toInt64(ctx, getProp(ctx, rObj, "replyMsgTime")),
-                    .rawText    = toUtf8(isolate, getProp(ctx, rObj, "sourceMsgText")),
+                    .rawText    = std::move(quoteText),
             };
             rec.segments.push_back(Nt::toSegment(Nt::ReplySeg{
                     .messageId = shortId,
@@ -666,7 +577,14 @@ auto hydrateMessageRecord(v8::Isolate* isolate, v8::Local<v8::Context> ctx, v8::
                     const auto& detail = parsed["meta"]["detail"];
                     const auto  resId  = detail.value("resid", "");
                     if (!resId.empty()) {
-                        NtStore::instance().recordForwardResId(resId, rec.messageId);
+                        NtStore::instance().recordForwardResId(resId,
+                                                               StoredForwardRef{
+                                                                       .chatType    = rec.chatType,
+                                                                       .peerUid     = rec.peerUid,
+                                                                       .rootMsgId   = rec.msgId,
+                                                                       .parentMsgId = rec.msgId,
+                                                                       .messageId   = rec.messageId,
+                                                               });
                     }
                     Nt::MessageSegment fwdSeg;
                     fwdSeg.type    = "forward";
@@ -759,6 +677,16 @@ auto hydrateMessageRecord(v8::Isolate* isolate, v8::Local<v8::Context> ctx, v8::
             rec.rawText += "[商城表情]";
             break;
         }
+        case 13: { // structLongMsgElement (kElemTypeStructLongMsg = 13)
+            const auto slVal = getProp(ctx, el, "structLongMsgElement");
+            if (!slVal->IsObject())
+                break;
+            const auto slObj = slVal.As<v8::Object>();
+            rec.segments.push_back(Nt::toSegment(
+                    Nt::XmlSeg{.data = toUtf8(isolate, getProp(ctx, slObj, "xmlContent")), .serviceId = 60}));
+            rec.rawText += "[XML消息]";
+            break;
+        }
         case 14: { // markdownElement
             const auto mdVal = getProp(ctx, el, "markdownElement");
             if (!mdVal->IsObject())
@@ -775,7 +703,14 @@ auto hydrateMessageRecord(v8::Isolate* isolate, v8::Local<v8::Context> ctx, v8::
             const auto fwObj = fwVal.As<v8::Object>();
             const auto resId = toUtf8(isolate, getProp(ctx, fwObj, "resId"));
             if (!resId.empty()) {
-                NtStore::instance().recordForwardResId(resId, rec.messageId);
+                NtStore::instance().recordForwardResId(resId,
+                                                       StoredForwardRef{
+                                                               .chatType    = rec.chatType,
+                                                               .peerUid     = rec.peerUid,
+                                                               .rootMsgId   = rec.msgId,
+                                                               .parentMsgId = rec.msgId,
+                                                               .messageId   = rec.messageId,
+                                                       });
             }
             Nt::MessageSegment fwdSeg;
             fwdSeg.type = "forward";
@@ -785,13 +720,13 @@ auto hydrateMessageRecord(v8::Isolate* isolate, v8::Local<v8::Context> ctx, v8::
             rec.rawText += "[合并转发]";
             break;
         }
-        case 21: { // structLongMsgElement
-            const auto slVal = getProp(ctx, el, "structLongMsgElement");
-            if (!slVal->IsObject())
+        case 40: { // structMsgElement (kElemTypeStructMsg = 40)
+            const auto smVal = getProp(ctx, el, "structMsgElement");
+            if (!smVal->IsObject())
                 break;
-            const auto slObj = slVal.As<v8::Object>();
+            const auto smObj = smVal.As<v8::Object>();
             rec.segments.push_back(Nt::toSegment(
-                    Nt::XmlSeg{.data = toUtf8(isolate, getProp(ctx, slObj, "xmlContent")), .serviceId = 60}));
+                    Nt::XmlSeg{.data = toUtf8(isolate, getProp(ctx, smObj, "xmlContent")), .serviceId = 60}));
             rec.rawText += "[XML消息]";
             break;
         }
@@ -836,14 +771,19 @@ auto toMessageEvent(const Nt::MessageRecord& rec) -> ::CloverNT::Event::MessageE
 
 auto compileOutboundPackets(v8::Isolate*                              isolate,
                             v8::Local<v8::Context>                    ctx,
-                            const Nt::Peer&                           peer,
+                            [[maybe_unused]] const Nt::Peer&          peer,
                             const std::span<const Nt::MessageSegment> segments)
         -> Expected<std::vector<v8::Local<v8::Array>>> {
-    std::vector<v8::Local<v8::Array>>  packets;
-    std::vector<v8::Local<v8::Object>> currentRichText;
+    std::vector<v8::Local<v8::Array>>         packets;
+    std::vector<v8::Local<v8::Object>>        currentRichText;
+    std::optional<v8::Local<v8::Object>>      pendingReply;
 
     auto flushRichText = [&]() {
         if (!currentRichText.empty()) {
+            if (pendingReply) {
+                currentRichText.insert(currentRichText.begin(), *pendingReply);
+                pendingReply.reset();
+            }
             const auto arr = v8::Array::New(isolate, static_cast<int>(currentRichText.size()));
             for (std::uint32_t i = 0; i < currentRichText.size(); ++i) {
                 (void) arr->Set(ctx, i, currentRichText[i]);
@@ -860,6 +800,22 @@ auto compileOutboundPackets(v8::Isolate*                              isolate,
         packets.push_back(arr);
     };
 
+    auto ensureOutboundMediaPath = [&](ResolvedResource&      res,
+                                       const std::string_view fileName,
+                                       const int              elementType,
+                                       const int              subType) -> Expected<std::filesystem::path> {
+        auto ntDest = getNtRichMediaCachePath(isolate, ctx, res.md5Hex, fileName, elementType, subType);
+        if (!ntDest.empty()) {
+            if (!copyFileViaWrapperOrFs(isolate, ctx, res.localPath, ntDest)) {
+                return unexpected(makeError(ErrorCategory::Filesystem,
+                                            CommonErrorCode::OperationFailed,
+                                            "failed copying media into NT cache directory"));
+            }
+            return ntDest;
+        }
+        return stageTempFileForSend(res);
+    };
+
     for (const auto& seg: segments) {
         if (seg.type == "text") {
             const auto tObj = v8::Object::New(isolate);
@@ -873,7 +829,7 @@ auto compileOutboundPackets(v8::Isolate*                              isolate,
             const auto tObj = v8::Object::New(isolate);
             setPropStr(ctx, tObj, "content", "@全体成员");
             setPropInt(ctx, tObj, "atType", 1);
-            setPropStr(ctx, tObj, "atUid", "all");
+            setPropStr(ctx, tObj, "atUid", "0");
             setPropStr(ctx, tObj, "atTinyId", "");
             setPropStr(ctx, tObj, "atNtUid", "all");
             currentRichText.push_back(makeBaseElem(isolate, ctx, 1, "textElement", tObj));
@@ -897,54 +853,66 @@ auto compileOutboundPackets(v8::Isolate*                              isolate,
         } else if (seg.type == "face") {
             std::int32_t faceId = 0;
             if (seg.id) {
-                try {
-                    faceId = std::stoi(*seg.id);
-                } catch (...) {}
+                (void) std::from_chars(seg.id->data(), seg.id->data() + seg.id->size(), faceId);
             }
             const auto fObj = v8::Object::New(isolate);
             setPropInt(ctx, fObj, "faceIndex", faceId);
             setPropStr(ctx, fObj, "faceText", seg.name.value_or(""));
-            setPropInt(ctx, fObj, "faceType", seg.subType.value_or(0) == 1 ? 3 : 1);
+            setPropInt(ctx, fObj, "faceType", seg.subType.value_or(0) == 1 ? 3 : (faceId > 247 ? 2 : 1));
+            setPropInt(ctx, fObj, "imageType", 1);
             currentRichText.push_back(makeBaseElem(isolate, ctx, 6, "faceElement", fObj));
         } else if (seg.type == "marketFace") {
-            const auto mfObj = v8::Object::New(isolate);
+            const auto   mfObj = v8::Object::New(isolate);
+            std::int32_t pkgId = seg.width.value_or(0);
+            std::int32_t imgW  = 200;
+            std::int32_t imgH  = seg.height.value_or(200);
+            if (seg.extra) {
+                if (const auto it = seg.extra->find("emojiPackageId"); it != seg.extra->end()) {
+                    (void) std::from_chars(it->second.data(), it->second.data() + it->second.size(), pkgId);
+                }
+                if (const auto it = seg.extra->find("imageWidth"); it != seg.extra->end()) {
+                    (void) std::from_chars(it->second.data(), it->second.data() + it->second.size(), imgW);
+                }
+                if (const auto it = seg.extra->find("imageHeight"); it != seg.extra->end()) {
+                    (void) std::from_chars(it->second.data(), it->second.data() + it->second.size(), imgH);
+                }
+            }
             setPropInt(ctx, mfObj, "itemType", 6);
             setPropInt(ctx, mfObj, "faceInfo", 1);
-            setPropInt(ctx, mfObj, "emojiPackageId", seg.width.value_or(0));
+            setPropInt(ctx, mfObj, "emojiPackageId", pkgId);
             setPropInt(ctx, mfObj, "subType", 3);
             setPropStr(ctx, mfObj, "faceName", seg.summary.value_or("[商城表情]"));
             setPropStr(ctx, mfObj, "emojiId", seg.id.value_or(""));
             setPropStr(ctx, mfObj, "key", seg.md5.value_or(""));
-            setPropInt(ctx, mfObj, "imageWidth", 200);
-            setPropInt(ctx, mfObj, "imageHeight", 200);
-            currentRichText.push_back(makeBaseElem(isolate, ctx, 11, "marketFaceElement", mfObj));
+            setPropInt(ctx, mfObj, "imageWidth", imgW);
+            setPropInt(ctx, mfObj, "imageHeight", imgH);
+            setPropInt(ctx, mfObj, "mediaType", 0);
+            pushStandalone(makeBaseElem(isolate, ctx, 11, "marketFaceElement", mfObj));
         } else if (seg.type == "reply") {
             std::string  replyMsgId;
-            std::int64_t replyMsgSeq = seg.size.value_or(0);
-            std::string  senderUid   = seg.uid.value_or("");
-            std::int64_t senderUin   = seg.uin.value_or(0);
+            std::int64_t replyMsgSeq  = seg.size.value_or(0);
+            std::string  senderUid    = seg.uid.value_or("");
+            std::int64_t senderUin    = seg.uin.value_or(0);
+            std::int64_t replyMsgTime = 0;
             if (seg.id) {
-                std::int32_t shortId = 0;
-                try {
-                    const auto parsed = std::stoll(*seg.id);
-                    if (parsed > 0 && parsed <= INT32_MAX) {
-                        shortId = static_cast<std::int32_t>(parsed);
-                    }
-                } catch (...) {}
-                if (shortId > 0) {
-                    if (const auto stored = NtStore::instance().lookupMessageById(shortId)) {
-                        replyMsgId  = stored->msgId;
-                        replyMsgSeq = stored->msgSeq;
-                        senderUid   = stored->senderUid;
-                        senderUin   = stored->senderUin;
+                std::int64_t parsed = 0;
+                const auto [ptr, ec] = std::from_chars(seg.id->data(), seg.id->data() + seg.id->size(), parsed);
+                if (ec == std::errc{} && ptr == seg.id->data() + seg.id->size() && parsed > 0 && parsed <= INT32_MAX) {
+                    if (const auto stored = NtStore::instance().lookupMessageById(static_cast<std::int32_t>(parsed))) {
+                        replyMsgId   = stored->msgId;
+                        replyMsgSeq  = stored->msgSeq;
+                        senderUid    = stored->senderUid;
+                        senderUin    = stored->senderUin;
+                        replyMsgTime = stored->timestamp;
                     }
                 }
                 if (replyMsgId.empty()) {
                     if (const auto storedRaw = NtStore::instance().lookupMessageByRawMsgId(*seg.id)) {
-                        replyMsgId  = storedRaw->msgId;
-                        replyMsgSeq = storedRaw->msgSeq;
-                        senderUid   = storedRaw->senderUid;
-                        senderUin   = storedRaw->senderUin;
+                        replyMsgId   = storedRaw->msgId;
+                        replyMsgSeq  = storedRaw->msgSeq;
+                        senderUid    = storedRaw->senderUid;
+                        senderUin    = storedRaw->senderUin;
+                        replyMsgTime = storedRaw->timestamp;
                     } else {
                         replyMsgId = *seg.id;
                     }
@@ -963,11 +931,17 @@ auto compileOutboundPackets(v8::Isolate*                              isolate,
             const auto rObj = v8::Object::New(isolate);
             setPropStr(ctx, rObj, "replayMsgId", replyMsgId);
             setPropStr(ctx, rObj, "replayMsgSeq", std::to_string(replyMsgSeq));
+            setPropStr(ctx, rObj, "replyMsgClientSeq", "");
+            setPropStr(ctx, rObj, "replyMsgTime", replyMsgTime > 0 ? std::to_string(replyMsgTime) : "0");
+            setPropInt(ctx, rObj, "replyMsgRevokeType", 0);
             setPropStr(ctx, rObj, "sourceMsgIdInRecords", replyMsgId);
             setPropStr(ctx, rObj, "sourceMsgText", seg.text.value_or(""));
+            setProp(ctx, rObj, "sourceMsgTextElems", v8::Array::New(isolate, 0));
+            setPropBool(ctx, rObj, "sourceMsgIsIncPic", false);
+            setPropBool(ctx, rObj, "sourceMsgExpired", false);
             setPropStr(ctx, rObj, "senderUid", senderUin > 0 ? std::to_string(senderUin) : "");
             setPropStr(ctx, rObj, "senderUidStr", senderUid);
-            currentRichText.insert(currentRichText.begin(), makeBaseElem(isolate, ctx, 7, "replyElement", rObj));
+            pendingReply = makeBaseElem(isolate, ctx, 7, "replyElement", rObj);
         } else if (seg.type == "image") {
             const auto input = seg.file.value_or(seg.url.value_or(""));
             auto       res   = resolveMediaResource(input, "jpg");
@@ -976,22 +950,23 @@ auto compileOutboundPackets(v8::Isolate*                              isolate,
             }
             const auto imgMeta  = inspectImageFile(res->localPath);
             const auto fileName = std::format("{}.{}", res->md5Hex, imgMeta.extension);
-            auto ntDest = getNtRichMediaCachePath(isolate, ctx, res->md5Hex, fileName, 2, seg.subType.value_or(0));
-            if (ntDest.empty()) {
-                ntDest = res->localPath;
-            } else {
-                (void) copyFileViaWrapperOrFs(isolate, ctx, res->localPath, ntDest);
+            auto       ntDest   = ensureOutboundMediaPath(*res, fileName, 2, seg.subType.value_or(0));
+            if (!ntDest) {
+                return unexpected(std::move(ntDest).error());
             }
             const auto pObj = v8::Object::New(isolate);
             setPropStr(ctx, pObj, "md5HexStr", res->md5Hex);
             setPropStr(ctx, pObj, "fileSize", std::to_string(res->fileSize));
-            setPropInt(ctx, pObj, "picWidth", imgMeta.width);
-            setPropInt(ctx, pObj, "picHeight", imgMeta.height);
+            setPropInt(ctx, pObj, "picWidth", imgMeta.width > 0 ? imgMeta.width : 100);
+            setPropInt(ctx, pObj, "picHeight", imgMeta.height > 0 ? imgMeta.height : 100);
             setPropStr(ctx, pObj, "fileName", fileName);
-            setPropStr(ctx, pObj, "sourcePath", ntDest.string());
+            setPropStr(ctx, pObj, "sourcePath", pathToUtf8(*ntDest));
             setPropBool(ctx, pObj, "original", true);
             setPropInt(ctx, pObj, "picType", imgMeta.ntPicType);
             setPropInt(ctx, pObj, "picSubType", seg.subType.value_or(0));
+            setPropStr(ctx, pObj, "fileUuid", "");
+            setPropStr(ctx, pObj, "fileSubId", "");
+            setPropInt(ctx, pObj, "thumbFileSize", 0);
             setPropStr(ctx, pObj, "summary", seg.summary.value_or(""));
             currentRichText.push_back(makeBaseElem(isolate, ctx, 2, "picElement", pObj));
         } else if (seg.type == "record") {
@@ -1000,26 +975,33 @@ auto compileOutboundPackets(v8::Isolate*                              isolate,
             if (!res) {
                 return unexpected(std::move(res).error());
             }
-            const auto audMeta  = inspectAudioFile(res->localPath);
-            const auto fileName = std::format("{}.amr", res->md5Hex);
-            auto       ntDest   = getNtRichMediaCachePath(isolate, ctx, res->md5Hex, fileName, 4, 0);
-            if (ntDest.empty()) {
-                ntDest = res->localPath;
-            } else {
-                (void) copyFileViaWrapperOrFs(isolate, ctx, res->localPath, ntDest);
+            const auto  audMeta  = inspectAudioFile(res->localPath);
+            const auto  ext      = !audMeta.format.empty() ? audMeta.format : std::string{"amr"};
+            const auto  fileName = std::format("{}.{}", res->md5Hex, ext);
+            auto        ntDest   = ensureOutboundMediaPath(*res, fileName, 4, 0);
+            if (!ntDest) {
+                return unexpected(std::move(ntDest).error());
             }
             const auto pttObj   = v8::Object::New(isolate);
-            const auto duration = seg.duration.value_or(audMeta.durationSeconds);
+            const auto duration = seg.duration.value_or(audMeta.durationSeconds > 0 ? audMeta.durationSeconds : 1);
+            const int  fmtType  = audMeta.format == "amr" ? 0 : (audMeta.format == "mp3" ? 2 : 1);
             setPropStr(ctx, pttObj, "fileName", fileName);
-            setPropStr(ctx, pttObj, "filePath", ntDest.string());
+            setPropStr(ctx, pttObj, "filePath", pathToUtf8(*ntDest));
             setPropStr(ctx, pttObj, "md5HexStr", res->md5Hex);
             setPropStr(ctx, pttObj, "fileSize", std::to_string(res->fileSize));
             setPropInt(ctx, pttObj, "duration", duration);
-            setPropInt(ctx, pttObj, "formatType", audMeta.format == "amr" ? 0 : 1);
+            setPropInt(ctx, pttObj, "formatType", fmtType);
             setPropInt(ctx, pttObj, "voiceType", 1);
             setPropInt(ctx, pttObj, "voiceChangeType", seg.subType.value_or(0) == 1 ? 1 : 0);
             setPropBool(ctx, pttObj, "canConvert2Text", true);
-            const auto wave = v8::Array::New(isolate, static_cast<int>(audMeta.waveAmplitudes.size()));
+            setPropStr(ctx, pttObj, "fileSubId", "");
+            setPropInt(ctx, pttObj, "playState", 1);
+            setPropInt(ctx, pttObj, "autoConvertText", 0);
+            setPropInt(ctx, pttObj, "storeID", 0);
+            const auto otherBiz = v8::Object::New(isolate);
+            setPropInt(ctx, otherBiz, "aiVoiceType", 0);
+            setProp(ctx, pttObj, "otherBusinessInfo", otherBiz);
+            const auto wave = v8::Array::New(isolate, audMeta.waveAmplitudes.size());
             for (std::uint32_t w = 0; w < audMeta.waveAmplitudes.size(); ++w) {
                 (void) wave->Set(ctx, w, v8::Integer::New(isolate, audMeta.waveAmplitudes[w]));
             }
@@ -1033,27 +1015,49 @@ auto compileOutboundPackets(v8::Isolate*                              isolate,
             }
             const auto vidMeta  = inspectVideoFile(res->localPath);
             const auto fileName = std::format("{}.mp4", res->md5Hex);
-            auto       ntDest   = getNtRichMediaCachePath(isolate, ctx, res->md5Hex, fileName, 5, 1);
-            if (ntDest.empty()) {
-                ntDest = res->localPath;
-            } else {
-                (void) copyFileViaWrapperOrFs(isolate, ctx, res->localPath, ntDest);
+            auto       ntDest   = ensureOutboundMediaPath(*res, fileName, 5, 1);
+            if (!ntDest) {
+                return unexpected(std::move(ntDest).error());
             }
-            const auto vObj = v8::Object::New(isolate);
-            setPropStr(ctx, vObj, "filePath", ntDest.string());
+            const auto vObj     = v8::Object::New(isolate);
+            auto       thumbMap = v8::Map::New(isolate);
+            std::int32_t thumbW = seg.width.value_or(vidMeta.width);
+            std::int32_t thumbH = seg.height.value_or(vidMeta.height);
+            std::string  thumbMd5;
+            std::int64_t thumbSize = 0;
+            if (seg.extra) {
+                if (const auto tIt = seg.extra->find("thumb"); tIt != seg.extra->end() && !tIt->second.empty()) {
+                    if (auto tRes = resolveMediaResource(tIt->second, "jpg")) {
+                        const auto tImg  = inspectImageFile(tRes->localPath);
+                        const auto tName = std::format("{}_0.{}", res->md5Hex, tImg.extension);
+                        if (auto tDest = ensureOutboundMediaPath(*tRes, tName, 5, 2)) {
+                            thumbMd5  = tRes->md5Hex;
+                            thumbSize = tRes->fileSize;
+                            if (tImg.width > 0) thumbW = tImg.width;
+                            if (tImg.height > 0) thumbH = tImg.height;
+                            (void) thumbMap->Set(ctx, v8::Integer::New(isolate, 0), v8Str(isolate, pathToUtf8(*tDest)))
+                                    .ToLocal(&thumbMap);
+                        }
+                    }
+                }
+            }
+            setPropStr(ctx, vObj, "filePath", pathToUtf8(*ntDest));
             setPropStr(ctx, vObj, "fileName", fileName);
             setPropStr(ctx, vObj, "videoMd5", res->md5Hex);
-            setPropInt(ctx, vObj, "fileTime", seg.duration.value_or(vidMeta.durationSeconds));
-            if (const auto w = seg.width.value_or(vidMeta.width); w > 0) {
-                setPropInt(ctx, vObj, "thumbWidth", w);
-            }
-            if (const auto h = seg.height.value_or(vidMeta.height); h > 0) {
-                setPropInt(ctx, vObj, "thumbHeight", h);
-            }
+            setPropStr(ctx, vObj, "originVideoMd5", res->md5Hex);
+            setPropStr(ctx, vObj, "thumbMd5", thumbMd5);
+            setPropInt(ctx, vObj, "thumbSize", thumbSize);
+            setPropInt(ctx, vObj, "fileTime", seg.duration.value_or(vidMeta.durationSeconds > 0 ? vidMeta.durationSeconds : 1));
+            setPropInt(ctx, vObj, "thumbWidth", thumbW > 0 ? thumbW : 320);
+            setPropInt(ctx, vObj, "thumbHeight", thumbH > 0 ? thumbH : 240);
             setPropStr(ctx, vObj, "fileSize", std::to_string(res->fileSize));
             setPropInt(ctx, vObj, "fileFormat", 2);
+            setPropStr(ctx, vObj, "fileUuid", "");
+            setPropStr(ctx, vObj, "fileSubId", "");
             setPropInt(ctx, vObj, "busiType", 0);
             setPropInt(ctx, vObj, "subBusiType", 0);
+            setPropInt(ctx, vObj, "storeID", 0);
+            setProp(ctx, vObj, "thumbPath", thumbMap);
             pushStandalone(makeBaseElem(isolate, ctx, 5, "videoElement", vObj));
         } else if (seg.type == "file") {
             const auto input = seg.file.value_or(seg.url.value_or(""));
@@ -1061,13 +1065,26 @@ auto compileOutboundPackets(v8::Isolate*                              isolate,
             if (!res) {
                 return unexpected(std::move(res).error());
             }
+            auto stagedPath = stageTempFileForSend(*res);
+            if (!stagedPath) {
+                return unexpected(std::move(stagedPath).error());
+            }
             const auto fileName = seg.name.value_or(res->fileName);
+            const auto imgCheck = inspectImageFile(*stagedPath);
             const auto fObj     = v8::Object::New(isolate);
             setPropStr(ctx, fObj, "fileMd5", res->md5Hex);
             setPropStr(ctx, fObj, "fileSha", res->sha1Hex);
+            setPropStr(ctx, fObj, "fileSha3", "");
+            setPropStr(ctx, fObj, "file10MMd5", "");
             setPropStr(ctx, fObj, "fileName", fileName);
-            setPropStr(ctx, fObj, "filePath", res->localPath.string());
+            setPropStr(ctx, fObj, "filePath", pathToUtf8(*stagedPath));
             setPropStr(ctx, fObj, "fileSize", std::to_string(res->fileSize));
+            setPropInt(ctx, fObj, "picWidth", imgCheck.valid ? imgCheck.width : 0);
+            setPropInt(ctx, fObj, "picHeight", imgCheck.valid ? imgCheck.height : 0);
+            setProp(ctx, fObj, "picThumbPath", v8::Map::New(isolate));
+            setPropStr(ctx, fObj, "fileUuid", "");
+            setPropStr(ctx, fObj, "fileSubId", "");
+            setPropInt(ctx, fObj, "thumbFileSize", 750);
             if (seg.extra) {
                 if (const auto it = seg.extra->find("folderId");
                     it != seg.extra->end() && !it->second.empty() && it->second != "/") {
@@ -1105,53 +1122,34 @@ auto compileOutboundPackets(v8::Isolate*                              isolate,
             const auto slObj = v8::Object::New(isolate);
             setPropStr(ctx, slObj, "xmlContent", seg.text.value_or(""));
             setPropStr(ctx, slObj, "resId", "");
-            pushStandalone(makeBaseElem(isolate, ctx, 21, "structLongMsgElement", slObj));
-        } else if (seg.type == "json" || seg.type == "location" || seg.type == "music" || seg.type == "contact" ||
-                   seg.type == "forward") {
-            std::string arkJson;
-            if (seg.type == "json") {
-                arkJson = seg.text.value_or("{}");
-            } else if (seg.type == "location") {
-                arkJson = buildLocationArkJson(seg);
-            } else if (seg.type == "music") {
-                arkJson = buildMusicArkJson(seg);
-            } else if (seg.type == "contact") {
-                arkJson = buildContactArkJson(seg);
-            } else if (seg.type == "forward") {
-                if (seg.text && seg.text->starts_with("{")) {
-                    arkJson = *seg.text;
-                } else {
-                    const std::string resId = seg.id.value_or("");
-                    nlohmann::json    ark{
-                            {"app", "com.tencent.multimsg"},
-                            {"config",
-                             {{"autosize", 1}, {"forward", 1}, {"round", 1}, {"type", "normal"}, {"width", 300}}},
-                            {"desc", "[聊天记录]"},
-                            {"meta",
-                             {{"detail",
-                               {
-                                       {"news", nlohmann::json::array({{{"text", "[合并转发消息]"}}})},
-                                       {"resid", resId},
-                                       {"source", "聊天记录"},
-                                       {"summary", seg.summary.value_or("查看转发消息")},
-                                       {"uniseq", resId},
-                               }}}},
-                            {"prompt", seg.text.value_or("[聊天记录]")},
-                            {"ver", "0.0.0.5"},
-                            {"view", "contact"},
-                    };
-                    arkJson = ark.dump();
-                }
+            pushStandalone(makeBaseElem(isolate, ctx, 13, "structLongMsgElement", slObj));
+        } else if (seg.type == "json") {
+            const auto aObj = v8::Object::New(isolate);
+            setPropStr(ctx, aObj, "bytesData", seg.text.value_or("{}"));
+            pushStandalone(makeBaseElem(isolate, ctx, 10, "arkElement", aObj));
+        } else if (seg.type == "forward") {
+            if (!seg.text || !seg.text->starts_with('{')) {
+                return unexpected(makeError(ErrorCategory::General,
+                                            CommonErrorCode::InvalidArgument,
+                                            "forward segment requires signed/uploaded Ark JSON payload"));
             }
             const auto aObj = v8::Object::New(isolate);
-            setPropStr(ctx, aObj, "bytesData", arkJson);
+            setPropStr(ctx, aObj, "bytesData", *seg.text);
             pushStandalone(makeBaseElem(isolate, ctx, 10, "arkElement", aObj));
+        } else if (seg.type == "contact" || seg.type == "location" || seg.type == "music") {
+            return unexpected(makeError(ErrorCategory::General,
+                                        CommonErrorCode::Unsupported,
+                                        "segment '" + seg.type +
+                                                "' requires server-signed Ark JSON (cannot fabricate unsigned card)"));
         }
-        (void) peer;
-        (void) &isStandaloneSegmentType;
     }
 
     flushRichText();
+    if (pendingReply && packets.empty()) {
+        return unexpected(makeError(ErrorCategory::General,
+                                    CommonErrorCode::InvalidArgument,
+                                    "cannot send a bare reply segment without message content"));
+    }
     return packets;
 }
 

@@ -10,6 +10,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -55,6 +56,22 @@ struct EmojiLikeDiff {
     bool         added{true};
 };
 
+struct StoredForwardRef {
+    std::int32_t chatType{};
+    std::string  peerUid;
+    std::string  rootMsgId;
+    std::string  parentMsgId;
+    std::int32_t messageId{};
+};
+
+struct SmsLoginChallenge {
+    std::string               account;
+    std::int32_t              accountType{1};
+    std::string               countryCode{"86"};
+    std::vector<std::uint8_t> loginContext;
+    std::vector<std::uint8_t> longCookie;
+};
+
 class NtStore {
 public:
     static auto instance() noexcept -> NtStore&;
@@ -63,8 +80,13 @@ public:
 
     void               setSelfAccount(std::int64_t uin, std::string uid, std::string nickname, bool online);
     void               setOnline(bool online) noexcept;
+    void               setSelfStatus(std::int32_t status) noexcept;
     [[nodiscard]] auto getSelfAccount() const -> Nt::AccountInfo;
     [[nodiscard]] bool isOnline() const noexcept;
+    [[nodiscard]] auto selfStatus() const noexcept -> std::int32_t;
+
+    void               setSmsLoginChallenge(SmsLoginChallenge challenge);
+    [[nodiscard]] auto getSmsLoginChallenge() const -> std::optional<SmsLoginChallenge>;
 
     void               recordUidUin(std::string_view uid, std::int64_t uin);
     [[nodiscard]] auto getUin(std::string_view uid) const -> std::int64_t;
@@ -89,6 +111,8 @@ public:
             -> std::optional<StoredMessageRef>;
 
     void               recordForwardResId(std::string_view resId, std::int32_t messageId);
+    void               recordForwardResId(std::string_view resId, StoredForwardRef ref);
+    [[nodiscard]] auto lookupForwardResId(std::string_view resId) const -> std::optional<StoredForwardRef>;
     [[nodiscard]] auto lookupMessageByForwardResId(std::string_view resId) const -> std::optional<StoredMessageRef>;
 
     void recordMediaElement(StoredMediaElement elem);
@@ -114,16 +138,27 @@ public:
         return mLastMessageTime.load(std::memory_order_relaxed);
     }
 
-    void               upsertGroup(Nt::GroupInfo group);
+    void               upsertGroup(Nt::GroupInfo group, bool hasExplicitRole = true);
     void               removeGroup(std::int64_t groupId);
+    void               clearGroups();
+    void               setGroupIsConf(std::int64_t groupId, bool isConf);
+    [[nodiscard]] bool isGroupConf(std::int64_t groupId) const;
     [[nodiscard]] auto getGroup(std::int64_t groupId) const -> std::optional<Nt::GroupInfo>;
     [[nodiscard]] auto listGroups() const -> std::vector<Nt::GroupInfo>;
+
+    void               recordGroupFileModelId(std::int64_t groupId, std::string_view fileId, std::string_view modelId);
+    [[nodiscard]] auto getGroupFileModelId(std::int64_t groupId, std::string_view fileId) const -> std::string;
 
     [[nodiscard]] auto upsertGroupMemberSnapshot(std::int64_t groupId, Nt::GroupMemberInfo member)
             -> std::optional<Nt::GroupMemberInfo>;
     [[nodiscard]] auto getGroupMemberSnapshot(std::int64_t groupId, std::string_view uid) const
             -> std::optional<Nt::GroupMemberInfo>;
+    [[nodiscard]] auto syncGroupShutUpMembers(std::int64_t                            groupId,
+                                              const std::vector<Nt::GroupMemberInfo>& currentMuted)
+            -> std::vector<Nt::GroupMemberInfo>;
 
+    void seedMessageEmojiLikes(std::string_view                                                        msgId,
+                               const std::vector<std::tuple<std::string, std::int32_t, std::int64_t>>& initialLikes);
     [[nodiscard]] auto
     updateMessageEmojiLikes(std::string_view                                                        msgId,
                             const std::vector<std::tuple<std::string, std::int32_t, std::int64_t>>& currentLikes)
@@ -133,11 +168,19 @@ public:
     [[nodiscard]] auto getGroupAnnouncements(std::int64_t groupId) const
             -> std::optional<std::vector<Nt::GroupAnnouncementInfo>>;
 
-    void               upsertFriendRequest(Nt::FriendRequestInfo req);
+    void               upsertFriendRequest(Nt::FriendRequestInfo req, bool isPendingIncoming = true);
+    void               replaceFriendRequests(std::vector<Nt::FriendRequestInfo> allReqs,
+                                             std::unordered_set<std::string>    pendingFlags);
+    void               removeFriendRequest(std::string_view flag);
     [[nodiscard]] auto getFriendRequest(std::string_view flag) const -> std::optional<Nt::FriendRequestInfo>;
     [[nodiscard]] auto listFriendRequests() const -> std::vector<Nt::FriendRequestInfo>;
+    [[nodiscard]] auto listPendingFriendRequests() const -> std::vector<Nt::FriendRequestInfo>;
 
-    void               upsertDoubtFriendRequest(Nt::FriendRequestInfo req);
+    void               upsertDoubtFriendRequest(Nt::FriendRequestInfo req, std::string_view groupCode = {});
+    void               replaceDoubtFriendRequests(std::vector<Nt::FriendRequestInfo>           reqs,
+                                                  std::unordered_map<std::string, std::string> uidToGroupCode);
+    void               removeDoubtFriendRequest(std::string_view flagOrUid);
+    [[nodiscard]] auto getDoubtFriendGroupCode(std::string_view uid) const -> std::string;
     [[nodiscard]] auto listDoubtFriendRequests() const -> std::vector<Nt::FriendRequestInfo>;
 
     void               upsertGroupRequest(Nt::GroupRequestInfo req);
@@ -174,7 +217,9 @@ private:
     mutable std::mutex                            mMutex;
     Nt::AccountInfo                               mSelf{};
     std::atomic<bool>                             mOnline{false};
+    std::atomic<std::int32_t>                     mSelfStatus{0};
     std::optional<Nt::QrCodeInfo>                 mLastQrCode;
+    std::optional<SmsLoginChallenge>              mSmsChallenge;
     std::string                                   mGuildSelfTinyId;
     std::unordered_map<std::string, std::int64_t> mUidToUin;
     std::unordered_map<std::int64_t, std::string> mUinToUid;
@@ -186,7 +231,8 @@ private:
     mutable std::unordered_map<std::string, std::int32_t>      mByRawMsgId;
     mutable std::unordered_map<std::string, std::int32_t>      mByCompositeKey;
     mutable std::unordered_map<std::string, std::int32_t>      mBySeqKey;
-    mutable std::unordered_map<std::string, std::int32_t>      mByForwardResId;
+    mutable std::deque<std::string>                            mForwardResIdOrder;
+    mutable std::unordered_map<std::string, StoredForwardRef>  mByForwardResId;
 
     std::deque<std::string>                                   mMediaOrder;
     std::unordered_map<std::string, StoredMediaElement>       mMediaByPrimaryKey; // msgId:elementId
@@ -196,13 +242,19 @@ private:
     std::unordered_map<std::string, std::vector<std::string>> mMediaKeysByMsgId;
 
     std::unordered_map<std::int64_t, Nt::GroupInfo>                                        mGroups;
+    std::unordered_map<std::int64_t, bool>                                                 mGroupIsConf;
+    std::unordered_map<std::string, std::string>                                           mGroupFileModelIds;
     std::unordered_map<std::int64_t, std::unordered_map<std::string, Nt::GroupMemberInfo>> mGroupMembers;
+    std::unordered_map<std::int64_t, std::unordered_set<std::string>>                      mGroupMutedUids;
     std::unordered_map<std::int64_t, std::vector<Nt::GroupAnnouncementInfo>>               mGroupAnnouncements;
+    std::deque<std::string>                                                                mEmojiLikesOrder;
     std::unordered_map<std::string, std::unordered_map<std::string, std::pair<std::int32_t, std::int64_t>>>
             mEmojiLikesByMsgId;
 
     std::unordered_map<std::string, Nt::FriendRequestInfo> mFriendRequests;
+    std::unordered_set<std::string>                        mPendingFriendFlags;
     std::unordered_map<std::string, Nt::FriendRequestInfo> mDoubtFriendRequests;
+    std::unordered_map<std::string, std::string>           mDoubtGroupCodes;
     std::unordered_map<std::string, Nt::GroupRequestInfo>  mGroupRequests;
     std::unordered_map<std::string, bool>                  mPinnedContacts;
 

@@ -99,9 +99,44 @@ struct JsRuntime::State {
                                            LifecycleOp                         op,
                                            Plugin::PluginUnitDescriptor const& unit) const -> Expected<void>;
 
+    struct JsPluginRecord;
+
+    struct ModuleLoadOutcome {
+        bool                   isAsync{false};
+        v8::Local<v8::Value>   exports;
+        v8::Local<v8::Promise> promise;
+    };
+
+    class ActiveOwnerScope {
+    public:
+        ActiveOwnerScope(State& state, std::string owner);
+        ~ActiveOwnerScope();
+
+        ActiveOwnerScope(ActiveOwnerScope const&)            = delete;
+        ActiveOwnerScope& operator=(ActiveOwnerScope const&) = delete;
+
+    private:
+        State& mState;
+    };
+
     [[nodiscard]] int  runEventLoopOnce() const;
     [[nodiscard]] auto requireModule(v8::Local<v8::Context> context, const std::string& path) const
             -> v8::MaybeLocal<v8::Value>;
+    [[nodiscard]] auto loadEntryModule(v8::Local<v8::Context>            context,
+                                       const std::filesystem::path&      entryPath,
+                                       std::uint64_t                     epoch,
+                                       const std::optional<std::string>& format) const -> Expected<ModuleLoadOutcome>;
+    void               drivePendingPlugins();
+    [[nodiscard]] auto resolveCallerOwner(v8::Isolate* isolate) const -> std::string;
+    [[nodiscard]] auto bumpReloadEpoch(std::string_view key) -> std::uint64_t;
+    [[nodiscard]] auto currentReloadEpoch(std::string_view key) const -> std::uint64_t;
+    [[nodiscard]] auto resolveEpochForPath(const std::filesystem::path& filePath,
+                                           std::optional<std::string>*  outFormat = nullptr) const -> std::uint64_t;
+    [[nodiscard]] auto scopedEventsForOwner(v8::Local<v8::Context> context, const std::string& owner)
+            -> v8::Local<v8::Value>;
+    [[nodiscard]] auto scopedBridgeForOwner(v8::Local<v8::Context> context, const std::string& owner)
+            -> v8::Local<v8::Value>;
+    void notifyLifecycleHook(std::string_view type, const JsPluginRecord& record) const;
     static auto        logger() -> Logger&;
     [[nodiscard]] auto loggerHandle(const std::string& scope) -> LoggerHandle&;
     [[nodiscard]] auto resolveLogger(const std::string& scope) -> std::shared_ptr<Logger>;
@@ -139,10 +174,14 @@ struct JsRuntime::State {
     v8::Global<v8::Function>            mOriginalModuleLoad;
     v8::Global<v8::Function>            mPatchedModuleLoad;
     bool                                mModuleLoadPatched{};
+    v8::Global<v8::Function>            mOriginalResolveFilename;
+    v8::Global<v8::Function>            mPatchedResolveFilename;
+    bool                                mResolveFilenamePatched{};
     v8::Global<v8::Object>              mProcessObj;
     v8::Global<v8::Function>            mOriginalProcessDlopen;
     v8::Global<v8::Function>            mPatchedProcessDlopen;
     bool                                mProcessDlopenPatched{};
+    v8::Global<v8::Function>            mLifecycleNotifyHook;
     v8::Global<v8::Function>            mRendererLogListener;
     v8::Global<v8::Function>            mSessionCreatedListener;
     v8::Global<v8::Function>            mAppQuitListener;
@@ -180,6 +219,11 @@ struct JsRuntime::State {
     struct JsPluginRecord {
         std::string                          key;  // ownerKey, e.g. "Foo#ui" or "Foo"
         std::string                          name; // logical plugin name, e.g. "Foo"
+        std::filesystem::path                directory;
+        std::optional<std::string>           format;
+        std::uint64_t                        epoch{0};
+        std::uint64_t                        asyncLoadToken{0};
+        bool                                 loadingAsync{false};
         std::optional<std::filesystem::path> mainPath;
         std::optional<std::filesystem::path> preloadPath;
         std::optional<std::filesystem::path> rendererPath;
@@ -188,8 +232,12 @@ struct JsRuntime::State {
         std::vector<Disposer>                disposers;    // run LIFO on unload
         v8::Global<v8::Function>             onUnload;     // object-form {onLoad,onUnload}
         v8::Global<v8::Value>                onUnloadThis; // receiver for onUnload
+        v8::Global<v8::Object>               scopedEvents;
+        v8::Global<v8::Object>               scopedBridge;
     };
     std::map<std::string, std::unique_ptr<JsPluginRecord>, std::less<>> mRecords;
+    std::unordered_map<std::string, std::uint64_t>                      mReloadEpochs;
+    std::vector<std::string>                                            mActiveOwnerStack;
 
     struct PluginBinding {
         std::atomic<State*>          state{};

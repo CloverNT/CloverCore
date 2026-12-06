@@ -25,6 +25,7 @@ struct Manifest {
     std::string                                     entry;
     std::optional<std::string>                      preloadEntry;
     std::optional<std::string>                      rendererEntry;
+    std::optional<std::string>                      format;
     std::optional<std::string>                      platform;
     std::vector<std::string>                        environments;
     bool                                            passive{false};
