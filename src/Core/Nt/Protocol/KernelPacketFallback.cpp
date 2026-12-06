@@ -620,249 +620,356 @@ auto groupSignIn0xeb7_1(const std::int64_t selfUin, const std::int64_t groupId, 
     co_return;
 }
 
+namespace {
+
+    struct InternalForwardBuildResult {
+        std::string                            resId;
+        std::string                            arkJson;
+        std::vector<std::uint8_t>              namedItemBytes;
+        std::vector<std::vector<std::uint8_t>> descendantItemBytes;
+    };
+
+    [[nodiscard]] auto truncatePreviewSingleLine(const std::string_view text, const std::size_t maxBytes = 96)
+            -> std::string {
+        std::string flat;
+        flat.reserve(std::min(text.size(), maxBytes + 4));
+        bool prevSpace = false;
+        for (const char ch: text) {
+            if (ch == '\r' || ch == '\n' || ch == '\t') {
+                if (!prevSpace && !flat.empty()) {
+                    flat.push_back(' ');
+                    prevSpace = true;
+                }
+                continue;
+            }
+            prevSpace = ch == ' ';
+            flat.push_back(ch);
+            if (flat.size() >= maxBytes + 8) {
+                break;
+            }
+        }
+        if (flat.size() <= maxBytes) {
+            return flat;
+        }
+        std::size_t cut = maxBytes;
+        while (cut > 0 && (static_cast<unsigned char>(flat[cut]) & 0xC0u) == 0x80u) {
+            --cut;
+        }
+        flat.resize(cut);
+        flat.append("...");
+        return flat;
+    }
+
+    auto uploadMultiForwardArkInternal(const Nt::Peer&              peer,
+                                       std::vector<Nt::ForwardNode> nodes,
+                                       std::string                  prompt,
+                                       std::string                  summary,
+                                       std::string                  source,
+                                       std::string itemFileName) -> Async::Future<InternalForwardBuildResult> {
+        static std::atomic<std::uint64_t> gSeqCounter{10000};
+
+        const auto selfInfo = NtStore::instance().getSelfAccount();
+        const auto now      = nowUnixSeconds();
+        const bool isGroup  = peer.chatType == static_cast<std::int32_t>(Nt::ChatType::Group);
+
+        std::vector<std::int64_t> uinsToResolve;
+        uinsToResolve.reserve(nodes.size());
+        for (const auto& node: nodes) {
+            if (node.senderUid.empty() && node.senderUin > 0) {
+                uinsToResolve.push_back(node.senderUin);
+            }
+        }
+        auto       resolvedUidMapRes = co_await resolveUidsBatch(uinsToResolve);
+        const auto resolvedUids =
+                resolvedUidMapRes ? std::move(*resolvedUidMapRes) : std::map<std::string, std::string>{};
+
+        ProtoWriter                            msgList;
+        std::vector<std::vector<std::uint8_t>> descendantItems;
+        std::vector<std::string>               previewLines;
+        std::mt19937_64                        rng{std::random_device{}()};
+
+        for (const auto& node: nodes) {
+            const auto  senderUin  = node.senderUin > 0 ? node.senderUin : selfInfo.uin;
+            const auto  senderName = !node.senderName.empty() ? node.senderName
+                                                              : (selfInfo.nickname.empty() ? std::to_string(senderUin)
+                                                                                           : selfInfo.nickname);
+            std::string senderUid  = node.senderUid;
+            if (senderUid.empty()) {
+                const auto uinKey = std::to_string(senderUin);
+                if (const auto it = resolvedUids.find(uinKey); it != resolvedUids.end()) {
+                    senderUid = it->second;
+                } else {
+                    senderUid = NtStore::instance().getUid(senderUin);
+                }
+            }
+            const auto          ts        = node.timestamp > 0 ? node.timestamp : now;
+            const std::uint64_t nodeSeq   = gSeqCounter.fetch_add(1, std::memory_order_relaxed);
+            const std::uint64_t msgRandom = (rng() & 0x7FFFFFFFULL) | 1ULL;
+            const std::uint64_t msgUid    = (0x01000000ULL << 32) | msgRandom;
+
+            // trpc.msg.olpush.RoutingHead
+            ProtoWriter routingHead;
+            routingHead.writeVarint(1, static_cast<std::uint64_t>(senderUin));
+            if (!senderUid.empty()) {
+                routingHead.writeString(2, senderUid);
+            }
+            if (isGroup) {
+                ProtoWriter grpInfo;
+                try {
+                    grpInfo.writeVarint(1, std::stoull(peer.peerUid));
+                } catch (...) {}
+                grpInfo.writeString(4, senderName);
+                routingHead.writeMessage(8, grpInfo);
+            } else {
+                if (selfInfo.uin > 0) {
+                    routingHead.writeVarint(5, static_cast<std::uint64_t>(selfInfo.uin));
+                }
+                if (!selfInfo.uid.empty()) {
+                    routingHead.writeString(6, selfInfo.uid);
+                }
+                ProtoWriter c2cExt;
+                c2cExt.writeString(6, senderName);
+                routingHead.writeMessage(7, c2cExt);
+            }
+
+            // trpc.msg.olpush.ContentHead
+            ProtoWriter contentHead;
+            contentHead.writeVarint(1, isGroup ? 82u : 9u);
+            contentHead.writeVarint(2, isGroup ? 0u : 4u);
+            contentHead.writeVarint(4, msgRandom);
+            contentHead.writeVarint(5, nodeSeq);
+            contentHead.writeVarint(6, static_cast<std::uint64_t>(ts));
+            contentHead.writeVarint(7, 1u);
+            contentHead.writeVarint(8, 0u);
+            contentHead.writeVarint(9, 0u);
+            contentHead.writeVarint(11, nodeSeq);
+            contentHead.writeVarint(12, msgUid);
+
+            ProtoWriter richText;
+            std::string previewText;
+            for (const auto& seg: node.segments) {
+                if (seg.type == "image") {
+                    const auto mediaSrc = seg.file.value_or(seg.url.value_or(""));
+                    // RMFileBizType: 6 = GroupPic, 5 = C2CPic
+                    auto upRes = co_await uploadNodeMediaWithoutMsg(peer, mediaSrc, isGroup ? 6 : 5, "jpg");
+                    const UploadedNodeMedia* upPtr = (upRes && *upRes) ? &(**upRes) : nullptr;
+                    appendImageProtoElems(richText, peer, seg, upPtr);
+                    previewText += seg.summary.value_or("[图片]");
+                } else if (seg.type == "video") {
+                    const auto mediaSrc = seg.file.value_or(seg.url.value_or(""));
+                    // RMFileBizType: 9 = GroupVideo, 8 = C2CVideo
+                    auto upRes = co_await uploadNodeMediaWithoutMsg(peer, mediaSrc, isGroup ? 9 : 8, "mp4");
+                    const UploadedNodeMedia* upPtr = upRes && *upRes ? &**upRes : nullptr;
+                    appendVideoProtoElem(richText, peer, seg, upPtr);
+                    previewText += "[视频]";
+                } else if (seg.type == "record") {
+                    const auto mediaSrc = seg.file.value_or(seg.url.value_or(""));
+                    // RMFileBizType: 11 = GroupPtt, 10 = C2CPtt
+                    if (auto upRes = co_await uploadNodeMediaWithoutMsg(peer, mediaSrc, isGroup ? 11 : 10, "silk");
+                        upRes && *upRes && !(*upRes)->clientMsg.empty()) {
+                        ProtoWriter commonElem;
+                        commonElem.writeVarint(1, 48u);
+                        commonElem.writeBytes(2, (*upRes)->clientMsg);
+                        commonElem.writeVarint(3, isGroup ? 22u : 12u);
+                        ProtoWriter elem;
+                        elem.writeMessage(53, commonElem);
+                        richText.writeMessage(2, elem);
+                    } else {
+                        appendNonMediaElem(richText, seg);
+                    }
+                    previewText += "[语音]";
+                } else if (seg.type == "forward" && seg.extra) {
+                    if (const auto nIt = seg.extra->find("nodesJson");
+                        nIt != seg.extra->end() && !nIt->second.empty()) {
+                        auto        childNodes = Nt::decodeForwardNodesJson(nIt->second);
+                        std::string childSource;
+                        if (const auto sIt = seg.extra->find("source"); sIt != seg.extra->end()) {
+                            childSource = sIt->second;
+                        }
+                        Nt::MessageSegment nestedSeg = seg;
+                        if (!childNodes.empty()) {
+                            const auto childUniseq =
+                                    std::to_string(1000000000000000000ULL + (rng() % 8000000000000000000ULL));
+                            if (auto childBuilt = co_await uploadMultiForwardArkInternal(peer,
+                                                                                         std::move(childNodes),
+                                                                                         seg.text.value_or(""),
+                                                                                         seg.summary.value_or(""),
+                                                                                         std::move(childSource),
+                                                                                         childUniseq)) {
+                                nestedSeg.text = std::move(childBuilt->arkJson);
+                                if (!childBuilt->namedItemBytes.empty()) {
+                                    descendantItems.push_back(std::move(childBuilt->namedItemBytes));
+                                }
+                                for (auto& subItem: childBuilt->descendantItemBytes) {
+                                    descendantItems.push_back(std::move(subItem));
+                                }
+                            }
+                        }
+                        appendNonMediaElem(richText, nestedSeg);
+                    } else {
+                        appendNonMediaElem(richText, seg);
+                    }
+                    previewText += "[聊天记录]";
+                } else {
+                    appendNonMediaElem(richText, seg);
+                    if (seg.type == "text") {
+                        previewText += seg.text.value_or("");
+                    } else if (seg.type == "atAll") {
+                        previewText += "@全体成员";
+                    } else if (seg.type == "at") {
+                        auto atDisp = seg.name.value_or(std::to_string(seg.uin.value_or(0)));
+                        if (!atDisp.starts_with('@')) {
+                            atDisp = "@" + atDisp;
+                        }
+                        previewText += atDisp;
+                    } else if (seg.type == "forward") {
+                        previewText += "[聊天记录]";
+                    } else if (seg.type == "face") {
+                        previewText += seg.name.value_or("[表情]");
+                    } else if (seg.type == "marketFace") {
+                        previewText += seg.summary.value_or("[商城表情]");
+                    } else {
+                        previewText += "[" + seg.type + "]";
+                    }
+                }
+            }
+            if (previewLines.size() < 4) {
+                previewLines.push_back(std::format("{}: {}", senderName, truncatePreviewSingleLine(previewText)));
+            }
+
+            ProtoWriter msgBody;
+            msgBody.writeMessage(1, richText);
+
+            ProtoWriter singleMsg;
+            singleMsg.writeMessage(1, routingHead);
+            singleMsg.writeMessage(2, contentHead);
+            singleMsg.writeMessage(3, msgBody);
+            msgList.writeMessage(1, singleMsg);
+        }
+
+        ProtoWriter rootMsgItem;
+        rootMsgItem.writeString(1, "MultiMsg");
+        rootMsgItem.writeMessage(2, msgList);
+
+        std::vector<std::uint8_t> namedItemBytes;
+        if (!itemFileName.empty() && itemFileName != "MultiMsg") {
+            ProtoWriter namedItem;
+            namedItem.writeString(1, itemFileName);
+            namedItem.writeMessage(2, msgList);
+            namedItemBytes = namedItem.bytes();
+        }
+
+        // PbMultiMsgTransmit
+        ProtoWriter longMsgPayload;
+        longMsgPayload.writeMessage(2, rootMsgItem);
+        if (!namedItemBytes.empty()) {
+            longMsgPayload.writeBytes(2, namedItemBytes);
+        }
+        for (const auto& subItemBytes: descendantItems) {
+            longMsgPayload.writeBytes(2, subItemBytes);
+        }
+        const auto compressed = gzipCompress(longMsgPayload.bytes());
+
+        ProtoWriter sendInfo;
+        ProtoWriter peerInfo;
+        if (!peer.peerUid.empty() && !isGroup) {
+            peerInfo.writeString(2, peer.peerUid);
+        }
+        sendInfo.writeVarint(1, isGroup ? 3u : 1u);
+        sendInfo.writeMessage(2, peerInfo);
+        if (isGroup) {
+            try {
+                sendInfo.writeVarint(3, std::stoull(peer.peerUid));
+            } catch (...) {}
+        }
+        sendInfo.writeBytes(4, compressed);
+
+#if defined(CloverNT_SYSTEM_WINDOWS)
+        constexpr bool kIsWindows = true;
+#else
+        constexpr bool kIsWindows = false;
+#endif
+        const auto clientInfoBytes = encodeLongMsgClientInfo(kIsWindows);
+
+        ProtoWriter ssoReq;
+        ssoReq.writeMessage(2, sendInfo);
+        ssoReq.writeBytes(15, clientInfoBytes);
+
+        const auto count = nodes.size();
+        auto       rsp   = co_await sendRawSso(
+                "trpc.group.long_msg_interface.MsgService.SsoSendLongMsg", std::move(ssoReq).finish(), 180000u);
+        if (!rsp) {
+            co_return unexpected(rsp.error());
+        }
+        std::string resId;
+        if (const auto sendRsp = ProtoReader::findBytes(*rsp, 2)) {
+            resId = ProtoReader::findString(*sendRsp, 3).value_or("");
+        }
+        if (resId.empty()) {
+            co_return unexpected(makeError(
+                    ErrorCategory::System, CommonErrorCode::OperationFailed, "SsoSendLongMsg returned empty resid"));
+        }
+
+        nlohmann::json newsArr = nlohmann::json::array();
+        for (const auto& line: previewLines) {
+            newsArr.push_back(nlohmann::json{{"text", line}});
+        }
+
+        const auto     uniseq = !itemFileName.empty()
+                                        ? itemFileName
+                                        : std::to_string(1000000000000000000ULL + (rng() % 8000000000000000000ULL));
+        const auto     defaultSource = isGroup ? "群聊的聊天记录" : "聊天记录";
+        nlohmann::json ark{
+                {"app", "com.tencent.multimsg"},
+                {"config",
+                 {
+                         {"autosize", 1},
+                         {"forward", 1},
+                         {"round", 1},
+                         {"type", "normal"},
+                         {"width", 300},
+                 }},
+                {"desc", "[聊天记录]"},
+                {"extra", nlohmann::json{{"filename", uniseq}, {"tsum", count}}.dump()},
+                {"meta",
+                 {
+                         {"detail",
+                          {
+                                  {"news", std::move(newsArr)},
+                                  {"resid", resId},
+                                  {"source", source.empty() ? defaultSource : source},
+                                  {"summary", summary.empty() ? std::format("查看{}条转发消息", count) : summary},
+                                  {"uniseq", uniseq},
+                          }},
+                 }},
+                {"prompt", prompt.empty() ? "[聊天记录]" : prompt},
+                {"ver", "0.0.0.5"},
+                {"view", "contact"},
+        };
+        co_return InternalForwardBuildResult{
+                .resId               = std::move(resId),
+                .arkJson             = ark.dump(),
+                .namedItemBytes      = std::move(namedItemBytes),
+                .descendantItemBytes = std::move(descendantItems),
+        };
+    }
+
+} // namespace
+
 auto uploadAndBuildMultiForwardArk(const Nt::Peer&              peer,
                                    std::vector<Nt::ForwardNode> nodes,
                                    std::string                  prompt,
                                    std::string                  summary,
                                    std::string                  source) -> Async::Future<MultiForwardArkResult> {
-    const auto selfInfo = NtStore::instance().getSelfAccount();
-    const auto now      = nowUnixSeconds();
-    const bool isGroup  = (peer.chatType == static_cast<std::int32_t>(Nt::ChatType::Group));
-
-    std::vector<std::int64_t> uinsToResolve;
-    uinsToResolve.reserve(nodes.size());
-    for (const auto& node: nodes) {
-        if (node.senderUid.empty() && node.senderUin > 0) {
-            uinsToResolve.push_back(node.senderUin);
-        }
+    auto res = co_await uploadMultiForwardArkInternal(
+            peer, std::move(nodes), std::move(prompt), std::move(summary), std::move(source), {});
+    if (!res) {
+        co_return unexpected(res.error());
     }
-    auto       resolvedUidMapRes = co_await resolveUidsBatch(uinsToResolve);
-    const auto resolvedUids = resolvedUidMapRes ? std::move(*resolvedUidMapRes) : std::map<std::string, std::string>{};
-
-    ProtoWriter longMsgItem;
-    longMsgItem.writeString(1, "MultiMsg");
-    ProtoWriter              msgList;
-    std::vector<std::string> previewLines;
-    std::uint64_t            seq = static_cast<std::uint64_t>(now % 100000) + 1000u;
-    std::mt19937_64          rng{std::random_device{}()};
-
-    for (const auto& node: nodes) {
-        const auto  senderUin  = node.senderUin > 0 ? node.senderUin : selfInfo.uin;
-        const auto  senderName = !node.senderName.empty()
-                                         ? node.senderName
-                                         : (selfInfo.nickname.empty() ? std::to_string(senderUin) : selfInfo.nickname);
-        std::string senderUid  = node.senderUid;
-        if (senderUid.empty()) {
-            const auto uinKey = std::to_string(senderUin);
-            if (const auto it = resolvedUids.find(uinKey); it != resolvedUids.end()) {
-                senderUid = it->second;
-            } else {
-                senderUid = NtStore::instance().getUid(senderUin);
-            }
-        }
-        const auto ts = node.timestamp > 0 ? node.timestamp : now;
-
-        ProtoWriter routingHead;
-        routingHead.writeVarint(1, static_cast<std::uint64_t>(senderUin));
-        if (!senderUid.empty()) {
-            routingHead.writeString(2, senderUid);
-        }
-        routingHead.writeVarint(5, ++seq);
-        routingHead.writeVarint(6, static_cast<std::uint64_t>(ts));
-        routingHead.writeVarint(7, rng() & 0xFFFFFFFFULL);
-        if (isGroup) {
-            ProtoWriter grpInfo;
-            try {
-                grpInfo.writeVarint(1, std::stoull(peer.peerUid));
-            } catch (...) {}
-            grpInfo.writeString(4, senderName);
-            routingHead.writeMessage(8, grpInfo);
-        } else {
-            ProtoWriter c2cExt;
-            c2cExt.writeString(6, senderName);
-            routingHead.writeMessage(14, c2cExt);
-        }
-
-        ProtoWriter contentHead;
-        contentHead.writeVarint(1, isGroup ? 82u : 9u);
-        contentHead.writeVarint(2, isGroup ? 0u : 4u);
-        contentHead.writeVarint(5, seq);
-        contentHead.writeVarint(6, static_cast<std::uint64_t>(ts));
-        contentHead.writeVarint(7, 1u);
-
-        ProtoWriter richText;
-        std::string previewText;
-        for (const auto& seg: node.segments) {
-            if (seg.type == "image") {
-                const auto mediaSrc = seg.file.value_or(seg.url.value_or(""));
-                // RMFileBizType: 6 = GroupPic, 5 = C2CPic
-                auto upRes = co_await uploadNodeMediaWithoutMsg(peer, mediaSrc, isGroup ? 6 : 5, "jpg");
-                const UploadedNodeMedia* upPtr = (upRes && *upRes) ? &(**upRes) : nullptr;
-                appendImageProtoElems(richText, peer, seg, upPtr);
-                previewText += seg.summary.value_or("[图片]");
-            } else if (seg.type == "video") {
-                const auto mediaSrc = seg.file.value_or(seg.url.value_or(""));
-                // RMFileBizType: 9 = GroupVideo, 8 = C2CVideo
-                auto upRes = co_await uploadNodeMediaWithoutMsg(peer, mediaSrc, isGroup ? 9 : 8, "mp4");
-                const UploadedNodeMedia* upPtr = (upRes && *upRes) ? &(**upRes) : nullptr;
-                appendVideoProtoElem(richText, peer, seg, upPtr);
-                previewText += "[视频]";
-            } else if (seg.type == "record") {
-                const auto mediaSrc = seg.file.value_or(seg.url.value_or(""));
-                // RMFileBizType: 11 = GroupPtt, 10 = C2CPtt
-                if (auto upRes = co_await uploadNodeMediaWithoutMsg(peer, mediaSrc, isGroup ? 11 : 10, "silk");
-                    upRes && *upRes && !(*upRes)->clientMsg.empty()) {
-                    ProtoWriter commonElem;
-                    commonElem.writeVarint(1, 48u);
-                    commonElem.writeBytes(2, (*upRes)->clientMsg);
-                    commonElem.writeVarint(3, isGroup ? 22u : 12u);
-                    ProtoWriter elem;
-                    elem.writeMessage(53, commonElem);
-                    richText.writeMessage(2, elem);
-                } else {
-                    appendNonMediaElem(richText, seg);
-                }
-                previewText += "[语音]";
-            } else if (seg.type == "forward" && seg.extra) {
-                if (const auto nIt = seg.extra->find("nodesJson"); nIt != seg.extra->end() && !nIt->second.empty()) {
-                    auto        childNodes = Nt::decodeForwardNodesJson(nIt->second);
-                    std::string childSource;
-                    if (const auto sIt = seg.extra->find("source"); sIt != seg.extra->end()) {
-                        childSource = sIt->second;
-                    }
-                    Nt::MessageSegment nestedSeg = seg;
-                    if (!childNodes.empty()) {
-                        if (auto childArk = co_await uploadAndBuildMultiForwardArk(peer,
-                                                                                   std::move(childNodes),
-                                                                                   seg.text.value_or(""),
-                                                                                   seg.summary.value_or(""),
-                                                                                   std::move(childSource))) {
-                            nestedSeg.text = std::move(childArk->arkJson);
-                        }
-                    }
-                    appendNonMediaElem(richText, nestedSeg);
-                } else {
-                    appendNonMediaElem(richText, seg);
-                }
-                previewText += "[聊天记录]";
-            } else {
-                appendNonMediaElem(richText, seg);
-                if (seg.type == "text") {
-                    previewText += seg.text.value_or("");
-                } else if (seg.type == "atAll") {
-                    previewText += "@全体成员";
-                } else if (seg.type == "at") {
-                    auto atDisp = seg.name.value_or(std::to_string(seg.uin.value_or(0)));
-                    if (!atDisp.starts_with('@')) {
-                        atDisp = "@" + atDisp;
-                    }
-                    previewText += atDisp;
-                } else if (seg.type == "forward") {
-                    previewText += "[聊天记录]";
-                } else if (seg.type == "face") {
-                    previewText += seg.name.value_or("[表情]");
-                } else if (seg.type == "marketFace") {
-                    previewText += seg.summary.value_or("[商城表情]");
-                } else {
-                    previewText += "[" + seg.type + "]";
-                }
-            }
-        }
-        if (previewLines.size() < 4) {
-            previewLines.push_back(std::format("{}: {}", senderName, previewText));
-        }
-
-        ProtoWriter msgBody;
-        msgBody.writeMessage(1, richText);
-
-        ProtoWriter singleMsg;
-        singleMsg.writeMessage(1, routingHead);
-        singleMsg.writeMessage(2, contentHead);
-        singleMsg.writeMessage(3, msgBody);
-        msgList.writeMessage(1, singleMsg);
-    }
-
-    longMsgItem.writeMessage(2, msgList);
-
-    ProtoWriter longMsgPayload;
-    longMsgPayload.writeMessage(2, longMsgItem);
-    const auto compressed = gzipCompress(longMsgPayload.bytes());
-
-    ProtoWriter sendInfo;
-    ProtoWriter peerInfo;
-    if (!peer.peerUid.empty() && !isGroup) {
-        peerInfo.writeString(2, peer.peerUid);
-    }
-    sendInfo.writeVarint(1, isGroup ? 3u : 1u);
-    sendInfo.writeMessage(2, peerInfo);
-    if (isGroup) {
-        try {
-            sendInfo.writeVarint(3, std::stoull(peer.peerUid));
-        } catch (...) {}
-    }
-    sendInfo.writeBytes(4, compressed);
-
-#if defined(CloverNT_SYSTEM_WINDOWS)
-    constexpr bool kIsWindows = true;
-#else
-    constexpr bool kIsWindows = false;
-#endif
-    const auto clientInfoBytes = encodeLongMsgClientInfo(kIsWindows);
-
-    ProtoWriter ssoReq;
-    ssoReq.writeMessage(2, sendInfo);
-    ssoReq.writeBytes(15, clientInfoBytes);
-
-    const auto count = nodes.size();
-    auto       rsp   = co_await sendRawSso(
-            "trpc.group.long_msg_interface.MsgService.SsoSendLongMsg", std::move(ssoReq).finish(), 180000u);
-    if (!rsp) {
-        co_return unexpected(rsp.error());
-    }
-    std::string resId;
-    if (const auto sendRsp = ProtoReader::findBytes(*rsp, 2)) {
-        resId = ProtoReader::findString(*sendRsp, 3).value_or("");
-    }
-    if (resId.empty()) {
-        co_return unexpected(makeError(
-                ErrorCategory::System, CommonErrorCode::OperationFailed, "SsoSendLongMsg returned empty resid"));
-    }
-
-    nlohmann::json newsArr = nlohmann::json::array();
-    for (const auto& line: previewLines) {
-        newsArr.push_back(nlohmann::json{{"text", line}});
-    }
-
-    const auto     uniseq        = std::to_string(rng() & 0x7FFFFFFFFFFFFFFFULL);
-    const auto     defaultSource = isGroup ? "群聊的聊天记录" : "聊天记录";
-    nlohmann::json ark{
-            {"app", "com.tencent.multimsg"},
-            {"config",
-             {
-                     {"autosize", 1},
-                     {"forward", 1},
-                     {"round", 1},
-                     {"type", "normal"},
-                     {"width", 300},
-             }},
-            {"desc", "[聊天记录]"},
-            {"extra", nlohmann::json{{"filename", uniseq}, {"tsum", count}}.dump()},
-            {"meta",
-             {
-                     {"detail",
-                      {
-                              {"news", std::move(newsArr)},
-                              {"resid", resId},
-                              {"source", source.empty() ? defaultSource : source},
-                              {"summary", summary.empty() ? std::format("查看{}条转发消息", count) : summary},
-                              {"uniseq", uniseq},
-                      }},
-             }},
-            {"prompt", prompt.empty() ? "[聊天记录]" : prompt},
-            {"ver", "0.0.0.5"},
-            {"view", "contact"},
+    co_return MultiForwardArkResult{
+            .resId   = std::move(res->resId),
+            .arkJson = std::move(res->arkJson),
     };
-    co_return MultiForwardArkResult{.resId = std::move(resId), .arkJson = ark.dump()};
 }
 
 auto fetchMultiForwardByResId(std::string resId) -> Async::Future<std::vector<Nt::MessageRecord>> {
@@ -876,8 +983,8 @@ auto fetchMultiForwardByResId(std::string resId) -> Async::Future<std::vector<Nt
         peerInfo.writeString(2, self.uid);
         recvInfo.writeMessage(1, peerInfo);
     }
-    recvInfo.writeString(3, resId);
-    recvInfo.writeBool(4, true);
+    recvInfo.writeString(2, resId);
+    recvInfo.writeVarint(3, 3u);
 
 #if defined(CloverNT_SYSTEM_WINDOWS)
     constexpr bool kIsWindows = true;
@@ -937,9 +1044,19 @@ auto fetchMultiForwardByResId(std::string resId) -> Async::Future<std::vector<Nt
                 } else {
                     rec.chatType = 1;
                     rec.subType  = "friend";
-                    if (const auto c2c = ProtoReader::findBytes(*head, 14)) {
+                    if (const auto c2c = ProtoReader::findBytes(*head, 7)) {
                         rec.senderName = ProtoReader::findString(*c2c, 6).value_or("");
+                    } else if (const auto c2cLegacy = ProtoReader::findBytes(*head, 14)) {
+                        rec.senderName = ProtoReader::findString(*c2cLegacy, 6).value_or("");
                     }
+                }
+            }
+            if (const auto ch = ProtoReader::findBytes(msgBytes, 2)) {
+                if (rec.msgSeq <= 0) {
+                    rec.msgSeq = static_cast<std::int64_t>(ProtoReader::findVarint(*ch, 5).value_or(0));
+                }
+                if (rec.timestamp <= 0) {
+                    rec.timestamp = static_cast<std::int64_t>(ProtoReader::findVarint(*ch, 6).value_or(0));
                 }
             }
             if (const auto body = ProtoReader::findBytes(msgBytes, 3)) {
