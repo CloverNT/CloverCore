@@ -1,4 +1,5 @@
 #include <CloverNT/API/HostEnv.hpp>
+#include <CloverNT/API/Logger.hpp>
 #include <CloverNT/API/Nt/MessageBuilder.hpp>
 #include <CloverNT/API/Nt/Packet.hpp>
 #include <CloverNT/Core/Nt/Protocol/KernelPacketFallback.hpp>
@@ -680,54 +681,112 @@ namespace {
         return std::nullopt;
     }
 
-    [[nodiscard]] auto fetchRawLongMsgTransmit(const std::string& resId)
+    [[nodiscard]] auto fetchRawLongMsgTransmit(const Nt::Peer&     peer,
+                                               const std::string&  hintSenderUid,
+                                               const std::string&  resId,
+                                               const std::uint32_t timeoutMs = 15000u)
             -> Async::Future<std::optional<std::vector<std::uint8_t>>> {
         if (resId.empty()) {
             co_return std::nullopt;
         }
-        const auto  self = NtStore::instance().getSelfAccount();
-        ProtoWriter recvInfo;
-        if (!self.uid.empty()) {
-            ProtoWriter peerInfo;
-            peerInfo.writeString(2, self.uid);
-            recvInfo.writeMessage(1, peerInfo);
+        const auto self      = NtStore::instance().getSelfAccount();
+        const auto storedMsg = NtStore::instance().lookupMessageByForwardResId(resId);
+        const auto fwdRef    = NtStore::instance().lookupForwardResId(resId);
+
+        std::uint32_t primaryChatType = 3u;
+        if (storedMsg && storedMsg->chatType > 0) {
+            primaryChatType = storedMsg->chatType == static_cast<std::int32_t>(Nt::ChatType::Group) ? 3u : 1u;
+        } else if (fwdRef && fwdRef->chatType > 0) {
+            primaryChatType = fwdRef->chatType == static_cast<std::int32_t>(Nt::ChatType::Group) ? 3u : 1u;
+        } else if (peer.chatType > 0) {
+            primaryChatType = peer.chatType == static_cast<std::int32_t>(Nt::ChatType::Group) ? 3u : 1u;
         }
-        recvInfo.writeString(2, resId);
-        recvInfo.writeVarint(3, 3u);
+        const std::uint32_t altChatType = (primaryChatType == 3u) ? 1u : 3u;
+
+        std::vector<std::pair<std::uint32_t, std::string>> candidates;
+        auto addCandidate = [&](const std::uint32_t ct, const std::string& uid) {
+            if (uid.empty()) {
+                return;
+            }
+            for (const auto& [existingCt, existingUid]: candidates) {
+                if (existingCt == ct && existingUid == uid) {
+                    return;
+                }
+            }
+            candidates.emplace_back(ct, uid);
+        };
+
+        if (storedMsg) {
+            addCandidate(primaryChatType, storedMsg->senderUid);
+        }
+        addCandidate(primaryChatType, hintSenderUid);
+        addCandidate(primaryChatType, self.uid);
+        if (storedMsg) {
+            addCandidate(altChatType, storedMsg->senderUid);
+        }
+        addCandidate(altChatType, hintSenderUid);
+        addCandidate(altChatType, self.uid);
+        if (candidates.empty()) {
+            candidates.emplace_back(primaryChatType, std::string{});
+        }
 
 #if defined(CloverNT_SYSTEM_WINDOWS)
         constexpr bool kIsWindows = true;
 #else
         constexpr bool kIsWindows = false;
 #endif
-        ProtoWriter ssoReq;
-        ssoReq.writeMessage(1, recvInfo);
-        ssoReq.writeBytes(15, encodeLongMsgClientInfo(kIsWindows));
+        const auto recvClientInfo = encodeLongMsgClientInfo(kIsWindows, 2u);
 
-        auto rsp = co_await sendRawSso(
-                "trpc.group.long_msg_interface.MsgService.SsoRecvLongMsg", std::move(ssoReq).finish(), 15000u);
-        if (!rsp) {
-            co_return std::nullopt;
+        for (const auto& [candChatType, candUid]: candidates) {
+            ProtoWriter recvInfo;
+            if (!candUid.empty()) {
+                ProtoWriter peerInfo;
+                peerInfo.writeString(2, candUid);
+                recvInfo.writeMessage(1, peerInfo);
+            }
+            recvInfo.writeString(2, resId);
+            recvInfo.writeVarint(3, candChatType);
+
+            ProtoWriter ssoReq;
+            ssoReq.writeMessage(1, recvInfo);
+            ssoReq.writeBytes(15, recvClientInfo);
+
+            auto rsp = co_await sendRawSso(
+                    "trpc.group.long_msg_interface.MsgService.SsoRecvLongMsg", std::move(ssoReq).finish(), timeoutMs);
+            if (!rsp) {
+                continue;
+            }
+            const auto recvRsp = ProtoReader::findBytes(*rsp, 1);
+            if (!recvRsp) {
+                continue;
+            }
+            const auto secureRes = static_cast<std::int32_t>(ProtoReader::findVarint(*recvRsp, 1).value_or(0));
+            const auto serverRes = static_cast<std::int32_t>(ProtoReader::findVarint(*recvRsp, 2).value_or(0));
+            const auto gzBytes   = ProtoReader::findBytes(*recvRsp, 4);
+            if (secureRes != 0 || serverRes != 0 || !gzBytes || gzBytes->empty()) {
+                continue;
+            }
+            auto decompressed = gzipDecompress(*gzBytes);
+            if (!decompressed) {
+                decompressed = zlibDecompress(*gzBytes);
+            }
+            if (decompressed && !decompressed->empty()) {
+                co_return std::move(*decompressed);
+            }
         }
-        const auto recvRsp = ProtoReader::findBytes(*rsp, 1);
-        if (!recvRsp) {
-            co_return std::nullopt;
+
+        if (const auto log = LoggerRegistry::getInstance().getOrCreate("PacketFallback")) {
+            log->warn("SsoRecvLongMsg failed to fetch embedded forward payload (resId={}, candidates={})",
+                      resId,
+                      candidates.size());
         }
-        const auto gzBytes = ProtoReader::findBytes(*recvRsp, 4);
-        if (!gzBytes || gzBytes->empty()) {
-            co_return std::nullopt;
-        }
-        auto decompressed = gzipDecompress(*gzBytes);
-        if (!decompressed) {
-            decompressed = zlibDecompress(*gzBytes);
-        }
-        if (!decompressed) {
-            co_return std::nullopt;
-        }
-        co_return std::move(*decompressed);
+        co_return std::nullopt;
     }
 
     [[nodiscard]] auto summarizeRawMsgBodyPreview(const std::span<const std::uint8_t> rawBody) -> std::string {
+        if (extractEmbeddedMultiForwardFromMsgBody(rawBody).has_value()) {
+            return "[聊天记录]";
+        }
         std::string out;
         if (const auto rt = ProtoReader::findBytes(rawBody, 1)) {
             bool skipReplyLeadingAt = false;
@@ -794,148 +853,33 @@ namespace {
         return out.empty() ? std::string{"[消息]"} : out;
     }
 
-    [[nodiscard]] auto prepareRawMsgBodyForMultiForward(const std::span<const std::uint8_t>     rawBody,
+    [[nodiscard]] auto prepareRawMsgBodyForMultiForward(const Nt::Peer&                         peer,
+                                                        const std::string&                      senderUid,
+                                                        const std::span<const std::uint8_t>     rawBody,
                                                         std::mt19937_64&                        rng,
                                                         std::vector<std::vector<std::uint8_t>>& descendantItems)
             -> Async::Future<std::vector<std::uint8_t>> {
         std::vector<std::uint8_t> verbatim{rawBody.begin(), rawBody.end()};
-        const auto                rtOpt = ProtoReader::findBytes(rawBody, 1);
-        if (!rtOpt) {
+        const auto                extracted = extractEmbeddedMultiForwardFromMsgBody(rawBody);
+        if (!extracted || extracted->resId.empty()) {
             co_return verbatim;
         }
 
-        bool hasEmbeddedMultiMsg = false;
-        for (const auto el: ProtoReader::findAllBytes(*rtOpt, 2)) {
-            if (const auto la = ProtoReader::findBytes(el, 51)) {
-                if (const auto laBytes = ProtoReader::findBytes(*la, 1)) {
-                    if (const auto js = decodeLightAppJsonPayload(*laBytes)) {
-                        const auto parsed = nlohmann::json::parse(*js, nullptr, false);
-                        if (parsed.is_object() && parsed.value("app", "") == "com.tencent.multimsg") {
-                            hasEmbeddedMultiMsg = true;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        if (!hasEmbeddedMultiMsg) {
+        const auto transmitRes = co_await fetchRawLongMsgTransmit(peer, senderUid, extracted->resId);
+        if (!transmitRes || !*transmitRes || (*transmitRes)->empty()) {
             co_return verbatim;
         }
 
-        bool        rewroteAny = false;
-        ProtoWriter rebuiltBody;
-        for (const auto& [fieldNumber, wireType, varintValue, fixed32Value, fixed64Value, bytesValue]:
-             ProtoReader::parseAll(rawBody)) {
-            if (fieldNumber != 1u || wireType != WireType::LengthDelimited) {
-                switch (wireType) {
-                case WireType::Varint:
-                    rebuiltBody.writeVarint(fieldNumber, varintValue);
-                    break;
-                case WireType::Fixed64:
-                    rebuiltBody.writeFixed64(fieldNumber, fixed64Value);
-                    break;
-                case WireType::LengthDelimited:
-                    rebuiltBody.writeBytes(fieldNumber, bytesValue);
-                    break;
-                case WireType::Fixed32:
-                    rebuiltBody.writeFixed32(fieldNumber, fixed32Value);
-                    break;
-                }
-                continue;
-            }
-
-            ProtoWriter rebuiltRt;
-            for (const auto& rtField: ProtoReader::parseAll(bytesValue)) {
-                if (rtField.fieldNumber != 2u || rtField.wireType != WireType::LengthDelimited) {
-                    switch (rtField.wireType) {
-                    case WireType::Varint:
-                        rebuiltRt.writeVarint(rtField.fieldNumber, rtField.varintValue);
-                        break;
-                    case WireType::Fixed64:
-                        rebuiltRt.writeFixed64(rtField.fieldNumber, rtField.fixed64Value);
-                        break;
-                    case WireType::LengthDelimited:
-                        rebuiltRt.writeBytes(rtField.fieldNumber, rtField.bytesValue);
-                        break;
-                    case WireType::Fixed32:
-                        rebuiltRt.writeFixed32(rtField.fieldNumber, rtField.fixed32Value);
-                        break;
-                    }
-                    continue;
-                }
-
-                bool       elemRewritten = false;
-                const auto laOpt         = ProtoReader::findBytes(rtField.bytesValue, 51);
-                const auto laDataOpt     = laOpt ? ProtoReader::findBytes(*laOpt, 1) : std::nullopt;
-                if (const auto jsonStrOpt = laDataOpt ? decodeLightAppJsonPayload(*laDataOpt) : std::nullopt) {
-                    if (auto parsed = nlohmann::json::parse(*jsonStrOpt, nullptr, false);
-                        parsed.is_object() && parsed.value("app", "") == "com.tencent.multimsg") {
-                        std::string origResId;
-                        if (parsed.contains("meta") && parsed["meta"].is_object() &&
-                            parsed["meta"].contains("detail") && parsed["meta"]["detail"].is_object()) {
-                            origResId = parsed["meta"]["detail"].value("resid", std::string{});
-                        }
-                        if (!origResId.empty()) {
-                            if (const auto transmitRes = co_await fetchRawLongMsgTransmit(origResId);
-                                transmitRes && *transmitRes && !(*transmitRes)->empty()) {
-                                const auto remapUniseq =
-                                        std::to_string(1000000000000000000ULL + (rng() % 8000000000000000000ULL));
-                                bool bundledRoot = false;
-                                for (const auto itemBytes: ProtoReader::findAllBytes(**transmitRes, 2)) {
-                                    const auto fname = ProtoReader::findString(itemBytes, 1).value_or("");
-                                    const auto buf   = ProtoReader::findBytes(itemBytes, 2);
-                                    if (!buf) {
-                                        continue;
-                                    }
-                                    if (fname.empty() || fname == "MultiMsg") {
-                                        ProtoWriter remappedItem;
-                                        remappedItem.writeString(1, remapUniseq);
-                                        remappedItem.writeBytes(2, *buf);
-                                        descendantItems.push_back(std::move(remappedItem).finish());
-                                        bundledRoot = true;
-                                    } else {
-                                        descendantItems.emplace_back(itemBytes.begin(), itemBytes.end());
-                                    }
-                                }
-                                if (bundledRoot) {
-                                    parsed["meta"]["detail"]["uniseq"] = remapUniseq;
-                                    nlohmann::json extraObj            = nlohmann::json::object();
-                                    if (parsed.contains("extra") && parsed["extra"].is_string()) {
-                                        auto exParsed = nlohmann::json::parse(
-                                                parsed["extra"].get<std::string>(), nullptr, false);
-                                        if (exParsed.is_object()) {
-                                            extraObj = std::move(exParsed);
-                                        }
-                                    }
-                                    extraObj["filename"] = remapUniseq;
-                                    parsed["extra"]      = extraObj.dump();
-
-                                    const auto                newJson = parsed.dump();
-                                    std::vector<std::uint8_t> lightBytes;
-                                    lightBytes.reserve(newJson.size() + 1);
-                                    lightBytes.push_back(0x00u);
-                                    lightBytes.insert(lightBytes.end(), newJson.begin(), newJson.end());
-
-                                    ProtoWriter newLa;
-                                    newLa.writeBytes(1, lightBytes);
-                                    ProtoWriter newElem;
-                                    newElem.writeMessage(51, newLa);
-                                    rebuiltRt.writeMessage(2, newElem);
-                                    elemRewritten = true;
-                                    rewroteAny    = true;
-                                }
-                            }
-                        }
-                    }
-                }
-                if (!elemRewritten) {
-                    rebuiltRt.writeBytes(2, rtField.bytesValue);
-                }
-            }
-            rebuiltBody.writeMessage(1, rebuiltRt);
+        const auto remapUniseq = std::to_string(1000000000000000000ULL + (rng() % 8000000000000000000ULL));
+        if (!remapFetchedMultiMsgTransmit(**transmitRes, remapUniseq, descendantItems)) {
+            co_return verbatim;
         }
 
-        co_return rewroteAny ? std::move(rebuiltBody).finish() : std::move(verbatim);
+        auto rewritten = rewriteEmbeddedMultiForwardMsgBody(*extracted, remapUniseq);
+        if (rewritten.empty()) {
+            co_return verbatim;
+        }
+        co_return std::move(rewritten);
     }
 
     auto uploadMultiForwardArkInternal(const Nt::Peer&              peer,
@@ -1027,8 +971,8 @@ namespace {
                 const auto& rawSeg       = node.segments.front();
                 const auto  rawBodyBytes = hexToBytes(rawSeg.text.value_or(""));
                 if (!rawBodyBytes.empty()) {
-                    const auto preparedBodyRes =
-                            co_await prepareRawMsgBodyForMultiForward(rawBodyBytes, rng, descendantItems);
+                    const auto preparedBodyRes = co_await prepareRawMsgBodyForMultiForward(
+                            peer, senderUid, rawBodyBytes, rng, descendantItems);
                     const auto& finalBodyBytes =
                             (preparedBodyRes && !preparedBodyRes->empty()) ? *preparedBodyRes : rawBodyBytes;
                     const std::string rawPreview = (rawSeg.summary && !rawSeg.summary->empty())
@@ -1279,50 +1223,17 @@ auto fetchMultiForwardByResId(std::string resId) -> Async::Future<std::vector<Nt
     if (resId.empty()) {
         co_return unexpected(makeError(ErrorCategory::General, CommonErrorCode::InvalidArgument, "resId is empty"));
     }
-    const auto  self = NtStore::instance().getSelfAccount();
-    ProtoWriter recvInfo;
-    if (!self.uid.empty()) {
-        ProtoWriter peerInfo;
-        peerInfo.writeString(2, self.uid);
-        recvInfo.writeMessage(1, peerInfo);
+    const auto transmitRes = co_await fetchRawLongMsgTransmit(Nt::Peer{}, {}, resId, 30000u);
+    if (!transmitRes) {
+        co_return unexpected(transmitRes.error());
     }
-    recvInfo.writeString(2, resId);
-    recvInfo.writeVarint(3, 3u);
-
-#if defined(CloverNT_SYSTEM_WINDOWS)
-    constexpr bool kIsWindows = true;
-#else
-    constexpr bool kIsWindows = false;
-#endif
-    ProtoWriter ssoReq;
-    ssoReq.writeMessage(1, recvInfo);
-    ssoReq.writeBytes(15, encodeLongMsgClientInfo(kIsWindows));
-
-    auto rsp = co_await sendRawSso(
-            "trpc.group.long_msg_interface.MsgService.SsoRecvLongMsg", std::move(ssoReq).finish(), 30000u);
-    if (!rsp) {
-        co_return unexpected(rsp.error());
-    }
-    const auto recvRsp = ProtoReader::findBytes(*rsp, 1);
-    if (!recvRsp) {
-        co_return unexpected(
-                makeError(ErrorCategory::System, CommonErrorCode::ParseFailed, "SsoRecvLongMsg missing RecvRsp"));
-    }
-    const auto gzBytes = ProtoReader::findBytes(*recvRsp, 4);
-    if (!gzBytes || gzBytes->empty()) {
+    if (!*transmitRes || (*transmitRes)->empty()) {
         co_return unexpected(
                 makeError(ErrorCategory::System, CommonErrorCode::ParseFailed, "SsoRecvLongMsg empty payload"));
     }
-    auto decompressed = gzipDecompress(*gzBytes);
-    if (!decompressed) {
-        decompressed = zlibDecompress(*gzBytes);
-    }
-    if (!decompressed) {
-        co_return unexpected(decompressed.error());
-    }
 
     std::vector<Nt::MessageRecord> out;
-    for (const auto actionBytes: ProtoReader::findAllBytes(*decompressed, 2)) {
+    for (const auto actionBytes: ProtoReader::findAllBytes(**transmitRes, 2)) {
         const auto actionName = ProtoReader::findString(actionBytes, 1).value_or("");
         if (!actionName.empty() && actionName != "MultiMsg") {
             continue;

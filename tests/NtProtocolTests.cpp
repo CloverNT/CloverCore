@@ -10,6 +10,8 @@
 #include <CloverNT/Core/Nt/Store/NtStore.hpp>
 #include <CloverNT/Core/Nt/Store/ResourceResolver.hpp>
 
+#include <nlohmann/json.hpp>
+
 #include <cassert>
 #include <cstdint>
 #include <filesystem>
@@ -134,10 +136,16 @@ void testProtoWireAndControlledFallbacks() {
     assert(ProtoReader::findString(*signInner, 2) == "987654");
     assert(ProtoReader::findString(*signInner, 3) == "9.9.28-54395");
 
-    const auto winClientInfo   = PacketFallback::encodeLongMsgClientInfo(true);
-    const auto linuxClientInfo = PacketFallback::encodeLongMsgClientInfo(false);
-    assert(ProtoReader::findVarint(winClientInfo, 1) == 3u && ProtoReader::findVarint(winClientInfo, 3) == 3u);
-    assert(ProtoReader::findVarint(linuxClientInfo, 1) == 4u && ProtoReader::findVarint(linuxClientInfo, 3) == 7u);
+    const auto winSendClientInfo   = PacketFallback::encodeLongMsgClientInfo(true);
+    const auto linuxSendClientInfo = PacketFallback::encodeLongMsgClientInfo(false);
+    const auto winRecvClientInfo   = PacketFallback::encodeLongMsgClientInfo(true, 2u);
+    const auto linuxRecvClientInfo = PacketFallback::encodeLongMsgClientInfo(false, 2u);
+    assert(ProtoReader::findVarint(winSendClientInfo, 1) == 4u && ProtoReader::findVarint(winSendClientInfo, 3) == 3u);
+    assert(ProtoReader::findVarint(linuxSendClientInfo, 1) == 4u &&
+           ProtoReader::findVarint(linuxSendClientInfo, 3) == 7u);
+    assert(ProtoReader::findVarint(winRecvClientInfo, 1) == 2u && ProtoReader::findVarint(winRecvClientInfo, 3) == 3u);
+    assert(ProtoReader::findVarint(linuxRecvClientInfo, 1) == 2u &&
+           ProtoReader::findVarint(linuxRecvClientInfo, 3) == 7u);
 
     const std::string sampleText = "CloverNT Unified Desktop & Headless Runtime"
                                    "Repeated text for LZ77 / Deflate check: CloverNT CloverNT CloverNT 1234567890.";
@@ -377,6 +385,149 @@ void testMessageBuilderAndDomainServices() {
     static_assert(Reflect::ReflectedAggregate<Nt::MessageSegment>);
 }
 
+void testEmbeddedMultiForwardExtractionAndRemapping() {
+    const nlohmann::json origArk = {
+            {"app", "com.tencent.multimsg"},
+            {"desc", "[聊天记录]"},
+            {"extra", nlohmann::json{{"filename", "1234567890123456789"}, {"tsum", 4}}.dump()},
+            {"meta",
+             {{"detail",
+               {
+                       {"news", nlohmann::json::array({{{"text", "Singl*: /getProtobuf"}}})},
+                       {"resid", "res_orig_466958053"},
+                       {"source", "群聊的聊天记录"},
+                       {"summary", "查看4条转发消息"},
+                       {"uniseq", "1234567890123456789"},
+               }}}},
+            {"prompt", "[聊天记录]"},
+            {"ver", "0.0.0.5"},
+            {"view", "contact"},
+    };
+    const auto arkStr  = origArk.dump();
+    const auto arkZlib = makeStoredZlib(std::span{reinterpret_cast<const std::uint8_t*>(arkStr.data()), arkStr.size()});
+    std::vector<std::uint8_t> compressedLaData;
+    compressedLaData.reserve(arkZlib.size() + 1);
+    compressedLaData.push_back(0x01u);
+    compressedLaData.insert(compressedLaData.end(), arkZlib.begin(), arkZlib.end());
+
+    ProtoWriter la;
+    la.writeBytes(1, compressedLaData);
+    ProtoWriter elemLa;
+    elemLa.writeMessage(51, la);
+
+    ProtoWriter genFlags;
+    genFlags.writeVarint(6, 1u);
+    genFlags.writeString(7, "res_orig_466958053");
+    ProtoWriter elemGf;
+    elemGf.writeMessage(37, genFlags);
+
+    ProtoWriter extraInfo;
+    extraInfo.writeString(1, "Singl&");
+    ProtoWriter elemEi;
+    elemEi.writeMessage(16, extraInfo);
+
+    ProtoWriter rt;
+    rt.writeMessage(2, elemLa);
+    rt.writeMessage(2, elemGf);
+    rt.writeMessage(2, elemEi);
+
+    ProtoWriter wireBody;
+    wireBody.writeMessage(1, rt);
+
+    const auto extracted = PacketFallback::extractEmbeddedMultiForwardFromMsgBody(wireBody.bytes());
+    assert(extracted.has_value());
+    assert(!extracted->isXml);
+    assert(extracted->resId == "res_orig_466958053");
+
+    constexpr std::string_view kRemapUniseq = "7777777777777777777";
+    const auto rewrittenBody = PacketFallback::rewriteEmbeddedMultiForwardMsgBody(*extracted, kRemapUniseq);
+    assert(!rewrittenBody.empty());
+
+    const auto rewrittenRt = ProtoReader::findBytes(rewrittenBody, 1);
+    assert(rewrittenRt.has_value());
+    const auto rewrittenElems = ProtoReader::findAllBytes(*rewrittenRt, 2);
+    assert(rewrittenElems.size() == 1); // GeneralFlags & ExtraInfo stripped cleanly
+    const auto rewrittenLa = ProtoReader::findBytes(rewrittenElems.front(), 51);
+    assert(rewrittenLa.has_value());
+    const auto rewrittenLaData = ProtoReader::findBytes(*rewrittenLa, 1);
+    assert(rewrittenLaData.has_value() && rewrittenLaData->size() > 2 && (*rewrittenLaData)[0] == 0x00u);
+    const std::string rewrittenJsonStr{reinterpret_cast<const char*>(rewrittenLaData->data() + 1),
+                                       rewrittenLaData->size() - 1};
+    const auto        rewrittenJson = nlohmann::json::parse(rewrittenJsonStr);
+    assert(rewrittenJson["meta"]["detail"]["resid"] == "res_orig_466958053");
+    assert(rewrittenJson["meta"]["detail"]["uniseq"] == kRemapUniseq);
+    assert(rewrittenJson["meta"]["detail"]["summary"] == "查看4条转发消息");
+    const auto rewrittenExtra = nlohmann::json::parse(rewrittenJson["extra"].get<std::string>());
+    assert(rewrittenExtra["filename"] == kRemapUniseq);
+    assert(rewrittenExtra["tsum"] == 4);
+
+    // CommonElem service_type = 20 variant
+    ProtoWriter ce20;
+    ce20.writeVarint(1, 20u);
+    ce20.writeMessage(2, la);
+    ProtoWriter elemCe20;
+    elemCe20.writeMessage(53, ce20);
+    ProtoWriter rtCe20;
+    rtCe20.writeMessage(2, elemCe20);
+    ProtoWriter bodyCe20;
+    bodyCe20.writeMessage(1, rtCe20);
+    const auto extractedCe20 = PacketFallback::extractEmbeddedMultiForwardFromMsgBody(bodyCe20.bytes());
+    assert(extractedCe20.has_value() && extractedCe20->resId == "res_orig_466958053");
+
+    // Legacy XML service_id = 35 variant
+    const std::string legacyXml =
+            R"(<?xml version="1.0" encoding="utf-8"?><msg serviceID="35" m_resid="res_xml_99" m_fileName="MultiMsg"><item layout="1"/></msg>)";
+    std::vector<std::uint8_t> xmlData = {0x00u};
+    xmlData.insert(xmlData.end(), legacyXml.begin(), legacyXml.end());
+    ProtoWriter rm35;
+    rm35.writeBytes(1, xmlData);
+    rm35.writeVarint(2, 35u);
+    ProtoWriter elemRm35;
+    elemRm35.writeMessage(12, rm35);
+    ProtoWriter rtRm35;
+    rtRm35.writeMessage(2, elemRm35);
+    ProtoWriter bodyRm35;
+    bodyRm35.writeMessage(1, rtRm35);
+    const auto extractedXml = PacketFallback::extractEmbeddedMultiForwardFromMsgBody(bodyRm35.bytes());
+    assert(extractedXml.has_value() && extractedXml->isXml && extractedXml->resId == "res_xml_99");
+    const auto rewrittenXmlBody =
+            PacketFallback::rewriteEmbeddedMultiForwardMsgBody(*extractedXml, "8888888888888888888");
+    const auto reExtractedXml = PacketFallback::extractEmbeddedMultiForwardFromMsgBody(rewrittenXmlBody);
+    assert(reExtractedXml.has_value() && reExtractedXml->xmlContent.contains("m_fileName=\"8888888888888888888\""));
+
+    // PbMultiMsgTransmit remapping & deduplication
+    ProtoWriter fakeMsgNewRoot;
+    fakeMsgNewRoot.writeString(1, "msg_root_payload");
+    ProtoWriter fakeMsgNewChildA;
+    fakeMsgNewChildA.writeString(1, "msg_child_a_payload");
+    ProtoWriter fakeMsgNewChildB;
+    fakeMsgNewChildB.writeString(1, "msg_child_b_payload");
+
+    ProtoWriter itemRoot;
+    itemRoot.writeString(1, "MultiMsg");
+    itemRoot.writeMessage(2, fakeMsgNewRoot);
+    ProtoWriter itemChildA;
+    itemChildA.writeString(1, "1111111111111111111");
+    itemChildA.writeMessage(2, fakeMsgNewChildA);
+    ProtoWriter itemChildB;
+    itemChildB.writeString(1, "2222222222222222222");
+    itemChildB.writeMessage(2, fakeMsgNewChildB);
+
+    ProtoWriter transmit;
+    transmit.writeMessage(2, itemRoot);
+    transmit.writeMessage(2, itemChildA);
+    transmit.writeMessage(2, itemChildB);
+
+    std::vector<std::vector<std::uint8_t>> descendantItems;
+    descendantItems.push_back(itemChildA.bytes()); // pre-existing item to verify deduplication
+    const bool ok = PacketFallback::remapFetchedMultiMsgTransmit(transmit.bytes(), kRemapUniseq, descendantItems);
+    assert(ok);
+    assert(descendantItems.size() == 3);
+    assert(ProtoReader::findString(descendantItems[0], 1) == "1111111111111111111");
+    assert(ProtoReader::findString(descendantItems[1], 1) == kRemapUniseq);
+    assert(ProtoReader::findString(descendantItems[2], 1) == "2222222222222222222");
+}
+
 } // namespace
 
 int main() {
@@ -384,6 +535,7 @@ int main() {
     testHashesMediaAndQrRenderer();
     testNtStoreMediaIndexAndSnapshots();
     testMessageBuilderAndDomainServices();
+    testEmbeddedMultiForwardExtractionAndRemapping();
     std::println("[CloverNtProtocolTests] All protocol, media, store, snapshot, and 20-domain service tests passed.");
     return 0;
 }

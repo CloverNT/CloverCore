@@ -19,7 +19,24 @@ namespace CloverNT::Core::NtEngine::PacketFallback {
 [[nodiscard]] auto encodeGroupSignIn0xeb7_1Body(std::int64_t selfUin, std::int64_t groupId, std::string_view qqVersion)
         -> std::vector<std::uint8_t>;
 
-[[nodiscard]] auto encodeLongMsgClientInfo(bool isWindows) -> std::vector<std::uint8_t>;
+[[nodiscard]] auto encodeLongMsgClientInfo(bool isWindows, std::uint32_t opType = 4u) -> std::vector<std::uint8_t>;
+
+struct EmbeddedMultiForwardExtract {
+    std::string resId;
+    std::string arkJson;
+    std::string xmlContent;
+    bool        isXml{false};
+};
+
+[[nodiscard]] auto extractEmbeddedMultiForwardFromMsgBody(std::span<const std::uint8_t> rawBody)
+        -> std::optional<EmbeddedMultiForwardExtract>;
+
+[[nodiscard]] auto rewriteEmbeddedMultiForwardMsgBody(const EmbeddedMultiForwardExtract& extracted,
+                                                      std::string_view remapUniseq) -> std::vector<std::uint8_t>;
+
+[[nodiscard]] auto remapFetchedMultiMsgTransmit(std::span<const std::uint8_t>           rawTransmit,
+                                                std::string_view                        remapUniseq,
+                                                std::vector<std::vector<std::uint8_t>>& descendantItems) -> bool;
 
 [[nodiscard]] auto
 callOidb(std::uint32_t cmd, std::uint32_t serviceType, std::vector<std::uint8_t> body, std::uint32_t timeoutMs = 10000)

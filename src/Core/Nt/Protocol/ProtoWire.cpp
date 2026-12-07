@@ -1,9 +1,13 @@
+#include <CloverNT/Core/Nt/Protocol/KernelPacketFallback.hpp>
 #include <CloverNT/Core/Nt/Protocol/ProtoWire.hpp>
+
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <array>
 #include <cstring>
 #include <string>
+#include <unordered_set>
 
 namespace CloverNT::Core::NtEngine {
 
@@ -676,13 +680,285 @@ namespace PacketFallback {
         return std::move(body).finish();
     }
 
-    auto encodeLongMsgClientInfo(const bool isWindows) -> std::vector<std::uint8_t> {
+    auto encodeLongMsgClientInfo(const bool isWindows, const std::uint32_t opType) -> std::vector<std::uint8_t> {
         ProtoWriter settings;
-        settings.writeVarint(1, isWindows ? 3u : 4u);
+        settings.writeVarint(1, opType);
         settings.writeVarint(2, 1u);
         settings.writeVarint(3, isWindows ? 3u : 7u);
         settings.writeVarint(4, 0u);
         return std::move(settings).finish();
+    }
+
+    namespace {
+
+        [[nodiscard]] auto decodePrefixedTextPayload(const std::span<const std::uint8_t> data)
+                -> std::optional<std::string> {
+            if (data.empty()) {
+                return std::nullopt;
+            }
+            std::string out;
+            if (data[0] == 0x00u) {
+                out.assign(reinterpret_cast<const char*>(data.data() + 1), data.size() - 1);
+            } else if (data[0] == 0x01u && data.size() > 1) {
+                const auto decomp = zlibDecompress(data.subspan(1));
+                if (!decomp || decomp->empty()) {
+                    return std::nullopt;
+                }
+                out.assign(reinterpret_cast<const char*>(decomp->data()), decomp->size());
+            } else if (data[0] == static_cast<std::uint8_t>('{') || data[0] == static_cast<std::uint8_t>('<')) {
+                out.assign(reinterpret_cast<const char*>(data.data()), data.size());
+            } else {
+                return std::nullopt;
+            }
+            while (!out.empty() && out.back() == '\0') {
+                out.pop_back();
+            }
+            return out.empty() ? std::nullopt : std::optional<std::string>{std::move(out)};
+        }
+
+        [[nodiscard]] auto extractXmlAttrValue(const std::string_view xml, const std::string_view attrName)
+                -> std::string {
+            std::string needle{attrName};
+            needle.push_back('=');
+            std::size_t pos = 0;
+            while ((pos = xml.find(needle, pos)) != std::string_view::npos) {
+                if (pos == 0 || xml[pos - 1] == ' ' || xml[pos - 1] == '\t' || xml[pos - 1] == '\r' ||
+                    xml[pos - 1] == '\n') {
+                    const std::size_t valPos = pos + needle.size();
+                    if (valPos < xml.size() && (xml[valPos] == '"' || xml[valPos] == '\'')) {
+                        const char        quote  = xml[valPos];
+                        const std::size_t endPos = xml.find(quote, valPos + 1);
+                        if (endPos != std::string_view::npos) {
+                            return std::string{xml.substr(valPos + 1, endPos - valPos - 1)};
+                        }
+                    }
+                }
+                pos += needle.size();
+            }
+            return {};
+        }
+
+        [[nodiscard]] auto replaceOrInsertXmlAttr(std::string            xml,
+                                                  const std::string_view attrName,
+                                                  const std::string_view newValue) -> std::string {
+            std::string needle{attrName};
+            needle.push_back('=');
+            std::size_t pos = 0;
+            while ((pos = xml.find(needle, pos)) != std::string::npos) {
+                if (pos == 0 || xml[pos - 1] == ' ' || xml[pos - 1] == '\t' || xml[pos - 1] == '\r' ||
+                    xml[pos - 1] == '\n') {
+                    const std::size_t valPos = pos + needle.size();
+                    if (valPos < xml.size() && (xml[valPos] == '"' || xml[valPos] == '\'')) {
+                        const char        quote  = xml[valPos];
+                        const std::size_t endPos = xml.find(quote, valPos + 1);
+                        if (endPos != std::string::npos) {
+                            xml.replace(valPos + 1, endPos - valPos - 1, newValue);
+                            return xml;
+                        }
+                    }
+                }
+                pos += needle.size();
+            }
+            if (const auto msgPos = xml.find("<msg"); msgPos != std::string::npos) {
+                const auto gtPos = xml.find('>', msgPos);
+                if (gtPos != std::string::npos) {
+                    std::string insertion = " ";
+                    insertion.append(attrName);
+                    insertion.append("=\"");
+                    insertion.append(newValue);
+                    insertion.push_back('"');
+                    xml.insert(gtPos, insertion);
+                }
+            }
+            return xml;
+        }
+
+        [[nodiscard]] auto tryExtractMultimsgLightApp(const std::span<const std::uint8_t> lightAppBytes)
+                -> std::optional<EmbeddedMultiForwardExtract> {
+            const auto laData  = ProtoReader::findBytes(lightAppBytes, 1);
+            auto       jsonOpt = laData ? decodePrefixedTextPayload(*laData) : std::nullopt;
+            if (!jsonOpt) {
+                return std::nullopt;
+            }
+            const auto parsed = nlohmann::json::parse(*jsonOpt, nullptr, false);
+            if (!parsed.is_object() || parsed.value("app", "") != "com.tencent.multimsg") {
+                return std::nullopt;
+            }
+            std::string resId;
+            if (parsed.contains("meta") && parsed["meta"].is_object() && parsed["meta"].contains("detail") &&
+                parsed["meta"]["detail"].is_object()) {
+                resId = parsed["meta"]["detail"].value("resid", std::string{});
+            }
+            if (resId.empty()) {
+                resId = ProtoReader::findString(lightAppBytes, 2).value_or(std::string{});
+            }
+            if (resId.empty()) {
+                return std::nullopt;
+            }
+            return EmbeddedMultiForwardExtract{
+                    .resId      = std::move(resId),
+                    .arkJson    = std::move(*jsonOpt),
+                    .xmlContent = {},
+                    .isXml      = false,
+            };
+        }
+
+    } // namespace
+
+    auto extractEmbeddedMultiForwardFromMsgBody(const std::span<const std::uint8_t> rawBody)
+            -> std::optional<EmbeddedMultiForwardExtract> {
+        const auto rtOpt = ProtoReader::findBytes(rawBody, 1);
+        if (!rtOpt) {
+            return std::nullopt;
+        }
+        for (const auto el: ProtoReader::findAllBytes(*rtOpt, 2)) {
+            if (const auto la = ProtoReader::findBytes(el, 51)) {
+                if (auto extracted = tryExtractMultimsgLightApp(*la)) {
+                    return extracted;
+                }
+            }
+            if (const auto ce = ProtoReader::findBytes(el, 53)) {
+                if (ProtoReader::findVarint(*ce, 1).value_or(0) == 20u) {
+                    if (const auto pbElem = ProtoReader::findBytes(*ce, 2)) {
+                        if (auto extracted = tryExtractMultimsgLightApp(*pbElem)) {
+                            return extracted;
+                        }
+                    }
+                }
+            }
+            if (const auto rm = ProtoReader::findBytes(el, 12)) {
+                if (ProtoReader::findVarint(*rm, 2).value_or(0) == 35u) {
+                    const auto tmplBytes = ProtoReader::findBytes(*rm, 1);
+                    auto       xmlOpt    = tmplBytes ? decodePrefixedTextPayload(*tmplBytes) : std::nullopt;
+                    if (!xmlOpt || xmlOpt->empty()) {
+                        continue;
+                    }
+                    std::string resId = extractXmlAttrValue(*xmlOpt, "m_resid");
+                    if (resId.empty()) {
+                        resId = ProtoReader::findString(*rm, 3).value_or(std::string{});
+                    }
+                    if (!resId.empty()) {
+                        return EmbeddedMultiForwardExtract{
+                                .resId      = std::move(resId),
+                                .arkJson    = {},
+                                .xmlContent = std::move(*xmlOpt),
+                                .isXml      = true,
+                        };
+                    }
+                }
+            }
+        }
+        return std::nullopt;
+    }
+
+    auto rewriteEmbeddedMultiForwardMsgBody(const EmbeddedMultiForwardExtract& extracted,
+                                            const std::string_view remapUniseq) -> std::vector<std::uint8_t> {
+        if (remapUniseq.empty()) {
+            return {};
+        }
+        if (extracted.isXml) {
+            if (extracted.xmlContent.empty()) {
+                return {};
+            }
+            const auto updatedXml = replaceOrInsertXmlAttr(extracted.xmlContent, "m_fileName", remapUniseq);
+            std::vector<std::uint8_t> xmlBytes;
+            xmlBytes.reserve(updatedXml.size() + 1);
+            xmlBytes.push_back(0x00u);
+            xmlBytes.insert(xmlBytes.end(), updatedXml.begin(), updatedXml.end());
+
+            ProtoWriter richMsg;
+            richMsg.writeBytes(1, xmlBytes);
+            richMsg.writeVarint(2, 35u);
+            if (!extracted.resId.empty()) {
+                richMsg.writeString(3, extracted.resId);
+            }
+            ProtoWriter elem;
+            elem.writeMessage(12, richMsg);
+            ProtoWriter richText;
+            richText.writeMessage(2, elem);
+            ProtoWriter msgBody;
+            msgBody.writeMessage(1, richText);
+            return std::move(msgBody).finish();
+        }
+
+        auto parsed = nlohmann::json::parse(extracted.arkJson, nullptr, false);
+        if (!parsed.is_object()) {
+            return {};
+        }
+        if (!parsed.contains("meta") || !parsed["meta"].is_object()) {
+            parsed["meta"] = nlohmann::json::object();
+        }
+        if (!parsed["meta"].contains("detail") || !parsed["meta"]["detail"].is_object()) {
+            parsed["meta"]["detail"] = nlohmann::json::object();
+        }
+        parsed["meta"]["detail"]["uniseq"] = std::string{remapUniseq};
+        if (!extracted.resId.empty() && parsed["meta"]["detail"].value("resid", std::string{}).empty()) {
+            parsed["meta"]["detail"]["resid"] = extracted.resId;
+        }
+
+        nlohmann::json extraObj = nlohmann::json::object();
+        if (parsed.contains("extra") && parsed["extra"].is_string()) {
+            auto exParsed = nlohmann::json::parse(parsed["extra"].get<std::string>(), nullptr, false);
+            if (exParsed.is_object()) {
+                extraObj = std::move(exParsed);
+            }
+        }
+        extraObj["filename"] = std::string{remapUniseq};
+        parsed["extra"]      = extraObj.dump();
+
+        const auto                newJson = parsed.dump();
+        std::vector<std::uint8_t> lightBytes;
+        lightBytes.reserve(newJson.size() + 1);
+        lightBytes.push_back(0x00u);
+        lightBytes.insert(lightBytes.end(), newJson.begin(), newJson.end());
+
+        ProtoWriter lightApp;
+        lightApp.writeBytes(1, lightBytes);
+        ProtoWriter elem;
+        elem.writeMessage(51, lightApp);
+        ProtoWriter richText;
+        richText.writeMessage(2, elem);
+        ProtoWriter msgBody;
+        msgBody.writeMessage(1, richText);
+        return std::move(msgBody).finish();
+    }
+
+    auto remapFetchedMultiMsgTransmit(const std::span<const std::uint8_t>     rawTransmit,
+                                      const std::string_view                  remapUniseq,
+                                      std::vector<std::vector<std::uint8_t>>& descendantItems) -> bool {
+        if (rawTransmit.empty() || remapUniseq.empty()) {
+            return false;
+        }
+        std::unordered_set<std::string> seenFileNames;
+        seenFileNames.reserve(descendantItems.size() + 8);
+        for (const auto& existing: descendantItems) {
+            if (auto name = ProtoReader::findString(existing, 1); name && !name->empty()) {
+                seenFileNames.insert(std::move(*name));
+            }
+        }
+
+        bool bundledRoot = false;
+        for (const auto itemBytes: ProtoReader::findAllBytes(rawTransmit, 2)) {
+            const auto fname = ProtoReader::findString(itemBytes, 1).value_or(std::string{});
+            const auto buf   = ProtoReader::findBytes(itemBytes, 2);
+            if (!buf) {
+                continue;
+            }
+            if (fname.empty() || fname == "MultiMsg") {
+                if (!bundledRoot) {
+                    ProtoWriter remappedItem;
+                    remappedItem.writeString(1, remapUniseq);
+                    remappedItem.writeBytes(2, *buf);
+                    descendantItems.push_back(std::move(remappedItem).finish());
+                    seenFileNames.emplace(remapUniseq);
+                    bundledRoot = true;
+                }
+            } else if (fname != remapUniseq && !seenFileNames.contains(fname)) {
+                descendantItems.emplace_back(itemBytes.begin(), itemBytes.end());
+                seenFileNames.insert(fname);
+            }
+        }
+        return bundledRoot;
     }
 
 } // namespace PacketFallback
