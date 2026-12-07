@@ -549,6 +549,46 @@ void testEnvironmentAndStorageFacilities() {
     CHECK(!Resolver::loadParsedManifest(badNativeFormatDir).has_value());
 }
 
+void testPluginTouchesView() {
+    using namespace CloverNT::Plugin;
+    using namespace CloverNT::Core::Modules;
+
+    Manifest jsManifest;
+    jsManifest.name = "ViewProbe";
+    jsManifest.type = "js";
+
+    const JsPlugin mainOnly(jsManifest, "plugins/ViewProbe", std::filesystem::path{"plugins/ViewProbe/main.js"},
+                            std::nullopt, std::nullopt);
+    const JsPlugin preloadOnly(jsManifest, "plugins/ViewProbe", std::nullopt,
+                               std::filesystem::path{"plugins/ViewProbe/preload.js"}, std::nullopt);
+    const JsPlugin rendererOnly(jsManifest, "plugins/ViewProbe", std::nullopt, std::nullopt,
+                                std::filesystem::path{"plugins/ViewProbe/renderer.js"});
+    const JsPlugin fullView(jsManifest, "plugins/ViewProbe", std::filesystem::path{"plugins/ViewProbe/main.js"},
+                            std::filesystem::path{"plugins/ViewProbe/preload.js"},
+                            std::filesystem::path{"plugins/ViewProbe/renderer.js"});
+
+    Manifest nativeManifest;
+    nativeManifest.name  = "NativeProbe";
+    nativeManifest.type  = "native";
+    nativeManifest.entry = "NativeProbe.dll";
+    const NativePlugin nativePlugin(nativeManifest, "plugins/NativeProbe", "plugins/NativeProbe/NativeProbe.dll");
+
+    Manifest mixedManifest;
+    mixedManifest.name = "EmptyMixedProbe";
+    mixedManifest.type = "mixed";
+    const MixedPlugin emptyMixed(mixedManifest, "plugins/EmptyMixedProbe", true);
+
+    const Plugin basePlugin(nativeManifest, true);
+
+    CHECK(!Resolver::pluginTouchesView(basePlugin));
+    CHECK(!Resolver::pluginTouchesView(nativePlugin));
+    CHECK(!Resolver::pluginTouchesView(emptyMixed));
+    CHECK(!Resolver::pluginTouchesView(mainOnly));
+    CHECK(Resolver::pluginTouchesView(preloadOnly));
+    CHECK(Resolver::pluginTouchesView(rendererOnly));
+    CHECK(Resolver::pluginTouchesView(fullView));
+}
+
 } // namespace
 
 int main() {
@@ -559,6 +599,7 @@ int main() {
         testResolveLoadSetWithMixedPlatformUnits();
         testMixedPluginContainerBasics();
         testEnvironmentAndStorageFacilities();
+        testPluginTouchesView();
 
         std::cout << "[PASS] CloverPluginTests passed all " << gAssertions << " assertions.\n";
         return 0;

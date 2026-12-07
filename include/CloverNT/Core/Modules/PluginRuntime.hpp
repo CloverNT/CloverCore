@@ -18,6 +18,7 @@
 #include <vector>
 
 namespace CloverNT::Plugin {
+class JsPlugin;
 class MixedPlugin;
 class NativePlugin;
 } // namespace CloverNT::Plugin
@@ -101,6 +102,7 @@ private:
     [[nodiscard]] auto loadNativePlugin(Plugin::Manifest manifest, std::filesystem::path const& directory)
             -> Expected<std::shared_ptr<Plugin::NativePlugin>>;
     [[nodiscard]] auto reloadNativePlugin(std::shared_ptr<Plugin::NativePlugin> const& plugin) -> Expected<void>;
+    [[nodiscard]] auto reloadJsPlugin(std::shared_ptr<Plugin::JsPlugin> const& plugin) -> Expected<void>;
     void               commitNativePlugin(std::shared_ptr<Plugin::NativePlugin> const& plugin);
     [[nodiscard]] auto loadMixedPlugin(const Plugin::Manifest&      manifest,
                                        std::vector<SubPluginSpec>   subPlugins,

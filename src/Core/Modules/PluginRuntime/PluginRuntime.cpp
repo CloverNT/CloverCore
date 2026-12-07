@@ -1969,7 +1969,13 @@ auto PluginRuntime::unloadPlugin(const std::string_view name) -> Expected<void> 
         plugin = pluginIt->second;
     }
 
-    return teardownPlugin(plugin, TeardownMode::HotUnload);
+    const bool touchesView = Resolver::pluginTouchesView(*plugin);
+    auto       result      = teardownPlugin(plugin, TeardownMode::HotUnload);
+    if (!Host::isHeadless() && touchesView && getPlugin(pluginName) == nullptr &&
+        Platform::NodeEnvironment::isRunnable() && mJs->isReady()) {
+        mJs->reloadWindows();
+    }
+    return result;
 }
 
 auto PluginRuntime::reloadPlugin(const std::string_view name) -> Expected<void> {
@@ -2060,9 +2066,6 @@ auto PluginRuntime::reloadPlugin(const std::string_view name) -> Expected<void> 
                     pluginName + " does not support hot reload because a native sub-plugin defines no unload()",
                     CommonErrorCode::Unsupported));
         }
-        if (js) {
-            js->setState(Plugin::PluginState::Loading);
-        }
     }
 
     if (native) {
@@ -2071,23 +2074,70 @@ auto PluginRuntime::reloadPlugin(const std::string_view name) -> Expected<void> 
     if (mixed) {
         return reloadMixedPlugin(mixed);
     }
+    return reloadJsPlugin(js);
+}
 
-    if (auto result = mJs->reloadPlugin(pluginName); !result) {
-        {
-            std::lock_guard lock(mMutex);
-            js->setState(Plugin::PluginState::Failed);
-            mLoadedPlugins.erase(pluginName);
-            std::erase(mLoadOrder, pluginName);
-        }
-        mJs->forget(pluginName);
-        return unexpected(makePluginError(pluginName + " reload failed: " + result.error().message,
-                                          CommonErrorCode::CallbackFailed));
+auto PluginRuntime::reloadJsPlugin(std::shared_ptr<Plugin::JsPlugin> const& plugin) -> Expected<void> {
+    const std::string name(plugin->name());
+    const auto        directory = plugin->directory();
+
+    if (!Platform::NodeEnvironment::isRunnable() || !mJs->isReady()) {
+        return unexpected(
+                makePluginError(name + " cannot reload while JS runtime is not ready", CommonErrorCode::Inactive));
+    }
+
+    auto parsed = Resolver::loadParsedManifest(directory);
+    if (!parsed) {
+        return unexpected(
+                makePluginError(name + " manifest error: " + parsed.error().message, CommonErrorCode::ParseFailed));
+    }
+    if (parsed->manifest.type != "js") {
+        return unexpected(makePluginError(name + " is no longer a JS plugin; unload it and load it again",
+                                          CommonErrorCode::Unsupported));
+    }
+    if (parsed->manifest.name != name) {
+        return unexpected(makePluginError(
+                std::format("{} manifest name changed to '{}'; unload it and load it again", name, parsed->manifest.name),
+                CommonErrorCode::Unsupported));
     }
     {
         std::lock_guard lock(mMutex);
-        js->setState(Plugin::PluginState::Loaded);
+        if (auto valid = validateHotManifest(parsed->manifest, mLoadedPlugins, name); !valid) {
+            return unexpected(valid.error());
+        }
     }
-    logInfo(pluginName + " reloaded");
+
+    auto built = makeJsPlugin(std::move(parsed->manifest), directory);
+    if (!built) {
+        return unexpected(makePluginError(name + ": " + built.error().message, CommonErrorCode::NotFound));
+    }
+    auto refreshed = std::move(built.value());
+    refreshed->setState(Plugin::PluginState::Loading);
+
+    if (auto scheduled = mJs->enqueue(refreshed); !scheduled) {
+        return unexpected(makePluginError(name + " failed to schedule: " + scheduled.error().message));
+    }
+
+    if (auto result = mJs->reloadPlugin(name); !result) {
+        {
+            std::lock_guard lock(mMutex);
+            plugin->setState(Plugin::PluginState::Failed);
+            refreshed->setState(Plugin::PluginState::Failed);
+            mLoadedPlugins.erase(name);
+            std::erase(mLoadOrder, name);
+        }
+        mJs->forget(name);
+        return unexpected(
+                makePluginError(name + " reload failed: " + result.error().message, CommonErrorCode::CallbackFailed));
+    }
+
+    {
+        std::lock_guard lock(mMutex);
+        refreshed->setState(Plugin::PluginState::Loaded);
+        mLoadedPlugins.insert_or_assign(name, refreshed);
+        mManifests.insert_or_assign(name, ManifestEntry{refreshed->manifest(), directory, {}});
+    }
+    logInfo(name + " reloaded");
     return {};
 }
 
@@ -2343,9 +2393,7 @@ auto PluginRuntime::reloadMixedPlugin(std::shared_ptr<Plugin::MixedPlugin> const
         }
     }
 
-    const bool oldTouchesView = std::ranges::any_of(plugin->jsUnits(), [](auto const& jsUnit) {
-        return jsUnit->preloadEntry().has_value() || jsUnit->rendererEntry().has_value();
-    });
+    const bool oldTouchesView = Resolver::pluginTouchesView(*plugin);
 
     if (auto torn = teardownPlugin(plugin, TeardownMode::HotUnload); !torn) {
         return unexpected(torn.error());
@@ -2353,7 +2401,8 @@ auto PluginRuntime::reloadMixedPlugin(std::shared_ptr<Plugin::MixedPlugin> const
 
     bool newTouchesView = false;
     auto loaded = loadMixedPlugin(parsed->manifest, std::move(parsed->subPlugins), directory, true, &newTouchesView);
-    if ((oldTouchesView || newTouchesView) && Platform::NodeEnvironment::isRunnable() && mJs->isReady()) {
+    if (!Host::isHeadless() && (oldTouchesView || (loaded && newTouchesView)) &&
+        Platform::NodeEnvironment::isRunnable() && mJs->isReady()) {
         mJs->reloadWindows();
     }
     if (!loaded) {
@@ -2460,7 +2509,12 @@ auto PluginRuntime::loadPlugin(std::string_view name) -> Expected<void> {
     }
 
     if (manifest.type == "mixed") {
-        return loadMixedPlugin(manifest, std::move(subPlugins), pluginDirectory);
+        bool touchesView = false;
+        auto loaded      = loadMixedPlugin(manifest, std::move(subPlugins), pluginDirectory, false, &touchesView);
+        if (loaded && !Host::isHeadless() && touchesView && Platform::NodeEnvironment::isRunnable() && mJs->isReady()) {
+            mJs->reloadWindows();
+        }
+        return loaded;
     }
 
     if (manifest.type == "native") {
@@ -2509,6 +2563,10 @@ auto PluginRuntime::loadPlugin(std::string_view name) -> Expected<void> {
         return unexpected(makePluginError(pluginName + " load failed: " + result.error().message,
                                           CommonErrorCode::CallbackFailed));
     }
+    if (!Host::isHeadless() && Resolver::pluginTouchesView(*plugin) && Platform::NodeEnvironment::isRunnable() &&
+        mJs->isReady()) {
+        mJs->reloadWindows();
+    }
     logInfo("Loaded " + pluginLabel(plugin->name(), plugin->manifest().version));
     return {};
 }
@@ -2547,7 +2605,8 @@ auto PluginRuntime::unloadLoadedPluginsImpl(const TeardownMode mode) -> Expected
     }
 
     std::vector<std::string> errors;
-    bool                     anyFailed = false;
+    bool                     anyFailed              = false;
+    bool                     anyUnloadedTouchesView = false;
     for (auto& it: std::views::reverse(order)) {
         if (it == CorePluginName) {
             continue;
@@ -2562,13 +2621,24 @@ auto PluginRuntime::unloadLoadedPluginsImpl(const TeardownMode mode) -> Expected
             plugin = pluginIt->second;
         }
 
+        const bool touchesView = !finalShutdown && Resolver::pluginTouchesView(*plugin);
         if (auto torn = teardownPlugin(plugin, mode); !torn) {
+            if (touchesView && getPlugin(it) == nullptr) {
+                anyUnloadedTouchesView = true;
+            }
             errors.emplace_back(torn.error().message);
             anyFailed = true;
             if (!finalShutdown) {
                 break;
             }
+        } else if (touchesView && getPlugin(it) == nullptr) {
+            anyUnloadedTouchesView = true;
         }
+    }
+
+    if (!finalShutdown && anyUnloadedTouchesView && !Host::isHeadless() && Platform::NodeEnvironment::isRunnable() &&
+        mJs->isReady()) {
+        mJs->reloadWindows();
     }
 
     {

@@ -100,29 +100,11 @@ export function installPluginEntries(binding: CloverBinding, logger: CloverLogge
     binding.setLifecycleHook(ev => {
         if (ev.type === "unload") {
             clearPreloadCompilerCache(ev.key);
-            if (ev.hasRenderer && !ev.hasPreload) {
-                broadcast(Channel.RendererPluginUpdate, {
-                    action: "unload",
-                    name: ev.key,
-                });
-            }
             broadcast(Channel.PluginsChanged);
             return;
         }
 
         if (ev.type === "load") {
-            if (ev.hasRenderer && !ev.hasPreload) {
-                const unit = binding.getActiveJsUnits().find(u => u.key === ev.key);
-                if (unit) {
-                    const built = buildRendererEntry(unit, logger);
-                    if (built) {
-                        broadcast(Channel.RendererPluginUpdate, {
-                            action: "load",
-                            entry: built,
-                        });
-                    }
-                }
-            }
             broadcast(Channel.PluginsChanged);
         }
     });

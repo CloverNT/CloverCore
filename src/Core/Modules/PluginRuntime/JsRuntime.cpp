@@ -316,6 +316,7 @@ void JsRuntime::State::drivePendingPlugins() {
     if (!snapshot.empty() && mCallbacks.onLoadStarting) {
         mCallbacks.onLoadStarting();
     }
+    bool anyLoadedTouchesView = false;
     for (const auto& plugin: snapshot) {
         if (!plugin) {
             continue;
@@ -333,12 +334,19 @@ void JsRuntime::State::drivePendingPlugins() {
                 isOnMainThread()
                         ? bridge::PluginLifecycle::load(*this, *plugin)
                         : runOnMainThread([this, plugin] { return bridge::PluginLifecycle::load(*this, *plugin); });
-        if (!Host::isHeadless() && res.has_value() && plugin->preloadEntry()) {
-            reloadAllWindows();
+        if (res.has_value() && (plugin->preloadEntry().has_value() || plugin->rendererEntry().has_value())) {
+            anyLoadedTouchesView = true;
         }
         if (mCallbacks.onPluginResult) {
             mCallbacks.onPluginResult(
                     key, res.has_value(), res ? std::string_view{} : std::string_view{res.error().message});
+        }
+    }
+    if (!Host::isHeadless() && anyLoadedTouchesView) {
+        if (isOnMainThread()) {
+            reloadAllWindows();
+        } else {
+            requestReloadWindows();
         }
     }
     if (mCallbacks.onPluginsDone) {

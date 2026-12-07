@@ -895,12 +895,16 @@ void PluginLifecycle::onAsyncModuleFulfilled(const v8::FunctionCallbackInfo<v8::
             return;
         }
 
-        const v8::Local<v8::Value> exports = args.Length() > 0 ? args[0] : v8::Undefined(isolate).As<v8::Value>();
+        const v8::Local<v8::Value>              exports = args.Length() > 0 ? args[0] : v8::Undefined(isolate).As<v8::Value>();
         const JsRuntime::State::ActiveOwnerScope ownerScope(*state, cont->key);
         if (const auto activated = activateLoadedModule(*state, context, *record, exports); !activated) {
+            const bool touchesView = record->preloadPath.has_value() || record->rendererPath.has_value();
             JsRuntime::State::logger().error(
                     "Plugin '{}' async ESM activation failed: {}", cont->key, activated.error().message);
             (void) unload(*state, cont->key);
+            if (!Host::isHeadless() && touchesView) {
+                state->reloadAllWindows();
+            }
             return;
         }
         state->notifyLifecycleHook("load", *record);
@@ -922,12 +926,14 @@ void PluginLifecycle::onAsyncModuleRejected(const v8::FunctionCallbackInfo<v8::V
         const auto         context = isolate->GetCurrentContext();
 
         bool shouldAbort = false;
+        bool touchesView = false;
         {
             std::lock_guard lock(state->mMutex);
             if (const auto it = state->mRecords.find(cont->key); it != state->mRecords.end() && it->second &&
                                                                  it->second->loadingAsync &&
                                                                  it->second->asyncLoadToken == cont->token) {
                 it->second->loadingAsync = false;
+                touchesView              = it->second->preloadPath.has_value() || it->second->rendererPath.has_value();
                 shouldAbort              = true;
             }
         }
@@ -938,6 +944,9 @@ void PluginLifecycle::onAsyncModuleRejected(const v8::FunctionCallbackInfo<v8::V
                                                      : std::string{"async ESM evaluation rejected"};
         JsRuntime::State::logger().error("Plugin '{}' async ESM failed to load: {}", cont->key, reason);
         (void) unload(*state, cont->key);
+        if (!Host::isHeadless() && touchesView) {
+            state->reloadAllWindows();
+        }
     });
 }
 
@@ -1131,6 +1140,7 @@ auto PluginLifecycle::unload(JsRuntime::State& state, const std::string_view nam
 
 auto PluginLifecycle::reload(JsRuntime::State& state, const std::string_view name) -> Expected<void> {
     std::shared_ptr<Plugin::JsPlugin> plugin;
+    bool                              oldTouchesView = false;
     {
         std::lock_guard lock(state.mMutex);
         for (auto const& queued: state.mQueue) {
@@ -1139,16 +1149,18 @@ auto PluginLifecycle::reload(JsRuntime::State& state, const std::string_view nam
                 break;
             }
         }
+        if (const auto it = state.mRecords.find(name); it != state.mRecords.end() && it->second) {
+            oldTouchesView = it->second->preloadPath.has_value() || it->second->rendererPath.has_value();
+        }
     }
     if (!plugin) {
         return jsError("JS plugin is not queued: " + std::string(name), CommonErrorCode::NotFound);
     }
-    const bool touchesPreload  = plugin->preloadEntry().has_value();
-    const bool touchesRenderer = plugin->rendererEntry().has_value();
+    const bool newTouchesView = plugin->preloadEntry().has_value() || plugin->rendererEntry().has_value();
 
     auto unloaded = unload(state, name);
     auto loaded   = load(state, *plugin);
-    if (touchesPreload || (touchesRenderer && !hasFrameworkPreloadRunner(state))) {
+    if (!Host::isHeadless() && (oldTouchesView || (loaded && newTouchesView))) {
         state.reloadAllWindows();
     }
     if (!loaded) {

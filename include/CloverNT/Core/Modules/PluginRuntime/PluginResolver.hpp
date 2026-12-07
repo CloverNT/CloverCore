@@ -37,6 +37,7 @@ struct ParsedManifest {
 [[nodiscard]] bool supportsCurrentRuntime(Plugin::Manifest const& manifest);
 [[nodiscard]] bool supportsCurrentRuntime(PluginRuntime::SubPluginSpec const& spec);
 [[nodiscard]] bool manifestDependsOn(Plugin::Manifest const& manifest, std::string_view dependencyName);
+[[nodiscard]] bool pluginTouchesView(Plugin::Plugin const& plugin) noexcept;
 
 [[nodiscard]] auto loadParsedManifest(std::filesystem::path const& directory) -> Expected<ParsedManifest>;
 [[nodiscard]] auto loadManifest(std::filesystem::path const& directory) -> Expected<Plugin::Manifest>;

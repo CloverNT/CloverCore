@@ -1,4 +1,6 @@
 #include <CloverNT/API/HostEnv.hpp>
+#include <CloverNT/API/Plugin/JsPlugin.hpp>
+#include <CloverNT/API/Plugin/MixedPlugin.hpp>
 #include <CloverNT/API/Utils/System.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/PluginResolver.hpp>
 
@@ -431,6 +433,22 @@ bool supportsCurrentRuntime(Plugin::Manifest const& manifest) {
 
 bool manifestDependsOn(Plugin::Manifest const& manifest, const std::string_view dependencyName) {
     return manifest.dependencies.contains(dependencyName) || manifest.optionalDependencies.contains(dependencyName);
+}
+
+bool pluginTouchesView(Plugin::Plugin const& plugin) noexcept {
+    if (const auto* js = dynamic_cast<Plugin::JsPlugin const*>(&plugin)) {
+        return js->preloadEntry().has_value() || js->rendererEntry().has_value();
+    }
+    if (const auto* mixed = dynamic_cast<Plugin::MixedPlugin const*>(&plugin)) {
+        for (const auto& unit: mixed->subPlugins()) {
+            if (const auto* jsUnit = dynamic_cast<Plugin::JsPlugin const*>(unit.get())) {
+                if (jsUnit->preloadEntry().has_value() || jsUnit->rendererEntry().has_value()) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
 }
 
 auto loadParsedManifest(std::filesystem::path const& directory) -> Expected<ParsedManifest> {
