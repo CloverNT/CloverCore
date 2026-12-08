@@ -66,7 +66,7 @@ before(() => {
     buildSync({
         stdin: {
             resolveDir: resolve(__dirname, "../src"),
-            contents: "export * from \"./shared/trust\"; export * from \"./shared/errors\"; export * from \"./main/ipc\"; export {broadcast, broadcastToAll} from \"./main/windows\"; export {openTarget} from \"./main/shell\";",
+            contents: "export * from \"./shared/trust\"; export * from \"./sdk/shared/errors\"; export * from \"./main/ipc\"; export {broadcast, broadcastToAll} from \"./main/windows\"; export {openTarget} from \"./main/shell\";",
         },
         platform: "node",
         bundle: true,

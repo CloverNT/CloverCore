@@ -95,58 +95,6 @@ export type {
     VersionInfo,
     WebCredentials,
 } from "../clovernt.gen";
-export type { CloverLogger } from "../shared/log";
-export type {
-    CloverFolder,
-    CloverFontChoice,
-    CloverFontKind,
-    CloverFontsApi,
-    CloverFontSettings,
-    CloverInstalledFace,
-    CloverInstalledFont,
-    CloverPluginActionResult,
-    CloverPluginDependency,
-    CloverPluginEntryKind,
-    CloverPluginInfo,
-    CloverPluginKind,
-    CloverPluginLifecycleResult,
-    CloverPluginLoader,
-    CloverPluginLoaderConfig,
-    CloverPluginUnitDescriptor,
-    CloverRendererBridgeApi,
-    CloverRendererPluginBridge,
-    CloverRescanResult,
-    CloverRuntimeApi,
-    CloverRuntimeInfo,
-} from "../shared/public";
-export type {
-    CloverHostOptions,
-    CloverMountOptions,
-    CloverPanelHandle,
-    CloverSettingsHost,
-    CloverUiApi,
-    SettingsPageCleanup,
-    SettingsPageConfig,
-    SettingsPagePlacement,
-    SettingsPageRenderResult,
-} from "../shared/settings";
-export {
-    decodeWire,
-    decodeWireArgs,
-    encodeWire,
-    encodeWireArgs,
-    encodeWireError,
-    encodeWireVoid,
-    fnv1a64,
-    Wire,
-    WireError,
-    WireErrorCode,
-    WireFlags,
-    WireReader,
-    WireWriter,
-} from "../shared/wire";
-export type { InferStruct, InferWire, WireSchema, WireVariantValue } from "../shared/wire";
-
 export { EventPriority } from "./events";
 export type {
     CancellableEventContext,
@@ -194,8 +142,24 @@ export type {
     ReadonlyEventContext,
     ReadyEvent,
 } from "./events";
+export type {
+    BaseManifest,
+    BuiltinManifest,
+    BuiltinManifestType,
+    JsEntryPoints,
+    JsManifest,
+    ManifestDependencyMap,
+    ManifestEnvironments,
+    ManifestModuleFormat,
+    ManifestPlatform,
+    MixedManifest,
+    NativeManifest,
+    RawManifest,
+    SubPluginManifest,
+} from "./manifest";
 export { ChatType, MessageBuilder, Peers, seg } from "./msg";
 export type { ChatTypeValue, ForwardNodeInput, PeerInput, Sendable, UinLike } from "./msg";
+
 export { nt } from "./nt";
 export { definePlugin } from "./plugin";
 export type {
@@ -214,3 +178,54 @@ export type {
 export { clovernt, cloverntRenderer } from "./runtime";
 export type { CloverApi, Deasync, MainCloverApi, RendererCloverApi } from "./runtime";
 export { openCloverSettings, registerSettingsPage, unregisterSettingsPage } from "./settings";
+export type { CloverLogger } from "./shared/log";
+export type {
+    CloverFolder,
+    CloverFontChoice,
+    CloverFontKind,
+    CloverFontsApi,
+    CloverFontSettings,
+    CloverInstalledFace,
+    CloverInstalledFont,
+    CloverPluginActionResult,
+    CloverPluginDependency,
+    CloverPluginEntryKind,
+    CloverPluginInfo,
+    CloverPluginKind,
+    CloverPluginLifecycleResult,
+    CloverPluginLoader,
+    CloverPluginLoaderConfig,
+    CloverPluginUnitDescriptor,
+    CloverRendererBridgeApi,
+    CloverRendererPluginBridge,
+    CloverRescanResult,
+    CloverRuntimeApi,
+    CloverRuntimeInfo,
+} from "./shared/public";
+export type {
+    CloverHostOptions,
+    CloverMountOptions,
+    CloverPanelHandle,
+    CloverSettingsHost,
+    CloverUiApi,
+    SettingsPageCleanup,
+    SettingsPageConfig,
+    SettingsPagePlacement,
+    SettingsPageRenderResult,
+} from "./shared/settings";
+export {
+    decodeWire,
+    decodeWireArgs,
+    encodeWire,
+    encodeWireArgs,
+    encodeWireError,
+    encodeWireVoid,
+    fnv1a64,
+    Wire,
+    WireError,
+    WireErrorCode,
+    WireFlags,
+    WireReader,
+    WireWriter,
+} from "./shared/wire";
+export type { InferStruct, InferWire, WireSchema, WireVariantValue } from "./shared/wire";

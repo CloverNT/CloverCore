@@ -1,6 +1,6 @@
-import type { SettingsPageCleanup, SettingsPageConfig } from "../../../shared/settings";
+import type { SettingsPageCleanup, SettingsPageConfig } from "../../../sdk/shared/settings";
 import type { View } from "./context";
-import { errorMessage } from "../../../shared/errors";
+import { errorMessage } from "../../../sdk/shared/errors";
 import { alert, tag } from "../../core/components";
 import { h } from "../../core/dom";
 

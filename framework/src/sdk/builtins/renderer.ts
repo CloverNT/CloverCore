@@ -1,6 +1,6 @@
-import type { CloverLogger } from "../../shared/log";
-import type { CloverFontsApi, CloverRendererBridgeApi, CloverRuntimeApi } from "../../shared/public";
-import type { CloverUiApi } from "../../shared/settings";
+import type { CloverLogger } from "../../sdk/shared/log";
+import type { CloverFontsApi, CloverRendererBridgeApi, CloverRuntimeApi } from "../../sdk/shared/public";
+import type { CloverUiApi } from "../../sdk/shared/settings";
 import type { RendererCloverApi } from "../runtime";
 import { cloverntRenderer } from "../runtime";
 import { openCloverSettings, registerSettingsPage, unregisterSettingsPage } from "../settings";

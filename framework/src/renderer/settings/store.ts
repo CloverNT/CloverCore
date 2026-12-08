@@ -1,6 +1,6 @@
+import type { CloverFontSettings } from "../../sdk/shared/public";
 import type { FontSettings, SystemFontFamily } from "../../shared/fonts";
-import type { CloverFontSettings } from "../../shared/public";
-import { errorMessage } from "../../shared/errors";
+import { errorMessage } from "../../sdk/shared/errors";
 import { GuardFamily, GuardStatus, isPatchGuardRestartPending } from "../../shared/guard";
 import { Channel, type OpenTargetRequest, type PluginItem, type RuntimeInfo } from "../../shared/ipc";
 import { invoke } from "../core/bridge";

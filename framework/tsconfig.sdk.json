@@ -9,6 +9,7 @@
     },
     "include": [
         "src/sdk/*.ts",
-        "src/sdk/builtins/*.ts"
+        "src/sdk/builtins/*.ts",
+        "src/sdk/shared/*.ts"
     ]
 }

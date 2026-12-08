@@ -1,5 +1,3 @@
-import type { FontSettings, SystemFontFamily } from "./fonts";
-import type { GuardSetRequest, GuardSetResult } from "./guard";
 import type {
     CloverFontSettings,
     CloverPluginDependency,
@@ -7,7 +5,9 @@ import type {
     CloverPluginInfo,
     CloverPluginKind,
     CloverRuntimeInfo,
-} from "./public";
+} from "../sdk/shared/public";
+import type { FontSettings, SystemFontFamily } from "./fonts";
+import type { GuardSetRequest, GuardSetResult } from "./guard";
 
 export const Channel = {
     GetRuntimeInfo: "clovernt:ui:get-runtime-info",

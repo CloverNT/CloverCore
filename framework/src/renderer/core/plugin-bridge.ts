@@ -1,6 +1,6 @@
-import type { CloverRendererBridgeApi, CloverRendererPluginBridge } from "../../shared/public";
+import type { CloverRendererBridgeApi, CloverRendererPluginBridge } from "../../sdk/shared/public";
+import { decodeWire, encodeWireArgs, type WireSchema } from "../../sdk/shared/wire";
 import { Channel } from "../../shared/ipc";
-import { decodeWire, encodeWireArgs, type WireSchema } from "../../shared/wire";
 import { invoke, subscribe } from "./bridge";
 
 interface TransportAdapter {

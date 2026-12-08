@@ -1,10 +1,10 @@
+import type { CloverLogger } from "../sdk/shared/log";
 import type { PreloadEntry, RendererEntry } from "../shared/ipc";
-import type { CloverLogger } from "../shared/log";
 import type { ActiveJsUnit, CloverBinding } from "./binding";
 import { existsSync, readFileSync } from "node:fs";
 import { join, posix, relative } from "node:path";
 import { ipcMain } from "electron";
-import { errorMessage } from "../shared/errors";
+import { errorMessage } from "../sdk/shared/errors";
 import { Channel } from "../shared/ipc";
 import { handle, isTrustedSender } from "./ipc";
 import { detectFileFormat } from "./module-format";

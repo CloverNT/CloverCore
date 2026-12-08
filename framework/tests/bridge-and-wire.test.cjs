@@ -23,7 +23,7 @@ before(() => {
         stdin: {
             resolveDir: resolve(__dirname, "../src"),
             contents: [
-                "export * as wireMod from \"./shared/wire\";",
+                "export * as wireMod from \"./sdk/shared/wire\";",
                 "export {Channel} from \"./shared/ipc\";",
                 "export {installBridgeGateway} from \"./main/bridge-gateway\";",
                 "export {createPluginBridgeApi} from \"./renderer/core/plugin-bridge\";",

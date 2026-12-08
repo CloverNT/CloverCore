@@ -1,4 +1,4 @@
-import type { LogLevel as NativeLogLevel } from "../clovernt.gen";
+import type { LogLevel as NativeLogLevel } from "../../clovernt.gen";
 
 export const LogLevel = {
     Debug: 0,

@@ -2,7 +2,7 @@ import type {
     CloverPluginLifecycleResult,
     CloverPluginLoaderConfig,
     CloverPluginUnitDescriptor,
-} from "../clovernt.gen";
+} from "../../clovernt.gen";
 import type { WireSchema } from "./wire";
 
 export type { CloverPluginLifecycleResult, CloverPluginLoaderConfig, CloverPluginUnitDescriptor };

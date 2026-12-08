@@ -1,15 +1,11 @@
-import type { CloverUiApi, SettingsPageConfig } from "../shared/settings";
+import type { CloverUiApi, SettingsPageConfig } from "./shared/settings";
 
-function tryGetRendererUi(): CloverUiApi | undefined {
-    const g = globalThis as { clovernt?: { ui?: CloverUiApi; env?: { hasUI?: boolean } } };
-    if (!g.clovernt || g.clovernt.env?.hasUI === false) {
-        return undefined;
-    }
-    return g.clovernt.ui;
+function rendererUi(): CloverUiApi | undefined {
+    return (globalThis as { clovernt?: { ui?: CloverUiApi } }).clovernt?.ui;
 }
 
 export function registerSettingsPage(config: SettingsPageConfig): () => void {
-    const ui = tryGetRendererUi();
+    const ui = rendererUi();
     if (!ui || typeof ui.registerSettingsPage !== "function") {
         return () => {
         };
@@ -18,7 +14,7 @@ export function registerSettingsPage(config: SettingsPageConfig): () => void {
 }
 
 export function unregisterSettingsPage(id: string): boolean {
-    const ui = tryGetRendererUi();
+    const ui = rendererUi();
     if (!ui || typeof ui.unregisterSettingsPage !== "function") {
         return false;
     }
@@ -26,7 +22,7 @@ export function unregisterSettingsPage(id: string): boolean {
 }
 
 export function openCloverSettings(target?: string): boolean {
-    const ui = tryGetRendererUi();
+    const ui = rendererUi();
     if (!ui || typeof ui.openSettings !== "function") {
         return false;
     }

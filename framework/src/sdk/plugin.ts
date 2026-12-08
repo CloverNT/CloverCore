@@ -11,9 +11,9 @@ import type {
     PluginStorage,
     ReadyEvent,
 } from "../clovernt.gen";
-import type { CloverLogger } from "../shared/log";
-import type { CloverPluginLifecycleResult, CloverPluginLoader, CloverPluginUnitDescriptor } from "../shared/public";
 import type { CloverEvents } from "./events";
+import type { CloverLogger } from "./shared/log";
+import type { CloverPluginLifecycleResult, CloverPluginLoader, CloverPluginUnitDescriptor } from "./shared/public";
 
 export type LoadedPlugin = PluginListing;
 

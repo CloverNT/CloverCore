@@ -217,7 +217,14 @@ export default antfu({
             "jsonc/quotes": ["warn", "double"],
             "jsonc/comma-style": ["warn", "last"],
             "jsonc/no-comments": "warn",
-            "jsonc/sort-keys": "warn",
+            // package.json and the SDK manifest use semantic ordering instead.
+            "jsonc/sort-keys": [
+                "warn",
+                {
+                    pathPattern: "^$",
+                    order: { type: "asc" },
+                },
+            ],
         },
     },
 
@@ -258,7 +265,6 @@ export default antfu({
 
     ignores: [
         "dist/**",
-        "sdk-package/**",
         "src/clovernt.gen.d.ts",
     ],
 }, {

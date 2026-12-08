@@ -1,4 +1,4 @@
-import type { CloverFontSettings } from "../../../shared/public";
+import type { CloverFontSettings } from "../../../sdk/shared/public";
 import {
     autoBold,
     autoRegular,
