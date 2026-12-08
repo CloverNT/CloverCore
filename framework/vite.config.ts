@@ -244,9 +244,10 @@ async function buildMainWorldBootstrap(): Promise<string> {
         },
     });
 
-    for (const bundle of Array.isArray(output)
+    const bundles = Array.isArray(output)
         ? output
-        : [output]) {
+        : [output];
+    for (const bundle of bundles) {
         if (!("output" in bundle))
             continue;
         const chunk = bundle.output.find(item => item.type === "chunk");
