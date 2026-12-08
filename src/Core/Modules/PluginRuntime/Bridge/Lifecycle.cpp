@@ -123,7 +123,7 @@ namespace {
     [[nodiscard]] bool hasFrameworkPreloadRunner(const JsRuntime::State& state) noexcept {
         std::error_code ec;
         return !state.mCoreDir.empty() &&
-               std::filesystem::is_regular_file(state.mCoreDir / "framework" / "clovernt-preload.js", ec) && !ec;
+               std::filesystem::is_regular_file(state.mCoreDir / "framework" / "clovernt-preload.cjs", ec) && !ec;
     }
 
     struct AsyncModuleContinuation {

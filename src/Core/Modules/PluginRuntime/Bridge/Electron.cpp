@@ -91,7 +91,7 @@ void ElectronRuntime::onElectronReady(JsRuntime::State& state, const v8::Local<v
 
     const bool hasMainFramework = std::invoke([&] {
         std::error_code ec;
-        return std::filesystem::is_regular_file(state.mCoreDir / "framework" / "clovernt-main.js", ec) && !ec;
+        return std::filesystem::is_regular_file(state.mCoreDir / "framework" / "clovernt-main.cjs", ec) && !ec;
     });
 
     if (!state.mIpcMain.IsEmpty()) {
@@ -131,10 +131,10 @@ void ElectronRuntime::onElectronReady(JsRuntime::State& state, const v8::Local<v
     registerShutdownHook(state);
 
     if (hasMainFramework) {
-        const auto         mainScript = state.mCoreDir / "framework" / "clovernt-main.js";
+        const auto         mainScript = state.mCoreDir / "framework" / "clovernt-main.cjs";
         const v8::TryCatch tryCatch(isolate);
         if (state.requireModule(context, mainScript.string()).IsEmpty()) {
-            JsRuntime::State::logger().error("clovernt-main.js failed to load: {}",
+            JsRuntime::State::logger().error("clovernt-main.cjs failed to load: {}",
                                              describeException(isolate, context, tryCatch));
         }
     }
@@ -236,7 +236,7 @@ void ElectronRuntime::onSessionCreated(JsRuntime::State& state, const v8::Local<
     state.mSessions.emplace_back();
     state.mSessions.back().Reset(isolate, session);
 
-    const auto frameworkPreload = state.mCoreDir / "framework" / "clovernt-preload.js";
+    const auto frameworkPreload = state.mCoreDir / "framework" / "clovernt-preload.cjs";
     if (std::error_code ec; std::filesystem::is_regular_file(frameworkPreload, ec) && !ec) {
         JsRuntime::State::registerPreloadOn(context, session, "clovernt-framework", frameworkPreload.string());
         return;

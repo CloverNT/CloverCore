@@ -1,4 +1,4 @@
-import type { CloverUiApi, SettingsPageConfig } from "../../shared/settings";
+import type { CloverUiApi, SettingsPageConfig } from "../../sdk/shared/settings";
 import { uiRegistry } from "./ui-registry";
 
 const PLACEMENTS: ReadonlySet<unknown> = new Set(["panel", "sidebar"]);

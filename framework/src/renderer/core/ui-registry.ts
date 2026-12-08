@@ -1,4 +1,4 @@
-import type { CloverPanelHandle, CloverSettingsHost, SettingsPageConfig } from "../../shared/settings";
+import type { CloverPanelHandle, CloverSettingsHost, SettingsPageConfig } from "../../sdk/shared/settings";
 
 const DEVELOPER_MODE_KEY = "clovernt:developer-mode";
 

@@ -1,4 +1,4 @@
-import type { SettingsPageConfig } from "../../shared/settings";
+import type { SettingsPageConfig } from "../../sdk/shared/settings";
 import { Channel } from "../../shared/ipc";
 import { invoke } from "../core/bridge";
 import { h, svg } from "../core/dom";

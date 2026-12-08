@@ -1,4 +1,4 @@
-import type { CloverFontChoice } from "./public";
+import type { CloverFontChoice } from "../sdk/shared/public";
 
 export interface AliasFace {
     src: string[];

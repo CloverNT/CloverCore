@@ -1,11 +1,11 @@
+import type { CloverLogger } from "../sdk/shared/log";
+import type { SettingsPageConfig } from "../sdk/shared/settings";
 import type { RendererEntry, RendererPluginUpdateEvent } from "../shared/ipc";
-import type { CloverLogger } from "../shared/log";
-import type { SettingsPageConfig } from "../shared/settings";
 import { createFontsApi } from "../renderer/core/fonts-api";
 import { createPluginBridgeApi } from "../renderer/core/plugin-bridge";
 import { createRuntimeApi } from "../renderer/core/runtime-api";
 import { createUiApi } from "../renderer/core/ui-api";
-import { errorMessage } from "../shared/errors";
+import { errorMessage } from "../sdk/shared/errors";
 
 interface PreloadIpcBridge {
     log: (scope: string) => CloverLogger;

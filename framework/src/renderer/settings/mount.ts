@@ -1,4 +1,4 @@
-import type { CloverPanelHandle } from "../../shared/settings";
+import type { CloverPanelHandle } from "../../sdk/shared/settings";
 import { injectStyles } from "../stylesheet";
 import { SettingsPanel } from "./panel";
 import { routesFor, targetOf } from "./targets";

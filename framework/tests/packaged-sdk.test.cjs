@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
-const { existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } = require("node:fs");
+const { cpSync, existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } = require("node:fs");
 const { join, resolve, dirname } = require("node:path");
 const { test } = require("node:test");
 const { pathToFileURL } = require("node:url");
@@ -15,11 +15,7 @@ test("published SDK resolves in a downstream plugin without exposing framework D
     t.after(() => rmSync(consumer, { recursive: true, force: true }));
     const output = join(consumer, "node_modules", "@clovernt", "sdk");
     mkdirSync(dirname(output), { recursive: true });
-    execFileSync(process.execPath, [
-        join(root, "scripts", "make-sdk-package.mjs"),
-        "--out",
-        output,
-    ]);
+    cpSync(join(root, "dist", "sdk"), output, { recursive: true });
     for (const f of ["README.md", "LICENSE", "package.json"]) {
         assert.ok(existsSync(join(output, f)), `${f} is shipped`);
     }

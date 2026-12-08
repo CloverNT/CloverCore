@@ -1,5 +1,5 @@
-import type { CloverLogger } from "../shared/log";
-import { errorMessage } from "../shared/errors";
+import type { CloverLogger } from "../sdk/shared/log";
+import { errorMessage } from "../sdk/shared/errors";
 import { Channel } from "../shared/ipc";
 import { readAboutAssets } from "./assets";
 import { loadBinding } from "./binding";

@@ -1,5 +1,5 @@
-import type { CloverFolder, CloverPluginActionResult, CloverRuntimeApi } from "../../shared/public";
-import { errorMessage } from "../../shared/errors";
+import type { CloverFolder, CloverPluginActionResult, CloverRuntimeApi } from "../../sdk/shared/public";
+import { errorMessage } from "../../sdk/shared/errors";
 import { Channel, type OpenTargetRequest, type PluginActionRequest } from "../../shared/ipc";
 import { invoke, subscribe } from "./bridge";
 

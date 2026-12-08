@@ -20,7 +20,7 @@
     },
     "include": [
         "src",
-        "tsup.core.config.ts",
+        "vite.config.ts",
         "eslint.config.ts"
     ]
 }

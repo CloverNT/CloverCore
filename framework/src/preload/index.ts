@@ -1,9 +1,9 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent, webFrame } from "electron";
 
-import { errorMessage, unwrapError } from "../shared/errors";
+import { errorMessage, unwrapError } from "../sdk/shared/errors";
+import { LogLevel, type LogSink, makeLogger } from "../sdk/shared/log";
 import { fontCss, type FontSettings } from "../shared/fonts";
 import { Channel, type PreloadEntry, type RendererEntry } from "../shared/ipc";
-import { LogLevel, type LogSink, makeLogger } from "../shared/log";
 import { isTrustedOrigin } from "../shared/trust";
 
 declare const MAIN_WORLD_BOOTSTRAP: string;

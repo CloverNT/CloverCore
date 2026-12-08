@@ -1,4 +1,4 @@
-import type { CloverFontKind, CloverFontsApi, CloverFontSettings, CloverInstalledFont } from "../../shared/public";
+import type { CloverFontKind, CloverFontsApi, CloverFontSettings, CloverInstalledFont } from "../../sdk/shared/public";
 import { choiceOf, type FontSettings, normalizeChoice, type SystemFontFamily } from "../../shared/fonts";
 import { Channel } from "../../shared/ipc";
 import { invoke, subscribe } from "./bridge";

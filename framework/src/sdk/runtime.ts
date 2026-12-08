@@ -1,9 +1,10 @@
 import type { Bridge, HostEnvironment, NtClientApi, PacketApi, PluginStorage } from "../clovernt.gen";
-import type { CloverLogger } from "../shared/log";
-import type { CloverFontsApi, CloverRendererBridgeApi, CloverRuntimeApi } from "../shared/public";
-import type { CloverUiApi } from "../shared/settings";
 import type { CloverEvents } from "./events";
 import type { LoadedPlugin, LoaderConfig, TypedPluginConfig } from "./plugin";
+import type { CloverLogger } from "./shared/log";
+import type { CloverFontsApi, CloverRendererBridgeApi, CloverRuntimeApi } from "./shared/public";
+import type { CloverUiApi } from "./shared/settings";
+import { missingRuntimeBinding } from "./loader";
 
 export interface Deasync {
     loopWhile: (predicate: () => boolean) => void;
@@ -70,20 +71,29 @@ export interface RendererCloverApi {
 
 export type CloverApi = MainCloverApi | RendererCloverApi;
 
-function runtime(): CloverApi {
-    const api = (globalThis as { clovernt?: CloverApi }).clovernt;
-    if (!api) {
-        throw new Error("@clovernt/sdk: the CloverNT runtime is not available (the `clovernt` global is missing)");
+/**
+ * The runtime object installed by the framework, read on every access so a runtime installed after this copy loaded is
+ * the one plugins see.
+ */
+export function cloverntGlobal(): MainCloverApi {
+    const installed = (globalThis as { clovernt?: MainCloverApi }).clovernt;
+    if (!installed) {
+        throw missingRuntimeBinding("clovernt");
     }
-    return api;
+    return installed;
 }
 
-function proxy<T extends object>(): T {
-    return new Proxy({} as T, {
-        get: (_target, property) => (runtime() as unknown as Record<string | symbol, unknown>)[property],
-    });
+/** The renderer half of the runtime object, or `undefined` outside the settings renderer. */
+export function rendererGlobal(): RendererCloverApi | undefined {
+    return (cloverntGlobal() as unknown as { cloverntRenderer?: RendererCloverApi }).cloverntRenderer;
 }
 
-export const clovernt: MainCloverApi = /* @__PURE__ */ proxy();
+export const clovernt: MainCloverApi = new Proxy({}, {
+    get: (_target, property): unknown => Reflect.get(cloverntGlobal(), property),
+    set: (_target, property, value) => Reflect.set(cloverntGlobal(), property, value),
+    has: (_target, property) => property in cloverntGlobal(),
+}) as MainCloverApi;
 
-export const cloverntRenderer: RendererCloverApi = /* @__PURE__ */ proxy();
+export const cloverntRenderer: RendererCloverApi = new Proxy({}, {
+    get: (_target, property): unknown => Reflect.get(rendererGlobal() ?? {}, property),
+}) as RendererCloverApi;

@@ -32,25 +32,14 @@ jobs:
         uses: actions/download-artifact@v7
         with:
           name: CloverNT-SDK
-          path: sdk-dist
+          path: sdk-package
 
-      - name: Package
+      - name: Read version
         run: |
           set -euo pipefail
-          sha="$(git rev-parse --short HEAD)"
-          # Same string the runtime reports as ctx.version (see cmake/Version.cmake).
-          core_version="$(cmake -DFIELD=full -P cmake/Version.cmake 2>&1 | tail -n 1)"
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
-              version="${GITHUB_REF_NAME#v}"
-          else
-              version="0.0.0-dev.g${sha}"
-          fi
-          node framework/scripts/make-sdk-package.mjs \
-              --sdk-dir sdk-dist --out sdk-package \
-              --version "$version" --core-version "$core_version" --commit "$GITHUB_SHA"
           {
-              echo "SDK_VERSION=$version"
-              echo "CORE_SHA=$sha"
+              echo "SDK_VERSION=$(node -p 'require("./sdk-package/package.json").version')"
+              echo "CORE_SHA=$(git rev-parse --short HEAD)"
           } >> "$GITHUB_ENV"
 
       - name: Publish
