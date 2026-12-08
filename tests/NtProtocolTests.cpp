@@ -12,6 +12,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <array>
 #include <cassert>
 #include <cstdint>
 #include <filesystem>
@@ -688,8 +689,8 @@ void testVasProtocolCodecsAndHelpers() {
     assert(PacketFallback::buildGuildFullAvatarPendantUrl("https://cdn.example.com/p.png") ==
            "https://cdn.example.com/p.png");
 
-    const std::array reqUins = {123456789LL};
-    const auto                        fe1Req  = PacketFallback::encodeVasProfile0xfe1ByUinReq(reqUins);
+    constexpr std::array reqUins = {std::int64_t{123456789}};
+    const auto       fe1Req  = PacketFallback::encodeVasProfile0xfe1ByUinReq(reqUins);
     assert(ProtoReader::findVarint(fe1Req, 1) == 123456789ULL);
     const auto reqParams = ProtoReader::findBytes(fe1Req, 3);
     assert(reqParams.has_value());
