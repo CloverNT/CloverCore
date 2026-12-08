@@ -1,59 +1,85 @@
-import type { HostEnvironment } from "../clovernt.gen";
+import type { CloverDomApi, CloverPageApi } from "../sdk/shared/hooks";
 import { AboutPage } from "./about";
-import { createFontsApi } from "./core/fonts-api";
-import { createPluginBridgeApi } from "./core/plugin-bridge";
-import { createRuntimeApi } from "./core/runtime-api";
-import { createUiApi } from "./core/ui-api";
 import { uiRegistry } from "./core/ui-registry";
 import { SettingsHost } from "./settings/host";
 import { mountPanel } from "./settings/mount";
-import { injectStyles } from "./stylesheet";
+import { injectCoreStyles, injectStyles } from "./stylesheet";
 
-/** What plugins reach through `globalThis.clovernt` in the renderer. */
-function publishClovernt(): void {
-    const ui = createUiApi();
-    (globalThis as Record<string, unknown>).clovernt = {
-        env: { hasUI: true } as unknown as HostEnvironment,
-        ui,
-        runtime: createRuntimeApi(),
-        fonts: createFontsApi(),
-        bridge: createPluginBridgeApi(),
-        // Kept for page scripts that call the history-style name.
-        openSettings: (target = "overview") => ui.openSettings(target),
-    };
-}
-
-interface WindowType {
-    windowName: string;
-}
+const SETTINGS_LAYOUT_OBSERVED_SELECTORS = [
+    ".setting-layout .setting-tab .nav-bar",
+    ".setting-layout .setting-tab .nav-bar > .nav-item:not(.clovernt-nav-item)",
+    ".setting-layout .setting-main",
+    ".setting-layout .setting-main > .setting-title:not(.clovernt-setting-title)",
+    ".setting-layout .setting-main > .wrapper:not(.clovernt-host-wrapper)",
+    ".setting-layout .setting-main > .wrapper:not(.clovernt-host-wrapper) .q-scroll-view > *",
+].join(", ");
 
 async function main(): Promise<void> {
-    publishClovernt();
-    const registry = uiRegistry();
-    registry.setPanelFactory(mountPanel);
-    const ensureWindowType = (window as unknown as { waitForWindowTypeEnsure?: () => Promise<WindowType> })
-        .waitForWindowTypeEnsure;
-    if ((await ensureWindowType?.())?.windowName !== "SettingWindow") {
+    const clovernt = (globalThis as unknown as {
+        clovernt?: {
+            page: CloverPageApi;
+            dom: CloverDomApi;
+        };
+    }).clovernt;
+    if (!clovernt) {
         return;
     }
-    injectStyles();
-    const about = new AboutPage();
-    let scheduled = false;
-    const host = new SettingsHost(schedule);
-    function schedule(): void {
-        if (!scheduled) {
-            scheduled = true;
-            requestAnimationFrame(() => {
-                scheduled = false;
-                host.sync();
-                about.sync();
-            });
+    const { page, dom } = clovernt;
+    const registry = uiRegistry();
+    registry.setPanelFactory(mountPanel);
+    injectCoreStyles(dom);
+
+    let settingsMounted = false;
+    const mountSettingsWindowUi = (): void => {
+        if (settingsMounted) {
+            return;
         }
+        settingsMounted = true;
+        injectStyles(dom);
+
+        const about = new AboutPage();
+        let scheduled = false;
+        const host = new SettingsHost(schedule);
+
+        function schedule(): void {
+            if (!scheduled) {
+                scheduled = true;
+                requestAnimationFrame(() => {
+                    scheduled = false;
+                    host.sync();
+                    about.sync();
+                });
+            }
+        }
+
+        registry.subscribe(schedule);
+        about.observe(dom);
+        dom.observe(SETTINGS_LAYOUT_OBSERVED_SELECTORS, () => {
+            schedule();
+            return () => schedule();
+        });
+        page.onRouteChange(
+            () => {
+                host.leave();
+                schedule();
+            },
+            { immediate: false },
+        );
+        schedule();
+    };
+
+    const readyInfo = await page.whenReady();
+    if (readyInfo.kind === "setting") {
+        mountSettingsWindowUi();
     }
-    registry.subscribe(schedule);
-    new MutationObserver(schedule).observe(document, { childList: true, subtree: true });
-    addEventListener("hashchange", () => host.leave());
-    schedule();
+    else {
+        const stopRouteWatch = page.onRouteChange(info => {
+            if (info.kind === "setting") {
+                stopRouteWatch();
+                mountSettingsWindowUi();
+            }
+        });
+    }
 }
 
 void main().catch((error: unknown) => {

@@ -77,17 +77,17 @@
 }
 .clovernt-plugin-item__body {
     display: flex;
-    align-items: flex-start;
-    gap: 12px;
+    align-items: center;
+    gap: 14px;
 }
 .clovernt-plugin-item .clovernt-avatar {
-    width: 48px;
-    height: 48px;
+    width: 56px;
+    height: 56px;
     border-radius: 12px;
 }
 .clovernt-plugin-item .clovernt-avatar svg {
-    width: 24px;
-    height: 24px;
+    width: 26px;
+    height: 26px;
 }
 .clovernt-plugin-item__main {
     flex: 1;
@@ -130,13 +130,12 @@
     align-items: center;
     gap: 2px;
     flex-shrink: 0;
-    min-height: 48px;
 }
 .clovernt-plugin-item__actions .clovernt-state {
     margin-right: 8px;
 }
 .clovernt-plugin-item > .clovernt-alert {
-    margin: 10px 0 0 60px;
+    margin: 10px 0 0 70px;
 }
 .clovernt-plugin-item.is-off .clovernt-plugin-item__name {
     color: var(--text_secondary);

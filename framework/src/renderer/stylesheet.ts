@@ -1,3 +1,4 @@
+import type { CloverDomApi, CloverStyleHandle } from "../sdk/shared/hooks";
 import about from "./about/about.css";
 import components from "./core/styles/components.css";
 import toast from "./core/styles/toast.css";
@@ -9,7 +10,13 @@ import overview from "./settings/styles/overview.css";
 import panel from "./settings/styles/panel.css";
 import plugins from "./settings/styles/plugins.css";
 
-const STYLE_ID = "clovernt-ui-styles";
+const UI_STYLE_ID = "ui-styles";
+
+export const coreCss = [
+    tokens,
+    components,
+    toast,
+].join("\n");
 
 export const css = [
     tokens,
@@ -24,8 +31,30 @@ export const css = [
     integration,
 ].join("\n");
 
-export function injectStyles(): void {
-    if (!document.getElementById(STYLE_ID)) {
-        document.head.append(Object.assign(document.createElement("style"), { id: STYLE_ID, textContent: css }));
+let styleHandle: CloverStyleHandle | undefined;
+let fullStylesApplied = false;
+
+function resolveDomApi(): CloverDomApi | undefined {
+    const g = globalThis as unknown as { clovernt?: { dom?: CloverDomApi } };
+    return g.clovernt?.dom;
+}
+
+export function injectCoreStyles(dom = resolveDomApi()): void {
+    if (styleHandle || !dom) {
+        return;
+    }
+    styleHandle = dom.injectStyle(coreCss, { id: UI_STYLE_ID });
+}
+
+export function injectStyles(dom = resolveDomApi()): void {
+    if (fullStylesApplied || !dom) {
+        return;
+    }
+    fullStylesApplied = true;
+    if (styleHandle) {
+        styleHandle.update(css);
+    }
+    else {
+        styleHandle = dom.injectStyle(css, { id: UI_STYLE_ID });
     }
 }

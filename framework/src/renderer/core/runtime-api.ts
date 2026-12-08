@@ -1,7 +1,7 @@
 import type { CloverFolder, CloverPluginActionResult, CloverRuntimeApi } from "../../sdk/shared/public";
 import { errorMessage } from "../../sdk/shared/errors";
 import { Channel, type OpenTargetRequest, type PluginActionRequest } from "../../shared/ipc";
-import { invoke, subscribe } from "./bridge";
+import { invoke, subscribe } from "./ipc-client";
 
 function requireId(method: string, id: unknown): string {
     if (typeof id !== "string" || !id.trim()) {
@@ -38,7 +38,11 @@ async function act(request: PluginActionRequest): Promise<CloverPluginActionResu
         : { ok, count };
 }
 
-async function pluginAction(method: string, action: "load" | "unload" | "reload", id: unknown) {
+async function pluginAction(
+    method: string,
+    action: "load" | "unload" | "reload" | "enable" | "disable",
+    id: unknown,
+) {
     const { ok, error } = await act({
         action,
         name: requireId(method, id),
@@ -55,6 +59,8 @@ export function createRuntimeApi(): CloverRuntimeApi {
         loadPlugin: (id: string) => pluginAction("loadPlugin", "load", id),
         unloadPlugin: (id: string) => pluginAction("unloadPlugin", "unload", id),
         reloadPlugin: (id: string) => pluginAction("reloadPlugin", "reload", id),
+        enablePlugin: (id: string) => pluginAction("enablePlugin", "enable", id),
+        disablePlugin: (id: string) => pluginAction("disablePlugin", "disable", id),
         rescan: () => act({ action: "rescan" }),
         async openFolder(target: CloverFolder) {
             const error = await invoke(Channel.OpenTarget, folderRequest(target));

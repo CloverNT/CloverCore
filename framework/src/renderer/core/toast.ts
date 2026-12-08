@@ -12,6 +12,9 @@ const ICON_BY_KIND: Record<ToastKind, string> = {
 let layer: HTMLElement | undefined;
 
 export function showToast(message: string, kind: ToastKind = "info", durationMs = 2600): void {
+    if (typeof document === "undefined" || !document.body) {
+        return;
+    }
     if (!layer?.isConnected) {
         layer = document.body.appendChild(h("div", "clovernt-toast-layer"));
     }

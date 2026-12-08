@@ -1,31 +1,107 @@
+import type {
+    Cleanup,
+    CloverChatApi,
+    CloverChatMessageContext,
+    CloverDomApi,
+    CloverDomObserveOptions,
+    CloverMenuItem,
+    CloverMenuProvider,
+    CloverMenuScope,
+    CloverPageApi,
+    CloverPageInfo,
+    CloverSelectOption,
+    CloverStoresApi,
+    CloverStyleHandle,
+    CloverStyleOptions,
+    CloverToastKind,
+    CloverUiButtonVariant,
+    CloverUiComponents,
+    CloverUiContent,
+    CloverUiTagColor,
+    CloverVueApi,
+    CloverVueApp,
+    CloverVueInstance,
+    CloverWebpackApi,
+    CloverWebpackModule,
+    CloverWindowKind,
+    ProtoAccessorPatch,
+    ProtoMethodWrapper,
+    ProtoPatch,
+    RouteMatcher,
+    StoreMatcher,
+    VueComponentHooks,
+    VueComponentMatcher,
+    WaitOptions,
+    WebpackExportFilter,
+    WebpackExportPatchContext,
+    WebpackExportPatcher,
+    WebpackModuleFilter,
+    WebpackTarget,
+} from "../../sdk/shared/hooks";
 import type { CloverLogger } from "../../sdk/shared/log";
 import type { CloverFontsApi, CloverRendererBridgeApi, CloverRuntimeApi } from "../../sdk/shared/public";
 import type { CloverUiApi } from "../../sdk/shared/settings";
 import type { RendererCloverApi } from "../runtime";
+import { lazySubProxy } from "../loader";
 import { cloverntRenderer } from "../runtime";
-import { openCloverSettings, registerSettingsPage, unregisterSettingsPage } from "../settings";
 
-export type { CloverFontsApi, CloverLogger, CloverRendererBridgeApi, CloverRuntimeApi, CloverUiApi, RendererCloverApi };
+export type {
+    Cleanup,
+    CloverChatApi,
+    CloverChatMessageContext,
+    CloverDomApi,
+    CloverDomObserveOptions,
+    CloverFontsApi,
+    CloverLogger,
+    CloverMenuItem,
+    CloverMenuProvider,
+    CloverMenuScope,
+    CloverPageApi,
+    CloverPageInfo,
+    CloverRendererBridgeApi,
+    CloverRuntimeApi,
+    CloverSelectOption,
+    CloverStoresApi,
+    CloverStyleHandle,
+    CloverStyleOptions,
+    CloverToastKind,
+    CloverUiApi,
+    CloverUiButtonVariant,
+    CloverUiComponents,
+    CloverUiContent,
+    CloverUiTagColor,
+    CloverVueApi,
+    CloverVueApp,
+    CloverVueInstance,
+    CloverWebpackApi,
+    CloverWebpackModule,
+    CloverWindowKind,
+    ProtoAccessorPatch,
+    ProtoMethodWrapper,
+    ProtoPatch,
+    RendererCloverApi,
+    RouteMatcher,
+    StoreMatcher,
+    VueComponentHooks,
+    VueComponentMatcher,
+    WaitOptions,
+    WebpackExportFilter,
+    WebpackExportPatchContext,
+    WebpackExportPatcher,
+    WebpackModuleFilter,
+    WebpackTarget,
+};
 
-function subProxy<T extends object>(select: () => T | undefined): T {
-    return new Proxy({} as T, {
-        get(_target, property) {
-            const obj = select() as Record<string | symbol, unknown> | undefined;
-            if (!obj) {
-                return;
-            }
-            const value = obj[property];
-            return typeof value === "function"
-                ? (value as (...args: unknown[]) => unknown).bind(obj)
-                : value;
-        },
-    });
-}
-
-export const ui: CloverUiApi = subProxy(() => cloverntRenderer.ui);
-export const runtime: CloverRuntimeApi = subProxy(() => cloverntRenderer.runtime);
-export const fonts: CloverFontsApi = subProxy(() => cloverntRenderer.fonts);
-export const bridge: CloverRendererBridgeApi = subProxy(() => cloverntRenderer.bridge);
+export const ui: CloverUiApi = lazySubProxy(() => cloverntRenderer.ui);
+export const runtime: CloverRuntimeApi = lazySubProxy(() => cloverntRenderer.runtime);
+export const fonts: CloverFontsApi = lazySubProxy(() => cloverntRenderer.fonts);
+export const bridge: CloverRendererBridgeApi = lazySubProxy(() => cloverntRenderer.bridge);
+export const page: CloverPageApi = lazySubProxy(() => cloverntRenderer.page);
+export const dom: CloverDomApi = lazySubProxy(() => cloverntRenderer.dom);
+export const webpack: CloverWebpackApi = lazySubProxy(() => cloverntRenderer.webpack);
+export const stores: CloverStoresApi = lazySubProxy(() => cloverntRenderer.stores);
+export const vue: CloverVueApi = lazySubProxy(() => cloverntRenderer.vue);
+export const chat: CloverChatApi = lazySubProxy(() => cloverntRenderer.chat);
 
 export function log(scope: string): CloverLogger {
     return cloverntRenderer.log(scope);
@@ -43,5 +119,5 @@ export function on(channel: string, listener: (...args: unknown[]) => void): () 
     return cloverntRenderer.on(channel, listener);
 }
 
-export { cloverntRenderer, openCloverSettings, registerSettingsPage, unregisterSettingsPage };
+export { cloverntRenderer };
 export default cloverntRenderer;

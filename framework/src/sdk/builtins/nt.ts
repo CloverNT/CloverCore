@@ -24,20 +24,13 @@ import type {
     NtUserApi,
     NtVasApi,
 } from "../../clovernt.gen";
+import { lazySubProxy } from "../loader";
 import { nt } from "../nt";
 
 export * from "../nt";
 
 function domainProxy<K extends keyof NtClientApi>(key: K): NtClientApi[K] {
-    return new Proxy({}, {
-        get(_target, property) {
-            const sub = nt[key] as unknown as Record<string | symbol, unknown>;
-            const value = sub[property];
-            return typeof value === "function"
-                ? (value as (...args: unknown[]) => unknown).bind(sub)
-                : value;
-        },
-    }) as NtClientApi[K];
+    return lazySubProxy(() => nt[key] as NtClientApi[K] & object);
 }
 
 export function isReady(): boolean {
@@ -58,10 +51,8 @@ export const msg: NtMsgApi = domainProxy("msg");
 export const richMedia: NtRichMediaApi = domainProxy("richMedia");
 export const group: NtGroupApi = domainProxy("group");
 export const friend: NtFriendApi = domainProxy("friend");
-export const friends: NtFriendApi = domainProxy("friends");
 export const file: NtFileApi = domainProxy("file");
 export const user: NtUserApi = domainProxy("user");
-export const profile: NtUserApi = domainProxy("profile");
 export const onlineStatus: NtOnlineStatusApi = domainProxy("onlineStatus");
 export const recent: NtRecentApi = domainProxy("recent");
 export const avatar: NtAvatarApi = domainProxy("avatar");

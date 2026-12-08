@@ -46,6 +46,16 @@ export interface CloverBinding {
     getActiveJsUnits: () => ActiveJsUnit[];
 
     setLifecycleHook: (hook: ((event: JsUnitLifecycleEvent) => void) | null) => void;
+
+    setContextDecorator?: (
+        decorator: ((
+            ctx: Record<string, unknown>,
+            ownerKey: string,
+            registerCleanup: (fn: () => void) => boolean,
+        ) => void) | null,
+    ) => void;
+
+    resolveCallerOwner?: () => string;
 }
 
 export function loadBinding(): CloverBinding {

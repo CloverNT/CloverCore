@@ -1,17 +1,10 @@
 import type { Credential, Encryption, O3Packet, Packet, PacketApi } from "../../clovernt.gen";
+import { lazySubProxy } from "../loader";
 import { clovernt } from "../runtime";
 
 export type { Credential, Encryption, O3Packet, Packet, PacketApi };
 
-export const packet: PacketApi = new Proxy({} as PacketApi, {
-    get(_target, property) {
-        const target = clovernt.packet as unknown as Record<string | symbol, unknown>;
-        const value = target[property];
-        return typeof value === "function"
-            ? (value as (...args: unknown[]) => unknown).bind(target)
-            : value;
-    },
-});
+export const packet: PacketApi = lazySubProxy(() => clovernt.packet);
 
 export function ready(): boolean {
     return clovernt.packet.ready();

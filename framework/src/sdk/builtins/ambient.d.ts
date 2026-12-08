@@ -33,8 +33,4 @@ declare module "clover:renderer" {
     export * from "@clovernt/sdk/builtins/renderer";
     export { default } from "@clovernt/sdk/builtins/renderer";
 }
-
-declare module "clover:settings" {
-    export * from "@clovernt/sdk/settings";
-}
 /* eslint-enable perfectionist/sort-exports */

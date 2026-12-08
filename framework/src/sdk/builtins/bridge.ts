@@ -6,6 +6,7 @@ import type {
     BridgeSharedMemoryOptions,
     BridgeStreamOptions,
 } from "../../clovernt.gen";
+import { lazySubProxy } from "../loader";
 import { clovernt } from "../runtime";
 
 export type {
@@ -17,15 +18,7 @@ export type {
     BridgeStreamOptions,
 };
 
-export const bridge: Bridge = new Proxy({} as Bridge, {
-    get(_target, property) {
-        const target = clovernt.bridge as unknown as Record<string | symbol, unknown>;
-        const value = target[property];
-        return typeof value === "function"
-            ? (value as (...args: unknown[]) => unknown).bind(target)
-            : value;
-    },
-});
+export const bridge: Bridge = lazySubProxy(() => clovernt.bridge);
 
 export function expose(name: string, value: unknown, options?: BridgeExposeOptions): void {
     clovernt.bridge.expose(name, value, options);

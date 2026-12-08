@@ -1,26 +1,61 @@
+import type { CloverIpcApi, CloverWindowsApi } from "../sdk/shared/hooks";
 import type { CloverLogger } from "../sdk/shared/log";
 import { errorMessage } from "../sdk/shared/errors";
 import { Channel } from "../shared/ipc";
 import { readAboutAssets } from "./assets";
 import { loadBinding } from "./binding";
 import { installBridgeGateway } from "./bridge-gateway";
-import { handle } from "./ipc";
+import { broadcast, broadcastToAll, handle } from "./ipc";
+import { createScopedIpcApi, installNtIpcInterceptor } from "./nt-ipc";
 import { installPluginEntries } from "./plugin-entries";
 import { collectPlugins, runPluginAction } from "./plugins";
 import { installCloverProtocol } from "./protocol";
 import { buildRuntimeInfo } from "./runtime-info";
 import { completeFonts, readFonts, saveFonts, settingsFile } from "./settings";
+import { ensureSettingsWindowWidth } from "./settings-window";
 import { openTarget } from "./shell";
 import { listSystemFonts } from "./system-fonts";
-import { broadcast, broadcastToAll, ensureSettingsWindowWidth } from "./windows";
+import {
+    createScopedWindowsApi,
+    installWindowsHook,
+    reportPageInfo,
+} from "./windows";
 
 const binding = loadBinding();
-const logger = (globalThis as unknown as { clovernt: { log: (scope: string) => CloverLogger } }).clovernt.log("clovernt-ui");
+const cloverGlobal = (globalThis as unknown as {
+    clovernt: {
+        log: (scope: string) => CloverLogger;
+        ipc?: CloverIpcApi;
+        windows?: CloverWindowsApi;
+    };
+}).clovernt;
+const logger = cloverGlobal.log("clovernt-ui");
 const uiSettings = settingsFile(binding.coreDir);
 
+installWindowsHook(logger);
+installNtIpcInterceptor(logger);
 installCloverProtocol(binding);
 installBridgeGateway(binding);
 installPluginEntries(binding, logger);
+
+const resolveOwner = (): string => binding.resolveCallerOwner?.() ?? "CloverCore";
+Object.defineProperties(cloverGlobal, {
+    ipc: {
+        configurable: true,
+        enumerable: true,
+        get: () => createScopedIpcApi(resolveOwner()),
+    },
+    windows: {
+        configurable: true,
+        enumerable: true,
+        get: () => createScopedWindowsApi(resolveOwner()),
+    },
+});
+
+binding.setContextDecorator?.((ctx, ownerKey, registerCleanup) => {
+    ctx.ipc = createScopedIpcApi(ownerKey, registerCleanup);
+    ctx.windows = createScopedWindowsApi(ownerKey, registerCleanup);
+});
 
 handle(Channel.GetRuntimeInfo, () => buildRuntimeInfo(binding));
 handle(Channel.GetAboutAssets, () => readAboutAssets());
@@ -32,6 +67,7 @@ handle(Channel.PluginAction, (_event, request) => {
 });
 handle(Channel.OpenTarget, (_event, request) => openTarget(binding, request));
 handle(Channel.EnsureWindowSize, event => ensureSettingsWindowWidth(event.sender));
+handle(Channel.ReportPageInfo, (event, info) => reportPageInfo(event.sender.id, info));
 handle(Channel.GetGuard, () => binding.getGuardLocked());
 handle(Channel.SetGuard, async (_event, request: unknown) => {
     if (

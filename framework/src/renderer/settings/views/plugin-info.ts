@@ -24,19 +24,27 @@ export function pluginAvatar(plugin: PluginItem): HTMLElement {
     return avatar(KIND_STYLE[plugin.kind].icon, plugin.kind, plugin.logoDataUrl);
 }
 
-export type PluginState = "on" | "off" | "failed";
+export type PluginState = "on" | "pendingDisable" | "disabled" | "off" | "failed";
 
 export const PLUGIN_STATE: Record<PluginState, { label: string; tone?: Tone }> = {
     on: { label: "已启用", tone: "ok" },
-    off: { label: "未启用" },
+    pendingDisable: { label: "重启后禁用", tone: "warn" },
+    disabled: { label: "已禁用" },
+    off: { label: "未加载" },
     failed: { label: "加载失败", tone: "error" },
 };
 
 export function pluginState(plugin: PluginItem, store: SettingsStore): PluginState {
+    if (plugin.loaded && plugin.disabled) {
+        return "pendingDisable";
+    }
     if (plugin.loaded) {
         return "on";
     }
-    return store.pluginErrors.has(plugin.id)
-        ? "failed"
+    if (store.pluginErrors.has(plugin.id)) {
+        return "failed";
+    }
+    return plugin.disabled
+        ? "disabled"
         : "off";
 }

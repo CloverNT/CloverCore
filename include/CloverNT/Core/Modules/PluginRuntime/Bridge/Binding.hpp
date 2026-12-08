@@ -101,7 +101,13 @@ private:
     static void setBridgeStreamSink(const v8::FunctionCallbackInfo<v8::Value>& args);
     static void getActiveJsUnits(const v8::FunctionCallbackInfo<v8::Value>& args);
     static void setLifecycleHook(const v8::FunctionCallbackInfo<v8::Value>& args);
+    static void setContextDecorator(const v8::FunctionCallbackInfo<v8::Value>& args);
+    static void resolveCallerOwner(const v8::FunctionCallbackInfo<v8::Value>& args);
 };
+
+[[nodiscard]] auto makeNoopCleanupFn(v8::Local<v8::Context> context) -> v8::Local<v8::Function>;
+[[nodiscard]] auto makeHeadlessIpcStub(v8::Local<v8::Context> context) -> v8::Local<v8::Object>;
+[[nodiscard]] auto makeHeadlessWindowsStub(v8::Local<v8::Context> context) -> v8::Local<v8::Object>;
 
 class Deasync {
 public:
@@ -126,6 +132,9 @@ private:
     static void load(const v8::FunctionCallbackInfo<v8::Value>& args);
     static void unload(const v8::FunctionCallbackInfo<v8::Value>& args);
     static void reload(const v8::FunctionCallbackInfo<v8::Value>& args);
+    static void enable(const v8::FunctionCallbackInfo<v8::Value>& args);
+    static void disable(const v8::FunctionCallbackInfo<v8::Value>& args);
+    static void isDisabled(const v8::FunctionCallbackInfo<v8::Value>& args);
     static void rescan(const v8::FunctionCallbackInfo<v8::Value>& args);
     static void registerLoader(const v8::FunctionCallbackInfo<v8::Value>& args);
     static void unregisterLoader(const v8::FunctionCallbackInfo<v8::Value>& args);

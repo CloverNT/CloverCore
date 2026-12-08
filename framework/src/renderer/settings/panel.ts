@@ -1,7 +1,7 @@
 import type { Route, View, ViewContext } from "./views/context";
 import { Channel } from "../../shared/ipc";
-import { subscribe } from "../core/bridge";
 import { h } from "../core/dom";
+import { subscribe } from "../core/ipc-client";
 import { uiRegistry } from "../core/ui-registry";
 import { SettingsStore } from "./store";
 import { developerView } from "./views/developer";

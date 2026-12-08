@@ -66,7 +66,7 @@ before(() => {
     buildSync({
         stdin: {
             resolveDir: resolve(__dirname, "../src"),
-            contents: "export * from \"./shared/trust\"; export * from \"./sdk/shared/errors\"; export * from \"./main/ipc\"; export {broadcast, broadcastToAll} from \"./main/windows\"; export {openTarget} from \"./main/shell\";",
+            contents: "export * from \"./shared/trust\"; export * from \"./sdk/shared/errors\"; export * from \"./main/ipc\"; export {openTarget} from \"./main/shell\";",
         },
         platform: "node",
         bundle: true,
@@ -145,7 +145,7 @@ let bootstrapSource;
 before(() => {
     const out = buildSync({
         entryPoints: [
-            resolve(__dirname, "../src/preload/main-world.ts"),
+            resolve(__dirname, "../src/renderer/runtime/main-world.ts"),
         ],
         platform: "browser",
         target: "chrome128",
@@ -422,4 +422,15 @@ test("broadcasts reach QQ's pages, and font changes reach every page", () => {
     assert.deepEqual(own.sent.map(([channel]) => channel), ["clovernt:ui:plugins-changed", "clovernt:ui:fonts-changed"]);
     assert.deepEqual(web.sent.map(([channel]) => channel), ["clovernt:ui:fonts-changed"]);
     assert.deepEqual(closed.sent, []);
+});
+
+test("built framework bundles match native runtime expected filenames and inline MAIN_WORLD_BOOTSTRAP", () => {
+    const fwDir = resolve(__dirname, "../dist/framework");
+    for (const expected of ["clovernt-main.cjs", "clovernt-preload.cjs", "clovernt-renderer.js"]) {
+        assert.ok(fs.existsSync(join(fwDir, expected)), `dist/framework/${expected} exists`);
+    }
+    const builtPreload = join(fwDir, "clovernt-preload.cjs");
+    const code = fs.readFileSync(builtPreload, "utf8");
+    assert.ok(!/\bMAIN_WORLD_BOOTSTRAP\b/.test(code), "MAIN_WORLD_BOOTSTRAP must be replaced at build time");
+    assert.ok(code.includes("__cloverntLoadRendererEntries__"), "inlined main-world bootstrap code is present in preload bundle");
 });

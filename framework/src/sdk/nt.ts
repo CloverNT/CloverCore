@@ -105,6 +105,7 @@ import type {
     WebCredentials,
     ZplanAvatarInfo,
 } from "../clovernt.gen";
+import { lazySubProxy } from "./loader";
 import { clovernt } from "./runtime";
 
 export type {
@@ -215,12 +216,4 @@ export type {
     ZplanAvatarInfo,
 };
 
-export const nt: NtClientApi = new Proxy({} as NtClientApi, {
-    get(_target, property) {
-        const client = clovernt.nt as unknown as Record<string | symbol, unknown>;
-        const value = client[property];
-        return typeof value === "function"
-            ? (value as (...args: unknown[]) => unknown).bind(client)
-            : value;
-    },
-});
+export const nt: NtClientApi = lazySubProxy(() => clovernt.nt);

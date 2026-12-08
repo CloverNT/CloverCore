@@ -14,7 +14,8 @@
 
 namespace CloverNT::Core::Modules::Resolver {
 
-inline constexpr std::string_view CorePluginName = "CloverCore";
+inline constexpr std::string_view CorePluginName     = "CloverCore";
+inline constexpr std::string_view DisabledMarkerFile = ".disabled";
 
 using ManifestMap = std::map<std::string, PluginRuntime::ManifestEntry, std::less<>>;
 using NameSet     = std::set<std::string, std::less<>>;
@@ -38,6 +39,7 @@ struct ParsedManifest {
 [[nodiscard]] bool supportsCurrentRuntime(PluginRuntime::SubPluginSpec const& spec);
 [[nodiscard]] bool manifestDependsOn(Plugin::Manifest const& manifest, std::string_view dependencyName);
 [[nodiscard]] bool pluginTouchesView(Plugin::Plugin const& plugin) noexcept;
+[[nodiscard]] bool isPluginDirectoryDisabled(std::filesystem::path const& directory) noexcept;
 
 [[nodiscard]] auto loadParsedManifest(std::filesystem::path const& directory) -> Expected<ParsedManifest>;
 [[nodiscard]] auto loadManifest(std::filesystem::path const& directory) -> Expected<Plugin::Manifest>;

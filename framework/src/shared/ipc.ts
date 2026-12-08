@@ -1,3 +1,4 @@
+import type { CloverPageInfo } from "../sdk/shared/hooks";
 import type {
     CloverFontSettings,
     CloverPluginDependency,
@@ -21,6 +22,7 @@ export const Channel = {
     GetFonts: "clovernt:ui:get-fonts",
     SetFonts: "clovernt:ui:set-fonts",
     ListSystemFonts: "clovernt:ui:list-system-fonts",
+    ReportPageInfo: "clovernt:page:report-info",
     PluginsChanged: "clovernt:ui:plugins-changed",
     GuardChanged: "clovernt:ui:guard-changed",
     FontsChanged: "clovernt:ui:fonts-changed",
@@ -55,7 +57,7 @@ export interface AboutAssets {
 }
 
 export type PluginActionRequest =
-    | { action: "load" | "unload" | "reload"; name: string }
+    | { action: "load" | "unload" | "reload" | "enable" | "disable"; name: string }
     | { action: "rescan" };
 
 export interface PluginActionResult {
@@ -106,6 +108,7 @@ export interface InvokeMap {
     [Channel.GetFonts]: { args: []; result: FontSettings };
     [Channel.SetFonts]: { args: [Partial<CloverFontSettings>]; result: FontSettings };
     [Channel.ListSystemFonts]: { args: []; result: SystemFontFamily[] };
+    [Channel.ReportPageInfo]: { args: [CloverPageInfo]; result: void };
     [Channel.BridgeInvoke]: { args: [targetPlugin: string, name: string, callArgs: unknown[]]; result: unknown };
     [Channel.BridgeInvokeWire]: { args: [targetPlugin: string, name: string, frame: Uint8Array]; result: Uint8Array };
     [Channel.BridgeSubscribe]: { args: [targetPlugin: string, name: string]; result: number };

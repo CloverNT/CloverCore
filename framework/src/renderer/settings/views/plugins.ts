@@ -19,7 +19,7 @@ import { ACTION_FAILED, type PluginAction } from "../store";
 import { pageElement, type View, type ViewContext } from "./context";
 import { KIND_STYLE, kindLabel, pluginAvatar } from "./plugin-info";
 
-type PluginFilter = "all" | "loaded" | "unloaded" | "native" | "js" | "mixed" | "external";
+type PluginFilter = "all" | "loaded" | "disabled" | "unloaded" | "native" | "js" | "mixed" | "external";
 
 const FILTERS: Record<PluginFilter, { label: string; test: (plugin: PluginItem) => boolean }> = {
     all: {
@@ -28,11 +28,15 @@ const FILTERS: Record<PluginFilter, { label: string; test: (plugin: PluginItem) 
     },
     loaded: {
         label: "已启用",
-        test: p => p.loaded,
+        test: p => p.loaded && !p.disabled,
+    },
+    disabled: {
+        label: "已禁用",
+        test: p => p.disabled,
     },
     unloaded: {
-        label: "未启用",
-        test: p => !p.loaded,
+        label: "未加载",
+        test: p => !p.loaded && !p.disabled,
     },
     native: {
         label: "Native",
@@ -59,7 +63,13 @@ const ENTRY_LABEL = {
     renderer: "Renderer",
 } as const;
 
-const PENDING_LABEL: Record<PluginAction, string> = { load: "正在启用", unload: "正在停用", reload: "正在重载" };
+const PENDING_LABEL: Record<PluginAction, string> = {
+    load: "正在加载",
+    unload: "正在停用",
+    reload: "正在重载",
+    enable: "正在启用",
+    disable: "正在禁用",
+};
 
 const FOCUS_HIGHLIGHT_MS = 1600;
 
@@ -93,11 +103,53 @@ function pluginActions(plugin: PluginItem, { store, push }: ViewContext): HTMLEl
     const pending = store.pendingPlugins.get(plugin.id);
     const busy = pending !== undefined;
     const pinned = plugin.loaded && !plugin.unloadable;
-    const [page] = uiRegistry().pagesForPlugin(plugin.name);
-    let toggleTitle = plugin.loaded ? "停用插件" : "启用插件";
-    if (pinned) {
-        toggleTitle = "常驻插件不支持热卸载";
+    const [page] = plugin.loaded
+        ? uiRegistry().pagesForPlugin(plugin.name)
+        : [];
+    const active = plugin.loaded && !plugin.disabled;
+
+    let toggleTitle = "启用插件";
+    if (plugin.disabled) {
+        toggleTitle = plugin.loaded
+            ? "恢复启用（移除 .disabled）"
+            : "启用插件（移除 .disabled）";
     }
+    else if (plugin.loaded) {
+        toggleTitle = pinned
+            ? "禁用插件（写入 .disabled，重启 QQ 后生效）"
+            : "禁用插件";
+    }
+    else {
+        toggleTitle = "加载并启用插件";
+    }
+
+    let middleAction: HTMLElement;
+    if (plugin.loaded) {
+        let reloadTitle = "热重载";
+        if (pinned) {
+            reloadTitle = "常驻插件不支持热重载";
+        }
+        else if (plugin.disabled) {
+            reloadTitle = "已标记禁用，恢复启用后可重载";
+        }
+        middleAction = iconButton(ICONS.refresh, {
+            title: reloadTitle,
+            disabled: busy || pinned || plugin.disabled,
+            spinning: pending === "reload",
+            onClick: () => void store.runPluginAction("reload", plugin),
+        });
+    }
+    else if (plugin.disabled) {
+        middleAction = iconSlot();
+    }
+    else {
+        middleAction = iconButton(ICONS.ban, {
+            title: "禁用插件（写入 .disabled，启动时不加载）",
+            disabled: busy,
+            onClick: () => void store.runPluginAction("disable", plugin),
+        });
+    }
+
     return h(
         "div",
         "clovernt-plugin-item__actions",
@@ -112,19 +164,12 @@ function pluginActions(plugin: PluginItem, { store, push }: ViewContext): HTMLEl
             title: "打开插件文件夹",
             onClick: () => void store.openTarget({ kind: "plugin", name: plugin.name }),
         }),
-        plugin.loaded
-            ? iconButton(ICONS.refresh, {
-                    title: pinned ? "常驻插件不支持热重载" : "热重载",
-                    disabled: busy || pinned,
-                    spinning: pending === "reload",
-                    onClick: () => void store.runPluginAction("reload", plugin),
-                })
-            : iconSlot(),
+        middleAction,
         toggleSwitch({
-            checked: plugin.loaded,
-            disabled: busy || pinned,
+            checked: active,
+            disabled: busy,
             title: toggleTitle,
-            onToggle: () => void store.runPluginAction(plugin.loaded ? "unload" : "load", plugin),
+            onToggle: () => void store.runPluginAction(active ? "disable" : "enable", plugin),
         }),
     );
 }
@@ -133,7 +178,7 @@ function pluginItem(plugin: PluginItem, ctx: ViewContext, highlighted: boolean):
     const { store } = ctx;
     const error = store.pluginErrors.get(plugin.id);
     let className = "clovernt-plugin-item";
-    if (!plugin.loaded)
+    if (!plugin.loaded || plugin.disabled)
         className += " is-off";
     if (store.pendingPlugins.has(plugin.id))
         className += " is-busy";
@@ -156,6 +201,7 @@ function pluginItem(plugin: PluginItem, ctx: ViewContext, highlighted: boolean):
                     plugin.version && h("span", "clovernt-plugin-item__ver clovernt-num", plugin.version),
                     tag(kindLabel(plugin), KIND_STYLE[plugin.kind].tag),
                     plugin.passive && tag("被动加载", "orange", "只在其他插件依赖它时加载"),
+                    plugin.loaded && plugin.disabled && tag("重启后禁用", "warn", "已创建 .disabled，重启 QQ 后不加载"),
                 ),
                 plugin.description && h("div", "clovernt-plugin-item__desc", plugin.description),
                 pluginMeta(plugin),
@@ -226,9 +272,15 @@ export function pluginsView(ctx: ViewContext, focus?: string): View {
     element.append(toolbar, filterBar, list);
 
     function renderFilters(): void {
-        const shown = (Object.keys(FILTERS) as PluginFilter[]).filter(
-            id => id !== "external" || filter === id || store.plugins.some(FILTERS.external.test),
-        );
+        const shown = (Object.keys(FILTERS) as PluginFilter[]).filter(id => {
+            if (id === "external") {
+                return filter === id || store.plugins.some(FILTERS.external.test);
+            }
+            if (id === "unloaded") {
+                return filter === id || store.plugins.some(FILTERS.unloaded.test);
+            }
+            return true;
+        });
         filterBar.replaceChildren(...shown.map(id => h(
             "button",
             {
@@ -306,11 +358,15 @@ export function pluginsView(ctx: ViewContext, focus?: string): View {
         const groups = [
             {
                 title: "已启用",
-                plugins: shown.filter(plugin => plugin.loaded),
+                plugins: shown.filter(plugin => plugin.loaded && !plugin.disabled),
             },
             {
-                title: "未启用",
-                plugins: shown.filter(plugin => !plugin.loaded),
+                title: "未加载",
+                plugins: shown.filter(plugin => !plugin.loaded && !plugin.disabled),
+            },
+            {
+                title: "已禁用",
+                plugins: shown.filter(plugin => plugin.disabled),
             },
         ].filter(entry => entry.plugins.length > 0);
         if (groups.length === 0) {

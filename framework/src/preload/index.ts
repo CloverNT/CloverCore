@@ -22,6 +22,7 @@ const ALLOWED_CLOVER_INVOKE = new Set<string>([
     Channel.GetFonts,
     Channel.SetFonts,
     Channel.ListSystemFonts,
+    Channel.ReportPageInfo,
     Channel.BridgeInvoke,
     Channel.BridgeInvokeWire,
     Channel.BridgeSubscribe,

@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import process from "node:process";
 import { defineConfig, type UserConfig } from "tsdown";
 
 const root = import.meta.dirname;
@@ -87,11 +88,6 @@ function sdkManifest() {
                 import: "./sdk/runtime.js",
                 default: "./sdk/runtime.js",
             },
-            "./settings": {
-                types: "./sdk/settings.d.ts",
-                import: "./sdk/settings.js",
-                default: "./sdk/settings.js",
-            },
         },
         main: "./sdk/index.js",
         types: "./sdk/index.d.ts",
@@ -121,16 +117,16 @@ function sdkManifest() {
 }
 
 /**
- * Builds the main process bootstrap, takes its minified code and returns the compiler `define` that inlines it. The
- * bootstrap must be minified on its own: the main bundle only sees it as a string literal.
+ * Builds the renderer main-world bootstrap, takes its minified code and returns the compiler `define` that inlines it
+ * into the preload bundle (`webFrame.executeJavaScript(MAIN_WORLD_BOOTSTRAP)`).
  */
-async function mainBootstrapDefine(): Promise<Record<string, string>> {
+async function mainWorldBootstrapDefine(): Promise<Record<string, string>> {
     // The nested build runs from this directory and would pick up this config again, so it runs without one.
     const { build } = await import("tsdown");
     const bundles = await build({
         config: false,
         cwd: root,
-        entry: join(root, "src", "preload", "main-world.ts"),
+        entry: join(root, "src", "renderer", "runtime", "main-world.ts"),
         format: "iife",
         outExtensions: () => ({ js: ".js" }),
         globalName: "CloverntMainWorld",
@@ -152,8 +148,7 @@ async function mainBootstrapDefine(): Promise<Record<string, string>> {
     };
 }
 
-/** The main process needs its bootstrap before bundling, so the bootstrap is built first and injected as a define. */
-async function configMain(name: string): Promise<UserConfig> {
+function configMain(name: string): UserConfig {
     return {
         entry: {
             [name]: join(root, "src", "main", "index.ts"),
@@ -170,14 +165,14 @@ async function configMain(name: string): Promise<UserConfig> {
         // Skips tsdown's bundled declaration step; `build:dts` emits the SDK declarations instead.
         tsconfig: "tsconfig.tsdown.json",
         outExtensions: () => ({ js: ".cjs" }),
-        define: await mainBootstrapDefine(),
         hooks: {
             "build:prepare": prepareFramework,
         },
     };
 }
 
-function configPreload(name: string): UserConfig {
+/** The preload bundle injects the main-world bootstrap, so the bootstrap is built first and inlined via `define`. */
+async function configPreload(name: string): Promise<UserConfig> {
     return {
         entry: {
             [name]: join(root, "src", "preload", "index.ts"),
@@ -194,6 +189,7 @@ function configPreload(name: string): UserConfig {
         // Skips tsdown's bundled declaration step; `build:dts` emits the SDK declarations instead.
         tsconfig: "tsconfig.tsdown.json",
         outExtensions: () => ({ js: ".cjs" }),
+        define: await mainWorldBootstrapDefine(),
     };
 }
 
@@ -214,6 +210,14 @@ function configRenderer(name: string): UserConfig {
         dts: false,
         sourcemap: false,
         plugins: [cssAsText],
+        hooks: {
+            "build:done": () => {
+                const iifeOut = join(frameworkDist, `${name}.iife.js`);
+                if (existsSync(iifeOut)) {
+                    renameSync(iifeOut, join(frameworkDist, `${name}.js`));
+                }
+            },
+        },
     };
 }
 
@@ -247,7 +251,7 @@ function configSdkDts(): UserConfig {
     // with the bundle it produces.
     return {
         entry: {
-            "clovernt-dts": join(root, "src", "sdk", "settings.ts"),
+            "clovernt-dts": join(root, "src", "sdk", "plugin.ts"),
         },
         outDir: sdkDist,
         clean: false,
@@ -290,7 +294,8 @@ function emitSdkDts(): void {
         },
         include: ["src/**/*.ts"],
     }, null, 4)}\n`);
-    const result = spawnSync(join(root, "node_modules", "typescript", "bin", "tsc"), [
+    const result = spawnSync(process.execPath, [
+        join(root, "node_modules", "typescript", "bin", "tsc"),
         "-p",
         join(tmp, "tsconfig.json"),
     ], { cwd: tmp, encoding: "utf8" });

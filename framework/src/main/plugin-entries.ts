@@ -6,10 +6,11 @@ import { join, posix, relative } from "node:path";
 import { ipcMain } from "electron";
 import { errorMessage } from "../sdk/shared/errors";
 import { Channel } from "../shared/ipc";
-import { handle, isTrustedSender } from "./ipc";
+import { broadcast, handle, isTrustedSender } from "./ipc";
 import { detectFileFormat } from "./module-format";
+import { clearNtIpcOwner } from "./nt-ipc";
 import { clearPreloadCompilerCache, compilePreloadBundle } from "./preload-compiler";
-import { broadcast } from "./windows";
+import { clearWindowsOwner, reloadWindows } from "./windows";
 
 function buildRendererEntry(unit: ActiveJsUnit, logger: CloverLogger): RendererEntry | null {
     if (!unit.rendererPath || !existsSync(unit.rendererPath)) {
@@ -97,14 +98,46 @@ export function installPluginEntries(binding: CloverBinding, logger: CloverLogge
         return entries;
     });
 
+    let reloadScheduled = false;
+    const scheduleReloadWindows = (): void => {
+        if (reloadScheduled) {
+            return;
+        }
+        reloadScheduled = true;
+        queueMicrotask(() => {
+            reloadScheduled = false;
+            reloadWindows();
+        });
+    };
+
     binding.setLifecycleHook(ev => {
         if (ev.type === "unload") {
             clearPreloadCompilerCache(ev.key);
+            clearNtIpcOwner(ev.key);
+            clearWindowsOwner(ev.key);
+            if (ev.hasPreload) {
+                scheduleReloadWindows();
+            }
+            else if (ev.hasRenderer) {
+                broadcast(Channel.RendererPluginUpdate, { action: "unload", name: ev.key });
+            }
             broadcast(Channel.PluginsChanged);
             return;
         }
 
         if (ev.type === "load") {
+            if (ev.hasPreload) {
+                scheduleReloadWindows();
+            }
+            else if (ev.hasRenderer) {
+                const unit = binding.getActiveJsUnits().find(u => u.key === ev.key);
+                const built = unit
+                    ? buildRendererEntry(unit, logger)
+                    : null;
+                if (built) {
+                    broadcast(Channel.RendererPluginUpdate, { action: "load", entry: built });
+                }
+            }
             broadcast(Channel.PluginsChanged);
         }
     });

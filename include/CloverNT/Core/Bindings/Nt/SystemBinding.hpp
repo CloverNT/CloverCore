@@ -69,16 +69,10 @@ public:
     [[nodiscard]] auto friendApi() noexcept -> NtFriendApi& {
         return mFriend;
     }
-    [[nodiscard]] auto friendsApi() noexcept -> NtFriendApi& {
-        return mFriend;
-    }
     [[nodiscard]] auto file() noexcept -> NtFileApi& {
         return mFile;
     }
     [[nodiscard]] auto user() noexcept -> NtUserApi& {
-        return mUser;
-    }
-    [[nodiscard]] auto profile() noexcept -> NtUserApi& {
         return mUser;
     }
     [[nodiscard]] auto onlineStatus() noexcept -> NtOnlineStatusApi& {
@@ -197,10 +191,8 @@ struct Alka::Bind<CloverNT::Core::Modules::bridge::NtClientApi>
                           Alka::prop<"richMedia", &C::richMedia>(),
                           Alka::prop<"group", &C::group>(),
                           Alka::prop<"friend", &C::friendApi>(),
-                          Alka::prop<"friends", &C::friendsApi>(),
                           Alka::prop<"file", &C::file>(),
                           Alka::prop<"user", &C::user>(),
-                          Alka::prop<"profile", &C::profile>(),
                           Alka::prop<"onlineStatus", &C::onlineStatus>(),
                           Alka::prop<"recent", &C::recent>(),
                           Alka::prop<"avatar", &C::avatar>(),

@@ -1,7 +1,12 @@
+import type {
+    CloverUiButtonVariant,
+    CloverUiContent,
+    CloverUiTagColor,
+} from "../../sdk/shared/hooks";
 import { h, pressable, svg } from "./dom";
 import { ICONS } from "./icons";
 
-export type Content = Node | string | false | null | undefined;
+export type Content = CloverUiContent;
 
 function contents(content: Content | Content[] | undefined): Content[] {
     return content === undefined
@@ -9,7 +14,7 @@ function contents(content: Content | Content[] | undefined): Content[] {
         : [content].flat();
 }
 
-export type ButtonVariant = "primary" | "secondary";
+export type ButtonVariant = CloverUiButtonVariant;
 export function button(
     label: string,
     options: { variant?: ButtonVariant; disabled?: boolean; title?: string; onClick: () => void },
@@ -80,9 +85,9 @@ export function toggleSwitch(options: {
     );
 }
 
-export type TagColor = "blue" | "grey" | "purple" | "orange" | "mixed" | Tone;
-
 export type Tone = "ok" | "warn" | "error";
+
+export type TagColor = CloverUiTagColor;
 
 const CUSTOM_TAGS: ReadonlySet<string> = new Set<TagColor>(["mixed", "ok", "warn", "error"]);
 
@@ -138,13 +143,17 @@ export function group(
 
 export function row(options: {
     title: Content | Content[];
-    tip?: string;
+    tip?: Content | Content[];
     wrapTip?: boolean;
     lead?: Node;
     tail?: Content | Content[];
     disabled?: boolean;
 }): HTMLElement {
     const { title, tip, wrapTip = false, lead, tail, disabled = false } = options;
+    const tipItems = contents(tip);
+    const tipTitle = !wrapTip && typeof tip === "string"
+        ? tip
+        : undefined;
     return h(
         "div",
         disabled ? "clovernt-row is-disabled" : "clovernt-row",
@@ -153,10 +162,10 @@ export function row(options: {
             "div",
             "clovernt-row__main",
             h("div", "clovernt-row__title", ...contents(title)),
-            tip && h("div", {
+            tipItems.length > 0 && h("div", {
                 class: wrapTip ? "clovernt-row__tip is-wrap" : "clovernt-row__tip",
-                title: wrapTip ? undefined : tip,
-            }, tip),
+                title: tipTitle,
+            }, ...tipItems),
         ),
         tail !== undefined && h("div", "clovernt-row__tail", ...contents(tail)),
     );

@@ -132,22 +132,25 @@ namespace {
     }
 
     void addDependencyClosure(std::string const& name, ManifestMap const& manifests, NameSet& selected) {
-        if (!selected.emplace(name).second) {
+        const auto manifestIt = manifests.find(name);
+        if (manifestIt == manifests.end() ||
+            (name != CorePluginName && isPluginDirectoryDisabled(manifestIt->second.directory))) {
             return;
         }
-        const auto manifestIt = manifests.find(name);
-        if (manifestIt == manifests.end()) {
+        if (!selected.emplace(name).second) {
             return;
         }
 
         for (const auto& dependency: manifestIt->second.manifest.dependencies | std::views::keys) {
-            if (manifests.contains(dependency)) {
+            if (auto depIt = manifests.find(dependency);
+                depIt != manifests.end() && !isPluginDirectoryDisabled(depIt->second.directory)) {
                 addDependencyClosure(dependency, manifests, selected);
             }
         }
         for (auto const& [dependency, version]: manifestIt->second.manifest.optionalDependencies) {
             if (auto dependencyIt = manifests.find(dependency);
-                dependencyIt != manifests.end() && versionMatches(dependencyIt->second.manifest, version)) {
+                dependencyIt != manifests.end() && !isPluginDirectoryDisabled(dependencyIt->second.directory) &&
+                versionMatches(dependencyIt->second.manifest, version)) {
                 addDependencyClosure(dependency, manifests, selected);
             }
         }
@@ -451,6 +454,14 @@ bool pluginTouchesView(Plugin::Plugin const& plugin) noexcept {
     return false;
 }
 
+bool isPluginDirectoryDisabled(std::filesystem::path const& directory) noexcept {
+    if (directory.empty()) {
+        return false;
+    }
+    std::error_code ec;
+    return std::filesystem::exists(directory / DisabledMarkerFile, ec) && !ec;
+}
+
 auto loadParsedManifest(std::filesystem::path const& directory) -> Expected<ParsedManifest> {
     ParsedManifest parsed;
     auto&          manifest     = parsed.manifest;
@@ -622,7 +633,7 @@ auto resolveLoadSet(ManifestMap const& manifests) -> LoadSet {
     selected.emplace(CorePluginName);
 
     for (auto const& [name, entry]: manifests) {
-        if (name == CorePluginName || entry.manifest.passive) {
+        if (name == CorePluginName || entry.manifest.passive || isPluginDirectoryDisabled(entry.directory)) {
             continue;
         }
         addDependencyClosure(name, manifests, selected);
@@ -641,16 +652,24 @@ auto resolveLoadSet(ManifestMap const& manifests) -> LoadSet {
 
             auto const& entryObj = manifestIt->second;
             auto const& manifest = entryObj.manifest;
-            bool        remove   = !supportsCurrentRuntime(manifest) ||
-                                   (manifest.type == "mixed" && !manifest.passive && entryObj.subPlugins.empty());
+            if (*it != CorePluginName && isPluginDirectoryDisabled(entryObj.directory)) {
+                it      = selected.erase(it);
+                changed = true;
+                continue;
+            }
+            bool remove = !supportsCurrentRuntime(manifest) ||
+                          (manifest.type == "mixed" && !manifest.passive && entryObj.subPlugins.empty());
             if (remove) {
                 errorLog += manifest.name + " skipped because platform or environment is not compatible\n";
             }
 
             for (auto const& [dependency, version]: manifest.dependencies) {
-                if (auto dependencyIt = manifests.find(dependency);
-                    dependencyIt == manifests.end() || !selected.contains(dependency) ||
-                    !versionMatches(dependencyIt->second.manifest, version)) {
+                auto dependencyIt = manifests.find(dependency);
+                if (dependencyIt != manifests.end() && isPluginDirectoryDisabled(dependencyIt->second.directory)) {
+                    remove = true;
+                    errorLog += manifest.name + " skipped because dependency " + dependency + " is disabled\n";
+                } else if (dependencyIt == manifests.end() || !selected.contains(dependency) ||
+                           !versionMatches(dependencyIt->second.manifest, version)) {
                     remove = true;
                     errorLog += manifest.name + " skipped because dependency " + dependency + " is missing\n";
                 }

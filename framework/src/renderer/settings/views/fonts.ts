@@ -16,7 +16,7 @@ import {
     previewCss,
     resolveFaces,
 } from "../../../shared/fonts";
-import { alert, Dropdown, type DropdownOption, group, stateLabel } from "../../core/components";
+import { alert, Dropdown, type DropdownOption, group, row, stateLabel } from "../../core/components";
 import { h } from "../../core/dom";
 import { pageElement, type View, type ViewContext } from "./context";
 
@@ -183,7 +183,7 @@ export function fontsView({ store }: ViewContext): View {
                 },
                 onChange: save,
             }),
-            nameTip: h("div", "clovernt-row__tip"),
+            nameTip: h("span"),
             regular: new Dropdown("常规字重", value => {
                 editor.choice = { ...editor.choice, regular: value };
                 save();
@@ -204,15 +204,6 @@ export function fontsView({ store }: ViewContext): View {
         editors[kind] = editor;
     }
 
-    const row = (title: string, tip: Node | string, control: Node) => h(
-        "div",
-        "clovernt-row",
-        h("div", "clovernt-row__main", h("div", "clovernt-row__title", title), typeof tip === "string"
-            ? h("div", "clovernt-row__tip", tip)
-            : tip),
-        h("div", "clovernt-row__tail", control),
-    );
-
     const element = pageElement();
     element.append(
         previewStyle,
@@ -220,8 +211,8 @@ export function fontsView({ store }: ViewContext): View {
         ...KINDS.map(kind => {
             const editor = editors[kind];
             editor.detail = [
-                row("常规", "普通文字用的分型", editor.regular.element),
-                row("粗体", "加粗文字用的分型", editor.bold.element),
+                row({ title: "常规", tip: "普通文字用的分型", tail: editor.regular.element }),
+                row({ title: "粗体", tip: "加粗文字用的分型", tail: editor.bold.element }),
                 editor.features,
             ];
             const reset = h("button", {
@@ -234,7 +225,12 @@ export function fontsView({ store }: ViewContext): View {
                 },
             }, "恢复默认");
             return group(TEXT[kind].title, [
-                row("字体", editor.nameTip, editor.input),
+                row({
+                    title: "字体",
+                    tip: editor.nameTip,
+                    wrapTip: true,
+                    tail: editor.input,
+                }),
                 ...editor.detail,
             ], { extra: reset });
         }),

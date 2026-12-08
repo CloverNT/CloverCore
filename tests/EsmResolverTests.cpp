@@ -118,7 +118,7 @@ void testSdkBuiltinsAndNodeBuiltins() {
     const auto sdkDir  = coreDir / "framework" / "sdk";
     writeTextFile(sdkDir / "sdk" / "index.js", "export {};\n");
     writeTextFile(sdkDir / "sdk" / "nt.js", "export {};\n");
-    writeTextFile(sdkDir / "sdk" / "settings.js", "export {};\n");
+    writeTextFile(sdkDir / "sdk" / "msg.js", "export {};\n");
     writeTextFile(sdkDir / "sdk" / "future-feature.js", "export {};\n");
     writeTextFile(sdkDir / "sdk" / "builtins" / "nt.js", "export {};\n");
     writeTextFile(sdkDir / "sdk" / "builtins" / "events.js", "export {};\n");
@@ -132,14 +132,15 @@ void testSdkBuiltinsAndNodeBuiltins() {
     writeTextFile(pluginEntry, "export default () => {};\n");
 
     EsmResolveOptions opts{
-            .referrerPath  = pluginEntry,
-            .referrerUrl   = EsmResolver::pathToFileUrl(pluginEntry),
-            .coreDir       = coreDir,
-            .pluginDir     = pluginEntry.parent_path(),
-            .isHeadless    = false,
-            .isNodeBuiltin = [](const std::string_view s) {
-                return s == "fs" || s == "node:fs" || s == "path" || s == "node:path";
-            },
+            .referrerPath = pluginEntry,
+            .referrerUrl  = EsmResolver::pathToFileUrl(pluginEntry),
+            .coreDir      = coreDir,
+            .pluginDir    = pluginEntry.parent_path(),
+            .isHeadless   = false,
+            .isNodeBuiltin =
+                    [](const std::string_view s) {
+                        return s == "fs" || s == "node:fs" || s == "path" || s == "node:path";
+                    },
     };
 
     const auto sdkMain = EsmResolver::resolve("@clovernt/sdk", opts);
@@ -153,9 +154,9 @@ void testSdkBuiltinsAndNodeBuiltins() {
     CHECK(cloverNt->kind == EsmResolvedKind::SdkFile);
     CHECK(std::filesystem::equivalent(cloverNt->filePath, sdkDir / "sdk" / "builtins" / "nt.js"));
 
-    const auto cloverSettings = EsmResolver::resolve("clover:settings", opts);
-    CHECK(cloverSettings.has_value());
-    CHECK(std::filesystem::equivalent(cloverSettings->filePath, sdkDir / "sdk" / "settings.js"));
+    const auto cloverMsg = EsmResolver::resolve("clover:msg", opts);
+    CHECK(cloverMsg.has_value());
+    CHECK(std::filesystem::equivalent(cloverMsg->filePath, sdkDir / "sdk" / "msg.js"));
 
     const auto cloverFutureBuiltin = EsmResolver::resolve("clover:future-builtin", opts);
     CHECK(cloverFutureBuiltin.has_value());
@@ -186,7 +187,8 @@ void testSdkBuiltinsAndNodeBuiltins() {
     const auto headlessElectron = EsmResolver::resolve("electron", opts);
     CHECK(headlessElectron.has_value());
     CHECK(headlessElectron->kind == EsmResolvedKind::SdkFile);
-    CHECK(std::filesystem::equivalent(headlessElectron->filePath, sdkDir / "sdk" / "builtins" / "electron-headless.js"));
+    CHECK(std::filesystem::equivalent(headlessElectron->filePath,
+                                      sdkDir / "sdk" / "builtins" / "electron-headless.js"));
     const auto bareFs = EsmResolver::resolve("fs", opts);
     CHECK(bareFs.has_value());
     CHECK(bareFs->kind == EsmResolvedKind::BuiltinOrCjs);

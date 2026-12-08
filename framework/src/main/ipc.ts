@@ -1,6 +1,6 @@
-import type { InvokeChannel, InvokeMap } from "../shared/ipc";
+import type { EventMap, InvokeChannel, InvokeMap } from "../shared/ipc";
 
-import { ipcMain, type IpcMainInvokeEvent } from "electron";
+import { ipcMain, type IpcMainInvokeEvent, webContents } from "electron";
 import { isTrustedOrigin } from "../shared/trust";
 
 export type Handler<C extends InvokeChannel> = (
@@ -19,4 +19,20 @@ export function handle<C extends InvokeChannel>(channel: C, handler: Handler<C>,
         }
         return (handler as (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown)(event, ...args);
     });
+}
+
+export function broadcast<E extends keyof EventMap>(channel: E, ...args: EventMap[E]): void {
+    for (const contents of webContents.getAllWebContents()) {
+        if (!contents.isDestroyed() && isTrustedOrigin(contents.mainFrame?.origin)) {
+            contents.send(channel, ...args);
+        }
+    }
+}
+
+export function broadcastToAll<E extends keyof EventMap>(channel: E, ...args: EventMap[E]): void {
+    for (const contents of webContents.getAllWebContents()) {
+        if (!contents.isDestroyed()) {
+            contents.send(channel, ...args);
+        }
+    }
 }

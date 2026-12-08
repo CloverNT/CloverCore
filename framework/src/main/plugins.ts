@@ -9,7 +9,7 @@ import type {
 } from "../shared/ipc";
 
 import type { CloverBinding } from "./binding";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import process from "node:process";
 import { readPluginLogo } from "./plugin-logo";
@@ -144,6 +144,7 @@ function toItem(scan: PluginScan, pluginsDir: string): PluginItem {
         description: scan.description,
         passive: scan.passive,
         loaded: scan.loaded,
+        disabled: Boolean(scan.disabled) || existsSync(join(directory, ".disabled")),
         unloadable: scan.unloadable,
         logoDataUrl: typeof manifest.logo === "string"
             ? readPluginLogo(directory, manifest.logo)
@@ -161,7 +162,9 @@ export function collectPlugins(binding: CloverBinding): PluginItem[] {
         .scan()
         .filter(scan => !scan.builtin)
         .map(scan => toItem(scan, binding.pluginsDir))
-        .sort((a, b) => Number(b.loaded) - Number(a.loaded) || a.name.localeCompare(b.name, "zh-CN"));
+        .sort((a, b) => Number(b.loaded && !b.disabled) - Number(a.loaded && !a.disabled)
+            || Number(!b.disabled) - Number(!a.disabled)
+            || a.name.localeCompare(b.name, "zh-CN"));
 }
 
 export function runPluginAction(binding: CloverBinding, request: PluginActionRequest): PluginActionResult {
@@ -176,7 +179,9 @@ export function runPluginAction(binding: CloverBinding, request: PluginActionReq
             break;
         case "load":
         case "unload":
-        case "reload": {
+        case "reload":
+        case "enable":
+        case "disable": {
             if (typeof request.name !== "string" || request.name.length === 0) {
                 throw new TypeError(`Invalid plugin name for action '${request.action}'`);
             }
@@ -186,8 +191,14 @@ export function runPluginAction(binding: CloverBinding, request: PluginActionReq
             else if (request.action === "unload") {
                 result = manager.unloadWithResult(request.name);
             }
-            else {
+            else if (request.action === "reload") {
                 result = manager.reloadWithResult(request.name);
+            }
+            else if (request.action === "enable") {
+                result = manager.enableWithResult(request.name);
+            }
+            else {
+                result = manager.disableWithResult(request.name);
             }
             break;
         }

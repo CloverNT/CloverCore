@@ -236,6 +236,14 @@ test("runPluginAction validates action kind and plugin name", () => {
                 calls.push(["reload", name]);
                 return { ok: true, error: "", count: 0 };
             },
+            enableWithResult: name => {
+                calls.push(["enable", name]);
+                return { ok: true, error: "", count: 0 };
+            },
+            disableWithResult: name => {
+                calls.push(["disable", name]);
+                return { ok: true, error: "", count: 0 };
+            },
             rescanWithResult: () => {
                 calls.push(["rescan"]);
                 return { ok: true, error: "", count: 2 };
@@ -249,9 +257,21 @@ test("runPluginAction validates action kind and plugin name", () => {
         error: "",
         count: 0,
     });
+    assert.deepEqual(runPluginAction(binding, { action: "disable", name: "cloverjs:Greeting" }), {
+        ok: true,
+        error: "",
+        count: 0,
+    });
+    assert.deepEqual(runPluginAction(binding, { action: "enable", name: "cloverjs:Greeting" }), {
+        ok: true,
+        error: "",
+        count: 0,
+    });
     assert.deepEqual(calls, [
         ["rescan"],
         ["reload", "cloverjs:Greeting"],
+        ["disable", "cloverjs:Greeting"],
+        ["enable", "cloverjs:Greeting"],
     ]);
 
     assert.throws(() => runPluginAction(binding, null), TypeError);
@@ -353,4 +373,50 @@ test("mixed plugins map clovermixed to kind 'mixed' and aggregate active platfor
     assert.deepEqual(calls, [
         ["reload", "clovermixed:HybridDemo"],
     ]);
+});
+
+test("collectPlugins reflects .disabled marker file and orders active plugins before disabled ones", () => {
+    const pluginsDir = fs.mkdtempSync(join(scratch, "plugins-disabled-"));
+    const alphaDir = join(pluginsDir, "Alpha");
+    const betaDir = join(pluginsDir, "Beta");
+    fs.mkdirSync(alphaDir);
+    fs.mkdirSync(betaDir);
+    fs.writeFileSync(join(alphaDir, "clover.json"), JSON.stringify({ name: "Alpha", type: "js", entry: "index.js" }));
+    fs.writeFileSync(join(betaDir, "clover.json"), JSON.stringify({ name: "Beta", type: "js", entry: "index.js" }));
+    fs.writeFileSync(join(alphaDir, ".disabled"), "");
+
+    const binding = {
+        pluginsDir,
+        pluginManager: {
+            scan: () => [
+                {
+                    name: "cloverjs:Alpha",
+                    type: "cloverjs",
+                    loaded: false,
+                    disabled: true,
+                    unloadable: true,
+                    builtin: false,
+                    passive: false,
+                },
+                {
+                    name: "cloverjs:Beta",
+                    type: "cloverjs",
+                    loaded: true,
+                    disabled: false,
+                    unloadable: true,
+                    builtin: false,
+                    passive: false,
+                },
+            ],
+        },
+    };
+
+    const items = collectPlugins(binding);
+    assert.deepEqual(
+        items.map(p => ({ name: p.name, loaded: p.loaded, disabled: p.disabled })),
+        [
+            { name: "Beta", loaded: true, disabled: false },
+            { name: "Alpha", loaded: false, disabled: true },
+        ],
+    );
 });

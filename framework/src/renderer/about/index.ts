@@ -1,7 +1,8 @@
+import type { Cleanup, CloverDomApi } from "../../sdk/shared/hooks";
 import { Channel, type RuntimeInfo } from "../../shared/ipc";
-import { invoke } from "../core/bridge";
 import { h, pressable, svg } from "../core/dom";
 import { ICONS } from "../core/icons";
+import { invoke } from "../core/ipc-client";
 import { platformName } from "../core/platform";
 import { PROJECT } from "../core/project";
 import { showToast } from "../core/toast";
@@ -212,24 +213,35 @@ class AboutStage {
 }
 
 export class AboutPage {
+    private container: HTMLElement | undefined;
     private stage: AboutStage | undefined;
 
+    observe(dom: CloverDomApi): Cleanup {
+        return dom.observe(".setting-main .about-container", container => {
+            this.container = container;
+            this.sync();
+            return () => {
+                if (this.container === container) {
+                    this.container = undefined;
+                }
+                if (this.stage?.container === container) {
+                    this.stage.dispose();
+                    this.stage = undefined;
+                }
+            };
+        });
+    }
+
     sync(): void {
-        if (!uiRegistry().aboutEnabled) {
+        if (!uiRegistry().aboutEnabled || !this.container?.isConnected) {
             this.stage?.dispose();
             this.stage = undefined;
             return;
         }
-        const container = document.querySelector<HTMLElement>(".setting-main .about-container");
-        if (!container) {
+        if (this.stage?.container !== this.container) {
             this.stage?.dispose();
-            this.stage = undefined;
-            return;
-        }
-        if (this.stage?.container !== container) {
-            this.stage?.dispose();
-            this.stage = new AboutStage(container);
-            container.append(this.stage.element);
+            this.stage = new AboutStage(this.container);
+            this.container.append(this.stage.element);
         }
         this.stage.sync();
     }

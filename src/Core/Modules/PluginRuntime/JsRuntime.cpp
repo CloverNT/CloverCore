@@ -100,6 +100,7 @@ namespace {
         v8::Global<v8::Function>                                                               originalProcessDlopen;
         v8::Global<v8::Function>                                                               patchedProcessDlopen;
         v8::Global<v8::Function>                                                               lifecycleNotifyHook;
+        v8::Global<v8::Function>                                                               contextDecoratorHook;
         v8::Global<v8::Function>                                                               rendererLogListener;
         v8::Global<v8::Function>                                                               sessionCreatedListener;
         v8::Global<v8::Function>                                                               appQuitListener;
@@ -342,7 +343,12 @@ void JsRuntime::State::drivePendingPlugins() {
                     key, res.has_value(), res ? std::string_view{} : std::string_view{res.error().message});
         }
     }
-    if (!Host::isHeadless() && anyLoadedTouchesView) {
+    bool hasLifecycleHook = false;
+    {
+        std::lock_guard lock(mMutex);
+        hasLifecycleHook = !mLifecycleNotifyHook.IsEmpty();
+    }
+    if (!Host::isHeadless() && anyLoadedTouchesView && !hasLifecycleHook) {
         if (isOnMainThread()) {
             reloadAllWindows();
         } else {
@@ -621,6 +627,7 @@ void JsRuntime::State::abandonHandlesOffThread() noexcept {
         leaked->originalProcessDlopen   = std::move(mOriginalProcessDlopen);
         leaked->patchedProcessDlopen    = std::move(mPatchedProcessDlopen);
         leaked->lifecycleNotifyHook     = std::move(mLifecycleNotifyHook);
+        leaked->contextDecoratorHook    = std::move(mContextDecoratorHook);
         leaked->rendererLogListener     = std::move(mRendererLogListener);
         leaked->sessionCreatedListener  = std::move(mSessionCreatedListener);
         leaked->appQuitListener         = std::move(mAppQuitListener);
@@ -633,8 +640,8 @@ void JsRuntime::State::abandonHandlesOffThread() noexcept {
             mEsmLoader->abandonOffThread();
             leaked->esmLoader = std::move(mEsmLoader);
         }
-        leaked->alkaDispatcher          = std::move(mAlkaDispatcher);
-        mLoadingRecord                  = nullptr;
+        leaked->alkaDispatcher = std::move(mAlkaDispatcher);
+        mLoadingRecord         = nullptr;
 
         mEnv      = nullptr;
         mIsolate  = nullptr;
@@ -938,6 +945,7 @@ void JsRuntime::State::detachState() {
     mPatchedProcessDlopen.Reset();
     mProcessDlopenPatched = false;
     mLifecycleNotifyHook.Reset();
+    mContextDecoratorHook.Reset();
     mReloadEpochs.clear();
     mActiveOwnerStack.clear();
     mRendererLogListener.Reset();

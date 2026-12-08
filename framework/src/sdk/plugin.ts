@@ -7,25 +7,12 @@ import type {
     PacketApi,
     PluginConfig,
     PluginListing,
-    PluginScan,
     PluginStorage,
     ReadyEvent,
 } from "../clovernt.gen";
 import type { CloverEvents } from "./events";
+import type { Cleanup, CloverIpcApi, CloverWindowsApi } from "./shared/hooks";
 import type { CloverLogger } from "./shared/log";
-import type { CloverPluginLifecycleResult, CloverPluginLoader, CloverPluginUnitDescriptor } from "./shared/public";
-
-export type LoadedPlugin = PluginListing;
-
-export type DiscoveredPlugin = PluginScan;
-
-export type PluginUnitDescriptor = CloverPluginUnitDescriptor;
-
-export type LifecycleResult = CloverPluginLifecycleResult;
-
-export type LoaderConfig = CloverPluginLoader;
-
-export type EnvironmentInfo = HostEnvironment;
 
 export interface TypedPluginConfig<T extends Record<string, unknown> = Record<string, unknown>>
     extends Omit<PluginConfig, "all" | "get" | "set" | "patch"> {
@@ -44,21 +31,23 @@ export interface CloverContext {
     readonly pluginsDir: string;
     readonly configDir: string;
     readonly dataDir: string;
-    readonly env: EnvironmentInfo;
-    readonly plugins: LoadedPlugin[];
+    readonly env: HostEnvironment;
+    readonly plugins: PluginListing[];
     readonly logger: CloverLogger;
     readonly events: CloverEvents;
     readonly bridge: Bridge;
     readonly packet: PacketApi;
     readonly nt: NtClientApi;
+    readonly ipc: CloverIpcApi;
+    readonly windows: CloverWindowsApi;
     readonly storage: PluginStorage;
     readonly electron: typeof import("electron");
     readonly app: {
-        on: (event: string, listener: (...args: any[]) => void) => void;
+        on: (event: string, listener: (...args: any[]) => void) => Cleanup;
     };
     readonly ipcMain: {
-        on: (channel: string, listener: (...args: any[]) => void) => void;
-        handle: (channel: string, listener: (...args: any[]) => unknown) => void;
+        on: (channel: string, listener: (...args: any[]) => void) => Cleanup;
+        handle: (channel: string, listener: (...args: any[]) => unknown) => Cleanup;
     };
 
     config: <T extends Record<string, unknown> = Record<string, unknown>>(defaults?: T) => TypedPluginConfig<T>;
@@ -69,7 +58,7 @@ export interface CloverContext {
             details: OnHeadersReceivedListenerDetails,
             callback: (response: HeadersReceivedResponse) => void,
         ) => void,
-    ) => void;
+    ) => Cleanup;
 
     setTimeout: (handler: (...args: any[]) => void, ms?: number, ...args: any[]) => NodeJS.Timeout;
 
@@ -77,7 +66,7 @@ export interface CloverContext {
 
     onReady: (fn: (event?: ReadyEvent) => unknown) => void;
 
-    onUnload: (fn: () => void) => void;
+    onUnload: (fn: () => void) => Cleanup;
 }
 
 export interface PluginHooks {

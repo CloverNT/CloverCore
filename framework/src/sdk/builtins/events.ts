@@ -1,18 +1,11 @@
 import type { CloverEvents } from "../events";
 import { EventPriority } from "../events";
+import { lazySubProxy } from "../loader";
 import { clovernt } from "../runtime";
 
 export * from "../events";
 
-export const events: CloverEvents = new Proxy({} as CloverEvents, {
-    get(_target, property) {
-        const bus = clovernt.events as unknown as Record<string | symbol, unknown>;
-        const value = bus[property];
-        return typeof value === "function"
-            ? (value as (...args: unknown[]) => unknown).bind(bus)
-            : value;
-    },
-});
+export const events: CloverEvents = lazySubProxy(() => clovernt.events);
 
 export const on: CloverEvents["on"] = ((...args: Parameters<CloverEvents["on"]>) => (clovernt.events.on as (...a: unknown[]) => number)(...args)) as CloverEvents["on"];
 

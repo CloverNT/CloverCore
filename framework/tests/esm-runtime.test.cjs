@@ -189,7 +189,7 @@ test("resolveBuiltinSdkFile generically resolves clover:* and @clovernt/sdk/* wi
 
     const ntSdk = join(sdkDir, "sdk", "nt.js");
     const ntBuiltin = join(sdkDir, "sdk", "builtins", "nt.js");
-    const settingsSdk = join(sdkDir, "sdk", "settings.js");
+    const msgSdk = join(sdkDir, "sdk", "msg.js");
     const customBuiltin = join(sdkDir, "sdk", "builtins", "custom-mod.js");
     const customSdk = join(sdkDir, "sdk", "extra-mod.js");
     const ambientDecl = join(sdkDir, "sdk", "builtins", "ambient.d.js");
@@ -198,7 +198,7 @@ test("resolveBuiltinSdkFile generically resolves clover:* and @clovernt/sdk/* wi
     for (const f of [
         ntSdk,
         ntBuiltin,
-        settingsSdk,
+        msgSdk,
         customBuiltin,
         customSdk,
         ambientDecl,
@@ -208,7 +208,7 @@ test("resolveBuiltinSdkFile generically resolves clover:* and @clovernt/sdk/* wi
     }
 
     assert.equal(helpers.resolveBuiltinSdkFile(sdkDir, "clover:nt"), fs.realpathSync(ntBuiltin));
-    assert.equal(helpers.resolveBuiltinSdkFile(sdkDir, "clover:settings"), fs.realpathSync(settingsSdk));
+    assert.equal(helpers.resolveBuiltinSdkFile(sdkDir, "clover:msg"), fs.realpathSync(msgSdk));
     assert.equal(helpers.resolveBuiltinSdkFile(sdkDir, "clover:custom-mod"), fs.realpathSync(customBuiltin));
     assert.equal(helpers.resolveBuiltinSdkFile(sdkDir, "clover:extra-mod"), fs.realpathSync(customSdk));
     assert.equal(helpers.resolveBuiltinSdkFile(sdkDir, "@clovernt/sdk/nt"), fs.realpathSync(ntSdk));

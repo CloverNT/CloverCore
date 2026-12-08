@@ -328,6 +328,111 @@ namespace {
         });
     }
 
+    void
+    executeDisposer(JsRuntime::State& state, const v8::Local<v8::Context> context, v8::Isolate* isolate, Disposer& d) {
+        switch (d.kind) {
+        case Disposer::Kind::RemoveListener:
+            if (!d.target.IsEmpty() && !d.listener.IsEmpty()) {
+                invokeMethod(context,
+                             d.target.Get(isolate),
+                             "removeListener",
+                             {v8Str(isolate, d.key), d.listener.Get(isolate)});
+            }
+            break;
+        case Disposer::Kind::RemoveHandler:
+            if (!d.target.IsEmpty()) {
+                invokeMethod(context, d.target.Get(isolate), "removeHandler", {v8Str(isolate, d.key)});
+            }
+            break;
+        case Disposer::Kind::RemoveHeadersReceived:
+            if (!d.target.IsEmpty()) {
+                const auto webReq  = d.target.Get(isolate);
+                const auto entryId = d.headersHandlerId;
+                for (auto it = state.mHeadersMuxes.begin(); it != state.mHeadersMuxes.end(); ++it) {
+                    if (const auto& mux = *it;
+                        mux && !mux->webRequest.IsEmpty() && mux->webRequest.Get(isolate)->StrictEquals(webReq)) {
+                        std::erase_if(mux->entries, [entryId](const auto& e) { return e.id == entryId; });
+                        if (mux->entries.empty()) {
+                            invokeMethod(context, webReq, "onHeadersReceived", {v8::Null(isolate)});
+                            state.mHeadersMuxes.erase(it);
+                        }
+                        break;
+                    }
+                }
+            }
+            break;
+        case Disposer::Kind::ClearTimer:
+            if (!d.timerId.IsEmpty()) {
+                invokeMethod(context,
+                             context->Global(),
+                             d.interval ? "clearInterval" : "clearTimeout",
+                             {d.timerId.Get(isolate)});
+            }
+            break;
+        case Disposer::Kind::CallFn:
+            if (!d.fn.IsEmpty()) {
+                (void) d.fn.Get(isolate)->Call(context, context->Global(), 0, nullptr);
+            }
+            break;
+        }
+    }
+
+    void onEarlyDispose(const v8::FunctionCallbackInfo<v8::Value>& args) {
+        guardedCallback(args, [&] {
+            v8::Isolate* isolate = args.GetIsolate();
+            const auto   context = isolate->GetCurrentContext();
+            if (!args.Data()->IsArray()) {
+                return;
+            }
+            const auto           wrapData = args.Data().As<v8::Array>();
+            v8::Local<v8::Value> bindVal;
+            v8::Local<v8::Value> idVal;
+            v8::Local<v8::Value> runVal;
+            if (!wrapData->Get(context, 0).ToLocal(&bindVal) || !wrapData->Get(context, 1).ToLocal(&idVal) ||
+                !wrapData->Get(context, 2).ToLocal(&runVal) || !bindVal->IsExternal() || !idVal->IsBigInt()) {
+                return;
+            }
+            const auto* binding = static_cast<PluginBinding*>(bindVal.As<v8::External>()->Value());
+            if (binding == nullptr || !binding->alive.load(std::memory_order_acquire)) {
+                return;
+            }
+            auto* state = binding->state.load(std::memory_order_acquire);
+            auto* rec   = binding->record.load(std::memory_order_acquire);
+            if (state == nullptr || rec == nullptr) {
+                return;
+            }
+            bool                lossless{};
+            const std::uint64_t targetId  = idVal.As<v8::BigInt>()->Uint64Value(&lossless);
+            const bool          runAction = runVal->BooleanValue(isolate);
+            const auto          it =
+                    std::ranges::find_if(rec->disposers, [targetId](const Disposer& d) { return d.id == targetId; });
+            if (it == rec->disposers.end()) {
+                return;
+            }
+            Disposer removed = std::move(*it);
+            rec->disposers.erase(it);
+            if (runAction && !gShuttingDown) {
+                const v8::TryCatch tryCatch(isolate);
+                executeDisposer(*state, context, isolate, removed);
+            }
+        });
+    }
+
+    [[nodiscard]] auto makeDisposerCleanup(PluginBinding*               binding,
+                                           const v8::Local<v8::Context> context,
+                                           const std::uint64_t          disposerId,
+                                           const bool                   runAction) -> v8::Local<v8::Function> {
+        if (disposerId == 0 || binding == nullptr) {
+            return makeNoopCleanupFn(context);
+        }
+        v8::Isolate* isolate  = v8::Isolate::GetCurrent();
+        const auto   wrapData = v8::Array::New(isolate, 3);
+        (void) wrapData->Set(context, 0, v8::External::New(isolate, binding));
+        (void) wrapData->Set(context, 1, v8::BigInt::NewFromUnsigned(isolate, disposerId));
+        (void) wrapData->Set(context, 2, v8::Boolean::New(isolate, runAction));
+        return makeFn(context, &onEarlyDispose, wrapData);
+    }
+
 } // namespace
 
 void CloverContext::invalidateBindings(JsRuntime::State& state, const JsPluginRecord* record) {
@@ -355,99 +460,119 @@ auto CloverContext::liveBinding(const v8::FunctionCallbackInfo<v8::Value>& args)
     return binding;
 }
 
-void CloverContext::pushListenerDisposer(const PluginBinding*          binding,
+auto CloverContext::pushListenerDisposer(PluginBinding*                binding,
                                          v8::Isolate*                  isolate,
                                          const v8::Local<v8::Object>   target,
                                          const std::string&            key,
-                                         const v8::Local<v8::Function> listener) {
-    auto* rec = binding->record.load(std::memory_order_acquire);
-    if (rec == nullptr) {
-        return;
+                                         const v8::Local<v8::Function> listener) -> std::uint64_t {
+    auto* state = binding->state.load(std::memory_order_acquire);
+    auto* rec   = binding->record.load(std::memory_order_acquire);
+    if (state == nullptr || rec == nullptr) {
+        return 0;
     }
-    Disposer disposer;
+    const std::uint64_t id = state->mNextDisposerId++;
+    Disposer            disposer;
+    disposer.id   = id;
     disposer.kind = Disposer::Kind::RemoveListener;
     disposer.target.Reset(isolate, target);
     disposer.key = key;
     disposer.listener.Reset(isolate, listener);
     rec->disposers.push_back(std::move(disposer));
+    return id;
 }
 
 void CloverContext::appOn(const v8::FunctionCallbackInfo<v8::Value>& args) {
     guardedCallback(args, [&] {
-        const auto* binding = liveBinding(args);
+        v8::Isolate* isolate = args.GetIsolate();
+        const auto   context = isolate->GetCurrentContext();
+        auto*        binding = liveBinding(args);
         if (binding == nullptr) {
+            args.GetReturnValue().Set(makeNoopCleanupFn(context));
             return;
         }
         const auto* state = binding->state.load(std::memory_order_acquire);
         if (state == nullptr || args.Length() < 2 || !args[1]->IsFunction() || state->mApp.IsEmpty()) {
+            args.GetReturnValue().Set(makeNoopCleanupFn(context));
             return;
         }
-        v8::Isolate* isolate = args.GetIsolate();
-        const auto   context = isolate->GetCurrentContext();
-        const auto   app     = state->mApp.Get(isolate);
+        const auto app = state->mApp.Get(isolate);
         invokeMethod(context, app, "on", {args[0], args[1]});
-        pushListenerDisposer(binding, isolate, app, toUtf8(isolate, args[0]), args[1].As<v8::Function>());
+        const auto id =
+                pushListenerDisposer(binding, isolate, app, toUtf8(isolate, args[0]), args[1].As<v8::Function>());
+        args.GetReturnValue().Set(makeDisposerCleanup(binding, context, id, /*runAction=*/true));
     });
 }
 
 void CloverContext::ipcOn(const v8::FunctionCallbackInfo<v8::Value>& args) {
     guardedCallback(args, [&] {
-        const auto* binding = liveBinding(args);
+        v8::Isolate* isolate = args.GetIsolate();
+        const auto   context = isolate->GetCurrentContext();
+        auto*        binding = liveBinding(args);
         if (binding == nullptr) {
+            args.GetReturnValue().Set(makeNoopCleanupFn(context));
             return;
         }
         const auto* state = binding->state.load(std::memory_order_acquire);
         if (state == nullptr || args.Length() < 2 || !args[1]->IsFunction() || state->mIpcMain.IsEmpty()) {
+            args.GetReturnValue().Set(makeNoopCleanupFn(context));
             return;
         }
-        v8::Isolate* isolate = args.GetIsolate();
-        const auto   context = isolate->GetCurrentContext();
-        const auto   ipc     = state->mIpcMain.Get(isolate);
+        const auto ipc = state->mIpcMain.Get(isolate);
         invokeMethod(context, ipc, "on", {args[0], args[1]});
-        pushListenerDisposer(binding, isolate, ipc, toUtf8(isolate, args[0]), args[1].As<v8::Function>());
+        const auto id =
+                pushListenerDisposer(binding, isolate, ipc, toUtf8(isolate, args[0]), args[1].As<v8::Function>());
+        args.GetReturnValue().Set(makeDisposerCleanup(binding, context, id, /*runAction=*/true));
     });
 }
 
 void CloverContext::ipcHandle(const v8::FunctionCallbackInfo<v8::Value>& args) {
     guardedCallback(args, [&] {
-        const auto* binding = liveBinding(args);
-        if (binding == nullptr) {
-            return;
-        }
-        const auto* state = binding->state.load(std::memory_order_acquire);
-        auto*       rec   = binding->record.load(std::memory_order_acquire);
-        if (state == nullptr || rec == nullptr || args.Length() < 2 || !args[1]->IsFunction() ||
-            state->mIpcMain.IsEmpty()) {
-            return;
-        }
         v8::Isolate* isolate = args.GetIsolate();
         const auto   context = isolate->GetCurrentContext();
-        const auto   ipc     = state->mIpcMain.Get(isolate);
+        auto*        binding = liveBinding(args);
+        if (binding == nullptr) {
+            args.GetReturnValue().Set(makeNoopCleanupFn(context));
+            return;
+        }
+        auto* state = binding->state.load(std::memory_order_acquire);
+        auto* rec   = binding->record.load(std::memory_order_acquire);
+        if (state == nullptr || rec == nullptr || args.Length() < 2 || !args[1]->IsFunction() ||
+            state->mIpcMain.IsEmpty()) {
+            args.GetReturnValue().Set(makeNoopCleanupFn(context));
+            return;
+        }
+        const auto ipc = state->mIpcMain.Get(isolate);
         invokeMethod(context, ipc, "handle", {args[0], args[1]});
-        Disposer disposer;
+        const std::uint64_t id = state->mNextDisposerId++;
+        Disposer            disposer;
+        disposer.id   = id;
         disposer.kind = Disposer::Kind::RemoveHandler;
         disposer.target.Reset(isolate, ipc);
         disposer.key = toUtf8(isolate, args[0]);
         rec->disposers.push_back(std::move(disposer));
+        args.GetReturnValue().Set(makeDisposerCleanup(binding, context, id, /*runAction=*/true));
     });
 }
 
 void CloverContext::onHeadersReceived(const v8::FunctionCallbackInfo<v8::Value>& args) {
     guardedCallback(args, [&] {
-        const auto* binding = liveBinding(args);
+        v8::Isolate* isolate = args.GetIsolate();
+        const auto   context = isolate->GetCurrentContext();
+        auto*        binding = liveBinding(args);
         if (binding == nullptr || args.Length() < 2 || !args[0]->IsObject() || !args[1]->IsFunction()) {
+            args.GetReturnValue().Set(makeNoopCleanupFn(context));
             return;
         }
         auto* state = binding->state.load(std::memory_order_acquire);
         auto* rec   = binding->record.load(std::memory_order_acquire);
         if (state == nullptr || rec == nullptr) {
+            args.GetReturnValue().Set(makeNoopCleanupFn(context));
             return;
         }
-        v8::Isolate*               isolate   = args.GetIsolate();
-        const auto                 context   = isolate->GetCurrentContext();
         const auto                 session   = args[0].As<v8::Object>();
         const v8::Local<v8::Value> webReqVal = getProp(context, session, "webRequest");
         if (webReqVal.IsEmpty() || !webReqVal->IsObject()) {
+            args.GetReturnValue().Set(makeNoopCleanupFn(context));
             return;
         }
         const auto webRequest = webReqVal.As<v8::Object>();
@@ -479,11 +604,14 @@ void CloverContext::onHeadersReceived(const v8::FunctionCallbackInfo<v8::Value>&
         id                            = handlerId;
         listener.Reset(isolate, args[1].As<v8::Function>());
 
-        Disposer disposer;
+        const std::uint64_t disposerId = state->mNextDisposerId++;
+        Disposer            disposer;
+        disposer.id               = disposerId;
         disposer.kind             = Disposer::Kind::RemoveHeadersReceived;
         disposer.headersHandlerId = handlerId;
         disposer.target.Reset(isolate, webRequest);
         rec->disposers.push_back(std::move(disposer));
+        args.GetReturnValue().Set(makeDisposerCleanup(binding, context, disposerId, /*runAction=*/true));
     });
 }
 
@@ -603,18 +731,48 @@ void CloverContext::onReady(const v8::FunctionCallbackInfo<v8::Value>& args) {
 
 void CloverContext::onUnload(const v8::FunctionCallbackInfo<v8::Value>& args) {
     guardedCallback(args, [&] {
-        const auto* binding = liveBinding(args);
+        v8::Isolate* isolate = args.GetIsolate();
+        const auto   context = isolate->GetCurrentContext();
+        auto*        binding = liveBinding(args);
         if (binding == nullptr || args.Length() < 1 || !args[0]->IsFunction()) {
+            args.GetReturnValue().Set(makeNoopCleanupFn(context));
             return;
         }
-        auto* rec = binding->record.load(std::memory_order_acquire);
-        if (rec == nullptr) {
+        auto* state = binding->state.load(std::memory_order_acquire);
+        auto* rec   = binding->record.load(std::memory_order_acquire);
+        if (state == nullptr || rec == nullptr) {
+            args.GetReturnValue().Set(makeNoopCleanupFn(context));
+            return;
+        }
+        const std::uint64_t id = state->mNextDisposerId++;
+        Disposer            disposer;
+        disposer.id   = id;
+        disposer.kind = Disposer::Kind::CallFn;
+        disposer.fn.Reset(isolate, args[0].As<v8::Function>());
+        rec->disposers.push_back(std::move(disposer));
+        args.GetReturnValue().Set(makeDisposerCleanup(binding, context, id, /*runAction=*/false));
+    });
+}
+
+void CloverContext::registerDisposer(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    guardedCallback(args, [&] {
+        const auto* binding = liveBinding(args);
+        if (binding == nullptr || args.Length() < 1 || !args[0]->IsFunction()) {
+            args.GetReturnValue().Set(false);
+            return;
+        }
+        auto* state = binding->state.load(std::memory_order_acquire);
+        auto* rec   = binding->record.load(std::memory_order_acquire);
+        if (state == nullptr || rec == nullptr) {
+            args.GetReturnValue().Set(false);
             return;
         }
         Disposer disposer;
+        disposer.id   = state->mNextDisposerId++;
         disposer.kind = Disposer::Kind::CallFn;
         disposer.fn.Reset(args.GetIsolate(), args[0].As<v8::Function>());
         rec->disposers.push_back(std::move(disposer));
+        args.GetReturnValue().Set(true);
     });
 }
 
@@ -672,6 +830,30 @@ auto CloverContext::create(JsRuntime::State& state, const v8::Local<v8::Context>
     } else {
         setProp(context, ctxObj, "nt", mintNtClient(context, state));
     }
+    setProp(context, ctxObj, "ipc", makeHeadlessIpcStub(context));
+    setProp(context, ctxObj, "windows", makeHeadlessWindowsStub(context));
+
+    v8::Local<v8::Function> decorator;
+    {
+        std::lock_guard lock(state.mMutex);
+        if (!state.mContextDecoratorHook.IsEmpty()) {
+            decorator = state.mContextDecoratorHook.Get(isolate);
+        }
+    }
+    if (!decorator.IsEmpty()) {
+        const v8::TryCatch   tryCatch(isolate);
+        v8::Local<v8::Value> argv[3]{
+                ctxObj,
+                v8Str(isolate, ownerKey),
+                makeFn(context, &CloverContext::registerDisposer, bext),
+        };
+        (void) decorator->Call(context, context->Global(), 3, argv);
+        if (tryCatch.HasCaught()) {
+            JsRuntime::State::logger().error("CloverContext decorator threw for '{}': {}",
+                                             ownerKey,
+                                             describeException(isolate, context, tryCatch));
+        }
+    }
     return ctxObj;
 }
 
@@ -680,57 +862,12 @@ void CloverContext::runDisposers(JsRuntime::State&            state,
                                  JsPluginRecord&              record,
                                  std::vector<std::string>&    errors) {
     v8::Isolate* isolate = v8::Isolate::GetCurrent();
-    for (auto disposers = std::exchange(record.disposers, {});
-         auto& [kind, target, key, listener, timerId, timerToken, headersHandlerId, interval, fn]:
-         std::views::reverse(disposers)) {
-        (void) timerToken;
-        if (gShuttingDown && kind != Disposer::Kind::CallFn) {
+    for (auto disposers = std::exchange(record.disposers, {}); auto& d: std::views::reverse(disposers)) {
+        if (gShuttingDown && d.kind != Disposer::Kind::CallFn) {
             continue;
         }
         const v8::TryCatch tryCatch(isolate);
-        switch (kind) {
-        case Disposer::Kind::RemoveListener:
-            if (!target.IsEmpty() && !listener.IsEmpty()) {
-                invokeMethod(
-                        context, target.Get(isolate), "removeListener", {v8Str(isolate, key), listener.Get(isolate)});
-            }
-            break;
-        case Disposer::Kind::RemoveHandler:
-            if (!target.IsEmpty()) {
-                invokeMethod(context, target.Get(isolate), "removeHandler", {v8Str(isolate, key)});
-            }
-            break;
-        case Disposer::Kind::RemoveHeadersReceived:
-            if (!target.IsEmpty()) {
-                const auto webReq = target.Get(isolate);
-                for (auto it = state.mHeadersMuxes.begin(); it != state.mHeadersMuxes.end(); ++it) {
-                    if (const auto& mux = *it;
-                        mux && !mux->webRequest.IsEmpty() && mux->webRequest.Get(isolate)->StrictEquals(webReq)) {
-                        std::erase_if(mux->entries,
-                                      [headersHandlerId](const auto& e) { return e.id == headersHandlerId; });
-                        if (mux->entries.empty()) {
-                            invokeMethod(context, webReq, "onHeadersReceived", {v8::Null(isolate)});
-                            state.mHeadersMuxes.erase(it);
-                        }
-                        break;
-                    }
-                }
-            }
-            break;
-        case Disposer::Kind::ClearTimer:
-            if (!timerId.IsEmpty()) {
-                invokeMethod(context,
-                             context->Global(),
-                             interval ? "clearInterval" : "clearTimeout",
-                             {timerId.Get(isolate)});
-            }
-            break;
-        case Disposer::Kind::CallFn:
-            if (!fn.IsEmpty()) {
-                (void) fn.Get(isolate)->Call(context, context->Global(), 0, nullptr);
-            }
-            break;
-        }
+        executeDisposer(state, context, isolate, d);
         if (tryCatch.HasCaught()) {
             JsRuntime::State::logger().error(
                     "Plugin '{}' disposer threw: {}", record.name, describeException(isolate, context, tryCatch));
@@ -895,7 +1032,7 @@ void PluginLifecycle::onAsyncModuleFulfilled(const v8::FunctionCallbackInfo<v8::
             return;
         }
 
-        const v8::Local<v8::Value>              exports = args.Length() > 0 ? args[0] : v8::Undefined(isolate).As<v8::Value>();
+        const v8::Local<v8::Value> exports = args.Length() > 0 ? args[0] : v8::Undefined(isolate).As<v8::Value>();
         const JsRuntime::State::ActiveOwnerScope ownerScope(*state, cont->key);
         if (const auto activated = activateLoadedModule(*state, context, *record, exports); !activated) {
             const bool touchesView = record->preloadPath.has_value() || record->rendererPath.has_value();
@@ -1015,7 +1152,7 @@ auto PluginLifecycle::load(JsRuntime::State& state, const Plugin::JsPlugin& plug
         };
 
         const JsRuntime::State::ActiveOwnerScope ownerScope(state, key);
-        const auto loaded = state.loadEntryModule(context, *record->mainPath, *record);
+        const auto                               loaded = state.loadEntryModule(context, *record->mainPath, *record);
         if (!loaded) {
             rollback();
             return unexpected(loaded.error());
@@ -1158,9 +1295,14 @@ auto PluginLifecycle::reload(JsRuntime::State& state, const std::string_view nam
     }
     const bool newTouchesView = plugin->preloadEntry().has_value() || plugin->rendererEntry().has_value();
 
-    auto unloaded = unload(state, name);
-    auto loaded   = load(state, *plugin);
-    if (!Host::isHeadless() && (oldTouchesView || (loaded && newTouchesView))) {
+    auto unloaded         = unload(state, name);
+    auto loaded           = load(state, *plugin);
+    bool hasLifecycleHook = false;
+    {
+        std::lock_guard lock(state.mMutex);
+        hasLifecycleHook = !state.mLifecycleNotifyHook.IsEmpty();
+    }
+    if (!Host::isHeadless() && !hasLifecycleHook && (oldTouchesView || (loaded && newTouchesView))) {
         state.reloadAllWindows();
     }
     if (!loaded) {

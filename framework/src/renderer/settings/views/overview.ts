@@ -13,7 +13,13 @@ import { kindLabel, PLUGIN_STATE, pluginAvatar, pluginState, type PluginState } 
 
 const PLUGIN_PREVIEW_LIMIT = 8;
 
-const PREVIEW_ORDER: Record<PluginState, number> = { failed: 0, on: 1, off: 2 };
+const PREVIEW_ORDER: Record<PluginState, number> = {
+    failed: 0,
+    pendingDisable: 1,
+    on: 2,
+    off: 3,
+    disabled: 4,
+};
 
 interface Issue {
     tone: "warn" | "error";
@@ -45,14 +51,22 @@ function pluginSummary({ store }: ViewContext): string {
     if (store.plugins.length === 0) {
         return "还没有安装插件";
     }
-    const counts: Record<PluginState, number> = { on: 0, off: 0, failed: 0 };
+    const counts: Record<PluginState, number> = {
+        on: 0,
+        pendingDisable: 0,
+        disabled: 0,
+        off: 0,
+        failed: 0,
+    };
     for (const plugin of store.plugins) {
         counts[pluginState(plugin, store)]++;
     }
     return [
         `${counts.on} 个插件已启用`,
+        counts.pendingDisable > 0 && `${counts.pendingDisable} 个重启后禁用`,
         counts.failed > 0 && `${counts.failed} 个加载失败`,
-        counts.off > 0 && `${counts.off} 个未启用`,
+        counts.disabled > 0 && `${counts.disabled} 个已禁用`,
+        counts.off > 0 && `${counts.off} 个未加载`,
     ].filter(Boolean).join("，");
 }
 

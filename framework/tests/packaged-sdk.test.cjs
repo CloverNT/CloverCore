@@ -43,10 +43,7 @@ test("published SDK resolves in a downstream plugin without exposing framework D
         "encodeWireVoid",
         "fnv1a64",
         "nt",
-        "openCloverSettings",
-        "registerSettingsPage",
         "seg",
-        "unregisterSettingsPage",
     ]);
     assert.equal(sdk.definePlugin(setup), setup);
     assert.equal(sdk.EventPriority.Monitor, -128);
@@ -71,17 +68,6 @@ test("published SDK resolves in a downstream plugin without exposing framework D
     assert.equal(sdk.Peers.group(987654).chatType, sdk.ChatType.Group);
     assert.equal(sdk.Peers.group(987654).peerUid, "987654");
 
-    const unsubNoop = sdk.registerSettingsPage({
-        id: "headless-safe",
-        title: "Safe",
-        render: () => {
-        },
-    });
-    assert.equal(typeof unsubNoop, "function");
-    unsubNoop();
-    assert.equal(sdk.unregisterSettingsPage("headless-safe"), false);
-    assert.equal(sdk.openCloverSettings(), false);
-
     const sampleSchema = sdk.Wire.struct({ seq: sdk.Wire.u32, tag: sdk.Wire.str });
     const encodedSample = sdk.encodeWire(sampleSchema, { seq: 7, tag: "sdk" });
     assert.deepEqual(sdk.decodeWire(sampleSchema, encodedSample), { seq: 7, tag: "sdk" });
@@ -90,27 +76,48 @@ test("published SDK resolves in a downstream plugin without exposing framework D
     const builtinEvents = await import(pathToFileURL(join(output, "sdk", "builtins", "events.js")).href);
     const builtinBridge = await import(pathToFileURL(join(output, "sdk", "builtins", "bridge.js")).href);
     const builtinStorage = await import(pathToFileURL(join(output, "sdk", "builtins", "storage.js")).href);
+    const builtinRenderer = await import(pathToFileURL(join(output, "sdk", "builtins", "renderer.js")).href);
     const builtinElectron = await import(pathToFileURL(join(output, "sdk", "builtins", "electron-headless.js")).href);
     assert.equal(typeof builtinNt.msg, "object");
     assert.equal(typeof builtinNt.auth, "object");
+    assert.equal(typeof builtinNt.friend, "object");
+    assert.equal(typeof builtinNt.user, "object");
+    assert.equal(builtinNt.friends, undefined);
+    assert.equal(builtinNt.profile, undefined);
     assert.equal(typeof builtinNt.vas, "object");
     assert.equal(typeof builtinNt.isReady, "function");
     assert.equal(typeof builtinEvents.on, "function");
     assert.equal(typeof builtinBridge.handle, "function");
     assert.equal(typeof builtinStorage.config, "function");
+    for (const key of [
+        "ui",
+        "runtime",
+        "fonts",
+        "bridge",
+        "page",
+        "dom",
+        "webpack",
+        "stores",
+        "vue",
+        "chat",
+    ]) {
+        assert.equal(typeof builtinRenderer[key], "object", `clover:renderer exports ${key}`);
+    }
+    assert.equal(builtinRenderer.registerSettingsPage, undefined);
     assert.equal(builtinElectron.app.isReady(), false);
     assert.deepEqual(builtinElectron.BrowserWindow.getAllWindows(), []);
 
     writeFileSync(join(consumer, "consumer.ts"), [
-        "import {ChatType, clovernt, decodeWire, definePlugin, encodeWire, EventPriority, MessageBuilder, nt, Peers, registerSettingsPage, seg, Wire, type Bridge, type CloverBuiltinEventMap, type CloverContext, type CloverRendererBridgeApi, type EnvironmentInfo, type InferWire, type LoadedPlugin, type NtClientApi, type Packet, type SettingsPageConfig, type SettingsPagePlacement} from \"@clovernt/sdk\";",
+        "import {ChatType, clovernt, decodeWire, definePlugin, encodeWire, EventPriority, MessageBuilder, nt, Peers, seg, Wire, type Bridge, type CloverBuiltinEventMap, type CloverContext, type CloverRendererBridgeApi, type HostEnvironment, type InferWire, type NtClientApi, type Packet, type PluginListing, type SettingsPageConfig, type SettingsPagePlacement} from \"@clovernt/sdk\";",
         "import {nt as subpathNt} from \"@clovernt/sdk/nt\";",
         "import {MessageBuilder as SubpathBuilder, seg as subpathSeg} from \"@clovernt/sdk/msg\";",
-        "import {msg as virtMsg, auth as virtAuth, isReady as virtReady} from \"clover:nt\";",
+        "import {msg as virtMsg, auth as virtAuth, friend as virtFriend, user as virtUser, isReady as virtReady} from \"clover:nt\";",
         "import {on as virtOn, EventPriority as VirtPrio} from \"clover:events\";",
         "import {handle as virtHandle} from \"clover:bridge\";",
         "import {config as virtConfig, storage as virtStore} from \"clover:storage\";",
-        "import {cloverntRenderer, type CloverFontSettings, type CloverPanelHandle, type CloverPluginInfo, type CloverRuntimeInfo} from \"@clovernt/sdk\";",
-        "void subpathNt; void SubpathBuilder; void subpathSeg; void virtMsg; void virtAuth; void virtReady; void virtOn; void VirtPrio; void virtHandle; void virtConfig; void virtStore;",
+        "import {page as virtPage, dom as virtDom, webpack as virtWebpack, stores as virtStores, vue as virtVue, chat as virtChat, ui as virtUi} from \"clover:renderer\";",
+        "import {cloverntRenderer, type Cleanup, type CloverFontSettings, type CloverPanelHandle, type CloverPluginInfo, type CloverRuntimeInfo} from \"@clovernt/sdk\";",
+        "void subpathNt; void SubpathBuilder; void subpathSeg; void virtMsg; void virtAuth; void virtFriend; void virtUser; void virtReady; void virtOn; void VirtPrio; void virtHandle; void virtConfig; void virtStore; void virtPage; void virtDom; void virtWebpack; void virtStores; void virtVue; void virtChat; void virtUi;",
         "const SampleWire = Wire.struct({seq: Wire.u32, label: Wire.optional(Wire.str)});",
         "type SamplePayload = InferWire<typeof SampleWire>;",
         "const _wireRoundtrip: SamplePayload = decodeWire(SampleWire, encodeWire(SampleWire, {seq: 1, label: \"ok\"})); void _wireRoundtrip;",
@@ -124,8 +131,13 @@ test("published SDK resolves in a downstream plugin without exposing framework D
         "}",
         "definePlugin((ctx: CloverContext) => {",
         "    const pluginBridge: Bridge = ctx.bridge; void pluginBridge;",
-        "    const env: EnvironmentInfo = ctx.env; const hasUI: boolean = env.hasUI; void hasUI;",
+        "    const env: HostEnvironment = ctx.env; const hasUI: boolean = env.hasUI; void hasUI;",
         "    const ntClient: NtClientApi = ctx.nt; const vasApi = ctx.nt.vas; void ntClient; void vasApi; void nt;",
+        "    const offApp: Cleanup = ctx.app.on(\"browser-window-created\", () => {}); offApp();",
+        "    const offIpcMain: Cleanup = ctx.ipcMain.on(\"demo\", () => {}); offIpcMain();",
+        "    const offUnload: Cleanup = ctx.onUnload(() => {}); offUnload();",
+        "    const offIpc: Cleanup = ctx.ipc.intercept(\"sendMsg\", { onRequest(args, c) { void args; void c.windowKind; } }, { priority: 0, windows: [\"main\", \"chat\"] }); offIpc();",
+        "    const offWin: Cleanup = ctx.windows.onBeforeCreate(opts => { opts.width = 900; if (opts.webPreferences) opts.webPreferences.backgroundThrottling = false; }); offWin();",
         "    ctx.events.on(\"clovernt:vas-profile-change\", (ev) => { void ev.vasInfo.pendantId; });",
         "    ctx.storage.set(\"counter\", 1);",
         "    const cfg = ctx.config({ prefix: \"!\", enabled: true });",
@@ -195,22 +207,26 @@ test("published SDK resolves in a downstream plugin without exposing framework D
         "    // @ts-expect-error Plugins cannot emit arbitrary clovernt:* reserved namespace topics.",
         "    ctx.events.emit(\"clovernt:fake-kernel-event\", 1);",
         "});",
-        "const plugins: LoadedPlugin[] = clovernt.plugins; const queued: number = clovernt.rescan(); void plugins; void queued;",
+        "const plugins: PluginListing[] = clovernt.plugins; const queued: number = clovernt.rescan(); const isDis: boolean = clovernt.isPluginDisabled(\"Demo\"); void plugins; void queued; void isDis; void clovernt.enablePlugin; void clovernt.disablePlugin;",
         "const pg: [boolean, number, boolean, boolean, boolean] = [clovernt.packet.guardAvailable(), clovernt.packet.patchGuardState(), clovernt.packet.patchGuardActive(), clovernt.packet.patchGuardEnabledNext(), clovernt.packet.patchGuardRestartPending()]; void pg;",
         "const recv = clovernt.packet.receive(\"cmd\", 100); const injected: boolean | undefined = recv?.injected; void injected;",
         "const page: SettingsPageConfig = {id: \"p\", title: \"P\", render: host => host};",
-        "const unregister: () => void = registerSettingsPage(page); unregister();",
-        "const placement: SettingsPagePlacement = \"sidebar\"; registerSettingsPage({...page, id: \"s\", placement})();",
-        "// @ts-expect-error Pages are placed in the panel or the sidebar only.",
-        "registerSettingsPage({...page, placement: \"toolbar\"});",
         "declare const rendererHostEl: HTMLElement;",
         "if (typeof document !== \"undefined\") {",
+        "    const unregister: Cleanup = cloverntRenderer.ui.registerSettingsPage(page); unregister();",
+        "    const placement: SettingsPagePlacement = \"sidebar\"; cloverntRenderer.ui.registerSettingsPage({...page, id: \"s\", placement})();",
+        "    // @ts-expect-error Pages are placed in the panel or the sidebar only.",
+        "    cloverntRenderer.ui.registerSettingsPage({...page, placement: \"toolbar\"});",
         "    const panel: CloverPanelHandle = cloverntRenderer.ui.mount(rendererHostEl, {route: \"plugins\"}); panel.onChange(() => void panel.title)(); panel.navigate(\"fonts\"); panel.dispose();",
         "    cloverntRenderer.ui.setHost({open: (target: string) => void target}, {about: false}); cloverntRenderer.ui.setHost(null);",
         "    const offPages: () => void = cloverntRenderer.ui.onSettingsPagesChange((pages) => void pages.length); offPages(); const dev: boolean = cloverntRenderer.ui.isDeveloperMode(); void dev;",
         "    const listed: Promise<CloverPluginInfo[]> = cloverntRenderer.runtime.plugins(); const runtimeInfo: Promise<CloverRuntimeInfo> = cloverntRenderer.runtime.info(); void listed; void runtimeInfo;",
-        "    void cloverntRenderer.runtime.reloadPlugin(\"cloverjs:Greeting\"); void cloverntRenderer.runtime.openFolder({plugin: \"Greeting\"});",
+        "    void cloverntRenderer.runtime.reloadPlugin(\"cloverjs:Greeting\"); void cloverntRenderer.runtime.enablePlugin(\"cloverjs:Greeting\"); void cloverntRenderer.runtime.disablePlugin(\"cloverjs:Greeting\"); void cloverntRenderer.runtime.openFolder({plugin: \"Greeting\"});",
         "    const chosen: Promise<CloverFontSettings> = cloverntRenderer.fonts.set(\"mono\", {family: \"Cascadia Code\"}); void chosen;",
+        "    cloverntRenderer.ui.toast(\"Saved\", \"success\");",
+        "    const toggleEl: HTMLElement = cloverntRenderer.ui.components.toggle({checked: true, onChange: (v: boolean) => void v}); void toggleEl;",
+        "    const selectEl: HTMLElement = cloverntRenderer.ui.components.select({value: \"a\", options: [{value: \"a\", label: \"A\"}], onChange: (v: \"a\") => void v}); void selectEl;",
+        "    void cloverntRenderer.page.whenReady(); void cloverntRenderer.webpack.patchProto; void cloverntRenderer.vue.onComponent; void cloverntRenderer.chat.onMessage;",
         "}",
         "// @ts-expect-error Guard controls stay on CloverNT's developer page.",
         "void cloverntRenderer.runtime.setGuard;",

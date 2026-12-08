@@ -3,14 +3,26 @@ import type { FontSettings, SystemFontFamily } from "../../shared/fonts";
 import { errorMessage } from "../../sdk/shared/errors";
 import { GuardFamily, GuardStatus, isPatchGuardRestartPending } from "../../shared/guard";
 import { Channel, type OpenTargetRequest, type PluginItem, type RuntimeInfo } from "../../shared/ipc";
-import { invoke } from "../core/bridge";
+import { invoke } from "../core/ipc-client";
 import { showToast } from "../core/toast";
 
-export type PluginAction = "load" | "unload" | "reload";
+export type PluginAction = "load" | "unload" | "reload" | "enable" | "disable";
 
-const ACTION_DONE: Record<PluginAction, string> = { load: "已启用", unload: "已停用", reload: "已重载" };
+const ACTION_DONE: Record<PluginAction, string> = {
+    load: "已加载",
+    unload: "已停用",
+    reload: "已重载",
+    enable: "已启用",
+    disable: "已禁用",
+};
 
-export const ACTION_FAILED: Record<PluginAction, string> = { load: "加载失败", unload: "停用失败", reload: "重载失败" };
+export const ACTION_FAILED: Record<PluginAction, string> = {
+    load: "加载失败",
+    unload: "停用失败",
+    reload: "重载失败",
+    enable: "启用失败",
+    disable: "禁用失败",
+};
 
 export interface PluginError {
     action: PluginAction;
@@ -141,11 +153,22 @@ export class SettingsStore {
         this.pendingPlugins.set(plugin.id, action);
         this.pluginErrors.delete(plugin.id);
         this.emit();
+        const wasLoaded = plugin.loaded;
+        const wasDisabled = plugin.disabled;
         try {
             const result = await invoke(Channel.PluginAction, { action, name: plugin.id });
             await this.refresh();
             if (result.ok) {
-                showToast(`${plugin.name} ${ACTION_DONE[action]}`, "success");
+                const updated = this.plugins.find(item => item.id === plugin.id);
+                if (action === "disable" && updated?.loaded) {
+                    showToast(`${plugin.name} 已禁用，重启 QQ 后生效`, "success");
+                }
+                else if (action === "enable" && wasLoaded && wasDisabled) {
+                    showToast(`${plugin.name} 已恢复启用`, "success");
+                }
+                else {
+                    showToast(`${plugin.name} ${ACTION_DONE[action]}`, "success");
+                }
             }
             else {
                 this.failPlugin(plugin, action, result.error ?? "");

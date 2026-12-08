@@ -121,4 +121,9 @@ export const ICONS = {
         <path d="M8 4.9V8.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
         <circle cx="8" cy="11.1" r="0.85" fill="currentColor"/>
     </svg>`,
+
+    ban: `<svg viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <circle cx="8" cy="8" r="5.8" stroke="currentColor" stroke-width="1.4"/>
+        <path d="M4.1 11.9L11.9 4.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+    </svg>`,
 } as const;

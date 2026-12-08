@@ -1,5 +1,5 @@
 import { Channel } from "../../shared/ipc";
-import { invoke } from "../core/bridge";
+import { invoke } from "../core/ipc-client";
 import { parseQQModel, type QQModel } from "./model/glb";
 import { type FilamentLuts, parseFilamentLuts } from "./model/luts";
 

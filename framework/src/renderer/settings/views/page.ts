@@ -1,4 +1,5 @@
-import type { SettingsPageCleanup, SettingsPageConfig } from "../../../sdk/shared/settings";
+import type { Cleanup } from "../../../sdk/shared/hooks";
+import type { SettingsPageConfig } from "../../../sdk/shared/settings";
 import type { View } from "./context";
 import { errorMessage } from "../../../sdk/shared/errors";
 import { alert, tag } from "../../core/components";
@@ -32,7 +33,7 @@ export function pageView(config: SettingsPageConfig): View {
         ),
         slot,
     );
-    let cleanup: SettingsPageCleanup | undefined;
+    let cleanup: Cleanup | undefined;
     let disposed = false;
     // Microtask wrapper: sync render throws land in the same reject branch.
     void Promise.resolve()

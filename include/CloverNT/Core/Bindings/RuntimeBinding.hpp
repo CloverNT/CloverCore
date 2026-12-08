@@ -60,6 +60,7 @@ struct PluginScanDto {
     std::optional<std::string> description;
     bool                       passive{};
     bool                       loaded{};
+    bool                       disabled{};
     bool                       unloadable{};
     bool                       builtin{};
 };
@@ -127,9 +128,14 @@ public:
     [[nodiscard]] bool load(const std::string& name) const;
     [[nodiscard]] bool unload(const std::string& name) const;
     [[nodiscard]] bool reload(const std::string& name) const;
+    [[nodiscard]] bool enable(const std::string& name) const;
+    [[nodiscard]] bool disable(const std::string& name) const;
+    [[nodiscard]] bool isDisabled(const std::string& name) const;
     [[nodiscard]] auto loadWithResult(const std::string& name) const -> PluginActionResultDto;
     [[nodiscard]] auto unloadWithResult(const std::string& name) const -> PluginActionResultDto;
     [[nodiscard]] auto reloadWithResult(const std::string& name) const -> PluginActionResultDto;
+    [[nodiscard]] auto enableWithResult(const std::string& name) const -> PluginActionResultDto;
+    [[nodiscard]] auto disableWithResult(const std::string& name) const -> PluginActionResultDto;
     [[nodiscard]] auto rescanWithResult() const -> PluginActionResultDto;
     [[nodiscard]] bool registerLoader(std::string id, const PluginLoaderConfigDto& config) const;
     [[nodiscard]] bool unregisterLoader(std::string id) const;
@@ -191,9 +197,14 @@ struct Alka::Bind<CloverNT::Core::Modules::bridge::PluginManagerApi>
                                                   Alka::method<&P::load>(arg("name")),
                                                   Alka::method<&P::unload>(arg("name")),
                                                   Alka::method<&P::reload>(arg("name")),
+                                                  Alka::method<&P::enable>(arg("name")),
+                                                  Alka::method<&P::disable>(arg("name")),
+                                                  Alka::method<&P::isDisabled>(arg("name")),
                                                   Alka::method<&P::loadWithResult>(arg("name")),
                                                   Alka::method<&P::unloadWithResult>(arg("name")),
                                                   Alka::method<&P::reloadWithResult>(arg("name")),
+                                                  Alka::method<&P::enableWithResult>(arg("name")),
+                                                  Alka::method<&P::disableWithResult>(arg("name")),
                                                   Alka::method<&P::rescanWithResult>(),
                                                   Alka::method<&P::registerLoader>(arg("id"), arg("config")),
                                                   Alka::method<&P::unregisterLoader>(arg("id")));
@@ -222,6 +233,7 @@ struct Alka::Bind<CloverNT::Core::Modules::bridge::PluginScanDto>
                                                   Alka::prop<&T::description>(readonly),
                                                   Alka::prop<&T::passive>(readonly),
                                                   Alka::prop<&T::loaded>(readonly),
+                                                  Alka::prop<&T::disabled>(readonly),
                                                   Alka::prop<&T::unloadable>(readonly),
                                                   Alka::prop<&T::builtin>(readonly));
 };

@@ -20,6 +20,7 @@ struct PluginListing {
     std::string            description;
     bool                   passive{};
     bool                   loaded{};
+    bool                   disabled{};
 };
 
 class PluginLoader;
@@ -39,6 +40,9 @@ public:
     [[nodiscard]] static auto unloadPlugin(std::string_view name) -> Expected<void>;
     [[nodiscard]] static auto loadPlugin(std::string_view name) -> Expected<void>;
     [[nodiscard]] static auto reloadPlugin(std::string_view name) -> Expected<void>;
+    [[nodiscard]] static auto enablePlugin(std::string_view name) -> Expected<void>;
+    [[nodiscard]] static auto disablePlugin(std::string_view name) -> Expected<void>;
+    [[nodiscard]] static bool isPluginDisabled(std::string_view name);
 
     [[nodiscard]] static auto unloadAllPlugins() -> Expected<void>;
 

@@ -1,8 +1,8 @@
 import type { SettingsPageConfig } from "../../sdk/shared/settings";
 import { Channel } from "../../shared/ipc";
-import { invoke } from "../core/bridge";
 import { h, svg } from "../core/dom";
 import { ICONS } from "../core/icons";
+import { invoke } from "../core/ipc-client";
 import { uiRegistry } from "../core/ui-registry";
 import { type PanelHeader, SettingsPanel } from "./panel";
 import { routesFor } from "./targets";

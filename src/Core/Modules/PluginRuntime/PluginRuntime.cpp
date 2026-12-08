@@ -31,6 +31,7 @@
 #include <expected>
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <functional>
 #include <map>
 #include <memory>
@@ -678,6 +679,57 @@ auto PluginRuntime::resolveRoute(const std::string_view name) const
     return {findLoaderLocked(category), std::move(pluginName)};
 }
 
+auto PluginRuntime::resolveManagedPluginDirectory(const std::string_view pluginName) const
+        -> Expected<std::filesystem::path> {
+    if (pluginName == CorePluginName) {
+        return unexpected(
+                makePluginError("builtin core plugin cannot be enabled or disabled", CommonErrorCode::Unsupported));
+    }
+    if (pluginName.empty() || pluginName == "." || pluginName == ".." || pluginName.find('/') != std::string::npos ||
+        pluginName.find('\\') != std::string::npos || pluginName.find(':') != std::string::npos ||
+        pluginName.find(Plugin::Detail::kSubUnitSeparator) != std::string::npos) {
+        return unexpected(
+                makePluginError("invalid plugin name: " + std::string(pluginName), CommonErrorCode::InvalidArgument));
+    }
+
+    std::filesystem::path                pluginsDirectory;
+    std::optional<std::filesystem::path> knownDirectory;
+    {
+        std::lock_guard lock(mMutex);
+        if (!mInitialized) {
+            return unexpected(makePluginError("plugin runtime is not initialized", CommonErrorCode::InvalidState));
+        }
+        if (const auto lit = mLoadedPlugins.find(pluginName);
+            lit != mLoadedPlugins.end() && lit->second && lit->second->isBuiltin()) {
+            return unexpected(
+                    makePluginError(std::string(pluginName) + " is a builtin plugin", CommonErrorCode::Unsupported));
+        }
+        pluginsDirectory = mPluginsDirectory;
+        if (const auto it = mManifests.find(pluginName); it != mManifests.end()) {
+            knownDirectory = it->second.directory;
+        }
+    }
+
+    std::error_code ec;
+    const auto      normalizedPluginsDir = std::filesystem::absolute(pluginsDirectory, ec).lexically_normal();
+    if (ec) {
+        return unexpected(makePluginError(std::string(pluginName) + " invalid plugins directory: " + ec.message(),
+                                          CommonErrorCode::InvalidArgument));
+    }
+    const auto candidateDir    = knownDirectory ? *knownDirectory : (normalizedPluginsDir / pluginName);
+    const auto pluginDirectory = std::filesystem::absolute(candidateDir, ec).lexically_normal();
+    if (ec || !CloverNT::Utils::System::IsPathInside(pluginDirectory, normalizedPluginsDir) ||
+        pluginDirectory == normalizedPluginsDir) {
+        return unexpected(makePluginError(std::string(pluginName) + " resolves outside plugins directory",
+                                          CommonErrorCode::InvalidArgument));
+    }
+    if (!std::filesystem::is_directory(pluginDirectory, ec) || ec ||
+        !std::filesystem::is_regular_file(pluginDirectory / "clover.json", ec) || ec) {
+        return unexpected(makePluginError("unknown plugin: " + std::string(pluginName), CommonErrorCode::NotFound));
+    }
+    return pluginDirectory;
+}
+
 auto PluginRuntime::scan() const -> std::vector<Plugin::PluginListing> {
     std::filesystem::path              pluginsDirectory;
     std::set<std::string, std::less<>> loadedNames;
@@ -719,6 +771,7 @@ auto PluginRuntime::scan() const -> std::vector<Plugin::PluginListing> {
                 .description = value.description.value_or(std::string{}),
                 .passive     = value.passive,
                 .loaded      = loadedNames.contains(value.name),
+                .disabled    = Resolver::isPluginDirectoryDisabled(entry.path()),
         });
     }
     return result;
@@ -862,6 +915,9 @@ auto PluginRuntime::loadConfiguredPlugins() -> Expected<void> {
         }
         auto const& entry    = manifests.at(name);
         auto        manifest = entry.manifest;
+        if (Resolver::isPluginDirectoryDisabled(entry.directory)) {
+            continue;
+        }
 
         if (manifest.type == "raw") {
             continue;
@@ -1472,6 +1528,9 @@ auto PluginRuntime::rescan() -> Expected<std::size_t> {
         }
         auto const& entry    = manifests.at(name);
         auto        manifest = entry.manifest;
+        if (Resolver::isPluginDirectoryDisabled(entry.directory)) {
+            continue;
+        }
         if (manifest.type == "raw" || manifest.type == "native" || manifest.type == "js" || manifest.type == "mixed") {
             continue; // rescan only hot-loads external-type plugins via their registered loader
         }
@@ -2096,9 +2155,10 @@ auto PluginRuntime::reloadJsPlugin(std::shared_ptr<Plugin::JsPlugin> const& plug
                                           CommonErrorCode::Unsupported));
     }
     if (parsed->manifest.name != name) {
-        return unexpected(makePluginError(
-                std::format("{} manifest name changed to '{}'; unload it and load it again", name, parsed->manifest.name),
-                CommonErrorCode::Unsupported));
+        return unexpected(makePluginError(std::format("{} manifest name changed to '{}'; unload it and load it again",
+                                                      name,
+                                                      parsed->manifest.name),
+                                          CommonErrorCode::Unsupported));
     }
     {
         std::lock_guard lock(mMutex);
@@ -2433,6 +2493,10 @@ auto PluginRuntime::loadPlugin(std::string_view name) -> Expected<void> {
             if (it == mManifests.end()) {
                 return unexpected(makePluginError("unknown plugin: " + pluginName, CommonErrorCode::NotFound));
             }
+            if (Resolver::isPluginDirectoryDisabled(it->second.directory)) {
+                return unexpected(
+                        makePluginError(pluginName + " is disabled (.disabled)", CommonErrorCode::InvalidState));
+            }
             manifest = it->second.manifest;
             if (auto valid = validateHotManifest(manifest, mLoadedPlugins); !valid) {
                 return unexpected(valid.error());
@@ -2485,6 +2549,9 @@ auto PluginRuntime::loadPlugin(std::string_view name) -> Expected<void> {
         pluginDirectory == normalizedPluginsDir) {
         return unexpected(
                 makePluginError(pluginName + " resolves outside plugins directory", CommonErrorCode::InvalidArgument));
+    }
+    if (Resolver::isPluginDirectoryDisabled(pluginDirectory)) {
+        return unexpected(makePluginError(pluginName + " is disabled (.disabled)", CommonErrorCode::InvalidState));
     }
     auto parsedResult = Resolver::loadParsedManifest(pluginDirectory);
     if (!parsedResult) {
@@ -2568,6 +2635,73 @@ auto PluginRuntime::loadPlugin(std::string_view name) -> Expected<void> {
         mJs->reloadWindows();
     }
     logInfo("Loaded " + pluginLabel(plugin->name(), plugin->manifest().version));
+    return {};
+}
+
+bool PluginRuntime::isPluginDisabled(const std::string_view name) const {
+    auto [externalLoader, pluginName] = resolveRoute(name);
+    (void) externalLoader;
+    const auto dir = resolveManagedPluginDirectory(pluginName);
+    return dir.has_value() && Resolver::isPluginDirectoryDisabled(*dir);
+}
+
+auto PluginRuntime::enablePlugin(const std::string_view name) -> Expected<void> {
+    auto [externalLoader, pluginName] = resolveRoute(name);
+    (void) externalLoader;
+    auto dirRes = resolveManagedPluginDirectory(pluginName);
+    if (!dirRes) {
+        return unexpected(dirRes.error());
+    }
+    const auto      markerPath = *dirRes / Resolver::DisabledMarkerFile;
+    std::error_code ec;
+    if (std::filesystem::exists(markerPath, ec)) {
+        std::filesystem::remove(markerPath, ec);
+        if (ec) {
+            return unexpected(
+                    makePluginError("failed to remove .disabled marker for " + pluginName + ": " + ec.message(),
+                                    CommonErrorCode::OperationFailed));
+        }
+    }
+    if (const auto loadedPlugin = getPlugin(pluginName); loadedPlugin != nullptr) {
+        logInfo(pluginName + " re-enabled (.disabled removed)");
+        return {};
+    }
+    return loadPlugin(name);
+}
+
+auto PluginRuntime::disablePlugin(const std::string_view name) -> Expected<void> {
+    auto [externalLoader, pluginName] = resolveRoute(name);
+    (void) externalLoader;
+    auto dirRes = resolveManagedPluginDirectory(pluginName);
+    if (!dirRes) {
+        return unexpected(dirRes.error());
+    }
+    const auto      markerPath = *dirRes / Resolver::DisabledMarkerFile;
+    std::error_code ec;
+    const bool      alreadyExisted = std::filesystem::exists(markerPath, ec) && !ec;
+    if (!alreadyExisted) {
+        std::ofstream marker(markerPath, std::ios::binary | std::ios::trunc);
+        if (!marker) {
+            return unexpected(makePluginError("failed to create .disabled marker for " + pluginName,
+                                              CommonErrorCode::OperationFailed));
+        }
+    }
+    if (const auto loadedPlugin = getPlugin(pluginName); loadedPlugin != nullptr) {
+        const auto native       = std::dynamic_pointer_cast<Plugin::NativePlugin>(loadedPlugin);
+        const bool canHotUnload = native ? native->hasUnloadHandler() : loadedPlugin->isUnloadable();
+        if (!canHotUnload) {
+            logInfo(pluginName + " disabled (.disabled created; takes effect on next launch)");
+            return {};
+        }
+        if (auto unloaded = unloadPlugin(name); !unloaded) {
+            if (!alreadyExisted) {
+                std::error_code rmEc;
+                (void) std::filesystem::remove(markerPath, rmEc);
+            }
+            return unloaded;
+        }
+    }
+    logInfo(pluginName + " disabled");
     return {};
 }
 
@@ -2757,6 +2891,27 @@ auto PluginManager::reloadPlugin(const std::string_view name) -> Expected<void> 
         return unexpected(runtime.error());
     }
     return runtime->get().reloadPlugin(name);
+}
+
+auto PluginManager::enablePlugin(const std::string_view name) -> Expected<void> {
+    auto runtime = pluginRuntimeModule();
+    if (!runtime) {
+        return unexpected(runtime.error());
+    }
+    return runtime->get().enablePlugin(name);
+}
+
+auto PluginManager::disablePlugin(const std::string_view name) -> Expected<void> {
+    auto runtime = pluginRuntimeModule();
+    if (!runtime) {
+        return unexpected(runtime.error());
+    }
+    return runtime->get().disablePlugin(name);
+}
+
+bool PluginManager::isPluginDisabled(const std::string_view name) {
+    const auto runtime = pluginRuntimeModule();
+    return runtime ? runtime->get().isPluginDisabled(name) : false;
 }
 
 auto PluginManager::unloadAllPlugins() -> Expected<void> {

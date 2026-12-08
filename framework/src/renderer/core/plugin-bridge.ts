@@ -1,7 +1,7 @@
 import type { CloverRendererBridgeApi, CloverRendererPluginBridge } from "../../sdk/shared/public";
 import { decodeWire, encodeWireArgs, type WireSchema } from "../../sdk/shared/wire";
 import { Channel } from "../../shared/ipc";
-import { invoke, subscribe } from "./bridge";
+import { invoke, subscribe } from "./ipc-client";
 
 interface TransportAdapter {
     invoke: typeof invoke;

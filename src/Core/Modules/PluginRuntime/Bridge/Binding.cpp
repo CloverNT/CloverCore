@@ -95,7 +95,47 @@ namespace {
     std::string pluginsDirString() {
         return std::string{Runtime::Kernel::pluginsDir()};
     }
+
+    void noopFn(const v8::FunctionCallbackInfo<v8::Value>&) {}
+
+    void returnNoopCleanup(const v8::FunctionCallbackInfo<v8::Value>& args) {
+        guardedCallback(args,
+                        [&] { args.GetReturnValue().Set(makeNoopCleanupFn(args.GetIsolate()->GetCurrentContext())); });
+    }
+
+    void returnEmptyArray(const v8::FunctionCallbackInfo<v8::Value>& args) {
+        guardedCallback(args, [&] { args.GetReturnValue().Set(v8::Array::New(args.GetIsolate(), 0)); });
+    }
+
+    void returnZero(const v8::FunctionCallbackInfo<v8::Value>& args) {
+        guardedCallback(args, [&] { args.GetReturnValue().Set(v8::Integer::New(args.GetIsolate(), 0)); });
+    }
 } // namespace
+
+auto makeNoopCleanupFn(const v8::Local<v8::Context> context) -> v8::Local<v8::Function> {
+    v8::Isolate* isolate = v8::Isolate::GetCurrent();
+    return makeFn(context, &noopFn, v8::Undefined(isolate));
+}
+
+auto makeHeadlessIpcStub(const v8::Local<v8::Context> context) -> v8::Local<v8::Object> {
+    v8::Isolate* isolate = v8::Isolate::GetCurrent();
+    const auto   undef   = v8::Undefined(isolate);
+    const auto   ipc     = v8::Object::New(isolate);
+    setProp(context, ipc, "intercept", makeFn(context, &returnNoopCleanup, undef));
+    setProp(context, ipc, "onPush", makeFn(context, &returnNoopCleanup, undef));
+    return ipc;
+}
+
+auto makeHeadlessWindowsStub(const v8::Local<v8::Context> context) -> v8::Local<v8::Object> {
+    v8::Isolate* isolate = v8::Isolate::GetCurrent();
+    const auto   undef   = v8::Undefined(isolate);
+    const auto   wins    = v8::Object::New(isolate);
+    setProp(context, wins, "list", makeFn(context, &returnEmptyArray, undef));
+    setProp(context, wins, "reload", makeFn(context, &returnZero, undef));
+    setProp(context, wins, "onBeforeCreate", makeFn(context, &returnNoopCleanup, undef));
+    setProp(context, wins, "onCreated", makeFn(context, &returnNoopCleanup, undef));
+    return wins;
+}
 
 void Logger::factory(const v8::FunctionCallbackInfo<v8::Value>& args) {
     guardedCallback(args, [&] {
@@ -485,6 +525,32 @@ void LinkedBinding::setLifecycleHook(const v8::FunctionCallbackInfo<v8::Value>& 
     });
 }
 
+void LinkedBinding::setContextDecorator(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    guardedCallback(args, [&] {
+        auto* state = stateOf(args);
+        if (state == nullptr) {
+            return;
+        }
+        std::lock_guard lock(state->mMutex);
+        if (args.Length() < 1 || args[0]->IsNullOrUndefined()) {
+            state->mContextDecoratorHook.Reset();
+            return;
+        }
+        if (args[0]->IsFunction()) {
+            state->mContextDecoratorHook.Reset(args.GetIsolate(), args[0].As<v8::Function>());
+        }
+    });
+}
+
+void LinkedBinding::resolveCallerOwner(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    guardedCallback(args, [&] {
+        v8::Isolate* isolate = args.GetIsolate();
+        const auto*  state   = stateOf(args);
+        const auto   owner   = state != nullptr ? state->resolveCallerOwner(isolate) : std::string{"CloverCore"};
+        args.GetReturnValue().Set(v8Str(isolate, owner));
+    });
+}
+
 void LinkedBinding::registerBinding(const v8::Local<v8::Object>  exports,
                                     const v8::Local<v8::Value>   module,
                                     const v8::Local<v8::Context> context,
@@ -527,6 +593,11 @@ void LinkedBinding::registerBinding(const v8::Local<v8::Object>  exports,
                 makeFn(context, &LinkedBinding::setBridgeStreamSink, external));
         setProp(context, exports, "getActiveJsUnits", makeFn(context, &LinkedBinding::getActiveJsUnits, external));
         setProp(context, exports, "setLifecycleHook", makeFn(context, &LinkedBinding::setLifecycleHook, external));
+        setProp(context,
+                exports,
+                "setContextDecorator",
+                makeFn(context, &LinkedBinding::setContextDecorator, external));
+        setProp(context, exports, "resolveCallerOwner", makeFn(context, &LinkedBinding::resolveCallerOwner, external));
         setProp(context, exports, "pluginManager", PluginManager::instance(*state, context));
     } catch (const std::exception& exception) {
         JsRuntime::State::logger().error("clovernt linked binding registration failed: {}", exception.what());
@@ -707,11 +778,16 @@ auto Clovernt::create(JsRuntime::State& state, const v8::Local<v8::Context> cont
     (void) clover->SetNativeDataProperty(context, v8Str(isolate, "bridge"), &bridgeGetter, nullptr, ext);
     setProp(context, clover, "packet", mintPacket(context, state));
     setProp(context, clover, "nt", mintNtClient(context, state));
+    setProp(context, clover, "ipc", makeHeadlessIpcStub(context));
+    setProp(context, clover, "windows", makeHeadlessWindowsStub(context));
     setProp(context, clover, "storage", makeFn(context, &Clovernt::storage, ext));
     setProp(context, clover, "config", makeFn(context, &Clovernt::config, ext));
     setProp(context, clover, "loadPlugin", makeFn(context, &Clovernt::load, ext));
     setProp(context, clover, "unloadPlugin", makeFn(context, &Clovernt::unload, ext));
     setProp(context, clover, "reloadPlugin", makeFn(context, &Clovernt::reload, ext));
+    setProp(context, clover, "enablePlugin", makeFn(context, &Clovernt::enable, ext));
+    setProp(context, clover, "disablePlugin", makeFn(context, &Clovernt::disable, ext));
+    setProp(context, clover, "isPluginDisabled", makeFn(context, &Clovernt::isDisabled, ext));
     setProp(context, clover, "rescan", makeFn(context, &Clovernt::rescan, ext));
     setProp(context, clover, "registerLoader", makeFn(context, &Clovernt::registerLoader, ext));
     setProp(context, clover, "unregisterLoader", makeFn(context, &Clovernt::unregisterLoader, ext));
@@ -830,6 +906,36 @@ void Clovernt::reload(const v8::FunctionCallbackInfo<v8::Value>& args) {
             return;
         }
         args.GetReturnValue().Set(Plugin::PluginManager::reloadPlugin(toUtf8(args.GetIsolate(), args[0])).has_value());
+    });
+}
+
+void Clovernt::enable(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    guardedCallback(args, [&] {
+        if (args.Length() < 1) {
+            args.GetReturnValue().Set(false);
+            return;
+        }
+        args.GetReturnValue().Set(Plugin::PluginManager::enablePlugin(toUtf8(args.GetIsolate(), args[0])).has_value());
+    });
+}
+
+void Clovernt::disable(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    guardedCallback(args, [&] {
+        if (args.Length() < 1) {
+            args.GetReturnValue().Set(false);
+            return;
+        }
+        args.GetReturnValue().Set(Plugin::PluginManager::disablePlugin(toUtf8(args.GetIsolate(), args[0])).has_value());
+    });
+}
+
+void Clovernt::isDisabled(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    guardedCallback(args, [&] {
+        if (args.Length() < 1) {
+            args.GetReturnValue().Set(false);
+            return;
+        }
+        args.GetReturnValue().Set(Plugin::PluginManager::isPluginDisabled(toUtf8(args.GetIsolate(), args[0])));
     });
 }
 

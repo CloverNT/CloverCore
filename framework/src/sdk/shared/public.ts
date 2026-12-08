@@ -7,8 +7,6 @@ import type { WireSchema } from "./wire";
 
 export type { CloverPluginLifecycleResult, CloverPluginLoaderConfig, CloverPluginUnitDescriptor };
 
-export type CloverPluginLoader = CloverPluginLoaderConfig;
-
 export type CloverPluginKind = "native" | "js" | "mixed" | "external";
 
 export type CloverPluginEntryKind = "native" | "main" | "preload" | "renderer";
@@ -29,6 +27,7 @@ export interface CloverPluginInfo {
     description?: string;
     passive: boolean;
     loaded: boolean;
+    disabled: boolean;
     unloadable: boolean;
     logoDataUrl?: string;
     entries: CloverPluginEntryKind[];
@@ -104,6 +103,10 @@ export interface CloverRuntimeApi {
     unloadPlugin: (id: string) => Promise<CloverPluginActionResult>;
 
     reloadPlugin: (id: string) => Promise<CloverPluginActionResult>;
+
+    enablePlugin: (id: string) => Promise<CloverPluginActionResult>;
+
+    disablePlugin: (id: string) => Promise<CloverPluginActionResult>;
 
     rescan: () => Promise<CloverRescanResult>;
 

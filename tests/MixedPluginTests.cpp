@@ -537,15 +537,13 @@ void testEnvironmentAndStorageFacilities() {
     CHECK(esmMixedParsed->subPlugins[1].format == std::optional<std::string>{"cjs"});
 
     const auto badFormatDir = writePluginManifest(
-            temp.path,
-            "BadFormat",
-            R"({"name":"BadFormat","type":"js","format":"amd","entry":"main.js"})");
+            temp.path, "BadFormat", R"({"name":"BadFormat","type":"js","format":"amd","entry":"main.js"})");
     CHECK(!Resolver::loadParsedManifest(badFormatDir).has_value());
 
-    const auto badNativeFormatDir = writePluginManifest(
-            temp.path,
-            "BadNativeFormat",
-            R"({"name":"BadNativeFormat","type":"native","format":"esm","entry":"core.dll"})");
+    const auto badNativeFormatDir =
+            writePluginManifest(temp.path,
+                                "BadNativeFormat",
+                                R"({"name":"BadNativeFormat","type":"native","format":"esm","entry":"core.dll"})");
     CHECK(!Resolver::loadParsedManifest(badNativeFormatDir).has_value());
 }
 
@@ -557,13 +555,24 @@ void testPluginTouchesView() {
     jsManifest.name = "ViewProbe";
     jsManifest.type = "js";
 
-    const JsPlugin mainOnly(jsManifest, "plugins/ViewProbe", std::filesystem::path{"plugins/ViewProbe/main.js"},
-                            std::nullopt, std::nullopt);
-    const JsPlugin preloadOnly(jsManifest, "plugins/ViewProbe", std::nullopt,
-                               std::filesystem::path{"plugins/ViewProbe/preload.js"}, std::nullopt);
-    const JsPlugin rendererOnly(jsManifest, "plugins/ViewProbe", std::nullopt, std::nullopt,
+    const JsPlugin mainOnly(jsManifest,
+                            "plugins/ViewProbe",
+                            std::filesystem::path{"plugins/ViewProbe/main.js"},
+                            std::nullopt,
+                            std::nullopt);
+    const JsPlugin preloadOnly(jsManifest,
+                               "plugins/ViewProbe",
+                               std::nullopt,
+                               std::filesystem::path{"plugins/ViewProbe/preload.js"},
+                               std::nullopt);
+    const JsPlugin rendererOnly(jsManifest,
+                                "plugins/ViewProbe",
+                                std::nullopt,
+                                std::nullopt,
                                 std::filesystem::path{"plugins/ViewProbe/renderer.js"});
-    const JsPlugin fullView(jsManifest, "plugins/ViewProbe", std::filesystem::path{"plugins/ViewProbe/main.js"},
+    const JsPlugin fullView(jsManifest,
+                            "plugins/ViewProbe",
+                            std::filesystem::path{"plugins/ViewProbe/main.js"},
                             std::filesystem::path{"plugins/ViewProbe/preload.js"},
                             std::filesystem::path{"plugins/ViewProbe/renderer.js"});
 
@@ -589,6 +598,63 @@ void testPluginTouchesView() {
     CHECK(Resolver::pluginTouchesView(fullView));
 }
 
+void testDisabledMarkerInResolveLoadSet() {
+    using namespace CloverNT::Core::Modules;
+
+    TempDir temp("clover-disabled");
+
+    const auto enabledDir =
+            writePluginManifest(temp.path, "EnabledOne", R"({"name":"EnabledOne","type":"js","entry":"main.js"})");
+    const auto disabledBaseDir =
+            writePluginManifest(temp.path, "DisabledBase", R"({"name":"DisabledBase","type":"js","entry":"main.js"})");
+    const auto hardDepDir = writePluginManifest(
+            temp.path,
+            "HardDependent",
+            R"({"name":"HardDependent","type":"js","entry":"main.js","dependencies":{"DisabledBase":"*"}})");
+    const auto optDepDir = writePluginManifest(
+            temp.path,
+            "OptionalDependent",
+            R"({"name":"OptionalDependent","type":"js","entry":"main.js","optionalDependencies":{"DisabledBase":"*"}})");
+
+    CHECK(!Resolver::isPluginDirectoryDisabled(disabledBaseDir));
+    {
+        std::ofstream marker(disabledBaseDir / Resolver::DisabledMarkerFile, std::ios::binary | std::ios::trunc);
+        CHECK(static_cast<bool>(marker));
+    }
+    CHECK(Resolver::isPluginDirectoryDisabled(disabledBaseDir));
+
+    Resolver::ManifestMap manifests;
+    manifests.emplace(
+            std::string(Resolver::CorePluginName),
+            PluginRuntime::ManifestEntry{.manifest = Resolver::makeCoreManifest(), .directory = {}, .subPlugins = {}});
+    for (auto const& dir: {enabledDir, disabledBaseDir, hardDepDir, optDepDir}) {
+        auto parsed = Resolver::loadParsedManifest(dir);
+        CHECK(parsed.has_value());
+        auto pluginName = parsed->manifest.name;
+        manifests.emplace(std::move(pluginName),
+                          PluginRuntime::ManifestEntry{
+                                  .manifest   = std::move(parsed->manifest),
+                                  .directory  = dir,
+                                  .subPlugins = std::move(parsed->subPlugins),
+                          });
+    }
+
+    const auto [selected, log] = Resolver::resolveLoadSet(manifests);
+    CHECK(selected.contains("CloverCore"));
+    CHECK(selected.contains("EnabledOne"));
+    CHECK(selected.contains("OptionalDependent"));
+    CHECK(!selected.contains("DisabledBase"));
+    CHECK(!selected.contains("HardDependent"));
+    CHECK(log.find("HardDependent skipped because dependency DisabledBase is disabled") != std::string::npos);
+
+    std::filesystem::remove(disabledBaseDir / Resolver::DisabledMarkerFile);
+    CHECK(!Resolver::isPluginDirectoryDisabled(disabledBaseDir));
+    const auto [reselected, relog] = Resolver::resolveLoadSet(manifests);
+    CHECK(reselected.contains("DisabledBase"));
+    CHECK(reselected.contains("HardDependent"));
+    CHECK(relog.empty());
+}
+
 } // namespace
 
 int main() {
@@ -600,6 +666,7 @@ int main() {
         testMixedPluginContainerBasics();
         testEnvironmentAndStorageFacilities();
         testPluginTouchesView();
+        testDisabledMarkerInResolveLoadSet();
 
         std::cout << "[PASS] CloverPluginTests passed all " << gAssertions << " assertions.\n";
         return 0;

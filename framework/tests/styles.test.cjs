@@ -117,3 +117,35 @@ test("only integration.css and the About page style QQ's own elements", () => {
         assert.ok(stylesheet.css.includes(read(file)), `${file} is in the stylesheet`);
     }
 });
+
+function noopDispose() {}
+
+test("injectCoreStyles and injectStyles delegate to dom.injectStyle and upgrade in-place", () => {
+    const calls = [];
+    let currentCss = "";
+    const fakeDom = {
+        injectStyle(cssText, options) {
+            currentCss = cssText;
+            calls.push({ kind: "inject", id: options?.id, len: cssText.length });
+            const handle = Object.assign(() => {}, {
+                update(nextCss) {
+                    currentCss = nextCss;
+                    calls.push({ kind: "update", len: nextCss.length });
+                },
+                element: null,
+            });
+            return handle;
+        },
+        observe: () => noopDispose,
+    };
+
+    stylesheet.injectCoreStyles(fakeDom);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].kind, "inject");
+    assert.equal(currentCss, stylesheet.coreCss);
+
+    stylesheet.injectStyles(fakeDom);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].kind, "update");
+    assert.equal(currentCss, stylesheet.css);
+});

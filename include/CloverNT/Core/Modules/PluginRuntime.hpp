@@ -70,6 +70,9 @@ public:
     [[nodiscard]] auto unloadPlugin(std::string_view name) -> Expected<void>;
     [[nodiscard]] auto loadPlugin(std::string_view name) -> Expected<void>;
     [[nodiscard]] auto reloadPlugin(std::string_view name) -> Expected<void>;
+    [[nodiscard]] auto enablePlugin(std::string_view name) -> Expected<void>;
+    [[nodiscard]] auto disablePlugin(std::string_view name) -> Expected<void>;
+    [[nodiscard]] bool isPluginDisabled(std::string_view name) const;
     [[nodiscard]] auto unloadAll() -> Expected<void>;
     [[nodiscard]] auto unloadForProcessExit() -> Expected<void>;
 
@@ -122,6 +125,8 @@ private:
 
     [[nodiscard]] auto resolveRoute(std::string_view name) const
             -> std::pair<std::shared_ptr<Plugin::PluginLoader>, std::string>;
+    [[nodiscard]] auto resolveManagedPluginDirectory(std::string_view pluginName) const
+            -> Expected<std::filesystem::path>;
     [[nodiscard]] auto        findLoaderLocked(std::string_view id) const -> std::shared_ptr<Plugin::PluginLoader>;
     void                      drainPendingExternal();
     [[nodiscard]] static auto makePluginError(std::string     message,

@@ -122,7 +122,8 @@ auto PluginManagerApi::list() const -> std::vector<PluginListDto> {
 
 auto PluginManagerApi::scan() const -> std::vector<PluginScanDto> {
     std::vector<PluginScanDto> out;
-    for (const auto& [name, type, version, author, description, passive, loaded]: Plugin::PluginManager::scan()) {
+    for (const auto& [name, type, version, author, description, passive, loaded, disabled]:
+         Plugin::PluginManager::scan()) {
         PluginScanDto dto;
         dto.name = name;
         dto.type = type;
@@ -135,8 +136,9 @@ auto PluginManagerApi::scan() const -> std::vector<PluginScanDto> {
         if (!description.empty()) {
             dto.description = description;
         }
-        dto.passive = passive;
-        dto.loaded  = loaded;
+        dto.passive  = passive;
+        dto.loaded   = loaded;
+        dto.disabled = disabled;
         if (loaded) {
             const auto colon = name.find(':');
             const auto bare =
@@ -161,6 +163,15 @@ bool PluginManagerApi::unload(const std::string& name) const {
 bool PluginManagerApi::reload(const std::string& name) const {
     return Plugin::PluginManager::reloadPlugin(name).has_value();
 }
+bool PluginManagerApi::enable(const std::string& name) const {
+    return Plugin::PluginManager::enablePlugin(name).has_value();
+}
+bool PluginManagerApi::disable(const std::string& name) const {
+    return Plugin::PluginManager::disablePlugin(name).has_value();
+}
+bool PluginManagerApi::isDisabled(const std::string& name) const {
+    return Plugin::PluginManager::isPluginDisabled(name);
+}
 
 auto PluginManagerApi::loadWithResult(const std::string& name) const -> PluginActionResultDto {
     if (const auto result = Plugin::PluginManager::loadPlugin(name); !result) {
@@ -178,6 +189,20 @@ auto PluginManagerApi::unloadWithResult(const std::string& name) const -> Plugin
 
 auto PluginManagerApi::reloadWithResult(const std::string& name) const -> PluginActionResultDto {
     if (const auto result = Plugin::PluginManager::reloadPlugin(name); !result) {
+        return {.ok = false, .error = result.error().message};
+    }
+    return {.ok = true};
+}
+
+auto PluginManagerApi::enableWithResult(const std::string& name) const -> PluginActionResultDto {
+    if (const auto result = Plugin::PluginManager::enablePlugin(name); !result) {
+        return {.ok = false, .error = result.error().message};
+    }
+    return {.ok = true};
+}
+
+auto PluginManagerApi::disableWithResult(const std::string& name) const -> PluginActionResultDto {
+    if (const auto result = Plugin::PluginManager::disablePlugin(name); !result) {
         return {.ok = false, .error = result.error().message};
     }
     return {.ok = true};

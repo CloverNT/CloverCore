@@ -34,8 +34,8 @@ before(async () => {
                     api.onLoad({ filter: /^toast$/, namespace: "stub" }, () => ({
                         contents: "export const showToast = (...args) => globalThis.__cloverTestToasts.push(args);",
                     }));
-                    api.onResolve({ filter: /\/core\/bridge$/ }, () => ({ path: "bridge", namespace: "stub" }));
-                    api.onLoad({ filter: /^bridge$/, namespace: "stub" }, () => ({
+                    api.onResolve({ filter: /\/core\/ipc-client$/ }, () => ({ path: "ipc-client", namespace: "stub" }));
+                    api.onLoad({ filter: /^ipc-client$/, namespace: "stub" }, () => ({
                         contents: "export const invoke = (ch, ...args) => globalThis.__cloverTestInvoke(ch, ...args);",
                     }));
                 },

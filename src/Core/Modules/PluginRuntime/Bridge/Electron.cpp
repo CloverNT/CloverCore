@@ -25,7 +25,8 @@ namespace CloverNT::Core::Modules::bridge {
 
 namespace {
 
-    constexpr std::string_view kTrustedOrigin = "app://.";
+    constexpr std::string_view kTrustedOrigin       = "app://.";
+    constexpr std::string_view kTrustedSchemePrefix = "clover://";
 
     constexpr std::size_t kMaxLogScopeBytes   = 64;
     constexpr std::size_t kMaxLogMessageBytes = 8 * 1024;
@@ -39,7 +40,11 @@ namespace {
             return false;
         }
         const auto origin = getProp(context, frame.As<v8::Object>(), "origin");
-        return !origin.IsEmpty() && origin->IsString() && toUtf8(v8::Isolate::GetCurrent(), origin) == kTrustedOrigin;
+        if (origin.IsEmpty() || !origin->IsString()) {
+            return false;
+        }
+        const auto text = toUtf8(v8::Isolate::GetCurrent(), origin);
+        return text == kTrustedOrigin || text.starts_with(kTrustedSchemePrefix);
     }
 
     std::string loggable(std::string text, const std::size_t limit) {

@@ -181,6 +181,7 @@ struct JsRuntime::State {
     v8::Global<v8::Function>            mPatchedProcessDlopen;
     bool                                mProcessDlopenPatched{};
     v8::Global<v8::Function>            mLifecycleNotifyHook;
+    v8::Global<v8::Function>            mContextDecoratorHook;
     v8::Global<v8::Function>            mRendererLogListener;
     v8::Global<v8::Function>            mSessionCreatedListener;
     v8::Global<v8::Function>            mAppQuitListener;
@@ -202,9 +203,11 @@ struct JsRuntime::State {
     std::uint64_t                                      mNextHeadersHandlerId{1};
     std::vector<std::unique_ptr<WebRequestHeadersMux>> mHeadersMuxes;
     std::uint64_t                                      mNextTimerToken{1};
+    std::uint64_t                                      mNextDisposerId{1};
 
     struct Disposer {
         enum class Kind { RemoveListener, RemoveHandler, RemoveHeadersReceived, ClearTimer, CallFn };
+        std::uint64_t            id{};
         Kind                     kind{};
         v8::Global<v8::Object>   target;   // app / ipcMain / session.webRequest
         std::string              key;      // event name or channel

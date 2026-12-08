@@ -1,4 +1,6 @@
 import type { CloverUiApi, SettingsPageConfig } from "../../sdk/shared/settings";
+import { showToast } from "./toast";
+import { createUiComponents } from "./ui-components";
 import { uiRegistry } from "./ui-registry";
 
 const PLACEMENTS: ReadonlySet<unknown> = new Set(["panel", "sidebar"]);
@@ -18,7 +20,12 @@ function requireText(value: unknown, field: string): string {
 
 export function createUiApi(): CloverUiApi {
     const registry = uiRegistry();
+    const components = createUiComponents();
     return {
+        components,
+        toast(message, kind = "info", durationMs = 2600) {
+            showToast(String(message), kind, durationMs);
+        },
         registerSettingsPage(config: SettingsPageConfig) {
             if (typeof config?.render !== "function") {
                 throw new TypeError("clovernt.ui.registerSettingsPage: config.render must be a function");
