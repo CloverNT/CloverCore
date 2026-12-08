@@ -526,6 +526,342 @@ void testEmbeddedMultiForwardExtractionAndRemapping() {
     assert(ProtoReader::findString(descendantItems[0], 1) == "1111111111111111111");
     assert(ProtoReader::findString(descendantItems[1], 1) == kRemapUniseq);
     assert(ProtoReader::findString(descendantItems[2], 1) == "2222222222222222222");
+
+    auto makeXmlForwardBody = [](const std::string_view targetFileName) -> std::vector<std::uint8_t> {
+        const std::string xml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+                                "<msg serviceID=\"35\" templateID=\"1\" action=\"viewMultiMsg\" brief=\"[聊天记录]\" "
+                                "m_fileName=\"" +
+                                std::string{targetFileName} + "\" m_resid=\"\" tSum=\"2\" flag=\"3\"><item layout=\"1\"/></msg>";
+        std::vector<std::uint8_t> prefixed = {0x00u};
+        prefixed.insert(prefixed.end(), xml.begin(), xml.end());
+        ProtoWriter rm;
+        rm.writeBytes(1, prefixed);
+        rm.writeVarint(2, 35u);
+        ProtoWriter el;
+        el.writeMessage(12, rm);
+        ProtoWriter rich;
+        rich.writeMessage(2, el);
+        ProtoWriter body;
+        body.writeMessage(1, rich);
+        return std::move(body).finish();
+    };
+
+    auto makeTextBody = [](const std::string_view str) -> std::vector<std::uint8_t> {
+        return PacketFallback::encodeDegradedMultiForwardTextMsgBody(str);
+    };
+
+    auto extractFirstTextStr = [](const std::span<const std::uint8_t> bodyBytes) -> std::string {
+        const auto rtOpt = ProtoReader::findBytes(bodyBytes, 1);
+        assert(rtOpt.has_value());
+        const auto elems = ProtoReader::findAllBytes(*rtOpt, 2);
+        assert(!elems.empty());
+        const auto txtOpt = ProtoReader::findBytes(elems.front(), 1);
+        assert(txtOpt.has_value());
+        return ProtoReader::findString(*txtOpt, 1).value_or("");
+    };
+
+    auto makeSingleMsg = [](const std::uint64_t uin, const std::uint64_t seq, const std::span<const std::uint8_t> body) {
+        ProtoWriter rh;
+        rh.writeVarint(1, uin);
+        ProtoWriter ch;
+        ch.writeVarint(1, 82u);
+        ch.writeVarint(5, seq);
+        ProtoWriter msg;
+        msg.writeMessage(1, rh);
+        msg.writeMessage(2, ch);
+        msg.writeBytes(3, body);
+        return std::move(msg).finish();
+    };
+
+    const auto nestedNoResXmlBody = makeXmlForwardBody("3249869419166130598");
+    const auto nestedNoResExtract = PacketFallback::extractEmbeddedMultiForwardFromMsgBody(nestedNoResXmlBody);
+    assert(nestedNoResExtract.has_value());
+    assert(nestedNoResExtract->isXml);
+    assert(nestedNoResExtract->resId.empty());
+    assert(nestedNoResExtract->fileName == "3249869419166130598");
+
+    ProtoWriter msgNewDepth1;
+    msgNewDepth1.writeBytes(1, makeSingleMsg(10001, 1, makeXmlForwardBody("item_depth2")));
+
+    ProtoWriter msgNewDepth2;
+    msgNewDepth2.writeBytes(1, makeSingleMsg(10002, 2, makeXmlForwardBody("item_depth3")));
+
+    ProtoWriter msgNewDepth3;
+    msgNewDepth3.writeBytes(1, makeSingleMsg(10003, 30, makeTextBody("window4_normal_msg")));
+    msgNewDepth3.writeBytes(1, makeSingleMsg(10004, 31, makeXmlForwardBody("item_depth4_unopenable")));
+
+    ProtoWriter msgNewDepth4;
+    msgNewDepth4.writeBytes(1, makeSingleMsg(10005, 4, makeXmlForwardBody("item_depth5_unopenable")));
+
+    ProtoWriter msgNewDepth5;
+    msgNewDepth5.writeBytes(1, makeSingleMsg(10006, 5, makeTextBody("deep_leaf_payload")));
+
+    auto makeTransmitItem = [](const std::string_view name, const ProtoWriter& msgNew) {
+        ProtoWriter it;
+        it.writeString(1, name);
+        it.writeMessage(2, msgNew);
+        return it;
+    };
+
+    ProtoWriter deepTransmit;
+    deepTransmit.writeMessage(2, makeTransmitItem("MultiMsg", msgNewDepth1));
+    deepTransmit.writeMessage(2, makeTransmitItem("item_depth2", msgNewDepth2));
+    deepTransmit.writeMessage(2, makeTransmitItem("item_depth3", msgNewDepth3));
+    deepTransmit.writeMessage(2, makeTransmitItem("item_depth4_unopenable", msgNewDepth4));
+    deepTransmit.writeMessage(2, makeTransmitItem("item_depth5_unopenable", msgNewDepth5));
+
+    std::vector<std::vector<std::uint8_t>> clampedItems;
+    const bool clampedOk =
+            PacketFallback::remapFetchedMultiMsgTransmit(deepTransmit.bytes(), "remap_depth1", clampedItems, 1);
+    assert(clampedOk);
+    assert(clampedItems.size() == 3);
+
+    std::map<std::string, std::vector<std::uint8_t>> byItemName;
+    for (const auto& itemBytes: clampedItems) {
+        const auto fname = ProtoReader::findString(itemBytes, 1).value_or("");
+        const auto newPb = ProtoReader::findBytes(itemBytes, 2);
+        assert(!fname.empty() && newPb.has_value());
+        byItemName.emplace(fname, std::vector<std::uint8_t>{newPb->begin(), newPb->end()});
+    }
+    assert(byItemName.contains("remap_depth1"));
+    assert(byItemName.contains("item_depth2"));
+    assert(byItemName.contains("item_depth3"));
+    assert(!byItemName.contains("item_depth4_unopenable"));
+    assert(!byItemName.contains("item_depth5_unopenable"));
+
+    const auto d1Msgs = ProtoReader::findAllBytes(byItemName["remap_depth1"], 1);
+    assert(d1Msgs.size() == 1);
+    assert(PacketFallback::extractEmbeddedMultiForwardFromMsgBody(*ProtoReader::findBytes(d1Msgs[0], 3)).has_value());
+
+    const auto d2Msgs = ProtoReader::findAllBytes(byItemName["item_depth2"], 1);
+    assert(d2Msgs.size() == 1);
+    assert(PacketFallback::extractEmbeddedMultiForwardFromMsgBody(*ProtoReader::findBytes(d2Msgs[0], 3)).has_value());
+
+    const auto d3Msgs = ProtoReader::findAllBytes(byItemName["item_depth3"], 1);
+    assert(d3Msgs.size() == 2);
+    assert(extractFirstTextStr(*ProtoReader::findBytes(d3Msgs[0], 3)) == "window4_normal_msg");
+
+    const auto degradedHead1 = ProtoReader::findBytes(d3Msgs[1], 1);
+    const auto degradedHead2 = ProtoReader::findBytes(d3Msgs[1], 2);
+    const auto degradedBody3 = ProtoReader::findBytes(d3Msgs[1], 3);
+    assert(degradedHead1.has_value() && ProtoReader::findVarint(*degradedHead1, 1) == 10004u);
+    assert(degradedHead2.has_value() && ProtoReader::findVarint(*degradedHead2, 5) == 31u);
+    assert(degradedBody3.has_value());
+    assert(!PacketFallback::extractEmbeddedMultiForwardFromMsgBody(*degradedBody3).has_value());
+    assert(extractFirstTextStr(*degradedBody3) == PacketFallback::kDegradedMultiForwardMsgText);
+
+    std::vector<std::vector<std::uint8_t>> rejectedItems;
+    assert(!PacketFallback::remapFetchedMultiMsgTransmit(deepTransmit.bytes(), "remap_too_deep", rejectedItems, 4));
+    assert(rejectedItems.empty());
+}
+
+void testVasProtocolCodecsAndHelpers() {
+    static_assert(Reflect::ReflectedAggregate<Nt::UserVasInfo>);
+    static_assert(Reflect::ReflectedAggregate<Nt::VasVipUserData>);
+    static_assert(Reflect::ReflectedAggregate<Nt::MessageVasInfo>);
+    static_assert(Reflect::ReflectedAggregate<Nt::MessageRecord>);
+    static_assert(Reflect::ReflectedAggregate<Event::MessageEvent>);
+    static_assert(Reflect::ReflectedAggregate<Event::VasProfileChangedEvent>);
+    static_assert(Reflect::ReflectedAggregate<Event::VasVipDataChangedEvent>);
+    static_assert(Reflect::ReflectedAggregate<Event::VasMaterialChangedEvent>);
+    static_assert(Reflect::ReflectedAggregate<Event::VasThemeChangedEvent>);
+    static_assert(Reflect::ReflectedAggregate<Event::VasGroupQuotaChangedEvent>);
+    static_assert(Reflect::ReflectedAggregate<Event::GuildAvatarPendantsUpdatedEvent>);
+
+    assert(PacketFallback::buildAvatarPendantPreviewUrl(0).empty());
+    assert(PacketFallback::buildAvatarPendantPreviewUrl(5) ==
+           "https://gxh.vip.qq.com/club/item/parcel/item/05/5/300x300.png");
+    assert(PacketFallback::buildAvatarPendantPreviewUrl(45678) ==
+           "https://gxh.vip.qq.com/club/item/parcel/item/45/45678/300x300.png");
+
+    const auto [stdBid, stdScid] = PacketFallback::buildNameplateScid(1024, false, true);
+    assert(stdBid == 34 && stdScid == "namePlate.1024.avif.zip");
+
+    const auto [newBid, newScid] = PacketFallback::buildNameplateScid(20713, false, false);
+    assert(newBid == 34 && newScid == "newStandard202503.namePlate.20713.zip");
+
+    const auto [diyBid, diyScid] = PacketFallback::buildNameplateScid(88, true, true);
+    assert(diyBid == 56 && diyScid == "qqcustomnameplate.88.zip");
+
+    assert(PacketFallback::buildGuildFullAvatarPendantUrl("abc/123.png") ==
+           "https://downv6.qq.com/innovate/guild/avatarPendant/abc/123.png");
+    assert(PacketFallback::buildGuildFullAvatarPendantUrl("https://cdn.example.com/p.png") ==
+           "https://cdn.example.com/p.png");
+
+    const std::array reqUins = {123456789LL};
+    const auto                        fe1Req  = PacketFallback::encodeVasProfile0xfe1ByUinReq(reqUins);
+    assert(ProtoReader::findVarint(fe1Req, 1) == 123456789ULL);
+    const auto reqParams = ProtoReader::findBytes(fe1Req, 3);
+    assert(reqParams.has_value());
+    std::size_t keyCount = 0;
+    for (const auto& f: ProtoReader::parseAll(*reqParams)) {
+        if (f.fieldNumber == 1 && f.wireType == WireType::Varint) {
+            ++keyCount;
+        }
+    }
+    assert(keyCount == 21);
+
+    auto addNumEntry = [](ProtoWriter& bizMap, const std::uint32_t k, const std::uint64_t v) {
+        ProtoWriter e;
+        e.writeVarint(1, k).writeVarint(2, v);
+        bizMap.writeMessage(1, e);
+    };
+    auto addStrEntry = [](ProtoWriter& bizMap, const std::uint32_t k, const std::span<const std::uint8_t> v) {
+        ProtoWriter e;
+        e.writeVarint(1, k).writeBytes(2, v);
+        bizMap.writeMessage(2, e);
+    };
+
+    ProtoWriter bizMap;
+    addNumEntry(bizMap, 27025u, 998877u);                   // pendantId
+    addNumEntry(bizMap, 27235u, 42u);                       // pendantDiyId
+    addNumEntry(bizMap, 27238u, 314u);                      // faceId
+    addNumEntry(bizMap, 27201u, (3ULL << 16) | 0x3412ULL);  // vipFont = 0x1234 (4660), vipFontType = 3
+    addNumEntry(bizMap, 40530u, 7u);                        // magicFont
+    addNumEntry(bizMap, 27254u, 2001u);                     // fontEffect
+    addNumEntry(bizMap, 41756u, 0x103u);                    // vip + yearVip + svip
+    addNumEntry(bizMap, 41757u, 1ULL << 7);                 // bit 7 -> vipLevel = 9
+    addNumEntry(bizMap, 42241u, 1u);                        // bigClub = true
+    addNumEntry(bizMap, 42240u, 6u);                        // bigClubLevel = 6
+    addNumEntry(bizMap, 42344u, 258u);                      // nameplateVipType
+    addNumEntry(bizMap, 42354u, 1u);                        // grayNameplateFlag
+    addNumEntry(bizMap, 47192u, 6677u);                     // vipNameColorId
+    addNumEntry(bizMap, 27225u, 5001u);                     // gameNameplateId
+    addNumEntry(bizMap, 42121u, 1u);                        // gameIconShowFlag
+
+    const std::vector<std::uint8_t> jce27375 = {
+            0x11, 0x03, 0x09,                   // tag 1, Int2 = 777
+            0x20, 55,                           // tag 2, Int1 = 55
+            0x32, 0x00, 0x00, 0x22, 0xB8,       // tag 3, Int4 = 8888
+            0x40, 1,                            // tag 4, Int1 = 1
+            0x59, 0x00, 2,                      // tag 5, List, count (tag 0 Int1) = 2
+            0x01, 0x03, 0xE9,                   // elem 0: tag 0 Int2 = 1001
+            0x01, 0x03, 0xEA,                   // elem 1: tag 0 Int2 = 1002
+            0x60, 9,                            // tag 6, Int1 = 9
+    };
+    addStrEntry(bizMap, 27375u, jce27375);
+
+    std::vector<std::uint8_t> jce107 = {0x3A, 0x26, 14};
+    const std::string_view    jump   = "https://qq.com";
+    jce107.insert(jce107.end(), jump.begin(), jump.end());
+    jce107.insert(jce107.end(), {0x39, 0x00, 0x01, 0x0A, 0x10, 12, 0x40, 5, 0x66, 22});
+    const std::string_view icon = "https://i.qq.com/a.png";
+    jce107.insert(jce107.end(), icon.begin(), icon.end());
+    jce107.insert(jce107.end(), {0x90, 1, 0x0B, 0x0B});
+    addStrEntry(bizMap, 107u, jce107);
+
+    ProtoWriter profEntry;
+    profEntry.writeString(1, "u_vas_test").writeMessage(2, bizMap).writeVarint(3, 123456789ULL);
+    ProtoWriter fe1Rsp;
+    fe1Rsp.writeMessage(1, profEntry);
+
+    const auto decodedVas = PacketFallback::decodeVasProfile0xfe1Rsp(fe1Rsp.bytes());
+    assert(decodedVas.size() == 1);
+    const auto& v = decodedVas[0];
+    assert(v.uin == 123456789LL && v.uid == "u_vas_test");
+    assert(v.pendantId == 998877LL && v.pendantDiyId == 42 && v.faceId == 314);
+    assert(v.vipFont == 0x1234 && v.vipFontType == 3 && v.magicFont == 7 && v.fontEffect == 2001);
+    assert(v.vipFlag && v.yearVipFlag && v.svipFlag && v.vipLevel == 9);
+    assert(v.bigClub && v.bigClubLevel == 6 && v.nameplateVipType == 258 && v.grayNameplateFlag == 1);
+    assert(v.vipNameColorId == 6677LL);
+    assert(v.extendNameplateId == 777 && v.diyFontId == 55 && v.vipStartFlag == 1 && v.vipDataFlag == 9);
+    assert(v.gameInfo.gameCardId == 8888LL && v.gameInfo.gameNameplateId == 5001LL && v.gameInfo.gameIconShowFlag);
+    assert((v.diyNameplateIds == std::vector<std::int32_t>{1001, 1002}));
+    assert(v.privilegeIcon.jumpUrl == "https://qq.com");
+    assert(v.privilegeIcon.openIconList.size() == 1);
+    assert(v.privilegeIcon.openIconList[0].type == 12 && v.privilegeIcon.openIconList[0].level == 5);
+    assert(v.privilegeIcon.openIconList[0].isOfficial && v.privilegeIcon.openIconList[0].iconUrl == icon);
+
+    ProtoWriter sp;
+    sp.writeVarint(1, 1u).writeVarint(2, 9001u).writeVarint(5, 333u);
+    ProtoWriter np;
+    np.writeVarint(1, 77u).writeVarint(2, 2u).writeVarint(5, 9u).writeVarint(6, 1u).writeVarint(8, 12u);
+    const std::array<std::uint8_t, 3> packedLetters = {65u, 66u, 67u};
+    np.writeBytes(7, packedLetters);
+    ProtoWriter cn;
+    cn.writeVarint(1, 512u).writeVarint(2, 0u);
+    ProtoWriter ud;
+    ud.writeMessage(1, sp).writeMessage(2, np).writeMessage(6, cn).writeVarint(9, 0xFFu).writeVarint(10, 44u);
+    ProtoWriter vipRes;
+    vipRes.writeVarint(1, 123456789ULL).writeMessage(2, ud);
+    ProtoWriter vipRsp;
+    vipRsp.writeMessage(1, vipRes);
+
+    const auto vipList = PacketFallback::decodeVipDataSsoGetUserDataRsp(vipRsp.bytes());
+    assert(vipList.size() == 1);
+    assert(vipList[0].uin == 123456789LL && vipList[0].vipBitflag == 0xFF && vipList[0].faceMaskId == 44);
+    assert(vipList[0].splendid.isSplendidFace && vipList[0].splendid.faceItemId == 333);
+    assert(vipList[0].nameplate.itemId == 77 && vipList[0].nameplate.fgId == 12);
+    assert((vipList[0].nameplate.content == std::vector<std::int32_t>{65, 66, 67}));
+    assert(vipList[0].colourNick.itemId == 512 && !vipList[0].colourNick.isClose);
+
+    const std::array<Nt::VasMaterialQueryItem, 1> scQueries = {
+            Nt::VasMaterialQueryItem{.bid = 4, .scid = "pendant.998877.static.png", .curVersion = {}},
+    };
+    const auto scReq = PacketFallback::encodeScUpdateUrlQueryReq(scQueries, 123456789LL, "9.9.26");
+    assert(ProtoReader::findVarint(scReq, 1) == 2u);
+
+    ProtoWriter scItem;
+    scItem.writeVarint(1, 4u)
+            .writeString(2, "pendant.998877.static.png")
+            .writeString(3, "v2")
+            .writeString(8, "https://gxh.vip.qq.com/pendant.png")
+            .writeVarint(9, 4096u)
+            .writeVarint(11, 0u);
+    ProtoWriter scRsp2;
+    scRsp2.writeMessage(2, scItem);
+    ProtoWriter scRsp;
+    scRsp.writeVarint(1, 0u).writeMessage(6, scRsp2);
+
+    const auto scDecoded = PacketFallback::decodeScUpdateUrlQueryRsp(scRsp.bytes());
+    assert(scDecoded.size() == 1);
+    assert(scDecoded[0].bid == 4 && scDecoded[0].scid == "pendant.998877.static.png");
+    assert(scDecoded[0].url == "https://gxh.vip.qq.com/pendant.png" && scDecoded[0].fileSize == 4096);
+
+    ProtoWriter grpDetail;
+    grpDetail.writeVarint(30, 1700000001u)
+            .writeString(32, "https://gxh.vip.qq.com/aio_skin.png")
+            .writeString(35, "https://gxh.vip.qq.com/cover_skin.png");
+    ProtoWriter rspGrp;
+    rspGrp.writeVarint(1, 888999000ULL).writeVarint(2, 0u).writeMessage(3, grpDetail);
+    ProtoWriter grpRsp;
+    grpRsp.writeMessage(1, rspGrp);
+    const auto skin = PacketFallback::decodeGroupSkinInfo0x88d_0Rsp(grpRsp.bytes(), 0);
+    assert(skin.groupId == 888999000LL);
+    assert(skin.aioSkinTimestamp == 1700000001LL && skin.aioSkinUrl == "https://gxh.vip.qq.com/aio_skin.png");
+    assert(skin.coverSkinUrl == "https://gxh.vip.qq.com/cover_skin.png");
+
+    assert(!PacketFallback::extractMessageVasInfoFromMsgBody(
+                    PacketFallback::encodeDegradedMultiForwardTextMsgBody("hello"))
+                    .has_value());
+
+    ProtoWriter ef2;
+    ef2.writeVarint(1, 305u); // bubbleId
+    ProtoWriter pbr;
+    pbr.writeVarint(15, (2ULL << 16) | 0x7856ULL) // fontId = 0x5678, magicFontType = 2
+            .writeVarint(25, 19u)                 // pendantDiyInfoId
+            .writeVarint(30, 88u)                 // avatarId
+            .writeVarint(34, 2002u)               // fontEffectId
+            .writeVarint(51, 2u)                  // msgVipType
+            .writeVarint(52, 8u);                 // msgVipLevel
+    ProtoWriter gf;
+    gf.writeVarint(1, 11u).writeVarint(16, 2u).writeVarint(17, 998877ULL).writeMessage(19, pbr);
+    ProtoWriter vasElem;
+    vasElem.writeMessage(9, ef2).writeMessage(37, gf);
+    ProtoWriter vasRt;
+    vasRt.writeMessage(2, vasElem);
+    ProtoWriter vasMsgBody;
+    vasMsgBody.writeMessage(1, vasRt);
+
+    const auto msgVas = PacketFallback::extractMessageVasInfoFromMsgBody(vasMsgBody.bytes());
+    assert(msgVas.has_value());
+    assert(msgVas->bubbleId == 305 && msgVas->bubbleDiyTextId == 11 && msgVas->subBubbleId == 2);
+    assert(msgVas->pendantId == 998877LL && msgVas->pendantDiyInfoId == 19 && msgVas->avatarId == 88);
+    assert(msgVas->fontId == 0x5678 && msgVas->magicFontType == 2 && msgVas->fontEffectId == 2002);
+    assert(msgVas->msgVipType == 2 && msgVas->msgVipLevel == 8);
+
+    assert(!Nt::client().vas().getUserVasInfo(12345).get().has_value());
+    assert(!Nt::client().guild().getFullAvatarPendantUrl("a.png").get().has_value());
 }
 
 } // namespace
@@ -536,6 +872,7 @@ int main() {
     testNtStoreMediaIndexAndSnapshots();
     testMessageBuilderAndDomainServices();
     testEmbeddedMultiForwardExtractionAndRemapping();
-    std::println("[CloverNtProtocolTests] All protocol, media, store, snapshot, and 20-domain service tests passed.");
+    testVasProtocolCodecsAndHelpers();
+    std::println("[CloverNtProtocolTests] All protocol, media, store, snapshot, VAS, and domain service tests passed.");
     return 0;
 }

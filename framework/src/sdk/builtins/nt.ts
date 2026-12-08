@@ -22,6 +22,7 @@ import type {
     NtSystemApi,
     NtTicketApi,
     NtUserApi,
+    NtVasApi,
 } from "../../clovernt.gen";
 import { nt } from "../nt";
 
@@ -74,6 +75,7 @@ export const setting: NtSettingApi = domainProxy("setting");
 export const storage: NtStorageApi = domainProxy("storage");
 export const robot: NtRobotApi = domainProxy("robot");
 export const guild: NtGuildApi = domainProxy("guild");
+export const vas: NtVasApi = domainProxy("vas");
 export const system: NtSystemApi = domainProxy("system");
 
 export default nt;

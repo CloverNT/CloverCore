@@ -761,7 +761,7 @@ void testSingleChannelEventBus() {
 
     {
         const Reflect::ScopedOwnerPlugin concScope{"conc-plugin"};
-        std::atomic<int>                 onceCount{0};
+        std::atomic                      onceCount{0};
         auto                             subOnce =
                 Event::EventBus::once("conc-plugin:ping", [&] { onceCount.fetch_add(1, std::memory_order_relaxed); });
         CHECK(subOnce.has_value());
@@ -852,9 +852,9 @@ void testMixedSubUnitOwnerKeyIsolation() {
 }
 
 void testVoidEventTopicAndLoggerFlush() {
-    static_assert(std::tuple_size_v<Event::Events::All> == 44);
+    static_assert(std::tuple_size_v<Event::Events::All> == 50);
 
-    using VoidPing = Event::EventTopic<"void-plugin:ping", void, false, true, false>;
+    using VoidPing = Event::EventTopic<"void-plugin:ping", void, false, true>;
     const Reflect::ScopedOwnerPlugin ownerScope{"void-plugin"};
 
     int  hits        = 0;

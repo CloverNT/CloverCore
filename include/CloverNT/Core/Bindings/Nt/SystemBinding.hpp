@@ -1,5 +1,4 @@
 #pragma once
-
 #include <CloverNT/Core/Bindings/Nt/AuthBinding.hpp>
 #include <CloverNT/Core/Bindings/Nt/CommonBinding.hpp>
 #include <CloverNT/Core/Bindings/Nt/EmojiBinding.hpp>
@@ -10,6 +9,7 @@
 #include <CloverNT/Core/Bindings/Nt/MsgBinding.hpp>
 #include <CloverNT/Core/Bindings/Nt/RecentBinding.hpp>
 #include <CloverNT/Core/Bindings/Nt/UserBinding.hpp>
+#include <CloverNT/Core/Bindings/Nt/VasBinding.hpp>
 
 #include <cstdint>
 #include <optional>
@@ -120,6 +120,9 @@ public:
     [[nodiscard]] auto guild() noexcept -> NtGuildApi& {
         return mGuild;
     }
+    [[nodiscard]] auto vas() noexcept -> NtVasApi& {
+        return mVas;
+    }
     [[nodiscard]] auto system() noexcept -> NtSystemApi& {
         return mSystem;
     }
@@ -154,6 +157,7 @@ private:
     NtStorageApi       mStorage{};
     NtRobotApi         mRobot{};
     NtGuildApi         mGuild{};
+    NtVasApi           mVas{};
     NtSystemApi        mSystem{};
 };
 
@@ -210,6 +214,7 @@ struct Alka::Bind<CloverNT::Core::Modules::bridge::NtClientApi>
                           Alka::prop<"storage", &C::storage>(),
                           Alka::prop<"robot", &C::robot>(),
                           Alka::prop<"guild", &C::guild>(),
+                          Alka::prop<"vas", &C::vas>(),
                           Alka::prop<"system", &C::system>(),
                           Alka::method<&C::invokeKernel>(arg("serviceName"), arg("methodName"), arg("argsJson")),
                           Alka::method<&C::callWrapperService>(arg("serviceGetter"), arg("methodName"), arg("args")));

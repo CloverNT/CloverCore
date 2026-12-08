@@ -101,7 +101,13 @@ namespace Events {
                            ProfileLike,
                            ContactPinChange,
                            FriendRequest,
-                           GroupRequest>;
+                           GroupRequest,
+                           VasProfileChange,
+                           VasVipDataChange,
+                           VasMaterialPush,
+                           VasThemeChange,
+                           VasGroupQuotaChange,
+                           GuildPendantUpdate>;
 
 } // namespace Events
 

@@ -359,6 +359,67 @@ public:
     [[nodiscard]] auto getGuildList(bool forceRefresh) -> Async::Future<std::vector<Nt::GuildSummaryInfo>> override;
     [[nodiscard]] auto getGuildChannelList(std::string guildId, bool forceRefresh)
             -> Async::Future<std::vector<Nt::GuildChannelInfo>> override;
+    [[nodiscard]] auto getGuildUserAvatarPendantUrl(std::string tinyId) -> Async::Future<std::string> override;
+    [[nodiscard]] auto getGuildBatchUserAvatarPendantUrls(std::vector<std::string> tinyIds)
+            -> Async::Future<std::map<std::string, std::string>> override;
+    [[nodiscard]] auto getGuildFullAvatarPendantUrl(std::string avatarPendant) -> Async::Future<std::string> override;
+
+    [[nodiscard]] auto getUserVasInfo(std::int64_t userUin, bool forceRefresh)
+            -> Async::Future<std::optional<Nt::UserVasInfo>> override;
+    [[nodiscard]] auto getUserVasInfoByUid(std::string uid, bool forceRefresh)
+            -> Async::Future<std::optional<Nt::UserVasInfo>> override;
+    [[nodiscard]] auto getBatchUserVasInfo(std::vector<std::int64_t> userUins, bool forceRefresh)
+            -> Async::Future<std::vector<Nt::UserVasInfo>> override;
+    [[nodiscard]] auto getVipUserData(std::int64_t userUin)
+            -> Async::Future<std::optional<Nt::VasVipUserData>> override;
+    [[nodiscard]] auto getBatchVipUserData(std::vector<std::int64_t> userUins)
+            -> Async::Future<std::vector<Nt::VasVipUserData>> override;
+    [[nodiscard]] auto getAvatarPendantResource(std::int64_t pendantId, bool download)
+            -> Async::Future<Nt::AvatarPendantResourceInfo> override;
+    [[nodiscard]] auto getUserAvatarPendant(std::int64_t userUin, bool forceRefresh)
+            -> Async::Future<std::optional<Nt::AvatarPendantResourceInfo>> override;
+    [[nodiscard]] auto getBubbleResource(std::int32_t bubbleId, bool download)
+            -> Async::Future<Nt::BubbleResourceInfo> override;
+    [[nodiscard]] auto
+    getNameplateResource(std::int32_t nameplateId, bool isAlphabetDiy, bool preferAvif, bool download)
+            -> Async::Future<Nt::NameplateResourceInfo> override;
+    [[nodiscard]] auto queryVasMaterialUrls(std::vector<Nt::VasMaterialQueryItem> items)
+            -> Async::Future<std::vector<Nt::VasMaterialUrlInfo>> override;
+    [[nodiscard]] auto getVasMaterialLocalInfo(std::int64_t bid, std::string scid)
+            -> Async::Future<Nt::VasMaterialLocalInfo> override;
+    [[nodiscard]] auto downloadVasMaterial(std::int64_t bid, std::string scid, std::string savePath, bool forceUpdate)
+            -> Async::Future<Nt::VasMaterialLocalInfo> override;
+    [[nodiscard]] auto getSelfVasSettings() -> Async::Future<Nt::SelfVasSettings> override;
+    [[nodiscard]] auto getSelfBubbleId() -> Async::Future<std::int32_t> override;
+    [[nodiscard]] auto setSelfBubbleId(std::int32_t bubbleId) -> Async::Future<void> override;
+    [[nodiscard]] auto setPersonalizedBubbleSwitch(bool enable) -> Async::Future<void> override;
+    [[nodiscard]] auto setSelfFontId(std::int32_t fontId) -> Async::Future<void> override;
+    [[nodiscard]] auto setUseMyFontSwitch(bool enable) -> Async::Future<void> override;
+    [[nodiscard]] auto getZplanAvatarInfo(std::int64_t userUin)
+            -> Async::Future<std::optional<Nt::ZplanAvatarInfo>> override;
+    [[nodiscard]] auto getBatchZplanAvatarInfos(std::vector<std::int64_t> userUins)
+            -> Async::Future<std::vector<Nt::ZplanAvatarInfo>> override;
+    [[nodiscard]] auto getAiAvatarCategories(bool forceFetch) -> Async::Future<std::string> override;
+    [[nodiscard]] auto getProfileLikeResources(std::vector<std::string> scids)
+            -> Async::Future<std::vector<Nt::ProfileLikeResourceInfo>> override;
+    [[nodiscard]] auto getCurrentTheme() -> Async::Future<Nt::SkinThemeInfo> override;
+    [[nodiscard]] auto getThemeHistory() -> Async::Future<std::vector<Nt::SkinThemeInfo>> override;
+    [[nodiscard]] auto getSystemThemes() -> Async::Future<std::vector<Nt::SkinThemeInfo>> override;
+    [[nodiscard]] auto getSystemThemePackages() -> Async::Future<std::vector<Nt::SkinPackageInfo>> override;
+    [[nodiscard]] auto getTemplateThemes() -> Async::Future<std::vector<Nt::SkinThemeInfo>> override;
+    [[nodiscard]] auto setTheme(std::string themeId) -> Async::Future<void> override;
+    [[nodiscard]] auto previewTheme(std::string themeId) -> Async::Future<void> override;
+    [[nodiscard]] auto setCustomPrimaryColor(std::string themeId, std::string primaryColor)
+            -> Async::Future<void> override;
+    [[nodiscard]] auto getThemeFromImage(std::string imagePath) -> Async::Future<Nt::SkinThemeInfo> override;
+    [[nodiscard]] auto getRecommendAioColors(std::string baseColor, std::int32_t count)
+            -> Async::Future<std::vector<std::string>> override;
+    [[nodiscard]] auto getRecommendBubbleColors(std::string baseColor, std::int32_t count)
+            -> Async::Future<std::vector<std::string>> override;
+    [[nodiscard]] auto getGroupUpgradeQuotas(bool forceRefresh) -> Async::Future<Nt::GroupUpgradeQuotaInfo> override;
+    [[nodiscard]] auto refreshGroupUpgradeQuotas() -> Async::Future<void> override;
+    [[nodiscard]] auto upgradeGroup(std::int64_t groupId, std::int32_t levelType) -> Async::Future<void> override;
+    [[nodiscard]] auto getGroupSkinInfo(std::int64_t groupId) -> Async::Future<Nt::GroupSkinInfo> override;
 
     [[nodiscard]] auto getVersionInfo() const -> Nt::VersionInfo override;
     [[nodiscard]] auto getStatus() const -> Nt::RuntimeStatusInfo override;

@@ -1,5 +1,4 @@
 #pragma once
-
 #include <CloverNT/API/Macros.hpp>
 #include <CloverNT/API/Nt/Services.hpp>
 
@@ -370,6 +369,70 @@ public:
     [[nodiscard]] virtual auto getGuildList(bool forceRefresh) -> Async::Future<std::vector<Nt::GuildSummaryInfo>> = 0;
     [[nodiscard]] virtual auto getGuildChannelList(std::string guildId, bool forceRefresh)
             -> Async::Future<std::vector<Nt::GuildChannelInfo>> = 0;
+
+    [[nodiscard]] virtual auto getGuildUserAvatarPendantUrl(std::string tinyId) -> Async::Future<std::string> = 0;
+    [[nodiscard]] virtual auto getGuildBatchUserAvatarPendantUrls(std::vector<std::string> tinyIds)
+            -> Async::Future<std::map<std::string, std::string>> = 0;
+    [[nodiscard]] virtual auto getGuildFullAvatarPendantUrl(std::string avatarPendant)
+            -> Async::Future<std::string> = 0;
+
+    [[nodiscard]] virtual auto getUserVasInfo(std::int64_t userUin, bool forceRefresh)
+            -> Async::Future<std::optional<Nt::UserVasInfo>> = 0;
+    [[nodiscard]] virtual auto getUserVasInfoByUid(std::string uid, bool forceRefresh)
+            -> Async::Future<std::optional<Nt::UserVasInfo>> = 0;
+    [[nodiscard]] virtual auto getBatchUserVasInfo(std::vector<std::int64_t> userUins, bool forceRefresh)
+            -> Async::Future<std::vector<Nt::UserVasInfo>> = 0;
+    [[nodiscard]] virtual auto getVipUserData(std::int64_t userUin)
+            -> Async::Future<std::optional<Nt::VasVipUserData>> = 0;
+    [[nodiscard]] virtual auto getBatchVipUserData(std::vector<std::int64_t> userUins)
+            -> Async::Future<std::vector<Nt::VasVipUserData>> = 0;
+    [[nodiscard]] virtual auto getAvatarPendantResource(std::int64_t pendantId, bool download)
+            -> Async::Future<Nt::AvatarPendantResourceInfo> = 0;
+    [[nodiscard]] virtual auto getUserAvatarPendant(std::int64_t userUin, bool forceRefresh)
+            -> Async::Future<std::optional<Nt::AvatarPendantResourceInfo>> = 0;
+    [[nodiscard]] virtual auto getBubbleResource(std::int32_t bubbleId, bool download)
+            -> Async::Future<Nt::BubbleResourceInfo> = 0;
+    [[nodiscard]] virtual auto
+    getNameplateResource(std::int32_t nameplateId, bool isAlphabetDiy, bool preferAvif, bool download)
+            -> Async::Future<Nt::NameplateResourceInfo> = 0;
+    [[nodiscard]] virtual auto queryVasMaterialUrls(std::vector<Nt::VasMaterialQueryItem> items)
+            -> Async::Future<std::vector<Nt::VasMaterialUrlInfo>> = 0;
+    [[nodiscard]] virtual auto getVasMaterialLocalInfo(std::int64_t bid, std::string scid)
+            -> Async::Future<Nt::VasMaterialLocalInfo> = 0;
+    [[nodiscard]] virtual auto
+    downloadVasMaterial(std::int64_t bid, std::string scid, std::string savePath, bool forceUpdate)
+            -> Async::Future<Nt::VasMaterialLocalInfo>                                         = 0;
+    [[nodiscard]] virtual auto getSelfVasSettings() -> Async::Future<Nt::SelfVasSettings>      = 0;
+    [[nodiscard]] virtual auto getSelfBubbleId() -> Async::Future<std::int32_t>                = 0;
+    [[nodiscard]] virtual auto setSelfBubbleId(std::int32_t bubbleId) -> Async::Future<void>   = 0;
+    [[nodiscard]] virtual auto setPersonalizedBubbleSwitch(bool enable) -> Async::Future<void> = 0;
+    [[nodiscard]] virtual auto setSelfFontId(std::int32_t fontId) -> Async::Future<void>       = 0;
+    [[nodiscard]] virtual auto setUseMyFontSwitch(bool enable) -> Async::Future<void>          = 0;
+    [[nodiscard]] virtual auto getZplanAvatarInfo(std::int64_t userUin)
+            -> Async::Future<std::optional<Nt::ZplanAvatarInfo>> = 0;
+    [[nodiscard]] virtual auto getBatchZplanAvatarInfos(std::vector<std::int64_t> userUins)
+            -> Async::Future<std::vector<Nt::ZplanAvatarInfo>>                                      = 0;
+    [[nodiscard]] virtual auto getAiAvatarCategories(bool forceFetch) -> Async::Future<std::string> = 0;
+    [[nodiscard]] virtual auto getProfileLikeResources(std::vector<std::string> scids)
+            -> Async::Future<std::vector<Nt::ProfileLikeResourceInfo>>                                     = 0;
+    [[nodiscard]] virtual auto getCurrentTheme() -> Async::Future<Nt::SkinThemeInfo>                       = 0;
+    [[nodiscard]] virtual auto getThemeHistory() -> Async::Future<std::vector<Nt::SkinThemeInfo>>          = 0;
+    [[nodiscard]] virtual auto getSystemThemes() -> Async::Future<std::vector<Nt::SkinThemeInfo>>          = 0;
+    [[nodiscard]] virtual auto getSystemThemePackages() -> Async::Future<std::vector<Nt::SkinPackageInfo>> = 0;
+    [[nodiscard]] virtual auto getTemplateThemes() -> Async::Future<std::vector<Nt::SkinThemeInfo>>        = 0;
+    [[nodiscard]] virtual auto setTheme(std::string themeId) -> Async::Future<void>                        = 0;
+    [[nodiscard]] virtual auto previewTheme(std::string themeId) -> Async::Future<void>                    = 0;
+    [[nodiscard]] virtual auto setCustomPrimaryColor(std::string themeId, std::string primaryColor)
+            -> Async::Future<void>                                                                          = 0;
+    [[nodiscard]] virtual auto getThemeFromImage(std::string imagePath) -> Async::Future<Nt::SkinThemeInfo> = 0;
+    [[nodiscard]] virtual auto getRecommendAioColors(std::string baseColor, std::int32_t count)
+            -> Async::Future<std::vector<std::string>> = 0;
+    [[nodiscard]] virtual auto getRecommendBubbleColors(std::string baseColor, std::int32_t count)
+            -> Async::Future<std::vector<std::string>>                                                              = 0;
+    [[nodiscard]] virtual auto getGroupUpgradeQuotas(bool forceRefresh) -> Async::Future<Nt::GroupUpgradeQuotaInfo> = 0;
+    [[nodiscard]] virtual auto refreshGroupUpgradeQuotas() -> Async::Future<void>                                   = 0;
+    [[nodiscard]] virtual auto upgradeGroup(std::int64_t groupId, std::int32_t levelType) -> Async::Future<void>    = 0;
+    [[nodiscard]] virtual auto getGroupSkinInfo(std::int64_t groupId) -> Async::Future<Nt::GroupSkinInfo>           = 0;
 
     [[nodiscard]] virtual auto getVersionInfo() const -> Nt::VersionInfo                           = 0;
     [[nodiscard]] virtual auto getStatus() const -> Nt::RuntimeStatusInfo                          = 0;

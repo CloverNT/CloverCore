@@ -53,9 +53,8 @@ namespace CloverNT::Storage::Detail {
                     }
                     return nlohmann::json{{"$cloverBytes", std::move(arr)}};
                 } else if constexpr (std::same_as<Alt, Reflect::BridgeTypedBytes>) {
-                    nlohmann::json arr  = nlohmann::json::array();
-                    const auto     span = alt.buffer.u8Span();
-                    for (const auto b: span) {
+                    nlohmann::json arr = nlohmann::json::array();
+                    for (const auto span = alt.buffer.u8Span(); const auto b: span) {
                         arr.push_back(b);
                     }
                     return nlohmann::json{{"$cloverBytes", std::move(arr)}};
@@ -172,8 +171,7 @@ inline auto writeJsonAtomic(const std::filesystem::path& path, const nlohmann::j
 }
 
 [[nodiscard]] inline auto readJsonObject(const std::filesystem::path& path) -> Expected<nlohmann::json> {
-    std::error_code ec;
-    if (!std::filesystem::exists(path, ec) || ec) {
+    if (std::error_code ec; !std::filesystem::exists(path, ec) || ec) {
         return nlohmann::json::object();
     }
     std::ifstream in(path, std::ios::binary);

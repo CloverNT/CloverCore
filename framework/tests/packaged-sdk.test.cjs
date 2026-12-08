@@ -97,6 +97,7 @@ test("published SDK resolves in a downstream plugin without exposing framework D
     const builtinElectron = await import(pathToFileURL(join(output, "sdk", "builtins", "electron-headless.js")).href);
     assert.equal(typeof builtinNt.msg, "object");
     assert.equal(typeof builtinNt.auth, "object");
+    assert.equal(typeof builtinNt.vas, "object");
     assert.equal(typeof builtinNt.isReady, "function");
     assert.equal(typeof builtinEvents.on, "function");
     assert.equal(typeof builtinBridge.handle, "function");
@@ -128,7 +129,8 @@ test("published SDK resolves in a downstream plugin without exposing framework D
         "definePlugin((ctx: CloverContext) => {",
         "    const pluginBridge: Bridge = ctx.bridge; void pluginBridge;",
         "    const env: EnvironmentInfo = ctx.env; const hasUI: boolean = env.hasUI; void hasUI;",
-        "    const ntClient: NtClientApi = ctx.nt; void ntClient; void nt;",
+        "    const ntClient: NtClientApi = ctx.nt; const vasApi = ctx.nt.vas; void ntClient; void vasApi; void nt;",
+        "    ctx.events.on(\"clovernt:vas-profile-change\", (ev) => { void ev.vasInfo.pendantId; });",
         "    ctx.storage.set(\"counter\", 1);",
         "    const cfg = ctx.config({ prefix: \"!\", enabled: true });",
         "    const prefix: string = cfg.get(\"prefix\"); cfg.set(\"enabled\", false); void prefix;",
@@ -136,7 +138,7 @@ test("published SDK resolves in a downstream plugin without exposing framework D
         "    ctx.logger.info(ctx.name);",
         "    ctx.events.once(\"ready\", () => {}, EventPriority.Normal);",
         "    ctx.events.on(\"clovernt:group-message\", async (msg, ev) => {",
-        "        const gId: bigint = msg.groupId; void gId;",
+        "        const gId: bigint = msg.groupId; void gId; void msg.vasInfo?.pendantId;",
         "        if (ev.canCancel && msg.rawText === \"block\") ev.cancel();",
         "        await msg.reply(new MessageBuilder().at(msg.senderUin).text(\" pong \").add(seg.face(14)));",
         "        await msg.react(66);",

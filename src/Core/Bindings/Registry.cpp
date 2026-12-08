@@ -115,6 +115,7 @@ void ensureAlkaClasses(v8::Isolate* isolate) {
                         NtStorageApi,
                         NtRobotApi,
                         NtGuildApi,
+                        NtVasApi,
                         NtSystemApi,
                         NtClientApi>(isolate);
 }

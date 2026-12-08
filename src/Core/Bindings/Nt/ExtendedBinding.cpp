@@ -157,4 +157,17 @@ auto NtGuildApi::getChannelList(std::string guildId, std::optional<bool> forceRe
     return futureToJsPromise(Nt::client().guild().getChannelList(std::move(guildId), forceRefresh.value_or(false)));
 }
 
+auto NtGuildApi::getUserAvatarPendantUrl(std::string tinyId) const -> Alka::Promise<std::string> {
+    return futureToJsPromise(Nt::client().guild().getUserAvatarPendantUrl(std::move(tinyId)));
+}
+
+auto NtGuildApi::getBatchUserAvatarPendantUrls(std::vector<std::string> tinyIds) const
+        -> Alka::Promise<std::map<std::string, std::string>> {
+    return futureToJsPromise(Nt::client().guild().getBatchUserAvatarPendantUrls(std::move(tinyIds)));
+}
+
+auto NtGuildApi::getFullAvatarPendantUrl(std::string avatarPendant) const -> Alka::Promise<std::string> {
+    return futureToJsPromise(Nt::client().guild().getFullAvatarPendantUrl(std::move(avatarPendant)));
+}
+
 } // namespace CloverNT::Core::Modules::bridge

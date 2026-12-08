@@ -3,6 +3,7 @@
 #include <CloverNT/Core/Bindings/Nt/CommonBinding.hpp>
 
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -108,6 +109,10 @@ public:
             -> Alka::Promise<std::vector<Nt::GuildSummaryInfo>>;
     [[nodiscard]] auto getChannelList(std::string guildId, std::optional<bool> forceRefresh) const
             -> Alka::Promise<std::vector<Nt::GuildChannelInfo>>;
+    [[nodiscard]] auto getUserAvatarPendantUrl(std::string tinyId) const -> Alka::Promise<std::string>;
+    [[nodiscard]] auto getBatchUserAvatarPendantUrls(std::vector<std::string> tinyIds) const
+            -> Alka::Promise<std::map<std::string, std::string>>;
+    [[nodiscard]] auto getFullAvatarPendantUrl(std::string avatarPendant) const -> Alka::Promise<std::string>;
 };
 
 } // namespace CloverNT::Core::Modules::bridge
@@ -204,10 +209,13 @@ struct Alka::Bind<CloverNT::Core::Modules::bridge::NtRobotApi>
 template <>
 struct Alka::Bind<CloverNT::Core::Modules::bridge::NtGuildApi>
     : Class<CloverNT::Core::Modules::bridge::NtGuildApi, "NtGuildApi"> {
-    using G                   = CloverNT::Core::Modules::bridge::NtGuildApi;
-    static constexpr auto doc = "QQNT Guild (GPro QQ Channels) profile, guild list, and channel list service.";
-    static constexpr auto members =
-            Alka::members(Alka::method<&G::getSelfProfile>(),
-                          Alka::method<&G::getGuildList>(arg("forceRefresh")),
-                          Alka::method<&G::getChannelList>(arg("guildId"), arg("forceRefresh")));
+    using G = CloverNT::Core::Modules::bridge::NtGuildApi;
+    static constexpr auto doc =
+            "QQNT Guild (GPro QQ Channels) profile, guild list, channel list, and avatar pendant service.";
+    static constexpr auto members = Alka::members(Alka::method<&G::getSelfProfile>(),
+                                                  Alka::method<&G::getGuildList>(arg("forceRefresh")),
+                                                  Alka::method<&G::getChannelList>(arg("guildId"), arg("forceRefresh")),
+                                                  Alka::method<&G::getUserAvatarPendantUrl>(arg("tinyId")),
+                                                  Alka::method<&G::getBatchUserAvatarPendantUrls>(arg("tinyIds")),
+                                                  Alka::method<&G::getFullAvatarPendantUrl>(arg("avatarPendant")));
 };

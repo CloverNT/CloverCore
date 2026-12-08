@@ -1,5 +1,6 @@
 #include <CloverNT/Core/Nt/Protocol/MediaInspector.hpp>
 #include <CloverNT/Core/Nt/Protocol/MessageCodec.hpp>
+#include <CloverNT/Core/Nt/Session/NtKernelDispatcher.hpp>
 #include <CloverNT/Core/Nt/Session/NtSessionBridge.hpp>
 #include <CloverNT/Core/Nt/Store/NtStore.hpp>
 #include <CloverNT/Core/Nt/Store/ResourceResolver.hpp>
@@ -39,7 +40,7 @@ namespace {
             }
         }
         if (!localPath.empty()) {
-            const auto      fsPath = utf8ToPath(localPath);
+            const auto fsPath = utf8ToPath(localPath);
             if (std::error_code ec; std::filesystem::exists(fsPath, ec) && !ec) {
                 return makeFileUri(fsPath);
             }
@@ -74,8 +75,7 @@ namespace {
                                                const std::string_view       fileName,
                                                const int                    elementType,
                                                const int                    elementSubType = 0,
-                                               const int                    thumbSize      = 0)
-            -> std::filesystem::path {
+                                               const int                    thumbSize = 0) -> std::filesystem::path {
         if (const auto msgSvc = NtSessionBridge::instance().getService(isolate, ctx, "getMsgService");
             !msgSvc.IsEmpty()) {
             const auto info = v8::Object::New(isolate);
@@ -110,6 +110,101 @@ namespace {
         return elem;
     }
 
+    [[nodiscard]] auto
+    extractMessageVasInfoV8(v8::Isolate* isolate, const v8::Local<v8::Context> ctx, const v8::Local<v8::Object> rawMsg)
+            -> std::optional<Nt::MessageVasInfo> {
+        const auto attrsVal = getProp(ctx, rawMsg, "msgAttrs");
+        if (attrsVal.IsEmpty() || (!attrsVal->IsMap() && !attrsVal->IsObject())) {
+            return std::nullopt;
+        }
+        // kVasMsgInfo = 0
+        const auto attrEntry = lookupV8MapOrObject(isolate, ctx, attrsVal, "0");
+        if (attrEntry.IsEmpty() || !attrEntry->IsObject()) {
+            return std::nullopt;
+        }
+        const auto vasVal = getProp(ctx, attrEntry.As<v8::Object>(), "vasMsgInfo");
+        if (vasVal.IsEmpty() || !vasVal->IsObject()) {
+            return std::nullopt;
+        }
+        const auto         vo = vasVal.As<v8::Object>();
+        Nt::MessageVasInfo info{};
+        bool               hasAny      = false;
+        const auto         assignInt32 = [&](std::int32_t& dst, const v8::Local<v8::Value> v) {
+            if (!v.IsEmpty() && !v->IsUndefined() && !v->IsNull()) {
+                const auto parsed = toInt32(ctx, v, 0);
+                if (parsed != 0) {
+                    dst    = parsed;
+                    hasAny = true;
+                }
+            }
+        };
+        const auto assignInt64 = [&](std::int64_t& dst, const v8::Local<v8::Value> v) {
+            if (!v.IsEmpty() && !v->IsUndefined() && !v->IsNull()) {
+                const auto parsed = toInt64(ctx, v, 0);
+                if (parsed != 0) {
+                    dst    = parsed;
+                    hasAny = true;
+                }
+            }
+        };
+
+        if (const auto ap = getProp(ctx, vo, "avatarPendantInfo"); !ap.IsEmpty() && ap->IsObject()) {
+            const auto apo = ap.As<v8::Object>();
+            assignInt32(info.avatarId, getProp(ctx, apo, "avatarId"));
+            assignInt64(info.pendantId, getProp(ctx, apo, "pendantId"));
+            assignInt32(info.pendantDiyInfoId, getProp(ctx, apo, "pendantDiyInfoId"));
+        }
+        if (const auto bi = getProp(ctx, vo, "bubbleInfo"); !bi.IsEmpty() && bi->IsObject()) {
+            const auto bio = bi.As<v8::Object>();
+            assignInt32(info.bubbleId, getProp(ctx, bio, "bubbleId"));
+            assignInt32(info.bubbleDiyTextId, getProp(ctx, bio, "bubbleDiyTextId"));
+            assignInt32(info.subBubbleId, getProp(ctx, bio, "subBubbleId"));
+            assignInt32(info.canConvertToText, getProp(ctx, bio, "canConvertToText"));
+        }
+        if (const auto vf = getProp(ctx, vo, "vasFont"); !vf.IsEmpty() && vf->IsObject()) {
+            const auto vfo = vf.As<v8::Object>();
+            assignInt32(info.fontId, getProp(ctx, vfo, "fontId"));
+            assignInt64(info.subFontId, getProp(ctx, vfo, "subFontId"));
+            assignInt64(info.diyFontCfgUpdateTime, getProp(ctx, vfo, "diyFontCfgUpdateTime"));
+            assignInt32(info.diyFontImageId, getProp(ctx, vfo, "diyFontImageId"));
+            assignInt32(info.magicFontType, getProp(ctx, vfo, "magicFontType"));
+        }
+        if (const auto np = getProp(ctx, vo, "msgNamePlateInfo"); !np.IsEmpty() && np->IsObject()) {
+            const auto npo = np.As<v8::Object>();
+            assignInt32(info.msgVipType, getProp(ctx, npo, "msgVipType"));
+            assignInt32(info.msgVipLevel, getProp(ctx, npo, "msgVipLevel"));
+            assignInt32(info.msgBigClubFlag, getProp(ctx, npo, "msgBigClubFlag"));
+            assignInt32(info.msgBigClubLevel, getProp(ctx, npo, "msgBigClubLevel"));
+            assignInt32(info.grayNamePlate, getProp(ctx, npo, "grayNamePlate"));
+            assignInt32(info.namePlateType, getProp(ctx, npo, "namePlateType"));
+            assignInt32(info.vipStarFlag, getProp(ctx, npo, "vipStarFlag"));
+            assignInt32(info.namePlateId, getProp(ctx, npo, "namePlateId"));
+            assignInt32(info.extendNamePlateId, getProp(ctx, npo, "extendNamePlateId"));
+            assignInt32(info.gameNamePlateId, getProp(ctx, npo, "gameNamePlateId"));
+            assignInt32(info.aioBadgeShowSwitch, getProp(ctx, npo, "aioBadgeShowSwitch"));
+            if (const auto arrVal = getProp(ctx, npo, "carouselNamePlateIds"); !arrVal.IsEmpty() && arrVal->IsArray()) {
+                const auto arr = arrVal.As<v8::Array>();
+                info.carouselNamePlateIds.reserve(arr->Length());
+                for (std::uint32_t i = 0; i < arr->Length(); ++i) {
+                    v8::Local<v8::Value> elem;
+                    if (arr->Get(ctx, i).ToLocal(&elem)) {
+                        const auto id = toInt32(ctx, elem, 0);
+                        if (id != 0) {
+                            info.carouselNamePlateIds.push_back(id);
+                            hasAny = true;
+                        }
+                    }
+                }
+            }
+        }
+        if (const auto ib = getProp(ctx, vo, "iceBreakInfo"); !ib.IsEmpty() && ib->IsObject()) {
+            const auto ibo = ib.As<v8::Object>();
+            assignInt32(info.iceBreakTemplateId, getProp(ctx, ibo, "templateID"));
+            assignInt32(info.isIceBreakMsg, getProp(ctx, ibo, "isIceBreakMsg"));
+        }
+        return hasAny ? std::optional<Nt::MessageVasInfo>{std::move(info)} : std::nullopt;
+    }
+
 } // namespace
 
 auto hydrateMessageRecord(v8::Isolate*           isolate,
@@ -121,15 +216,15 @@ auto hydrateMessageRecord(v8::Isolate*           isolate,
         return rec;
     }
 
-    rec.msgId       = toUtf8(isolate, getProp(ctx, rawMsg, "msgId"));
-    rec.msgSeq      = toInt64(ctx, getProp(ctx, rawMsg, "msgSeq"));
-    rec.msgRandom   = toInt64(ctx, getProp(ctx, rawMsg, "msgRandom"));
-    rec.timestamp   = toInt64(ctx, getProp(ctx, rawMsg, "msgTime"));
-    rec.chatType    = toInt32(ctx, getProp(ctx, rawMsg, "chatType"), 1);
-    rec.peerUid     = toUtf8(isolate, getProp(ctx, rawMsg, "peerUid"));
-    rec.peerUin     = toInt64(ctx, getProp(ctx, rawMsg, "peerUin"));
-    rec.senderUid   = toUtf8(isolate, getProp(ctx, rawMsg, "senderUid"));
-    rec.senderUin   = toInt64(ctx, getProp(ctx, rawMsg, "senderUin"));
+    rec.msgId      = toUtf8(isolate, getProp(ctx, rawMsg, "msgId"));
+    rec.msgSeq     = toInt64(ctx, getProp(ctx, rawMsg, "msgSeq"));
+    rec.msgRandom  = toInt64(ctx, getProp(ctx, rawMsg, "msgRandom"));
+    rec.timestamp  = toInt64(ctx, getProp(ctx, rawMsg, "msgTime"));
+    rec.chatType   = toInt32(ctx, getProp(ctx, rawMsg, "chatType"), 1);
+    rec.peerUid    = toUtf8(isolate, getProp(ctx, rawMsg, "peerUid"));
+    rec.peerUin    = toInt64(ctx, getProp(ctx, rawMsg, "peerUin"));
+    rec.senderUid  = toUtf8(isolate, getProp(ctx, rawMsg, "senderUid"));
+    rec.senderUin  = toInt64(ctx, getProp(ctx, rawMsg, "senderUin"));
     rec.senderName = toUtf8(isolate, getProp(ctx, rawMsg, "sendNickName"));
     rec.senderCard = toUtf8(isolate, getProp(ctx, rawMsg, "sendMemberName"));
     rec.groupName  = toUtf8(isolate, getProp(ctx, rawMsg, "peerName"));
@@ -197,7 +292,7 @@ auto hydrateMessageRecord(v8::Isolate*           isolate,
 
     if (seedEmojiLikes && !rec.msgId.empty()) {
         if (const auto likesVal = getProp(ctx, rawMsg, "emojiLikesList"); !likesVal.IsEmpty() && likesVal->IsArray()) {
-            const auto likesArr = likesVal.As<v8::Array>();
+            const auto                                                       likesArr = likesVal.As<v8::Array>();
             std::vector<std::tuple<std::string, std::int32_t, std::int64_t>> initialLikes;
             initialLikes.reserve(likesArr->Length());
             for (std::uint32_t li = 0; li < likesArr->Length(); ++li) {
@@ -215,6 +310,8 @@ auto hydrateMessageRecord(v8::Isolate*           isolate,
             NtStore::instance().seedMessageEmojiLikes(rec.msgId, initialLikes);
         }
     }
+
+    rec.vasInfo = extractMessageVasInfoV8(isolate, ctx, rawMsg);
 
     const auto elemsVal = getProp(ctx, rawMsg, "elements");
     if (elemsVal.IsEmpty() || !elemsVal->IsArray()) {
@@ -310,14 +407,14 @@ auto hydrateMessageRecord(v8::Isolate*           isolate,
             const auto fVal = getProp(ctx, el, "fileElement");
             if (!fVal->IsObject())
                 break;
-            const auto fObj     = fVal.As<v8::Object>();
-            const auto fileName = toUtf8(isolate, getProp(ctx, fObj, "fileName"));
-            const auto filePath = toUtf8(isolate, getProp(ctx, fObj, "filePath"));
-            const auto fileUuid = toUtf8(isolate, getProp(ctx, fObj, "fileUuid"));
-            const auto md5      = toUtf8(isolate, getProp(ctx, fObj, "fileMd5"));
-            const auto sha1     = toUtf8(isolate, getProp(ctx, fObj, "fileSha"));
-            const auto size     = toInt64(ctx, getProp(ctx, fObj, "fileSize"));
-            const auto bizId    = toInt32(ctx, getProp(ctx, fObj, "fileBizId"), 102);
+            const auto fObj        = fVal.As<v8::Object>();
+            const auto fileName    = toUtf8(isolate, getProp(ctx, fObj, "fileName"));
+            const auto filePath    = toUtf8(isolate, getProp(ctx, fObj, "filePath"));
+            const auto fileUuid    = toUtf8(isolate, getProp(ctx, fObj, "fileUuid"));
+            const auto md5         = toUtf8(isolate, getProp(ctx, fObj, "fileMd5"));
+            const auto sha1        = toUtf8(isolate, getProp(ctx, fObj, "fileSha"));
+            const auto size        = toInt64(ctx, getProp(ctx, fObj, "fileSize"));
+            const auto bizId       = toInt32(ctx, getProp(ctx, fObj, "fileBizId"), 102);
             const auto fileModelId = toUtf8(isolate, getProp(ctx, fObj, "fileSubId"));
             NtStore::instance().recordMediaElement(StoredMediaElement{
                     .chatType       = rec.chatType,
@@ -764,6 +861,7 @@ auto toMessageEvent(const Nt::MessageRecord& rec) -> ::CloverNT::Event::MessageE
             .rawText     = rec.rawText,
             .segments    = rec.segments,
             .quote       = rec.quote,
+            .vasInfo     = rec.vasInfo,
             .selfUin     = self.uin,
             .selfUid     = self.uid,
     };
@@ -774,9 +872,9 @@ auto compileOutboundPackets(v8::Isolate*                              isolate,
                             [[maybe_unused]] const Nt::Peer&          peer,
                             const std::span<const Nt::MessageSegment> segments)
         -> Expected<std::vector<v8::Local<v8::Array>>> {
-    std::vector<v8::Local<v8::Array>>         packets;
-    std::vector<v8::Local<v8::Object>>        currentRichText;
-    std::optional<v8::Local<v8::Object>>      pendingReply;
+    std::vector<v8::Local<v8::Array>>    packets;
+    std::vector<v8::Local<v8::Object>>   currentRichText;
+    std::optional<v8::Local<v8::Object>> pendingReply;
 
     auto flushRichText = [&]() {
         if (!currentRichText.empty()) {
@@ -895,7 +993,7 @@ auto compileOutboundPackets(v8::Isolate*                              isolate,
             std::int64_t senderUin    = seg.uin.value_or(0);
             std::int64_t replyMsgTime = 0;
             if (seg.id) {
-                std::int64_t parsed = 0;
+                std::int64_t parsed  = 0;
                 const auto [ptr, ec] = std::from_chars(seg.id->data(), seg.id->data() + seg.id->size(), parsed);
                 if (ec == std::errc{} && ptr == seg.id->data() + seg.id->size() && parsed > 0 && parsed <= INT32_MAX) {
                     if (const auto stored = NtStore::instance().lookupMessageById(static_cast<std::int32_t>(parsed))) {
@@ -975,10 +1073,10 @@ auto compileOutboundPackets(v8::Isolate*                              isolate,
             if (!res) {
                 return unexpected(std::move(res).error());
             }
-            const auto  audMeta  = inspectAudioFile(res->localPath);
-            const auto  ext      = !audMeta.format.empty() ? audMeta.format : std::string{"amr"};
-            const auto  fileName = std::format("{}.{}", res->md5Hex, ext);
-            auto        ntDest   = ensureOutboundMediaPath(*res, fileName, 4, 0);
+            const auto audMeta  = inspectAudioFile(res->localPath);
+            const auto ext      = !audMeta.format.empty() ? audMeta.format : std::string{"amr"};
+            const auto fileName = std::format("{}.{}", res->md5Hex, ext);
+            auto       ntDest   = ensureOutboundMediaPath(*res, fileName, 4, 0);
             if (!ntDest) {
                 return unexpected(std::move(ntDest).error());
             }
@@ -1019,10 +1117,10 @@ auto compileOutboundPackets(v8::Isolate*                              isolate,
             if (!ntDest) {
                 return unexpected(std::move(ntDest).error());
             }
-            const auto vObj     = v8::Object::New(isolate);
-            auto       thumbMap = v8::Map::New(isolate);
-            std::int32_t thumbW = seg.width.value_or(vidMeta.width);
-            std::int32_t thumbH = seg.height.value_or(vidMeta.height);
+            const auto   vObj     = v8::Object::New(isolate);
+            auto         thumbMap = v8::Map::New(isolate);
+            std::int32_t thumbW   = seg.width.value_or(vidMeta.width);
+            std::int32_t thumbH   = seg.height.value_or(vidMeta.height);
             std::string  thumbMd5;
             std::int64_t thumbSize = 0;
             if (seg.extra) {
@@ -1033,8 +1131,10 @@ auto compileOutboundPackets(v8::Isolate*                              isolate,
                         if (auto tDest = ensureOutboundMediaPath(*tRes, tName, 5, 2)) {
                             thumbMd5  = tRes->md5Hex;
                             thumbSize = tRes->fileSize;
-                            if (tImg.width > 0) thumbW = tImg.width;
-                            if (tImg.height > 0) thumbH = tImg.height;
+                            if (tImg.width > 0)
+                                thumbW = tImg.width;
+                            if (tImg.height > 0)
+                                thumbH = tImg.height;
                             (void) thumbMap->Set(ctx, v8::Integer::New(isolate, 0), v8Str(isolate, pathToUtf8(*tDest)))
                                     .ToLocal(&thumbMap);
                         }
@@ -1047,7 +1147,10 @@ auto compileOutboundPackets(v8::Isolate*                              isolate,
             setPropStr(ctx, vObj, "originVideoMd5", res->md5Hex);
             setPropStr(ctx, vObj, "thumbMd5", thumbMd5);
             setPropInt(ctx, vObj, "thumbSize", thumbSize);
-            setPropInt(ctx, vObj, "fileTime", seg.duration.value_or(vidMeta.durationSeconds > 0 ? vidMeta.durationSeconds : 1));
+            setPropInt(ctx,
+                       vObj,
+                       "fileTime",
+                       seg.duration.value_or(vidMeta.durationSeconds > 0 ? vidMeta.durationSeconds : 1));
             setPropInt(ctx, vObj, "thumbWidth", thumbW > 0 ? thumbW : 320);
             setPropInt(ctx, vObj, "thumbHeight", thumbH > 0 ? thumbH : 240);
             setPropStr(ctx, vObj, "fileSize", std::to_string(res->fileSize));

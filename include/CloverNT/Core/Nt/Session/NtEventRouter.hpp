@@ -51,6 +51,13 @@ struct GroupFileBatchResult {
                                     bool*                  outHasRole = nullptr) -> Nt::GroupInfo;
 [[nodiscard]] auto parseGroupBulletinFeed(v8::Isolate* isolate, v8::Local<v8::Context> ctx, v8::Local<v8::Object> f)
         -> Nt::GroupAnnouncementInfo;
+[[nodiscard]] auto parseUserVasInfoV8(v8::Isolate* isolate, v8::Local<v8::Context> ctx, v8::Local<v8::Object> obj)
+        -> Nt::UserVasInfo;
+[[nodiscard]] auto parseSkinThemeInfoV8(v8::Isolate* isolate, v8::Local<v8::Context> ctx, v8::Local<v8::Object> obj)
+        -> Nt::SkinThemeInfo;
+[[nodiscard]] auto parseGroupUpgradeQuotasV8(v8::Isolate*           isolate,
+                                             v8::Local<v8::Context> ctx,
+                                             v8::Local<v8::Object>  obj) -> Nt::GroupUpgradeQuotaInfo;
 
 class NtEventRouter {
 public:
@@ -88,7 +95,7 @@ public:
 
     [[nodiscard]] auto awaitRichMediaUpload(v8::Isolate*           isolate,
                                             v8::Local<v8::Context> ctx,
-                                            std::string            transferKey,
+                                            const std::string&     transferKey,
                                             std::uint32_t timeoutMs = 30000) -> Async::Future<UploadedRichMediaResult>;
     void               cancelRichMediaUpload(std::string_view transferKey, const Error& err);
 
@@ -183,6 +190,12 @@ public:
                                               std::uint32_t          timeoutMs = 8000) -> Async::Future<std::string>;
     void               cancelCollectionCreated(const Error& err);
 
+    [[nodiscard]] auto awaitNumSettings(v8::Isolate*           isolate,
+                                        v8::Local<v8::Context> ctx,
+                                        std::uint32_t          timeoutMs = 3000) -> Async::Future<void>;
+    void               updateCachedNumSettings(const std::unordered_map<std::int32_t, std::int32_t>& patch);
+    [[nodiscard]] auto getCachedNumSettings() const -> std::unordered_map<std::int32_t, std::int32_t>;
+
     void fulfillGroupFileUpdate(std::int32_t reqId, GroupFileBatchResult batch);
     void rejectGroupFileUpdate(std::int32_t reqId, std::int32_t retCode, std::string_view errMsg);
     void fulfillGroupFileSearch(std::int32_t searchId, std::vector<Nt::GroupFileInfo> files);
@@ -208,6 +221,7 @@ public:
     void fulfillGroupSearch(std::vector<Nt::SearchGroupResult> list);
     void fulfillLocalInfoSearch(std::string json);
     void fulfillCollectionCreated(std::string cid);
+    void fulfillNumSettings(const std::unordered_map<std::int32_t, std::int32_t>& patch);
 
 private:
     NtEventRouter() = default;
@@ -239,10 +253,14 @@ private:
     std::vector<Async::Promise<std::vector<Nt::SearchGroupResult>>> mGroupSearchWaiters;
     std::vector<Async::Promise<std::string>>                        mLocalInfoSearchWaiters;
     std::vector<Async::Promise<std::string>>                        mCollectionCreateWaiters;
+    std::vector<Async::Promise<>>                                   mNumSettingWaiters;
+    std::unordered_map<std::int32_t, std::int32_t>                  mCachedNumSettings;
     bool                                                            mAttached{false};
     bool                                                            mProfileAttached{false};
     bool                                                            mSearchAttached{false};
     bool                                                            mCollectionAttached{false};
+    bool                                                            mSettingAttached{false};
+    bool                                                            mVasAttached{false};
 };
 
 } // namespace CloverNT::Core::NtEngine

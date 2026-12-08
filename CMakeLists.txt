@@ -159,7 +159,8 @@ set(CLOVER_API_SOURCES
         src/API/HostEnv.cpp
         src/API/Logger.cpp
         src/API/Nt/MessageBuilder.cpp
-        src/API/Nt/Services.cpp
+        src/API/Nt/ServicesCore.cpp
+        src/API/Nt/ServicesExtended.cpp
         src/API/Storage/PluginConfig.cpp
         src/API/Storage/PluginStorage.cpp
         src/API/Utils/DynamicLibrary.cpp
@@ -196,11 +197,14 @@ set(CLOVER_BINDINGS_SOURCES
         src/Core/Bindings/Nt/RecentBinding.cpp
         src/Core/Bindings/Nt/EmojiBinding.cpp
         src/Core/Bindings/Nt/ExtendedBinding.cpp
+        src/Core/Bindings/Nt/VasBinding.cpp
         src/Core/Bindings/Nt/SystemBinding.cpp
 )
 
 set(CLOVER_NT_PURE_SOURCES
         src/Core/Nt/Protocol/ProtoWire.cpp
+        src/Core/Nt/Protocol/MultiForwardWire.cpp
+        src/Core/Nt/Protocol/VasWireCodec.cpp
         src/Core/Nt/Protocol/MediaInspector.cpp
         src/Core/Nt/Store/NtStore.cpp
         src/Core/Nt/Store/ResourceResolver.cpp
@@ -209,16 +213,30 @@ set(CLOVER_NT_PURE_SOURCES
 set(CLOVER_NT_SOURCES
         ${CLOVER_NT_PURE_SOURCES}
         src/Core/Nt/Protocol/KernelPacketFallback.cpp
+        src/Core/Nt/Protocol/DomainPacketFallback.cpp
         src/Core/Nt/Protocol/MessageCodec.cpp
         src/Core/Nt/Session/O3Controller.cpp
         src/Core/Nt/Session/NtSessionBridge.cpp
         src/Core/Nt/Session/NtKernelDispatcher.cpp
         src/Core/Nt/Session/NtEventRouter.cpp
-        src/Core/Nt/Services/AuthAndUserService.cpp
+        src/Core/Nt/Session/NtEventRouterWaiters.cpp
+        src/Core/Nt/Session/NtEventRouterMsgCallbacks.cpp
+        src/Core/Nt/Session/NtEventRouterExtCallbacks.cpp
+        src/Core/Nt/Services/AuthAndTicketService.cpp
+        src/Core/Nt/Services/UserStatusAvatarService.cpp
         src/Core/Nt/Services/MsgService.cpp
-        src/Core/Nt/Services/GroupAndFriendService.cpp
-        src/Core/Nt/Services/FileRecentEmojiSystemService.cpp
-        src/Core/Nt/Services/ExtendedDomainServices.cpp
+        src/Core/Nt/Services/MsgForwardAndInteractService.cpp
+        src/Core/Nt/Services/GroupMemberService.cpp
+        src/Core/Nt/Services/GroupContentService.cpp
+        src/Core/Nt/Services/FriendService.cpp
+        src/Core/Nt/Services/RichMediaService.cpp
+        src/Core/Nt/Services/FileService.cpp
+        src/Core/Nt/Services/RecentAndEmojiService.cpp
+        src/Core/Nt/Services/SystemService.cpp
+        src/Core/Nt/Services/SearchAndContentServices.cpp
+        src/Core/Nt/Services/SettingRobotGuildServices.cpp
+        src/Core/Nt/Services/VasProfileAndMaterialService.cpp
+        src/Core/Nt/Services/VasThemeAndGroupService.cpp
 )
 
 set(CLOVER_CORE_COMMON_SOURCES

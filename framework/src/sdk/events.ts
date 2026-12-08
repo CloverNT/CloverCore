@@ -25,6 +25,7 @@ import type {
     GroupRequestInfo,
     GroupTitleChangeEvent,
     GroupWholeMuteEvent,
+    GuildAvatarPendantsUpdatedEvent,
     KickedOfflineEvent,
     LoginConnectedEvent,
     LoginDisconnectedEvent,
@@ -38,6 +39,11 @@ import type {
     ProfileLikeEvent,
     ReadyEvent,
     SendMessageResult,
+    VasGroupQuotaChangedEvent,
+    VasMaterialChangedEvent,
+    VasProfileChangedEvent,
+    VasThemeChangedEvent,
+    VasVipDataChangedEvent,
 } from "../clovernt.gen";
 import type { Sendable } from "./msg";
 
@@ -68,6 +74,7 @@ export type {
     GroupRequestInfo,
     GroupTitleChangeEvent,
     GroupWholeMuteEvent,
+    GuildAvatarPendantsUpdatedEvent,
     KickedOfflineEvent,
     LoginConnectedEvent,
     LoginDisconnectedEvent,
@@ -78,6 +85,11 @@ export type {
     MessageRecalledEvent,
     ProfileLikeEvent,
     ReadyEvent,
+    VasGroupQuotaChangedEvent,
+    VasMaterialChangedEvent,
+    VasProfileChangedEvent,
+    VasThemeChangedEvent,
+    VasVipDataChangedEvent,
 };
 
 export interface MessageEvent extends NativeMessageEvent {

@@ -21,12 +21,19 @@ namespace CloverNT::Core::NtEngine::PacketFallback {
 
 [[nodiscard]] auto encodeLongMsgClientInfo(bool isWindows, std::uint32_t opType = 4u) -> std::vector<std::uint8_t>;
 
+inline constexpr std::size_t      kMaxMultiForwardTreeDepth    = 4;
+inline constexpr std::string_view kDegradedMultiForwardMsgText = "[合并转发]该消息不支持查看";
+
 struct EmbeddedMultiForwardExtract {
     std::string resId;
+    std::string fileName;
     std::string arkJson;
     std::string xmlContent;
     bool        isXml{false};
 };
+
+[[nodiscard]] auto encodeDegradedMultiForwardTextMsgBody(std::string_view text = kDegradedMultiForwardMsgText)
+        -> std::vector<std::uint8_t>;
 
 [[nodiscard]] auto extractEmbeddedMultiForwardFromMsgBody(std::span<const std::uint8_t> rawBody)
         -> std::optional<EmbeddedMultiForwardExtract>;
@@ -36,7 +43,8 @@ struct EmbeddedMultiForwardExtract {
 
 [[nodiscard]] auto remapFetchedMultiMsgTransmit(std::span<const std::uint8_t>           rawTransmit,
                                                 std::string_view                        remapUniseq,
-                                                std::vector<std::vector<std::uint8_t>>& descendantItems) -> bool;
+                                                std::vector<std::vector<std::uint8_t>>& descendantItems,
+                                                std::size_t                             rootDepth = 1) -> bool;
 
 [[nodiscard]] auto
 callOidb(std::uint32_t cmd, std::uint32_t serviceType, std::vector<std::uint8_t> body, std::uint32_t timeoutMs = 10000)
@@ -81,5 +89,59 @@ struct MultiForwardArkResult {
 [[nodiscard]] auto
 queryThirdPartySig(std::int32_t sigType, std::int64_t appId, std::int32_t clientBid, std::string guid = {})
         -> Async::Future<std::string>;
+
+[[nodiscard]] auto encodeVasProfile0xfe1ByUinReq(std::span<const std::int64_t> uins) -> std::vector<std::uint8_t>;
+[[nodiscard]] auto encodeVasProfile0xfe1ByUidReq(std::span<const std::string> uids) -> std::vector<std::uint8_t>;
+[[nodiscard]] auto decodeVasProfile0xfe1Rsp(std::span<const std::uint8_t> rawBody) -> std::vector<Nt::UserVasInfo>;
+
+[[nodiscard]] auto encodeVipDataSsoGetUserDataReq(std::span<const std::int64_t> uins,
+                                                  std::string_view source = "qqnt_pc") -> std::vector<std::uint8_t>;
+[[nodiscard]] auto decodeVipDataSsoGetUserDataRsp(std::span<const std::uint8_t> rawBody)
+        -> std::vector<Nt::VasVipUserData>;
+
+[[nodiscard]] auto encodeScUpdateUrlQueryReq(std::span<const Nt::VasMaterialQueryItem> items,
+                                             std::int64_t                              selfUin = 0,
+                                             std::string_view qqVersion = {}) -> std::vector<std::uint8_t>;
+[[nodiscard]] auto decodeScUpdateUrlQueryRsp(std::span<const std::uint8_t> rawBody)
+        -> std::vector<Nt::VasMaterialUrlInfo>;
+
+[[nodiscard]] auto buildAvatarPendantPreviewUrl(std::int64_t pendantId) -> std::string;
+[[nodiscard]] auto buildNameplateScid(std::int32_t nameplateId, bool isAlphabetDiy = false, bool preferAvif = true)
+        -> std::pair<std::int64_t, std::string>;
+[[nodiscard]] auto buildGuildFullAvatarPendantUrl(std::string_view avatarPendant) -> std::string;
+
+[[nodiscard]] auto encodeZplanAvatar0x114b_0Req(std::span<const std::string> uids) -> std::vector<std::uint8_t>;
+[[nodiscard]] auto decodeZplanAvatar0x114b_0Rsp(std::span<const std::uint8_t> rawBody)
+        -> std::vector<Nt::ZplanAvatarInfo>;
+
+[[nodiscard]] auto encodeProfileLikeResource0xd14_1Req(std::span<const std::string> scids,
+                                                       std::int64_t                 selfUin = 0,
+                                                       std::string_view qqVersion = {}) -> std::vector<std::uint8_t>;
+[[nodiscard]] auto decodeProfileLikeResource0xd14_1Rsp(std::span<const std::uint8_t> rawBody)
+        -> std::vector<Nt::ProfileLikeResourceInfo>;
+
+[[nodiscard]] auto decodeVasGroupQuotas0x96a7_1Rsp(std::span<const std::uint8_t> rawBody) -> Nt::GroupUpgradeQuotaInfo;
+
+[[nodiscard]] auto encodeGroupSkinInfo0x88d_0Req(std::int64_t groupId) -> std::vector<std::uint8_t>;
+[[nodiscard]] auto decodeGroupSkinInfo0x88d_0Rsp(std::span<const std::uint8_t> rawBody,
+                                                 std::int64_t fallbackGroupId = 0) -> Nt::GroupSkinInfo;
+
+[[nodiscard]] auto extractMessageVasInfoFromMsgBody(std::span<const std::uint8_t> rawBody)
+        -> std::optional<Nt::MessageVasInfo>;
+
+[[nodiscard]] auto queryVasProfileByUins0xfe1_2(std::vector<std::int64_t> uins)
+        -> Async::Future<std::vector<Nt::UserVasInfo>>;
+[[nodiscard]] auto queryVasProfileByUids0xfe1_8(std::vector<std::string> uids)
+        -> Async::Future<std::vector<Nt::UserVasInfo>>;
+[[nodiscard]] auto queryVipUserDataSso(std::vector<std::int64_t> uins)
+        -> Async::Future<std::vector<Nt::VasVipUserData>>;
+[[nodiscard]] auto queryScUpdateMaterialUrls(std::vector<Nt::VasMaterialQueryItem> items)
+        -> Async::Future<std::vector<Nt::VasMaterialUrlInfo>>;
+[[nodiscard]] auto queryZplanAvatarInfos0x114b_0(std::vector<std::string> uids)
+        -> Async::Future<std::vector<Nt::ZplanAvatarInfo>>;
+[[nodiscard]] auto queryProfileLikeResources0xd14_1(std::vector<std::string> scids)
+        -> Async::Future<std::vector<Nt::ProfileLikeResourceInfo>>;
+[[nodiscard]] auto queryVasGroupQuotas0x96a7_1() -> Async::Future<Nt::GroupUpgradeQuotaInfo>;
+[[nodiscard]] auto queryGroupSkinInfo0x88d_0(std::int64_t groupId) -> Async::Future<Nt::GroupSkinInfo>;
 
 } // namespace CloverNT::Core::NtEngine::PacketFallback
