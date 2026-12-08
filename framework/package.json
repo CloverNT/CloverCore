@@ -16,8 +16,9 @@
         "test:trust": "node --test tests/trust.test.cjs",
         "test:styles": "node --test tests/styles.test.cjs",
         "test:sdk": "node --test tests/packaged-sdk.test.cjs",
-        "build:core": "vite build --mode core-main && vite build --mode core-preload && vite build --mode core-renderer",
-        "build:sdk": "vite build --mode sdk"
+        "build:core": "tsdown --filter clovernt-main && tsdown --filter clovernt-preload && tsdown --filter clovernt-renderer",
+        "build:sdk": "tsdown --filter sdk && npm run build:dts",
+        "build:dts": "tsdown --filter clovernt-dts"
     },
     "devDependencies": {
         "@antfu/eslint-config": "^10.0.0",
@@ -28,7 +29,7 @@
         "eslint": "^10.16.0",
         "eslint-plugin-format": "^2.0.1",
         "jiti": "^2.7.0",
-        "typescript": "^6.0.3",
-        "vite": "^8.4.1"
+        "tsdown": "^0.23.9",
+        "typescript": "^6.0.3"
     }
 }
