@@ -18,6 +18,7 @@ import { listSystemFonts } from "./system-fonts";
 import {
     createScopedWindowsApi,
     installWindowsHook,
+    reloadWindows,
     reportPageInfo,
 } from "./windows";
 
@@ -65,6 +66,7 @@ handle(Channel.PluginAction, (_event, request) => {
     broadcast(Channel.PluginsChanged);
     return result;
 });
+handle(Channel.ReloadWindows, () => reloadWindows());
 handle(Channel.OpenTarget, (_event, request) => openTarget(binding, request));
 handle(Channel.EnsureWindowSize, event => ensureSettingsWindowWidth(event.sender));
 handle(Channel.ReportPageInfo, (event, info) => reportPageInfo(event.sender.id, info));

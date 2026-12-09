@@ -1,25 +1,46 @@
-.clovernt-toolbar {
+.clovernt-plugins-header {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 12px var(--clovernt-card-padding);
+}
+.clovernt-plugins-bar {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 8px;
     min-width: 0;
+}
+.clovernt-plugins-bar__actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
+.clovernt-plugins-dir-btn {
+    width: 32px;
+    height: 32px;
+    border-radius: var(--clovernt-radius-control);
+    border: 1px solid var(--fill_standard_primary);
 }
 .clovernt-search {
     display: flex;
     align-items: center;
     gap: 6px;
-    flex: 1;
+    flex: 1 1 200px;
     min-width: 0;
     height: 32px;
     padding: 0 10px;
     border: 1px solid transparent;
-    border-radius: var(--clovernt-radius-card);
-    background-color: var(--fill_light_primary);
+    border-radius: var(--clovernt-radius-control);
+    background-color: var(--fill_standard_secondary);
     color: var(--icon_secondary);
     box-sizing: border-box;
+    transition: border-color 0.14s ease, background-color 0.14s ease;
 }
 .clovernt-search:focus-within {
     border-color: var(--brand_standard);
+    background-color: var(--fill_light_primary);
 }
 .clovernt-search > .clovernt-btn-icon {
     width: 14px;
@@ -51,6 +72,18 @@
     cursor: pointer;
 }
 
+.clovernt-plugins-filters {
+    align-items: center;
+    gap: 6px;
+}
+.clovernt-plugins-filters__sep {
+    width: 1px;
+    height: 14px;
+    margin: 0 4px;
+    background-color: var(--border_standard);
+    flex-shrink: 0;
+}
+
 .clovernt-plugin-groups {
     display: flex;
     flex-direction: column;
@@ -61,7 +94,10 @@
     position: relative;
     margin: 0 calc(-1 * var(--clovernt-card-padding));
     padding: 14px var(--clovernt-card-padding);
-    transition: background-color 0.3s ease;
+    transition: background-color 0.2s ease;
+}
+.clovernt-plugin-item:hover {
+    background-color: var(--overlay_hover);
 }
 .clovernt-plugin-item:not(:last-child)::after {
     content: "";
@@ -77,17 +113,18 @@
 }
 .clovernt-plugin-item__body {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 14px;
 }
 .clovernt-plugin-item .clovernt-avatar {
-    width: 56px;
-    height: 56px;
-    border-radius: 12px;
+    width: 44px;
+    height: 44px;
+    margin-top: 2px;
+    border-radius: 10px;
 }
 .clovernt-plugin-item .clovernt-avatar svg {
-    width: 26px;
-    height: 26px;
+    width: 22px;
+    height: 22px;
 }
 .clovernt-plugin-item__main {
     flex: 1;
@@ -96,12 +133,14 @@
 .clovernt-plugin-item__head {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 6px;
     min-width: 0;
 }
 .clovernt-plugin-item__name {
     font-size: var(--clovernt-text-body);
     line-height: 20px;
+    font-weight: var(--font-bold, 600);
     color: var(--text_primary);
     white-space: nowrap;
     overflow: hidden;
@@ -128,46 +167,72 @@
 .clovernt-plugin-item__actions {
     display: flex;
     align-items: center;
-    gap: 2px;
+    gap: 4px;
     flex-shrink: 0;
+    margin-top: 6px;
 }
 .clovernt-plugin-item__actions .clovernt-state {
-    margin-right: 8px;
+    margin-right: 6px;
+}
+.clovernt-plugin-item__actions .clovernt-switch {
+    margin-left: 4px;
 }
 .clovernt-plugin-item > .clovernt-alert {
-    margin: 10px 0 0 70px;
+    margin: 10px 0 0 58px;
 }
 .clovernt-plugin-item.is-off .clovernt-plugin-item__name {
     color: var(--text_secondary);
 }
 .clovernt-plugin-item.is-off .clovernt-avatar {
-    opacity: 0.5;
+    opacity: 0.55;
 }
 .clovernt-plugin-item.is-busy .clovernt-plugin-item__main {
     opacity: 0.6;
 }
 
-.clovernt-meta {
+.clovernt-plugin-details {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    row-gap: 2px;
-    margin-top: 6px;
+    gap: 6px 16px;
+    margin-top: 8px;
     font-size: var(--clovernt-text-caption);
-    line-height: 16px;
-    color: var(--on_bg_text, var(--text_secondary));
+    line-height: 18px;
+    color: var(--text_secondary);
 }
-.clovernt-meta > span {
+.clovernt-plugin-detail {
     display: inline-flex;
     align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+.clovernt-plugin-detail__label {
+    color: var(--text_tertiary);
+    flex-shrink: 0;
+}
+.clovernt-plugin-detail__value {
+    color: var(--text_secondary);
+    word-break: break-word;
+}
+.clovernt-entry-list {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+}
+.clovernt-entry-badge {
+    display: inline-flex;
+    align-items: center;
+    height: 18px;
+    padding: 0 6px;
+    border-radius: var(--clovernt-radius-control);
+    background-color: var(--fill_standard_secondary);
+    color: var(--text_secondary);
+    font-size: 11px;
+    line-height: 16px;
     white-space: nowrap;
 }
-.clovernt-meta > span + span::before {
-    content: "";
-    width: 2px;
-    height: 2px;
-    margin: 0 8px;
-    border-radius: 50%;
-    background-color: currentColor;
-    opacity: 0.8;
+.clovernt-entry-badge.is-preload {
+    background-color: var(--clovernt-warn-bg);
+    color: var(--tag_orange_text);
 }

@@ -28,7 +28,7 @@ after(() => fs.rmSync(scratch, { recursive: true, force: true }));
 
 function noopUnsub() {}
 
-function createDomSandbox(initialHash = "#/blank", windowName = "MainWindow") {
+function createDomSandbox(initialHash = "#/blank", windowName = "MainWindow", ipcOverrides = {}) {
     const windowListeners = new Map();
     const docListeners = new Map();
     const mutationCallbacks = [];
@@ -340,6 +340,7 @@ function createDomSandbox(initialHash = "#/blank", windowName = "MainWindow") {
             },
             send() {},
             on: () => noopUnsub,
+            ...ipcOverrides,
         },
     });
     ctx.window = ctx;
@@ -859,4 +860,97 @@ test("vue probe sets __VUE_PROD_DEVTOOLS__ and tracks component lifecycle, befor
         null,
         "plugin hot-unload automatically disposed tracked dom.injectStyle handle",
     );
+});
+
+test("hot-unload cleans up bridge/runtime/fonts/ui listeners, aborts waitFor, and serializes reload", async () => {
+    const ipcListeners = new Map();
+    const unsubscribedBridgeIds = [];
+    let nextBridgeSubId = 100;
+
+    const env = createDomSandbox("#/main/message", "MainWindow", {
+        invoke: (channel, ...args) => {
+            if (channel === "clovernt:bridge:subscribe") {
+                return Promise.resolve(++nextBridgeSubId);
+            }
+            if (channel === "clovernt:bridge:unsubscribe") {
+                unsubscribedBridgeIds.push(args[0]);
+                return Promise.resolve(true);
+            }
+            return Promise.resolve();
+        },
+        on: (channel, listener) => {
+            if (!ipcListeners.has(channel)) {
+                ipcListeners.set(channel, new Set());
+            }
+            ipcListeners.get(channel).add(listener);
+            return () => {
+                ipcListeners.get(channel)?.delete(listener);
+            };
+        },
+    });
+
+    const events = [];
+    env.ctx.__testEvents = events;
+    env.ctx.__waitErrors = [];
+
+    await env.ctx.__cloverntLoadRendererEntries__([
+        {
+            name: "HotPlugin",
+            mode: "script",
+            epoch: 1,
+            source: `
+                const unsubPlugins = clovernt.runtime.onPluginsChange(() => window.__testEvents.push("plugins"));
+                const unsubFonts = clovernt.fonts.onChange(() => window.__testEvents.push("fonts"));
+                const unsubPages = clovernt.ui.onSettingsPagesChange(() => window.__testEvents.push("pages"));
+                clovernt.ui.setHost({ open: target => window.__testEvents.push("host:" + target) });
+                void clovernt.bridge.plugin("HotPlugin").subscribe("ticks", () => window.__testEvents.push("bridge"));
+                void clovernt.webpack.waitFor({ props: ["__never_loaded_export__"] }).catch(err => {
+                    window.__waitErrors.push("webpack:" + err.message);
+                });
+                void clovernt.stores.waitFor("__NeverLoadedStore__").catch(err => {
+                    window.__waitErrors.push("stores:" + err.message);
+                });
+                return async () => {
+                    await new Promise(resolve => setTimeout(resolve, 15));
+                    window.__testEvents.push("cleanup:v1");
+                    void unsubPlugins;
+                    void unsubFonts;
+                    void unsubPages;
+                };
+            `,
+        },
+    ]);
+
+    await new Promise(done => {
+        setTimeout(done, 5);
+    });
+
+    const unloadPromise = env.ctx.__cloverntApplyRendererUpdate__({ action: "unload", name: "HotPlugin" });
+    const reloadPromise = env.ctx.__cloverntApplyRendererUpdate__({
+        action: "load",
+        entry: {
+            name: "HotPlugin",
+            mode: "script",
+            epoch: 2,
+            source: `window.__testEvents.push("load:v2");`,
+        },
+    });
+    await Promise.all([unloadPromise, reloadPromise]);
+
+    assert.deepEqual(events, ["cleanup:v1", "load:v2"], "async unload completes before next load starts");
+    assert.deepEqual(unsubscribedBridgeIds, [101], "bridge subscription is automatically unsubscribed on unload");
+    assert.equal(ipcListeners.get("clovernt:ui:plugins-changed")?.size ?? 0, 0, "runtime.onPluginsChange detached");
+    assert.equal(ipcListeners.get("clovernt:ui:fonts-changed")?.size ?? 0, 0, "fonts.onChange detached");
+    assert.equal(env.ctx.__clovernt_ui__.host, undefined, "ui.setHost restored when owning plugin unloads");
+    assert.ok(env.ctx.__waitErrors.some(msg => msg.startsWith("webpack:")), "webpack.waitFor aborted on unload");
+    assert.ok(env.ctx.__waitErrors.some(msg => msg.startsWith("stores:")), "stores.waitFor aborted on unload");
+
+    const prevCount = events.length;
+    const unregister = env.ctx.clovernt.ui.registerSettingsPage({
+        id: "probe",
+        title: "Probe",
+        render: () => new env.FakeHTMLElement("div"),
+    });
+    unregister();
+    assert.equal(events.length, prevCount, "ui.onSettingsPagesChange listener detached on unload");
 });

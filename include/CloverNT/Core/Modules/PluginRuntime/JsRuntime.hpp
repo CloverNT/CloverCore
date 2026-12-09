@@ -39,6 +39,7 @@ public:
     void               forget(std::string_view name) const;
 
     [[nodiscard]] bool isReady() const noexcept;
+    [[nodiscard]] bool hasLifecycleHook() const noexcept;
     void               reloadWindows() const;
 
     [[nodiscard]] auto loadPlugin(std::string_view name) const -> Expected<void>;

@@ -7,15 +7,24 @@ import type {
     CloverStyleHandle,
     CloverVueApi,
     CloverWebpackApi,
+    WaitOptions,
 } from "../../sdk/shared/hooks";
 import type { CloverLogger } from "../../sdk/shared/log";
-import type { CloverUiApi, SettingsPageConfig } from "../../sdk/shared/settings";
+import type {
+    CloverFontsApi,
+    CloverFontSettings,
+    CloverRendererBridgeApi,
+    CloverRendererPluginBridge,
+    CloverRuntimeApi,
+} from "../../sdk/shared/public";
+import type { CloverSettingsHost, CloverUiApi, SettingsPageConfig } from "../../sdk/shared/settings";
 import type { RendererEntry, RendererPluginUpdateEvent } from "../../shared/ipc";
 import { errorMessage } from "../../sdk/shared/errors";
 import { createFontsApi } from "../core/fonts-api";
 import { createPluginBridgeApi } from "../core/plugin-bridge";
 import { createRuntimeApi } from "../core/runtime-api";
 import { createUiApi } from "../core/ui-api";
+import { uiRegistry } from "../core/ui-registry";
 import { createChatHook } from "./hooks/chat";
 import { createDomHook } from "./hooks/dom";
 import { createPageHook } from "./hooks/page";
@@ -30,9 +39,69 @@ interface PreloadIpcBridge {
     on: (channel: string, listener: (...args: unknown[]) => void) => () => void;
 }
 
+interface PluginAbortController {
+    readonly signal: AbortSignal;
+    abort: (reason?: unknown) => void;
+}
+
+function createPluginAbortController(): PluginAbortController {
+    if (typeof AbortController === "function") {
+        return new AbortController();
+    }
+    let aborted = false;
+    let reason: unknown;
+    const listeners = new Set<() => void>();
+    const signal = {
+        get aborted() {
+            return aborted;
+        },
+        get reason() {
+            return reason;
+        },
+        addEventListener(type: string, listener: (() => void) | { handleEvent: () => void }) {
+            if (type !== "abort") {
+                return;
+            }
+            const fn = typeof listener === "function"
+                ? listener
+                : () => listener.handleEvent();
+            if (aborted) {
+                fn();
+                return;
+            }
+            listeners.add(fn);
+        },
+        removeEventListener(type: string, listener: (() => void) | { handleEvent: () => void }) {
+            if (type === "abort" && typeof listener === "function") {
+                listeners.delete(listener);
+            }
+        },
+    } as unknown as AbortSignal;
+    return {
+        signal,
+        abort(nextReason?: unknown) {
+            if (aborted) {
+                return;
+            }
+            aborted = true;
+            reason = nextReason ?? new Error("Aborted");
+            for (const fn of [...listeners]) {
+                listeners.delete(fn);
+                try {
+                    fn();
+                }
+                catch {
+                    // ignore abort listener failure
+                }
+            }
+        },
+    };
+}
+
 interface ActiveRendererPlugin {
     epoch: number;
     cleanups: Array<() => unknown>;
+    abortController: PluginAbortController;
 }
 
 const IMPORT_MAP = {
@@ -49,6 +118,59 @@ const PLUGIN_STACK_URL_RE = /clover:\/\/plugin\/([^/]+)\//;
 let importMapInstalled = false;
 let currentEvaluatingOwner: string | null = null;
 const activePlugins = new Map<string, ActiveRendererPlugin>();
+let rendererUpdateQueue: Promise<void> = Promise.resolve();
+
+function enqueueRendererTask(task: () => Promise<void>): Promise<void> {
+    const run = rendererUpdateQueue.then(task, task);
+    rendererUpdateQueue = run.catch(() => {});
+    return run;
+}
+
+function mergeWaitOptions(options: WaitOptions | undefined, boundOwner?: string): WaitOptions | undefined {
+    const owner = resolveCurrentOwner(boundOwner);
+    if (!owner || owner === "clovernt-ui") {
+        return options;
+    }
+    const active = activePlugins.get(owner);
+    let ownerSignal: AbortSignal;
+    if (active) {
+        ownerSignal = active.abortController.signal;
+    }
+    else if (boundOwner) {
+        const alreadyAborted = createPluginAbortController();
+        alreadyAborted.abort(new Error(`Plugin '${boundOwner}' unloaded`));
+        ownerSignal = alreadyAborted.signal;
+    }
+    else {
+        return options;
+    }
+
+    const userSignal = options?.signal;
+    if (!userSignal) {
+        return { ...options, signal: ownerSignal };
+    }
+    if (typeof AbortSignal !== "undefined" && typeof AbortSignal.any === "function") {
+        return {
+            ...options,
+            signal: AbortSignal.any([userSignal, ownerSignal]),
+        };
+    }
+    const combined = createPluginAbortController();
+    const forward = (src: AbortSignal): void => {
+        combined.abort(src.reason);
+    };
+    if (userSignal.aborted) {
+        forward(userSignal);
+    }
+    else if (ownerSignal.aborted) {
+        forward(ownerSignal);
+    }
+    else {
+        userSignal.addEventListener("abort", () => forward(userSignal), { once: true });
+        ownerSignal.addEventListener("abort", () => forward(ownerSignal), { once: true });
+    }
+    return { ...options, signal: combined.signal };
+}
 
 async function ensureImportMap(): Promise<void> {
     if (importMapInstalled || typeof document === "undefined") {
@@ -151,7 +273,69 @@ function createScopedUi(boundOwner?: string): CloverUiApi {
         registerSettingsPage(config: SettingsPageConfig): () => void {
             return trackCleanup(rawUi.registerSettingsPage(config), boundOwner);
         },
+        onSettingsPagesChange(listener) {
+            return trackCleanup(rawUi.onSettingsPagesChange(listener), boundOwner);
+        },
+        mount(container, options) {
+            const handle = rawUi.mount(container, options);
+            trackCleanup(() => handle.dispose(), boundOwner);
+            return handle;
+        },
+        setHost(host: CloverSettingsHost | null, options) {
+            rawUi.setHost(host, options);
+            if (host !== null) {
+                trackCleanup(() => {
+                    if (uiRegistry().host === host) {
+                        rawUi.setHost(null);
+                    }
+                }, boundOwner);
+            }
+        },
     };
+}
+
+function createScopedRuntime(boundOwner?: string): CloverRuntimeApi {
+    return Object.freeze({
+        ...rawRuntime,
+        onPluginsChange(listener: () => void) {
+            return trackCleanup(rawRuntime.onPluginsChange(listener), boundOwner);
+        },
+    });
+}
+
+function createScopedFonts(boundOwner?: string): CloverFontsApi {
+    return Object.freeze({
+        ...rawFonts,
+        onChange(listener: (fonts: CloverFontSettings) => void) {
+            return trackCleanup(rawFonts.onChange(listener), boundOwner);
+        },
+    });
+}
+
+function createScopedBridge(boundOwner?: string): CloverRendererBridgeApi {
+    const scopedCache = new Map<string, CloverRendererPluginBridge>();
+    return Object.freeze({
+        plugin(pluginName: string): CloverRendererPluginBridge {
+            const existing = scopedCache.get(pluginName);
+            if (existing) {
+                return existing;
+            }
+            const rawPlugin = rawBridge.plugin(pluginName);
+            const scoped: CloverRendererPluginBridge = Object.freeze({
+                pluginName: rawPlugin.pluginName,
+                call: rawPlugin.call,
+                callWire: rawPlugin.callWire,
+                callTyped: rawPlugin.callTyped,
+                async subscribe<T = unknown>(name: string, onBatch: (batch: T[]) => void): Promise<() => void> {
+                    const owner = resolveCurrentOwner(boundOwner);
+                    const unsubscribe = await rawPlugin.subscribe(name, onBatch);
+                    return trackCleanup(unsubscribe, owner ?? boundOwner);
+                },
+            });
+            scopedCache.set(pluginName, scoped);
+            return scoped;
+        },
+    });
 }
 
 function createScopedPage(boundOwner?: string): CloverPageApi {
@@ -172,7 +356,7 @@ function createScopedDom(boundOwner?: string): CloverDomApi {
 function createScopedWebpack(boundOwner?: string): CloverWebpackApi {
     return {
         find: filter => rawWebpack.find(filter),
-        waitFor: (filter, options) => rawWebpack.waitFor(filter, options),
+        waitFor: (filter, options) => rawWebpack.waitFor(filter, mergeWaitOptions(options, boundOwner)),
         onLoad: (filter, cb) => trackCleanup(rawWebpack.onLoad(filter, cb), boundOwner),
         patchExport: (filter, patcher) => trackCleanup(rawWebpack.patchExport(filter, patcher), boundOwner),
         patchProto: (target, prop, patch) => trackCleanup(rawWebpack.patchProto(target, prop, patch), boundOwner),
@@ -182,7 +366,7 @@ function createScopedWebpack(boundOwner?: string): CloverWebpackApi {
 function createScopedStores(boundOwner?: string): CloverStoresApi {
     return {
         get: query => rawStores.get(query),
-        waitFor: (query, options) => rawStores.waitFor(query, options),
+        waitFor: (query, options) => rawStores.waitFor(query, mergeWaitOptions(options, boundOwner)),
         onReady: (query, cb) => trackCleanup(rawStores.onReady(query, cb), boundOwner),
     };
 }
@@ -212,9 +396,9 @@ function createOwnerScopedClovernt(boundOwner?: string) {
             return trackCleanup(ipc.on(channel, listener), boundOwner);
         },
         ui: scopedUi,
-        runtime: rawRuntime,
-        fonts: rawFonts,
-        bridge: rawBridge,
+        runtime: createScopedRuntime(boundOwner),
+        fonts: createScopedFonts(boundOwner),
+        bridge: createScopedBridge(boundOwner),
         page: createScopedPage(boundOwner),
         dom: createScopedDom(boundOwner),
         webpack: createScopedWebpack(boundOwner),
@@ -233,6 +417,7 @@ async function unloadRendererPlugin(name: string): Promise<void> {
         return;
     }
     activePlugins.delete(name);
+    existing.abortController.abort(new Error(`Plugin '${name}' unloaded`));
     for (const cleanup of existing.cleanups.toReversed()) {
         try {
             await cleanup();
@@ -258,6 +443,7 @@ async function runSingleRendererEntry(entry: RendererEntry): Promise<void> {
     const state: ActiveRendererPlugin = {
         epoch,
         cleanups: [],
+        abortController: createPluginAbortController(),
     };
     activePlugins.set(entry.name, state);
     const pluginCtx = entry.name === "clovernt-ui"
@@ -315,7 +501,11 @@ async function runSingleRendererEntry(entry: RendererEntry): Promise<void> {
                     ? "clover://framework/clovernt-renderer.js"
                     : `clover://plugin/${encodeURIComponent(entry.name)}/renderer.cjs`;
                 // eslint-disable-next-line no-eval -- executes classic script entry in main world
-                (0, eval)(`(function(){\n${entry.source}\n})();\n//# sourceURL=${sourceUrl}`);
+                const factory = (0, eval)(`(function(clovernt){\n${entry.source}\n})\n//# sourceURL=${sourceUrl}`) as (ctx: typeof cloverntGlobal) => unknown;
+                const ret = await factory(pluginCtx);
+                if (typeof ret === "function") {
+                    state.cleanups.push(ret as () => unknown);
+                }
             }
             finally {
                 currentEvaluatingOwner = prevOwner;
@@ -327,13 +517,13 @@ async function runSingleRendererEntry(entry: RendererEntry): Promise<void> {
     }
 }
 
-win.__cloverntLoadRendererEntries__ = async (entries: RendererEntry[]) => {
+win.__cloverntLoadRendererEntries__ = (entries: RendererEntry[]) => enqueueRendererTask(async () => {
     for (const entry of entries) {
         await runSingleRendererEntry(entry);
     }
-};
+});
 
-win.__cloverntApplyRendererUpdate__ = async (update: RendererPluginUpdateEvent) => {
+win.__cloverntApplyRendererUpdate__ = (update: RendererPluginUpdateEvent) => enqueueRendererTask(async () => {
     if (!update || typeof update !== "object") {
         return;
     }
@@ -343,4 +533,4 @@ win.__cloverntApplyRendererUpdate__ = async (update: RendererPluginUpdateEvent) 
     else if (update.action === "load") {
         await runSingleRendererEntry(update.entry);
     }
-};
+});

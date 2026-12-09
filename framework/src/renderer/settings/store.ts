@@ -57,6 +57,7 @@ export class SettingsStore {
 
     refreshing = false;
     rescanning = false;
+    reloadingWindows = false;
     guardPending: GuardRequest | undefined;
     readonly pendingPlugins = new Map<string, PluginAction>();
     readonly pluginErrors = new Map<string, PluginError>();
@@ -201,7 +202,7 @@ export class SettingsStore {
                 showToast(result.error || "重新扫描失败", "error");
             }
             else if (result.count > 0) {
-                showToast(`扫描完成，已自动排队加载 ${result.count} 个新扩展插件`, "success");
+                showToast(`扫描完成，发现 ${result.count} 个新插件`, "success");
             }
             else {
                 showToast("扫描完成，插件列表已同步", "success");
@@ -212,6 +213,22 @@ export class SettingsStore {
         }
         finally {
             this.rescanning = false;
+            this.emit();
+        }
+    }
+
+    async reloadWindows(): Promise<void> {
+        if (this.reloadingWindows) {
+            return;
+        }
+        this.reloadingWindows = true;
+        this.emit();
+        try {
+            await invoke(Channel.ReloadWindows);
+        }
+        catch (error) {
+            showToast(`重载界面失败：${errorMessage(error)}`, "error");
+            this.reloadingWindows = false;
             this.emit();
         }
     }

@@ -15,6 +15,7 @@ export const Channel = {
     GetAboutAssets: "clovernt:ui:get-about-assets",
     GetPlugins: "clovernt:ui:get-plugins",
     PluginAction: "clovernt:ui:plugin-action",
+    ReloadWindows: "clovernt:ui:reload-windows",
     OpenTarget: "clovernt:ui:open-target",
     EnsureWindowSize: "clovernt:ui:ensure-window-size",
     GetGuard: "clovernt:ui:get-guard",
@@ -101,6 +102,7 @@ export interface InvokeMap {
     [Channel.GetAboutAssets]: { args: []; result: AboutAssets };
     [Channel.GetPlugins]: { args: []; result: PluginItem[] };
     [Channel.PluginAction]: { args: [PluginActionRequest]; result: PluginActionResult };
+    [Channel.ReloadWindows]: { args: []; result: number };
     [Channel.OpenTarget]: { args: [OpenTargetRequest]; result: string };
     [Channel.EnsureWindowSize]: { args: []; result: void };
     [Channel.GetGuard]: { args: []; result: number | null };

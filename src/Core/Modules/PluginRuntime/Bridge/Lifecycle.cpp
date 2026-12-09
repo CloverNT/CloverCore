@@ -1039,7 +1039,12 @@ void PluginLifecycle::onAsyncModuleFulfilled(const v8::FunctionCallbackInfo<v8::
             JsRuntime::State::logger().error(
                     "Plugin '{}' async ESM activation failed: {}", cont->key, activated.error().message);
             (void) unload(*state, cont->key);
-            if (!Host::isHeadless() && touchesView) {
+            bool hasLifecycleHook = false;
+            {
+                std::lock_guard lock(state->mMutex);
+                hasLifecycleHook = !state->mLifecycleNotifyHook.IsEmpty();
+            }
+            if (!Host::isHeadless() && touchesView && !hasLifecycleHook) {
                 state->reloadAllWindows();
             }
             return;
@@ -1081,7 +1086,12 @@ void PluginLifecycle::onAsyncModuleRejected(const v8::FunctionCallbackInfo<v8::V
                                                      : std::string{"async ESM evaluation rejected"};
         JsRuntime::State::logger().error("Plugin '{}' async ESM failed to load: {}", cont->key, reason);
         (void) unload(*state, cont->key);
-        if (!Host::isHeadless() && touchesView) {
+        bool hasLifecycleHook = false;
+        {
+            std::lock_guard lock(state->mMutex);
+            hasLifecycleHook = !state->mLifecycleNotifyHook.IsEmpty();
+        }
+        if (!Host::isHeadless() && touchesView && !hasLifecycleHook) {
             state->reloadAllWindows();
         }
     });

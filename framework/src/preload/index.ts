@@ -15,6 +15,7 @@ const ALLOWED_CLOVER_INVOKE = new Set<string>([
     Channel.GetAboutAssets,
     Channel.GetPlugins,
     Channel.PluginAction,
+    Channel.ReloadWindows,
     Channel.OpenTarget,
     Channel.EnsureWindowSize,
     Channel.GetGuard,
@@ -148,7 +149,7 @@ if (trusted && isTopFrame) {
         sink(LogLevel.Error, "clovernt-preload", `main-world bootstrap failed: ${errorMessage(error)}`);
     });
 
-    void ipcRenderer.invoke(Channel.RendererEntries).then(
+    const initialEntriesReady = ipcRenderer.invoke(Channel.RendererEntries).then(
         async (entries: RendererEntry[]) => {
             await bootstrapReady;
             const payload = JSON.stringify(entries);
@@ -161,10 +162,11 @@ if (trusted && isTopFrame) {
         (error: unknown) => sink(LogLevel.Error, "clovernt-preload", `loading renderer entries failed: ${errorMessage(error)}`),
     );
 
+    let updateChain: Promise<void> = initialEntriesReady.then(() => {}, () => {});
     ipcRenderer.on(Channel.RendererPluginUpdate, (_event, update: unknown) => {
-        void bootstrapReady.then(() => {
+        updateChain = updateChain.then(async () => {
             const payload = JSON.stringify(update);
-            return webFrame.executeJavaScript(`window.__cloverntApplyRendererUpdate__?.(${payload});`);
+            await webFrame.executeJavaScript(`window.__cloverntApplyRendererUpdate__?.(${payload});`);
         }).catch((error: unknown) => {
             sink(LogLevel.Error, "clovernt-preload", `applying renderer plugin update failed: ${errorMessage(error)}`);
         });

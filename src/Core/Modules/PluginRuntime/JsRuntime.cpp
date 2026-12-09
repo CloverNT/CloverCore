@@ -1529,6 +1529,11 @@ bool JsRuntime::isReady() const noexcept {
     return mState->isElectronReady();
 }
 
+bool JsRuntime::hasLifecycleHook() const noexcept {
+    std::lock_guard lock(mState->mMutex);
+    return !mState->mLifecycleNotifyHook.IsEmpty();
+}
+
 void JsRuntime::reloadWindows() const {
     mState->requestReloadWindows();
 }

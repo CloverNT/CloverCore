@@ -2031,7 +2031,7 @@ auto PluginRuntime::unloadPlugin(const std::string_view name) -> Expected<void> 
     const bool touchesView = Resolver::pluginTouchesView(*plugin);
     auto       result      = teardownPlugin(plugin, TeardownMode::HotUnload);
     if (!Host::isHeadless() && touchesView && getPlugin(pluginName) == nullptr &&
-        Platform::NodeEnvironment::isRunnable() && mJs->isReady()) {
+        Platform::NodeEnvironment::isRunnable() && mJs->isReady() && !mJs->hasLifecycleHook()) {
         mJs->reloadWindows();
     }
     return result;
@@ -2462,7 +2462,7 @@ auto PluginRuntime::reloadMixedPlugin(std::shared_ptr<Plugin::MixedPlugin> const
     bool newTouchesView = false;
     auto loaded = loadMixedPlugin(parsed->manifest, std::move(parsed->subPlugins), directory, true, &newTouchesView);
     if (!Host::isHeadless() && (oldTouchesView || (loaded && newTouchesView)) &&
-        Platform::NodeEnvironment::isRunnable() && mJs->isReady()) {
+        Platform::NodeEnvironment::isRunnable() && mJs->isReady() && !mJs->hasLifecycleHook()) {
         mJs->reloadWindows();
     }
     if (!loaded) {
@@ -2578,7 +2578,8 @@ auto PluginRuntime::loadPlugin(std::string_view name) -> Expected<void> {
     if (manifest.type == "mixed") {
         bool touchesView = false;
         auto loaded      = loadMixedPlugin(manifest, std::move(subPlugins), pluginDirectory, false, &touchesView);
-        if (loaded && !Host::isHeadless() && touchesView && Platform::NodeEnvironment::isRunnable() && mJs->isReady()) {
+        if (loaded && !Host::isHeadless() && touchesView && Platform::NodeEnvironment::isRunnable() &&
+            mJs->isReady() && !mJs->hasLifecycleHook()) {
             mJs->reloadWindows();
         }
         return loaded;
@@ -2631,7 +2632,7 @@ auto PluginRuntime::loadPlugin(std::string_view name) -> Expected<void> {
                                           CommonErrorCode::CallbackFailed));
     }
     if (!Host::isHeadless() && Resolver::pluginTouchesView(*plugin) && Platform::NodeEnvironment::isRunnable() &&
-        mJs->isReady()) {
+        mJs->isReady() && !mJs->hasLifecycleHook()) {
         mJs->reloadWindows();
     }
     logInfo("Loaded " + pluginLabel(plugin->name(), plugin->manifest().version));
@@ -2771,7 +2772,7 @@ auto PluginRuntime::unloadLoadedPluginsImpl(const TeardownMode mode) -> Expected
     }
 
     if (!finalShutdown && anyUnloadedTouchesView && !Host::isHeadless() && Platform::NodeEnvironment::isRunnable() &&
-        mJs->isReady()) {
+        mJs->isReady() && !mJs->hasLifecycleHook()) {
         mJs->reloadWindows();
     }
 
