@@ -60,7 +60,7 @@ public:
     void beforeAddBuddy(v8::Isolate* isolate, v8::Local<v8::Context> ctx);
     void afterAddBuddy(v8::Isolate* isolate, v8::Local<v8::Context> ctx);
     void beforeJoinGroup(v8::Isolate* isolate, v8::Local<v8::Context> ctx);
-    void afterJoinGroup(const v8::Isolate* isolate, v8::Local<v8::Context> ctx);
+    void afterJoinGroup(v8::Isolate* isolate, v8::Local<v8::Context> ctx);
 
     [[nodiscard]] auto rawService(v8::Isolate* isolate) const -> v8::Local<v8::Object>;
 
@@ -85,10 +85,11 @@ private:
 
     void handleAmgomDataPieceRequest(v8::Isolate* isolate, v8::Local<v8::Context> ctx, v8::Local<v8::Value> payload);
 
-    auto openWindowLocked(O3WindowId id) -> O3Point;
+    auto openWindowLocked(O3WindowId id, bool allowInitialZero = false) -> O3Point;
     auto focusWindowLocked(O3WindowId id) -> O3Point;
     auto closeWindowLocked(O3WindowId id, O3WindowId fallbackFocus = O3WindowId::Main) -> O3Point;
     auto moveToHotspotLocked(O3WindowId id, std::string_view hotspot, std::string_view slotSeed = {}) -> O3Point;
+    auto moveToSelectorHotspotLocked(std::string_view hotspot) -> O3Point;
     auto nudgeCursorLocked(O3WindowId id, int radiusX, int radiusY) -> O3Point;
     auto sampleWindowEntryLocked(const WindowState& win) -> O3Point;
     void syncHostDesktopStateLocked(const WindowState& win) noexcept;

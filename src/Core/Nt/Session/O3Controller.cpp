@@ -35,41 +35,50 @@ namespace {
         int              ry;
     };
 
+    constexpr int kSelectorDialogWidth  = 542;
+    constexpr int kSelectorDialogHeight = 542;
+
+    // Calibrated against QQNT 9.9.37-54395 BrowserWindow CSS logical dimensions & UI screenshots.
     constexpr HotspotRect kLoginHotspots[] = {
-            {.name = "quickLoginBtn", .cx = 160, .cy = 292, .rx = 52, .ry = 12},
-            {.name = "switchPasswordBtn", .cx = 214, .cy = 386, .rx = 32, .ry = 8},
-            {.name = "uinInput", .cx = 160, .cy = 178, .rx = 64, .ry = 10},
-            {.name = "passwordInput", .cx = 160, .cy = 232, .rx = 64, .ry = 10},
-            {.name = "submitLoginBtn", .cx = 160, .cy = 304, .rx = 56, .ry = 12},
-            {.name = "closeBtn", .cx = 302, .cy = 18, .rx = 6, .ry = 6},
+            {.name = "quickLoginBtn", .cx = 320, .cy = 348, .rx = 86, .ry = 12},
+            {.name = "switchPasswordBtn", .cx = 284, .cy = 388, .rx = 24, .ry = 5},
+            {.name = "uinInput", .cx = 187, .cy = 162, .rx = 80, .ry = 14},
+            {.name = "passwordInput", .cx = 164, .cy = 222, .rx = 68, .ry = 14},
+            {.name = "submitLoginBtn", .cx = 187, .cy = 318, .rx = 86, .ry = 12},
+            {.name = "closeBtn", .cx = 620, .cy = 20, .rx = 6, .ry = 6},
     };
 
     constexpr HotspotRect kMainHotspots[] = {
-            {.name = "sessionListItem", .cx = 168, .cy = 224, .rx = 58, .ry = 96},
-            {.name = "aioMessageArea", .cx = 610, .cy = 310, .rx = 140, .ry = 110},
-            {.name = "aioEditor", .cx = 620, .cy = 562, .rx = 120, .ry = 28},
-            {.name = "aioSendBtn", .cx = 892, .cy = 642, .rx = 24, .ry = 10},
-            {.name = "searchBarTrigger", .cx = 152, .cy = 42, .rx = 46, .ry = 8},
-            {.name = "plusMenuBtn", .cx = 274, .cy = 42, .rx = 8, .ry = 8},
+            {.name = "sessionListItem", .cx = 181, .cy = 252, .rx = 72, .ry = 110},
+            {.name = "aioMessageArea", .cx = 633, .cy = 288, .rx = 150, .ry = 110},
+            {.name = "aioEditor", .cx = 631, .cy = 555, .rx = 140, .ry = 22},
+            {.name = "aioSendBtn", .cx = 876, .cy = 608, .rx = 20, .ry = 9},
+            {.name = "searchBarTrigger", .cx = 166, .cy = 66, .rx = 56, .ry = 9},
+            {.name = "plusMenuBtn", .cx = 284, .cy = 66, .rx = 8, .ry = 8},
     };
 
     constexpr HotspotRect kSearchHotspots[] = {
-            {.name = "searchInput", .cx = 280, .cy = 36, .rx = 90, .ry = 10},
-            {.name = "resultStrangerItem", .cx = 290, .cy = 168, .rx = 110, .ry = 24},
-            {.name = "resultAddActionBtn", .cx = 528, .cy = 168, .rx = 24, .ry = 10},
+            {.name = "searchInput", .cx = 298, .cy = 56, .rx = 150, .ry = 9},
+            {.name = "searchSubmitBtn", .cx = 622, .cy = 56, .rx = 24, .ry = 9},
+            {.name = "resultStrangerItem", .cx = 220, .cy = 211, .rx = 110, .ry = 12},
+            {.name = "resultAddActionBtn", .cx = 632, .cy = 211, .rx = 18, .ry = 8},
+            {.name = "closeBtn", .cx = 661, .cy = 16, .rx = 5, .ry = 5},
     };
 
     constexpr HotspotRect kContactAdderHotspots[] = {
-            {.name = "verifyInput", .cx = 230, .cy = 164, .rx = 120, .ry = 22},
-            {.name = "remarkInput", .cx = 230, .cy = 238, .rx = 110, .ry = 10},
-            {.name = "confirmSendBtn", .cx = 342, .cy = 322, .rx = 28, .ry = 10},
-            {.name = "cancelCloseBtn", .cx = 438, .cy = 18, .rx = 6, .ry = 6},
+            {.name = "verifyInput", .cx = 160, .cy = 180, .rx = 90, .ry = 24},
+            {.name = "remarkInput", .cx = 160, .cy = 272, .rx = 90, .ry = 10},
+            {.name = "confirmSendBtn", .cx = 176, .cy = 456, .rx = 24, .ry = 10},
+            {.name = "cancelBtn", .cx = 262, .cy = 456, .rx = 24, .ry = 10},
+            {.name = "cancelCloseBtn", .cx = 301, .cy = 16, .rx = 5, .ry = 5},
     };
 
+    // Relative to the centered 542x542 <q-dialog class="selector-dialog"> inside MainWindow.
     constexpr HotspotRect kSelectorForwardHotspots[] = {
-            {.name = "candidateItem", .cx = 156, .cy = 196, .rx = 72, .ry = 64},
-            {.name = "confirmBtn", .cx = 482, .cy = 442, .rx = 30, .ry = 10},
-            {.name = "cancelBtn", .cx = 556, .cy = 442, .rx = 26, .ry = 10},
+            {.name = "selectorSearchInput", .cx = 129, .cy = 33, .rx = 68, .ry = 8},
+            {.name = "candidateItem", .cx = 135, .cy = 310, .rx = 68, .ry = 80},
+            {.name = "confirmBtn", .cx = 392, .cy = 502, .rx = 24, .ry = 9},
+            {.name = "cancelBtn", .cx = 478, .cy = 502, .rx = 24, .ry = 9},
     };
 
     auto lookupHotspot(const O3WindowId winId, const O3Bounds& bounds, const std::string_view name) noexcept
@@ -94,6 +103,11 @@ namespace {
         }
         for (const auto& hs: table) {
             if (hs.name == name) {
+                if (winId == O3WindowId::SelectorForward) {
+                    const int dlgX = std::max(0, (bounds.width - kSelectorDialogWidth) / 2);
+                    const int dlgY = std::max(0, (bounds.height - kSelectorDialogHeight) / 2);
+                    return HotspotRect{hs.name, dlgX + hs.cx, dlgY + hs.cy, hs.rx, hs.ry};
+                }
                 return hs;
             }
         }
@@ -106,15 +120,16 @@ O3Controller::O3Controller() : mRng(std::random_device{}()) {
     const int dx                                                 = randomIntLocked(-36, 36);
     const int dy                                                 = randomIntLocked(-24, 24);
     mWindows[static_cast<std::size_t>(O3WindowId::Login)].bounds = {
-            .x = 800 + randomIntLocked(-28, 28), .y = 296 + randomIntLocked(-20, 20), .width = 320, .height = 448};
+            .x = 640 + randomIntLocked(-28, 28), .y = 308 + randomIntLocked(-20, 20), .width = 640, .height = 424};
     mWindows[static_cast<std::size_t>(O3WindowId::Main)].bounds = {
-            .x = 480 + dx, .y = 180 + dy, .width = 960, .height = 680};
+            .x = 480 + dx, .y = 200 + dy, .width = 960, .height = 640};
     mWindows[static_cast<std::size_t>(O3WindowId::Search)].bounds = {
-            .x = 660 + randomIntLocked(-24, 24), .y = 270 + randomIntLocked(-18, 18), .width = 600, .height = 460};
+            .x = 620 + randomIntLocked(-24, 24), .y = 160 + randomIntLocked(-18, 18), .width = 680, .height = 720};
     mWindows[static_cast<std::size_t>(O3WindowId::ContactAdder)].bounds = {
-            .x = 730 + randomIntLocked(-24, 24), .y = 340 + randomIntLocked(-18, 18), .width = 460, .height = 360};
-    mWindows[static_cast<std::size_t>(O3WindowId::SelectorForward)].bounds = {
-            .x = 660 + randomIntLocked(-24, 24), .y = 260 + randomIntLocked(-18, 18), .width = 600, .height = 480};
+            .x = 800 + randomIntLocked(-24, 24), .y = 274 + randomIntLocked(-18, 18), .width = 320, .height = 492};
+    // SelectorForward is a 542x542 modal hosted inside MainWindow and shares its viewport coordinates.
+    mWindows[static_cast<std::size_t>(O3WindowId::SelectorForward)].bounds =
+            mWindows[static_cast<std::size_t>(O3WindowId::Main)].bounds;
 }
 
 auto O3Controller::instance() noexcept -> O3Controller& {
@@ -257,7 +272,7 @@ void O3Controller::syncHostDesktopStateLocked(const WindowState& win) noexcept {
     if (setBounds != nullptr) {
         setBounds(win.bounds.x, win.bounds.y, win.bounds.width, win.bounds.height);
     }
-    if (setCursor != nullptr) {
+    if (setCursor != nullptr && win.hasMouseMoved) {
         setCursor(win.bounds.x + win.cursor.x, win.bounds.y + win.cursor.y);
     }
 }
@@ -314,13 +329,18 @@ auto O3Controller::nudgeCursorLocked(const O3WindowId id, const int radiusX, con
     return win.cursor;
 }
 
-auto O3Controller::openWindowLocked(const O3WindowId id) -> O3Point {
+auto O3Controller::openWindowLocked(const O3WindowId id, const bool allowInitialZero) -> O3Point {
     auto& target = mWindows[static_cast<std::size_t>(id)];
     if (!target.isOpen) {
-        target.cursor        = sampleWindowEntryLocked(target);
-        target.isOpen        = true;
-        target.hasMouseMoved = true;
-    } else {
+        if (allowInitialZero) {
+            target.cursor        = {.x = 0, .y = 0};
+            target.hasMouseMoved = false;
+        } else {
+            target.cursor        = sampleWindowEntryLocked(target);
+            target.hasMouseMoved = true;
+        }
+        target.isOpen = true;
+    } else if (target.hasMouseMoved) {
         (void) nudgeCursorLocked(id, 10, 8);
     }
     for (std::size_t i = 0; i < std::size(mWindows); ++i) {
@@ -349,14 +369,12 @@ auto O3Controller::focusWindowLocked(const O3WindowId id) -> O3Point {
 }
 
 auto O3Controller::closeWindowLocked(const O3WindowId id, const O3WindowId fallbackFocus) -> O3Point {
-    auto& target = mWindows[static_cast<std::size_t>(id)];
-    if (!target.hasMouseMoved || (target.cursor.x <= 0 && target.cursor.y <= 0)) {
-        target.cursor        = sampleWindowEntryLocked(target);
-        target.hasMouseMoved = true;
-    }
-    const O3Point lastPos = nudgeCursorLocked(id, 8, 6);
+    auto&         target  = mWindows[static_cast<std::size_t>(id)];
+    const O3Point lastPos = target.hasMouseMoved ? nudgeCursorLocked(id, 4, 3) : O3Point{.x = 0, .y = 0};
     target.isOpen         = false;
     target.isFocused      = false;
+    target.hasMouseMoved  = false;
+    target.cursor         = {.x = 0, .y = 0};
     if (mFocusedWindow == id) {
         auto& fb = mWindows[static_cast<std::size_t>(fallbackFocus)];
         if (fb.isOpen) {
@@ -364,6 +382,8 @@ auto O3Controller::closeWindowLocked(const O3WindowId id, const O3WindowId fallb
             mFocusedWindow = fallbackFocus;
             (void) nudgeCursorLocked(fallbackFocus, 12, 9);
         }
+    } else if (const auto& cur = mWindows[static_cast<std::size_t>(mFocusedWindow)]; cur.isOpen) {
+        syncHostDesktopStateLocked(cur);
     }
     return lastPos;
 }
@@ -406,7 +426,7 @@ auto O3Controller::moveToHotspotLocked(const O3WindowId       id,
             hash = (hash ^ ch) * 16777619u;
         }
         const int slotIdx = static_cast<int>(hash % 7u);
-        centerY           = 112 + slotIdx * 68 + randomIntLocked(-6, 6);
+        centerY           = 124 + slotIdx * 64 + randomIntLocked(-5, 5);
     }
 
     const int minX = 6;
@@ -414,7 +434,7 @@ auto O3Controller::moveToHotspotLocked(const O3WindowId       id,
     const int minY = 6;
     const int maxY = std::max(6, win.bounds.height - 6);
     int       dstX = gaussianJitterLocked(box.cx, std::max(3, box.rx), minX, maxX);
-    int       dstY = gaussianJitterLocked(centerY, hotspot == "sessionListItem" ? 18 : std::max(3, box.ry), minY, maxY);
+    int       dstY = gaussianJitterLocked(centerY, hotspot == "sessionListItem" ? 16 : std::max(3, box.ry), minY, maxY);
 
     if (win.hasMouseMoved && dstX == win.cursor.x && dstY == win.cursor.y) {
         dstX = std::clamp(dstX + (randomIntLocked(0, 1) == 0 ? -2 : 2), minX, maxX);
@@ -425,6 +445,33 @@ auto O3Controller::moveToHotspotLocked(const O3WindowId       id,
     win.hasMouseMoved = true;
     syncHostDesktopStateLocked(win);
     return win.cursor;
+}
+
+auto O3Controller::moveToSelectorHotspotLocked(const std::string_view hotspot) -> O3Point {
+    auto& mainWin = mWindows[static_cast<std::size_t>(O3WindowId::Main)];
+    if (!mainWin.isOpen) {
+        (void) openWindowLocked(O3WindowId::Main);
+    } else if (!mainWin.isFocused) {
+        (void) focusWindowLocked(O3WindowId::Main);
+    }
+
+    const auto box  = lookupHotspot(O3WindowId::SelectorForward, mainWin.bounds, hotspot);
+    const int  minX = 6;
+    const int  maxX = std::max(6, mainWin.bounds.width - 6);
+    const int  minY = 6;
+    const int  maxY = std::max(6, mainWin.bounds.height - 6);
+    int        dstX = gaussianJitterLocked(box.cx, std::max(3, box.rx), minX, maxX);
+    int        dstY = gaussianJitterLocked(box.cy, std::max(3, box.ry), minY, maxY);
+
+    if (mainWin.hasMouseMoved && dstX == mainWin.cursor.x && dstY == mainWin.cursor.y) {
+        dstX = std::clamp(dstX + (randomIntLocked(0, 1) == 0 ? -2 : 2), minX, maxX);
+        dstY = std::clamp(dstY + (randomIntLocked(0, 1) == 0 ? -1 : 1), minY, maxY);
+    }
+
+    mainWin.cursor        = {.x = dstX, .y = dstY};
+    mainWin.hasMouseMoved = true;
+    syncHostDesktopStateLocked(mainWin);
+    return mainWin.cursor;
 }
 
 bool O3Controller::reportBehavior(v8::Isolate*           isolate,
@@ -450,8 +497,8 @@ bool O3Controller::reportBehavior(v8::Isolate*           isolate,
         ++mReportCount;
     }
 
-    const int  cx    = std::max(1, static_cast<int>(point.x));
-    const int  cy    = std::max(1, static_cast<int>(point.y));
+    const int  cx    = std::max(0, static_cast<int>(point.x));
+    const int  cy    = std::max(0, static_cast<int>(point.y));
     const auto tsStr = std::to_string(reportTsMs);
     const auto cxStr = std::to_string(cx);
     const auto cyStr = std::to_string(cy);
@@ -517,7 +564,7 @@ void O3Controller::reportLoginMounted(v8::Isolate* isolate, v8::Local<v8::Contex
         }
         mLoginMountedReported = true;
         mLoginClosedReported  = false;
-        initPos               = openWindowLocked(O3WindowId::Login);
+        initPos               = openWindowLocked(O3WindowId::Login, /*allowInitialZero=*/true);
     }
     (void) reportBehavior(isolate, ctx, "login", "a1", initPos);
 }
@@ -611,7 +658,8 @@ void O3Controller::beforeSendMessage(v8::Isolate*           isolate,
         if (!mActiveAio.has_value()) {
             transition = AioTransition::FirstOpen;
             listPt     = moveToHotspotLocked(O3WindowId::Main, "sessionListItem", key);
-            editorPt   = moveToHotspotLocked(O3WindowId::Main, "aioEditor");
+            // Switching/opening an AIO programmatically focuses the editor while the cursor is still on the list item.
+            editorPt   = nudgeCursorLocked(O3WindowId::Main, 2, 1);
             mActiveAio = ActiveAioState{
                     .key         = key,
                     .peerUid     = std::string{peerUid},
@@ -622,9 +670,10 @@ void O3Controller::beforeSendMessage(v8::Isolate*           isolate,
         } else if (mActiveAio->key != key) {
             transition = AioTransition::SwitchSession;
             oldScene   = mActiveAio->scene;
-            leavePt    = nudgeCursorLocked(O3WindowId::Main, 16, 12);
-            listPt     = moveToHotspotLocked(O3WindowId::Main, "sessionListItem", key);
-            editorPt   = moveToHotspotLocked(O3WindowId::Main, "aioEditor");
+            // Clicking the target session item fires old b2, new b1, and auto-focused b3 in the same tick.
+            leavePt    = moveToHotspotLocked(O3WindowId::Main, "sessionListItem", key);
+            listPt     = nudgeCursorLocked(O3WindowId::Main, 2, 1);
+            editorPt   = nudgeCursorLocked(O3WindowId::Main, 2, 1);
             mActiveAio = ActiveAioState{
                     .key         = key,
                     .peerUid     = std::string{peerUid},
@@ -697,9 +746,10 @@ void O3Controller::beforeSelectorOrForward(v8::Isolate* isolate, const v8::Local
         if (mO3Service.IsEmpty()) {
             return;
         }
-        openPt = openWindowLocked(O3WindowId::SelectorForward);
-        (void) moveToHotspotLocked(O3WindowId::SelectorForward, "candidateItem");
-        confirmPt = moveToHotspotLocked(O3WindowId::SelectorForward, "confirmBtn");
+        (void) focusWindowLocked(O3WindowId::Main);
+        openPt = moveToHotspotLocked(O3WindowId::Main, "aioMessageArea");
+        (void) moveToSelectorHotspotLocked("candidateItem");
+        confirmPt = moveToSelectorHotspotLocked("confirmBtn");
     }
     (void) reportBehavior(isolate, ctx, "g_new", "d1", openPt);
     (void) reportBehavior(isolate, ctx, "g_new", "d4", confirmPt);
@@ -715,7 +765,7 @@ void O3Controller::afterSelectorOrForward(v8::Isolate* isolate, const v8::Local<
         if (mO3Service.IsEmpty()) {
             return;
         }
-        closePt = closeWindowLocked(O3WindowId::SelectorForward, O3WindowId::Main);
+        closePt = nudgeCursorLocked(O3WindowId::Main, 3, 2);
     }
     (void) reportBehavior(isolate, ctx, "g_new", "d2", closePt);
 }
@@ -735,7 +785,7 @@ void O3Controller::beforeAddBuddy(v8::Isolate* isolate, v8::Local<v8::Context> c
         }
         (void) openWindowLocked(O3WindowId::Search);
         searchPt  = moveToHotspotLocked(O3WindowId::Search, "resultAddActionBtn");
-        openPt    = openWindowLocked(O3WindowId::ContactAdder);
+        openPt    = openWindowLocked(O3WindowId::ContactAdder, /*allowInitialZero=*/true);
         inputPt   = moveToHotspotLocked(O3WindowId::ContactAdder, "verifyInput");
         confirmPt = moveToHotspotLocked(O3WindowId::ContactAdder, "confirmSendBtn");
     }
@@ -766,6 +816,7 @@ void O3Controller::beforeJoinGroup(v8::Isolate* isolate, v8::Local<v8::Context> 
         return;
     }
     O3Point searchPt;
+    O3Point openPt;
     O3Point inputPt;
     O3Point confirmPt;
     {
@@ -774,24 +825,31 @@ void O3Controller::beforeJoinGroup(v8::Isolate* isolate, v8::Local<v8::Context> 
             return;
         }
         (void) openWindowLocked(O3WindowId::Search);
-        searchPt = moveToHotspotLocked(O3WindowId::Search, "resultAddActionBtn");
-        (void) openWindowLocked(O3WindowId::ContactAdder);
+        searchPt  = moveToHotspotLocked(O3WindowId::Search, "resultAddActionBtn");
+        openPt    = openWindowLocked(O3WindowId::ContactAdder, /*allowInitialZero=*/true);
         inputPt   = moveToHotspotLocked(O3WindowId::ContactAdder, "verifyInput");
         confirmPt = moveToHotspotLocked(O3WindowId::ContactAdder, "confirmSendBtn");
     }
     (void) reportBehavior(isolate, ctx, "s_add", "c6", searchPt);
+    (void) reportBehavior(isolate, ctx, "c_add", "c7", openPt);
     (void) reportBehavior(isolate, ctx, "g_add", "c9", inputPt);
     (void) reportBehavior(isolate, ctx, "g_add", "c10", confirmPt);
 }
 
-void O3Controller::afterJoinGroup(const v8::Isolate* isolate, v8::Local<v8::Context> /*ctx*/) {
+void O3Controller::afterJoinGroup(v8::Isolate* isolate, v8::Local<v8::Context> ctx) {
     if (!Host::isHeadless()) {
         return;
     }
-    (void) isolate;
-    std::lock_guard lock(mMutex);
-    (void) closeWindowLocked(O3WindowId::ContactAdder, O3WindowId::Main);
-    (void) closeWindowLocked(O3WindowId::Search, O3WindowId::Main);
+    O3Point closePt;
+    {
+        std::lock_guard lock(mMutex);
+        if (mO3Service.IsEmpty()) {
+            return;
+        }
+        closePt = closeWindowLocked(O3WindowId::ContactAdder, O3WindowId::Main);
+        (void) closeWindowLocked(O3WindowId::Search, O3WindowId::Main);
+    }
+    (void) reportBehavior(isolate, ctx, "c_add", "c8", closePt);
 }
 
 } // namespace CloverNT::Core::NtEngine
