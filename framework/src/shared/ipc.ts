@@ -42,6 +42,7 @@ export const Channel = {
     // Handled by the native runtime / framework main.
     Log: "clovernt:log",
     PreloadEntries: "clovernt:preload-entries",
+    PreloadUnload: "clovernt:preload-unload",
     RendererEntries: "clovernt:renderer-entries",
     RendererPluginUpdate: "clovernt:renderer-plugin-update",
 } as const;
@@ -136,5 +137,6 @@ export interface EventMap {
     [Channel.RemoteDebugStateChanged]: [state: RemoteDebugState];
     [Channel.FontsChanged]: [fonts: FontSettings];
     [Channel.BridgeStreamBatch]: [subId: number, batch: unknown[]];
+    [Channel.PreloadUnload]: [names: string[]];
     [Channel.RendererPluginUpdate]: [update: RendererPluginUpdateEvent];
 }

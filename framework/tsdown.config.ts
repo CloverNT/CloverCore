@@ -83,6 +83,11 @@ function sdkManifest() {
                 import: "./sdk/plugin.js",
                 default: "./sdk/plugin.js",
             },
+            "./preload": {
+                types: "./sdk/preload.d.ts",
+                import: "./sdk/preload.js",
+                default: "./sdk/preload.js",
+            },
             "./runtime": {
                 types: "./sdk/runtime.d.ts",
                 import: "./sdk/runtime.js",

@@ -99,6 +99,7 @@ export function installPluginEntries(binding: CloverBinding, logger: CloverLogge
     });
 
     let reloadScheduled = false;
+    const pendingPreloadUnloads = new Set<string>();
     const scheduleReloadWindows = (): void => {
         if (reloadScheduled) {
             return;
@@ -106,6 +107,11 @@ export function installPluginEntries(binding: CloverBinding, logger: CloverLogge
         reloadScheduled = true;
         queueMicrotask(() => {
             reloadScheduled = false;
+            if (pendingPreloadUnloads.size > 0) {
+                const names = [...pendingPreloadUnloads];
+                pendingPreloadUnloads.clear();
+                broadcast(Channel.PreloadUnload, names);
+            }
             reloadWindows();
         });
     };
@@ -116,6 +122,7 @@ export function installPluginEntries(binding: CloverBinding, logger: CloverLogge
             clearNtIpcOwner(ev.key);
             clearWindowsOwner(ev.key);
             if (ev.hasPreload) {
+                pendingPreloadUnloads.add(ev.key);
                 scheduleReloadWindows();
             }
             else if (ev.hasRenderer) {
