@@ -647,21 +647,20 @@ auto NtEngineServiceBackend::getEmojiLikesList(Nt::Peer           peer,
 
     std::vector<Nt::EmojiLikeUserInfo> all;
     std::string                        cookie;
-    bool                               isFirst = true;
 
     for (int pageIdx = 0; pageIdx < 20 && all.size() < targetCount; ++pageIdx) {
         const auto pageSize = static_cast<std::int32_t>(std::min<std::size_t>(targetCount - all.size(), 50));
         auto       pageRes  = co_await callKernel<EmojiPage>(
                 "MsgService",
                 "getMsgEmojiLikesList",
-                [peer, msgSeq, emojiId, emojiType, cookie, isFirst, pageSize](
+                [peer, msgSeq, emojiId, emojiType, cookie, pageSize](
                         v8::Isolate* iso, const v8::Local<v8::Context> ctx, std::vector<v8::Local<v8::Value>>& args) {
                     args.emplace_back(makeV8Peer(iso, ctx, peer));
                     args.emplace_back(v8Str(iso, std::to_string(msgSeq)));
                     args.emplace_back(v8Str(iso, emojiId));
                     args.emplace_back(v8Str(iso, std::to_string(emojiType)));
                     args.emplace_back(v8Str(iso, cookie));
-                    args.emplace_back(v8::Boolean::New(iso, isFirst));
+                    args.emplace_back(v8::Boolean::New(iso, false));
                     args.emplace_back(v8::Integer::New(iso, pageSize));
                 },
                 [emojiId, emojiType, isGuild](
@@ -715,8 +714,7 @@ auto NtEngineServiceBackend::getEmojiLikesList(Nt::Peer           peer,
         if (pageRes->isLastPage || pageRes->cookie.empty() || emptyItems) {
             break;
         }
-        cookie  = std::move(pageRes->cookie);
-        isFirst = false;
+        cookie = std::move(pageRes->cookie);
     }
 
     if (!isGuild) {
