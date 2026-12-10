@@ -99,6 +99,13 @@ private:
     static void bridgeSubscribe(const v8::FunctionCallbackInfo<v8::Value>& args);
     static void bridgeUnsubscribe(const v8::FunctionCallbackInfo<v8::Value>& args);
     static void setBridgeStreamSink(const v8::FunctionCallbackInfo<v8::Value>& args);
+    static void bridgeGet(const v8::FunctionCallbackInfo<v8::Value>& args);
+    static void inspectBridge(const v8::FunctionCallbackInfo<v8::Value>& args);
+    static void inspectEvents(const v8::FunctionCallbackInfo<v8::Value>& args);
+    static void setLogSink(const v8::FunctionCallbackInfo<v8::Value>& args);
+    static void getRecentLogs(const v8::FunctionCallbackInfo<v8::Value>& args);
+    static void listLoggers(const v8::FunctionCallbackInfo<v8::Value>& args);
+    static void setLoggerLevel(const v8::FunctionCallbackInfo<v8::Value>& args);
     static void getActiveJsUnits(const v8::FunctionCallbackInfo<v8::Value>& args);
     static void setLifecycleHook(const v8::FunctionCallbackInfo<v8::Value>& args);
     static void setContextDecorator(const v8::FunctionCallbackInfo<v8::Value>& args);

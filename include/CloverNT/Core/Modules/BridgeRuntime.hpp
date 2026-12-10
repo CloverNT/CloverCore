@@ -133,6 +133,49 @@ public:
 
     bool unsubscribeFromRenderer(Bridge::BridgeHandleId id) noexcept;
 
+    struct InspectExposed {
+        std::string        name;
+        std::string        ownerKey;
+        Bridge::Visibility visibility{Bridge::Visibility::Private};
+    };
+
+    struct InspectRpc {
+        std::string             name;
+        std::string             ownerKey;
+        Bridge::Visibility      visibility{Bridge::Visibility::Private};
+        Bridge::Exposure        exposure{Bridge::Exposure::MainOnly};
+        Bridge::ExecutionPolicy execution{Bridge::ExecutionPolicy::Inline};
+        bool                    supportsWire{false};
+    };
+
+    struct InspectStream {
+        std::string            name;
+        std::string            ownerKey;
+        Bridge::Visibility     visibility{Bridge::Visibility::Private};
+        Bridge::Exposure       exposure{Bridge::Exposure::MainOnly};
+        std::size_t            capacity{0};
+        std::size_t            maxBatchSize{0};
+        Bridge::OverflowPolicy overflow{Bridge::OverflowPolicy::DropOldest};
+        std::size_t            subscriberCount{0};
+    };
+
+    struct InspectSharedMemory {
+        std::string        name;
+        std::string        ownerKey;
+        Bridge::Visibility visibility{Bridge::Visibility::Private};
+        std::size_t        byteLength{0};
+    };
+
+    struct InspectPluginNamespace {
+        std::string                      plugin;
+        std::vector<InspectExposed>      exposed;
+        std::vector<InspectRpc>          rpcs;
+        std::vector<InspectStream>       streams;
+        std::vector<InspectSharedMemory> sharedMemories;
+    };
+
+    [[nodiscard]] auto inspect() const -> std::vector<InspectPluginNamespace>;
+
     [[nodiscard]] auto clearPlugin(std::string_view ownerKey) -> Expected<void>;
     [[nodiscard]] auto waitPluginIdle(std::string_view ownerKey) -> Expected<void>;
 

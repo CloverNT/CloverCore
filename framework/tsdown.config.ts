@@ -148,6 +148,25 @@ async function mainWorldBootstrapDefine(): Promise<Record<string, string>> {
     };
 }
 
+function configDebug(name: string): UserConfig {
+    return {
+        entry: {
+            [name]: join(root, "src", "debug", "headless-entry.ts"),
+        },
+        outDir: frameworkDist,
+        clean: false,
+        format: "cjs",
+        platform: "node",
+        target: "node24",
+        external: [/^node:/],
+        minify: true,
+        dts: false,
+        sourcemap: false,
+        tsconfig: "tsconfig.tsdown.json",
+        outExtensions: () => ({ js: ".cjs" }),
+    };
+}
+
 function configMain(name: string): UserConfig {
     return {
         entry: {
@@ -335,6 +354,7 @@ export default defineConfig(async inline => {
     const filter = String(inline.filter);
     const builds: Record<string, () => UserConfig | Promise<UserConfig>> = {
         "clovernt-main": () => configMain(filter),
+        "clovernt-debug": () => configDebug(filter),
         "clovernt-preload": () => configPreload(filter),
         "clovernt-renderer": () => configRenderer(filter),
         sdk: () => configSdk(),

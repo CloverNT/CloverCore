@@ -622,6 +622,48 @@ auto inspectImage(const std::span<const std::uint8_t> data) -> ImageInspection {
             }
             pos += segLen;
         }
+        return info;
+    }
+
+    // AVIF / AVIS (ISO BMFF ftyp box)
+    if (data.size() >= 16 && std::memcmp(data.data() + 4, "ftyp", 4) == 0) {
+        const auto ftypLen = readBe32(data.data());
+        if (ftypLen >= 16 && ftypLen <= data.size()) {
+            bool isAvif = false;
+            bool isAvis = false;
+            for (std::size_t off = 8; off + 4 <= ftypLen; off += 4) {
+                if (off == 12) {
+                    continue;
+                }
+                if (std::memcmp(data.data() + off, "avis", 4) == 0) {
+                    isAvif = true;
+                    isAvis = true;
+                } else if (std::memcmp(data.data() + off, "avif", 4) == 0) {
+                    isAvif = true;
+                }
+            }
+            if (isAvif) {
+                info.ntPicType  = 1002;
+                info.extension  = "avif";
+                info.isAnimated = isAvis;
+                info.valid      = true;
+                for (std::size_t pos = ftypLen; pos + 20 <= data.size(); ++pos) {
+                    if (std::memcmp(data.data() + pos + 4, "ispe", 4) == 0) {
+                        const auto boxLen = readBe32(data.data() + pos);
+                        if (boxLen >= 20 && pos + 20 <= data.size()) {
+                            const auto w = static_cast<std::int32_t>(readBe32(data.data() + pos + 12));
+                            const auto h = static_cast<std::int32_t>(readBe32(data.data() + pos + 16));
+                            if (w > 0 && h > 0 && w <= 65536 && h <= 65536) {
+                                info.width  = w;
+                                info.height = h;
+                                break;
+                            }
+                        }
+                    }
+                }
+                return info;
+            }
+        }
     }
     return info;
 }

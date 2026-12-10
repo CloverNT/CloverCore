@@ -9,6 +9,7 @@ import type {
 } from "../sdk/shared/public";
 import type { FontSettings, SystemFontFamily } from "./fonts";
 import type { GuardSetRequest, GuardSetResult } from "./guard";
+import type { RemoteDebugConfigPatch, RemoteDebugState } from "./remote-debug";
 
 export const Channel = {
     GetRuntimeInfo: "clovernt:ui:get-runtime-info",
@@ -20,12 +21,17 @@ export const Channel = {
     EnsureWindowSize: "clovernt:ui:ensure-window-size",
     GetGuard: "clovernt:ui:get-guard",
     SetGuard: "clovernt:ui:set-guard",
+    GetRemoteDebugState: "clovernt:ui:get-remote-debug-state",
+    UpdateRemoteDebugConfig: "clovernt:ui:update-remote-debug-config",
+    RegenerateRemoteDebugToken: "clovernt:ui:regenerate-remote-debug-token",
+    DisconnectRemoteDebugClients: "clovernt:ui:disconnect-remote-debug-clients",
     GetFonts: "clovernt:ui:get-fonts",
     SetFonts: "clovernt:ui:set-fonts",
     ListSystemFonts: "clovernt:ui:list-system-fonts",
     ReportPageInfo: "clovernt:page:report-info",
     PluginsChanged: "clovernt:ui:plugins-changed",
     GuardChanged: "clovernt:ui:guard-changed",
+    RemoteDebugStateChanged: "clovernt:ui:remote-debug-state-changed",
     FontsChanged: "clovernt:ui:fonts-changed",
     // Cross-plugin / mixed-plugin C++ <-> JS Bridge gateway
     BridgeInvoke: "clovernt:bridge:invoke",
@@ -107,6 +113,10 @@ export interface InvokeMap {
     [Channel.EnsureWindowSize]: { args: []; result: void };
     [Channel.GetGuard]: { args: []; result: number | null };
     [Channel.SetGuard]: { args: [GuardSetRequest]; result: GuardSetResult };
+    [Channel.GetRemoteDebugState]: { args: []; result: RemoteDebugState };
+    [Channel.UpdateRemoteDebugConfig]: { args: [RemoteDebugConfigPatch]; result: RemoteDebugState };
+    [Channel.RegenerateRemoteDebugToken]: { args: []; result: RemoteDebugState };
+    [Channel.DisconnectRemoteDebugClients]: { args: []; result: RemoteDebugState };
     [Channel.GetFonts]: { args: []; result: FontSettings };
     [Channel.SetFonts]: { args: [Partial<CloverFontSettings>]; result: FontSettings };
     [Channel.ListSystemFonts]: { args: []; result: SystemFontFamily[] };
@@ -123,6 +133,7 @@ export type InvokeChannel = keyof InvokeMap;
 export interface EventMap {
     [Channel.PluginsChanged]: [];
     [Channel.GuardChanged]: [lockedMask: number | null];
+    [Channel.RemoteDebugStateChanged]: [state: RemoteDebugState];
     [Channel.FontsChanged]: [fonts: FontSettings];
     [Channel.BridgeStreamBatch]: [subId: number, batch: unknown[]];
     [Channel.RendererPluginUpdate]: [update: RendererPluginUpdateEvent];

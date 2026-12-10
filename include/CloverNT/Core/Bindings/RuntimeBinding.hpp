@@ -158,6 +158,7 @@ struct Alka::Bind<CloverNT::Host::EnvironmentInfo> : Record<CloverNT::Host::Envi
                                                   Alka::prop<&T::buildId>(readonly),
                                                   Alka::prop<&T::coreDir>(readonly),
                                                   Alka::prop<&T::pluginsDir>(readonly),
+                                                  Alka::prop<&T::configDir>(readonly),
                                                   Alka::prop<&T::dataDir>(readonly),
                                                   Alka::prop<&T::logsDir>(readonly),
                                                   Alka::prop<&T::appDir>(readonly),

@@ -101,6 +101,7 @@ namespace {
         v8::Global<v8::Function>                                                               patchedProcessDlopen;
         v8::Global<v8::Function>                                                               lifecycleNotifyHook;
         v8::Global<v8::Function>                                                               contextDecoratorHook;
+        v8::Global<v8::Function>                                                               headlessDebugShutdown;
         v8::Global<v8::Function>                                                               rendererLogListener;
         v8::Global<v8::Function>                                                               sessionCreatedListener;
         v8::Global<v8::Function>                                                               appQuitListener;
@@ -298,6 +299,25 @@ void JsRuntime::State::attach(node::Environment*           env,
     {
         std::lock_guard lock(mMutex);
         mHeadlessReady = Host::isHeadless();
+    }
+    if (Host::isHeadless()) {
+        std::error_code ec;
+        const auto      debugScript = mCoreDir / "framework" / "clovernt-debug.cjs";
+        if (std::filesystem::is_regular_file(debugScript, ec) && !ec) {
+            const v8::TryCatch   tryCatch(isolate);
+            v8::Local<v8::Value> exported;
+            if (requireModule(context, debugScript.string()).ToLocal(&exported)) {
+                if (exported->IsObject()) {
+                    if (const auto shutdownVal = getProp(context, exported.As<v8::Object>(), "shutdown");
+                        !shutdownVal.IsEmpty() && shutdownVal->IsFunction()) {
+                        std::lock_guard lock(mMutex);
+                        mHeadlessDebugShutdown.Reset(isolate, shutdownVal.As<v8::Function>());
+                    }
+                }
+            } else {
+                logger().error("clovernt-debug.cjs failed to load: {}", describeException(isolate, context, tryCatch));
+            }
+        }
     }
 }
 
@@ -626,8 +646,15 @@ void JsRuntime::State::abandonHandlesOffThread() noexcept {
         leaked->processObj              = std::move(mProcessObj);
         leaked->originalProcessDlopen   = std::move(mOriginalProcessDlopen);
         leaked->patchedProcessDlopen    = std::move(mPatchedProcessDlopen);
+        LogConsumerId logConsumerId = 0;
+        logConsumerId               = mLogSinkConsumerId;
+        mLogSinkConsumerId          = 0;
+        if (logConsumerId != 0) {
+            (void) LoggerRegistry::getInstance().removeGlobalConsumer(logConsumerId);
+        }
         leaked->lifecycleNotifyHook     = std::move(mLifecycleNotifyHook);
         leaked->contextDecoratorHook    = std::move(mContextDecoratorHook);
+        leaked->headlessDebugShutdown   = std::move(mHeadlessDebugShutdown);
         leaked->rendererLogListener     = std::move(mRendererLogListener);
         leaked->sessionCreatedListener  = std::move(mSessionCreatedListener);
         leaked->appQuitListener         = std::move(mAppQuitListener);
@@ -788,6 +815,20 @@ void JsRuntime::State::detachState() {
 
     std::lock_guard lock(mMutex);
 
+    if (mLogSinkConsumerId != 0) {
+        const auto id      = mLogSinkConsumerId;
+        mLogSinkConsumerId = 0;
+        (void) LoggerRegistry::getInstance().removeGlobalConsumer(id);
+    }
+    if (mIsolate != nullptr && !mContext.IsEmpty() && !mHeadlessDebugShutdown.IsEmpty()) {
+        const v8::Isolate::Scope isolateScope(mIsolate);
+        const v8::HandleScope    handleScope(mIsolate);
+        const auto               context = mContext.Get(mIsolate);
+        const v8::Context::Scope contextScope(context);
+        const v8::TryCatch       tryCatch(mIsolate);
+        (void) mHeadlessDebugShutdown.Get(mIsolate)->Call(context, v8::Undefined(mIsolate), 0, nullptr);
+        mHeadlessDebugShutdown.Reset();
+    }
     if (mSelfCell != nullptr) {
         mSelfCell->state.store(nullptr, std::memory_order_release);
     }
@@ -946,6 +987,7 @@ void JsRuntime::State::detachState() {
     mProcessDlopenPatched = false;
     mLifecycleNotifyHook.Reset();
     mContextDecoratorHook.Reset();
+    mHeadlessDebugShutdown.Reset();
     mReloadEpochs.clear();
     mActiveOwnerStack.clear();
     mRendererLogListener.Reset();

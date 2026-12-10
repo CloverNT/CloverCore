@@ -645,3 +645,97 @@
 .clovernt-menu__item.is-selected .clovernt-menu__check {
     visibility: visible;
 }
+
+.clovernt-input {
+    height: 28px;
+    padding: 0 10px;
+    border: 1px solid var(--border_standard);
+    border-radius: var(--clovernt-radius-control);
+    background-color: var(--fill_light_primary, var(--bg_bottom_standard));
+    color: var(--text_primary);
+    font-family: var(--clovernt-font-mono);
+    font-size: var(--clovernt-text-caption);
+    line-height: 26px;
+    box-sizing: border-box;
+    outline: none;
+    transition: border-color 0.14s ease;
+}
+.clovernt-input:focus {
+    border-color: var(--brand_standard);
+}
+.clovernt-input:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+.clovernt-input--host {
+    width: 136px;
+}
+.clovernt-input--port {
+    width: 78px;
+    font-variant-numeric: tabular-nums;
+}
+.clovernt-code {
+    display: inline-block;
+    max-width: 240px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: 2px 8px;
+    border-radius: var(--clovernt-radius-control);
+    background-color: var(--fill_standard_primary);
+    color: var(--text_primary);
+    font-family: var(--clovernt-font-mono);
+    font-size: var(--clovernt-text-caption);
+    line-height: 20px;
+    user-select: text;
+}
+
+.clovernt-input {
+    height: 28px;
+    padding: 0 8px;
+    border: 1px solid var(--border_standard);
+    border-radius: var(--clovernt-radius-control);
+    background-color: var(--bg_bottom_standard, var(--fill_light_primary));
+    color: var(--text_primary);
+    font-size: var(--clovernt-text-caption);
+    font-family: var(--clovernt-font-mono, ui-monospace, SFMono-Regular, Consolas, monospace);
+    line-height: 26px;
+    box-sizing: border-box;
+    outline: none;
+    transition: border-color 0.14s ease, background-color 0.14s ease;
+    -webkit-app-region: no-drag;
+}
+.clovernt-input:focus {
+    border-color: var(--brand_standard);
+}
+.clovernt-input:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+.clovernt-input--host {
+    width: 132px;
+}
+.clovernt-input--port {
+    width: 78px;
+    font-variant-numeric: tabular-nums;
+}
+.clovernt-code-value {
+    display: inline-block;
+    max-width: 240px;
+    padding: 2px 8px;
+    border-radius: var(--clovernt-radius-control);
+    background-color: var(--fill_standard_primary);
+    color: var(--text_primary);
+    font-size: var(--clovernt-text-caption);
+    font-family: var(--clovernt-font-mono, ui-monospace, SFMono-Regular, Consolas, monospace);
+    line-height: 20px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    user-select: text;
+}
+.clovernt-inline-sep {
+    color: var(--text_tertiary);
+    font-size: var(--clovernt-text-caption);
+    user-select: none;
+}

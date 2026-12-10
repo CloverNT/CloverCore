@@ -1,8 +1,13 @@
 import type { WebContents } from "electron";
 
+import type { BridgeStreamRouter } from "../debug/bridge-stream-router";
 import type { CloverBinding } from "./binding";
+import { createBridgeStreamRouter } from "../debug/bridge-stream-router";
 import { Channel } from "../shared/ipc";
 import { handle } from "./ipc";
+
+export type { BridgeStreamRouter } from "../debug/bridge-stream-router";
+export { createBridgeStreamRouter } from "../debug/bridge-stream-router";
 
 function assertNonEmptyString(value: unknown, label: string): asserts value is string {
     if (typeof value !== "string" || value.length === 0) {
@@ -16,7 +21,10 @@ export function installBridgeGateway(
         "bridgeInvoke" | "bridgeInvokeWire" | "bridgeSubscribe" | "bridgeUnsubscribe" | "setBridgeStreamSink"
     >,
     registerHandler: typeof handle = handle,
+    externalRouter?: BridgeStreamRouter,
 ): () => void {
+    const ownedRouter = externalRouter === undefined;
+    const router = externalRouter ?? createBridgeStreamRouter(binding);
     const subOwner = new Map<number, WebContents>();
     const wcSubs = new Map<number, Set<number>>();
     const hookedWebContents = new WeakSet<WebContents>();
@@ -29,26 +37,9 @@ export function installBridgeGateway(
         wcSubs.delete(wcId);
         for (const subId of subs) {
             subOwner.delete(subId);
-            try {
-                binding.bridgeUnsubscribe(subId);
-            }
-            catch {
-                // Ignore teardown errors during window destruction.
-            }
+            router.unsubscribe(subId);
         }
     };
-
-    binding.setBridgeStreamSink((subId: number, batch: unknown[]) => {
-        const wc = subOwner.get(subId);
-        if (!wc) {
-            return;
-        }
-        if (wc.isDestroyed()) {
-            cleanupWebContents(wc.id);
-            return;
-        }
-        wc.send(Channel.BridgeStreamBatch, subId, batch);
-    });
 
     registerHandler(Channel.BridgeInvoke, (_event, targetPlugin, name, callArgs) => {
         assertNonEmptyString(targetPlugin, "targetPlugin");
@@ -77,7 +68,17 @@ export function installBridgeGateway(
             throw new Error("Cannot subscribe from a destroyed WebContents");
         }
 
-        const subId = binding.bridgeSubscribe(targetPlugin, name);
+        const subId = router.subscribe(targetPlugin, name, batch => {
+            const wc = subOwner.get(subId);
+            if (!wc) {
+                return;
+            }
+            if (wc.isDestroyed()) {
+                cleanupWebContents(wc.id);
+                return;
+            }
+            wc.send(Channel.BridgeStreamBatch, subId, batch);
+        });
         subOwner.set(subId, sender);
 
         let set = wcSubs.get(sender.id);
@@ -112,20 +113,19 @@ export function installBridgeGateway(
                 wcSubs.delete(owner.id);
             }
         }
-        return binding.bridgeUnsubscribe(subId);
+        return router.unsubscribe(subId);
     });
 
     return () => {
-        binding.setBridgeStreamSink(null);
-        for (const subId of subOwner.keys()) {
-            try {
-                binding.bridgeUnsubscribe(subId);
-            }
-            catch {
-                // Ignore teardown errors.
-            }
+        for (const subId of [
+            ...subOwner.keys(),
+        ]) {
+            router.unsubscribe(subId);
         }
         subOwner.clear();
         wcSubs.clear();
+        if (ownedRouter) {
+            router.dispose();
+        }
     };
 }

@@ -40,8 +40,55 @@ async function withFileLock<T>(file: string, task: () => T | Promise<T>): Promis
     }
 }
 
-export function settingsFile(coreDir: string): string {
-    return join(coreDir, "config", "ui.json");
+export function coreConfigDirectory(paths: {
+    coreConfigDir?: string;
+    configDir?: string;
+    pluginsDir?: string;
+    coreDir?: string;
+}): string {
+    if (paths.coreConfigDir) {
+        return paths.coreConfigDir;
+    }
+    if (paths.configDir) {
+        return join(paths.configDir, "CloverCore");
+    }
+    if (paths.pluginsDir) {
+        return join(dirname(paths.pluginsDir), "config", "CloverCore");
+    }
+    return join(paths.coreDir ?? ".", "config");
+}
+
+export function settingsFile(coreConfigDir: string): string {
+    return join(coreConfigDir, "ui.json");
+}
+
+export function migrateLegacyUiSettings(targetFile: string, coreDir?: string): void {
+    if (!coreDir) {
+        return;
+    }
+    const legacyFile = join(coreDir, "config", "ui.json");
+    if (resolve(legacyFile) === resolve(targetFile)) {
+        return;
+    }
+    try {
+        readFileSync(targetFile, "utf8");
+        return;
+    }
+    catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+            return;
+        }
+    }
+    try {
+        const legacyText = readFileSync(legacyFile, "utf8");
+        mkdirSync(dirname(targetFile), { recursive: true });
+        const temporary = `${targetFile}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+        writeFileSync(temporary, legacyText);
+        renameSync(temporary, targetFile);
+    }
+    catch {
+        // Ignore missing or unreadable legacy settings.
+    }
 }
 
 function readSettings(file: string): Record<string, unknown> {

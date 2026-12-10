@@ -11,6 +11,7 @@
     --clovernt-text-body: 14px;
     --clovernt-text-small: 13px;
     --clovernt-text-caption: 12px;
+    --clovernt-font-mono: ui-monospace, SFMono-Regular, Consolas, monospace;
 }
 
 /* Status tints, one set per theme. */

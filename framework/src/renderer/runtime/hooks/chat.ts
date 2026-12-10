@@ -18,6 +18,12 @@ interface MenuRegistration {
 const MESSAGE_CONTAINER_SELECTOR = ".message-container";
 const CONTENT_WRAPPER_SELECTOR = ".message-content__wrapper, .msg-content-container, .message-content";
 const CONTEXT_MENU_SELECTOR = ".q-context-menu, .q-popup-menu";
+const CONTEXT_TARGET_MAX_AGE_MS = 1500;
+const NON_MESSAGE_MENU_CLASSES = [
+    "buddy-avatar-context-menu",
+    "group-member-menu",
+    "online-member-menu",
+];
 
 const SCOPE_SELECTORS: Record<CloverMenuScope, string> = {
     avatar: ".avatar-span, .message-container__avatar, .q-avatar, .avatar",
@@ -64,6 +70,7 @@ export function createChatHook(
 ): CloverChatApi {
     const menuRegistrations = new Set<MenuRegistration>();
     let lastContextTarget: HTMLElement | null = null;
+    let lastContextAt = 0;
     let menuObserverCleanup: Cleanup | null = null;
     let contextListenerInstalled = false;
 
@@ -230,6 +237,11 @@ export function createChatHook(
         return anchor;
     }
 
+    function clearContextTarget(): void {
+        lastContextTarget = null;
+        lastContextAt = 0;
+    }
+
     function ensureMenuObserver(): void {
         if (!contextListenerInstalled && typeof document !== "undefined" && typeof document.addEventListener === "function") {
             contextListenerInstalled = true;
@@ -238,6 +250,22 @@ export function createChatHook(
                 lastContextTarget = t && typeof t === "object" && "nodeType" in t && (t as Node).nodeType === 1
                     ? (t as HTMLElement)
                     : null;
+                lastContextAt = lastContextTarget
+                    ? Date.now()
+                    : 0;
+            }, true);
+
+            const onNonRightPointer = (ev: MouseEvent): void => {
+                if (typeof ev.button === "number" && ev.button !== 2) {
+                    clearContextTarget();
+                }
+            };
+            document.addEventListener("pointerdown", onNonRightPointer, true);
+            document.addEventListener("mousedown", onNonRightPointer, true);
+            document.addEventListener("keydown", (ev: KeyboardEvent) => {
+                if (ev.key !== "ContextMenu" && !(ev.shiftKey && ev.key === "F10")) {
+                    clearContextTarget();
+                }
             }, true);
         }
 
@@ -250,13 +278,39 @@ export function createChatHook(
                 return;
             }
 
+            const contextTarget = lastContextTarget;
+            const contextAge = Date.now() - lastContextAt;
+            clearContextTarget();
+
+            if (contextAge > CONTEXT_TARGET_MAX_AGE_MS || contextTarget.isConnected === false) {
+                return;
+            }
+
+            const isNonMessageMenu = NON_MESSAGE_MENU_CLASSES.some(
+                cls => Boolean(menuEl.classList?.contains(cls)),
+            );
+            const avatarHit = typeof contextTarget.closest === "function"
+                ? contextTarget.closest<HTMLElement>(SCOPE_SELECTORS.avatar)
+                : null;
+
             const collected: CloverMenuItem[] = [];
             for (const reg of menuRegistrations) {
+                if (reg.scope === "message" && isNonMessageMenu) {
+                    continue;
+                }
                 const selector = SCOPE_SELECTORS[reg.scope];
-                const matchedEl = typeof lastContextTarget.closest === "function"
-                    ? lastContextTarget.closest<HTMLElement>(selector)
+                const matchedEl = typeof contextTarget.closest === "function"
+                    ? contextTarget.closest<HTMLElement>(selector)
                     : null;
                 if (!matchedEl) {
+                    continue;
+                }
+                if (
+                    reg.scope === "message"
+                    && avatarHit
+                    && typeof matchedEl.contains === "function"
+                    && matchedEl.contains(avatarHit)
+                ) {
                     continue;
                 }
                 try {

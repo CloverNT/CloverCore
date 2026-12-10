@@ -1,5 +1,6 @@
 import type { CloverFontSettings } from "../../sdk/shared/public";
 import type { FontSettings, SystemFontFamily } from "../../shared/fonts";
+import type { RemoteDebugConfigPatch, RemoteDebugState } from "../../shared/remote-debug";
 import { errorMessage } from "../../sdk/shared/errors";
 import { GuardFamily, GuardStatus, isPatchGuardRestartPending } from "../../shared/guard";
 import { Channel, type OpenTargetRequest, type PluginItem, type RuntimeInfo } from "../../shared/ipc";
@@ -49,6 +50,8 @@ export class SettingsStore {
     info: RuntimeInfo | undefined;
     plugins: PluginItem[] = [];
     guardMask: number | null | undefined;
+    remoteDebug: RemoteDebugState | undefined;
+    remoteDebugBusy = false;
     loadError: string | undefined;
     fonts: FontSettings | undefined;
     fontsError: string | undefined;
@@ -119,6 +122,80 @@ export class SettingsStore {
 
     async syncGuard(): Promise<void> {
         this.setGuardMask(await invoke(Channel.GetGuard));
+    }
+
+    setRemoteDebug(state: RemoteDebugState): void {
+        this.remoteDebug = state;
+        this.emit();
+    }
+
+    async syncRemoteDebug(): Promise<void> {
+        this.setRemoteDebug(await invoke(Channel.GetRemoteDebugState));
+    }
+
+    async updateRemoteDebug(patch: RemoteDebugConfigPatch, successMessage?: string): Promise<boolean> {
+        if (this.remoteDebugBusy) {
+            return false;
+        }
+        this.remoteDebugBusy = true;
+        this.emit();
+        try {
+            const state = await invoke(Channel.UpdateRemoteDebugConfig, patch);
+            this.remoteDebug = state;
+            if (state.error) {
+                showToast(`远程调试启动失败：${state.error}`, "error", 3600);
+            }
+            else if (successMessage) {
+                showToast(successMessage, "success", 2400);
+            }
+            return !state.error;
+        }
+        catch (error) {
+            showToast(`更新远程调试配置失败：${errorMessage(error)}`, "error", 3200);
+            return false;
+        }
+        finally {
+            this.remoteDebugBusy = false;
+            this.emit();
+        }
+    }
+
+    async regenerateRemoteDebugToken(): Promise<void> {
+        if (this.remoteDebugBusy) {
+            return;
+        }
+        this.remoteDebugBusy = true;
+        this.emit();
+        try {
+            this.remoteDebug = await invoke(Channel.RegenerateRemoteDebugToken);
+            showToast("已重新生成访问令牌，旧连接已断开", "success", 2600);
+        }
+        catch (error) {
+            showToast(`重新生成令牌失败：${errorMessage(error)}`, "error", 3200);
+        }
+        finally {
+            this.remoteDebugBusy = false;
+            this.emit();
+        }
+    }
+
+    async disconnectRemoteDebugClients(): Promise<void> {
+        if (this.remoteDebugBusy) {
+            return;
+        }
+        this.remoteDebugBusy = true;
+        this.emit();
+        try {
+            this.remoteDebug = await invoke(Channel.DisconnectRemoteDebugClients);
+            showToast("已断开全部调试连接", "info", 2200);
+        }
+        catch (error) {
+            showToast(`断开连接失败：${errorMessage(error)}`, "error", 3200);
+        }
+        finally {
+            this.remoteDebugBusy = false;
+            this.emit();
+        }
     }
 
     async loadSystemFonts(): Promise<void> {
@@ -307,10 +384,11 @@ export class SettingsStore {
                     errorMessage(error),
                 ] as const,
             );
-            [this.info, this.plugins, this.guardMask, [this.fonts, this.fontsError]] = await Promise.all([
+            [this.info, this.plugins, this.guardMask, this.remoteDebug, [this.fonts, this.fontsError]] = await Promise.all([
                 invoke(Channel.GetRuntimeInfo),
                 invoke(Channel.GetPlugins),
                 invoke(Channel.GetGuard),
+                invoke(Channel.GetRemoteDebugState),
                 fonts,
             ]);
             this.loadError = undefined;

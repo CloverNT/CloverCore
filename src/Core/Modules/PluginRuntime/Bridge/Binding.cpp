@@ -1,8 +1,11 @@
+#include <CloverNT/API/HostEnv.hpp>
+#include <CloverNT/API/Logger.hpp>
 #include <CloverNT/API/Nt/Packet.hpp>
 #include <CloverNT/API/Plugin/JsPlugin.hpp>
 #include <CloverNT/API/Plugin/PluginManager.hpp>
 #include <CloverNT/Core/Bindings/Registry.hpp>
 #include <CloverNT/Core/Modules/BridgeRuntime.hpp>
+#include <CloverNT/Core/Modules/EventRuntime.hpp>
 #include <CloverNT/Core/Modules/Manager.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/Binding.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/ReflectBridge.hpp>
@@ -11,6 +14,7 @@
 #include <CloverNT/Runtime/Nt.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <exception>
 #include <memory>
@@ -448,6 +452,367 @@ void LinkedBinding::setBridgeStreamSink(const v8::FunctionCallbackInfo<v8::Value
     });
 }
 
+namespace {
+
+    [[nodiscard]] constexpr auto visibilityName(const Bridge::Visibility v) noexcept -> std::string_view {
+        return v == Bridge::Visibility::Public ? "public" : "private";
+    }
+
+    [[nodiscard]] constexpr auto exposureName(const Bridge::Exposure e) noexcept -> std::string_view {
+        return e == Bridge::Exposure::Renderer ? "renderer" : "main";
+    }
+
+    [[nodiscard]] constexpr auto executionName(const Bridge::ExecutionPolicy p) noexcept -> std::string_view {
+        switch (p) {
+        case Bridge::ExecutionPolicy::JsThread:
+            return "jsThread";
+        case Bridge::ExecutionPolicy::WorkerPool:
+            return "workerPool";
+        case Bridge::ExecutionPolicy::Inline:
+        default:
+            return "inline";
+        }
+    }
+
+    [[nodiscard]] constexpr auto overflowName(const Bridge::OverflowPolicy p) noexcept -> std::string_view {
+        switch (p) {
+        case Bridge::OverflowPolicy::DropNewest:
+            return "dropNewest";
+        case Bridge::OverflowPolicy::CoalesceLatest:
+            return "coalesceLatest";
+        case Bridge::OverflowPolicy::Block:
+            return "block";
+        case Bridge::OverflowPolicy::DropOldest:
+        default:
+            return "dropOldest";
+        }
+    }
+
+    [[nodiscard]] auto makeLogRecordObject(v8::Isolate* const              isolate,
+                                           const v8::Local<v8::Context>    context,
+                                           const std::uint64_t             seq,
+                                           const std::int64_t              timestampMs,
+                                           const LogLevel                  level,
+                                           const std::string_view          title,
+                                           const std::string_view          text,
+                                           const Utils::System::TimeWithMs time) -> v8::Local<v8::Object> {
+        const auto item = v8::Object::New(isolate);
+        setProp(context, item, "seq", v8::Number::New(isolate, static_cast<double>(seq)));
+        setProp(context, item, "timestampMs", v8::Number::New(isolate, static_cast<double>(timestampMs)));
+        setProp(context, item, "time", v8Str(isolate, LogProtocol::formatTimestamp(time)));
+        setProp(context, item, "level", v8::Integer::New(isolate, static_cast<int>(level)));
+        setProp(context, item, "levelName", v8Str(isolate, LogProtocol::levelName(level)));
+        setProp(context, item, "title", v8Str(isolate, title));
+        setProp(context, item, "text", v8Str(isolate, text));
+        return item;
+    }
+
+    class JsLogSinkConsumer final : public LogConsumer {
+    public:
+        JsLogSinkConsumer(JsRuntime::State::SelfCell* cell, Alka::Dispatcher dispatcher, Alka::Value sink)
+            : mCell(cell), mDispatcher(std::move(dispatcher)), mSink(std::make_shared<Alka::Value>(std::move(sink))) {}
+
+        void consume(LogMessage const& message, std::string_view, std::string_view) override {
+            auto* const live = mCell != nullptr ? mCell->state.load(std::memory_order_acquire) : nullptr;
+            if (live == nullptr || !live->isAttached()) {
+                return;
+            }
+            const auto seq   = mSeq.fetch_add(1, std::memory_order_relaxed);
+            const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                       std::chrono::system_clock::now().time_since_epoch())
+                                       .count();
+            LogMessage copy  = message;
+            auto       sink  = mSink;
+            auto*      cell  = mCell;
+            (void) mDispatcher.post([cell, sink, seq, nowMs, msg = std::move(copy)]() mutable {
+                if (!sink || !sink->valid()) {
+                    return;
+                }
+                auto* const current = cell != nullptr ? cell->state.load(std::memory_order_acquire) : nullptr;
+                if (current == nullptr || !current->isAttached() || !current->isOnMainThread()) {
+                    return;
+                }
+                v8::Isolate* const callIsolate = current->mIsolate;
+                if (callIsolate == nullptr) {
+                    return;
+                }
+                const v8::Isolate::Scope isolateScope(callIsolate);
+                const v8::HandleScope    handleScope(callIsolate);
+                const auto               callCtx = current->mContext.Get(callIsolate);
+                const v8::Context::Scope contextScope(callCtx);
+                if (!sink->valid() || !sink->belongsTo(callIsolate)) {
+                    return;
+                }
+                const auto fnVal = sink->local(callIsolate);
+                if (fnVal.IsEmpty() || !fnVal->IsFunction()) {
+                    return;
+                }
+                const v8::TryCatch   tryCatch(callIsolate);
+                v8::Local<v8::Value> argv[1]{
+                        makeLogRecordObject(callIsolate, callCtx, seq, nowMs, msg.level, msg.title, msg.text, msg.time),
+                };
+                (void) fnVal.As<v8::Function>()->Call(callCtx, v8::Undefined(callIsolate), 1, argv);
+            });
+        }
+
+    private:
+        JsRuntime::State::SelfCell*  mCell{};
+        Alka::Dispatcher             mDispatcher;
+        std::shared_ptr<Alka::Value> mSink;
+        std::atomic<std::uint64_t>   mSeq{1};
+    };
+
+} // namespace
+
+void LinkedBinding::bridgeGet(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    guardedCallback(args, [&] {
+        v8::Isolate* const isolate = args.GetIsolate();
+        const auto         context = isolate->GetCurrentContext();
+        if (args.Length() < 2 || !args[0]->IsString() || !args[1]->IsString()) {
+            isolate->ThrowException(
+                    v8::Exception::TypeError(v8Str(isolate, "bridgeGet expects (targetPlugin: string, name: string)")));
+            return;
+        }
+        const auto br = Manager::getInstance().getModule<BridgeRuntime>();
+        if (!br) {
+            isolate->ThrowException(v8::Exception::Error(v8Str(isolate, "BridgeRuntime is not available")));
+            return;
+        }
+        const std::string targetPlugin = toUtf8(isolate, args[0]);
+        const std::string name         = toUtf8(isolate, args[1]);
+        const auto        val          = br->getValue("CloverCore", targetPlugin, name);
+        if (!val) {
+            isolate->ThrowException(v8::Exception::Error(v8Str(isolate, val.error().message)));
+            return;
+        }
+        auto jsVal = bridgeValueToV8(isolate, context, *val);
+        if (!jsVal) {
+            isolate->ThrowException(v8::Exception::Error(v8Str(isolate, jsVal.error().message)));
+            return;
+        }
+        args.GetReturnValue().Set(*jsVal);
+    });
+}
+
+void LinkedBinding::inspectBridge(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    guardedCallback(args, [&] {
+        v8::Isolate* const isolate = args.GetIsolate();
+        const auto         context = isolate->GetCurrentContext();
+        const auto         out     = v8::Array::New(isolate);
+        const auto         br      = Manager::getInstance().getModule<BridgeRuntime>();
+        if (!br) {
+            args.GetReturnValue().Set(out);
+            return;
+        }
+        const auto    snapshot = br->inspect();
+        std::uint32_t idx      = 0;
+        for (const auto& ns: snapshot) {
+            const auto nsObj = v8::Object::New(isolate);
+            setProp(context, nsObj, "plugin", v8Str(isolate, ns.plugin));
+
+            const auto exposedArr = v8::Array::New(isolate, static_cast<int>(ns.exposed.size()));
+            for (std::size_t i = 0; i < ns.exposed.size(); ++i) {
+                const auto& e = ns.exposed[i];
+                const auto  o = v8::Object::New(isolate);
+                setProp(context, o, "name", v8Str(isolate, e.name));
+                setProp(context, o, "ownerKey", v8Str(isolate, e.ownerKey));
+                setProp(context, o, "visibility", v8Str(isolate, visibilityName(e.visibility)));
+                (void) exposedArr->Set(context, static_cast<std::uint32_t>(i), o);
+            }
+            setProp(context, nsObj, "exposed", exposedArr);
+
+            const auto rpcsArr = v8::Array::New(isolate, static_cast<int>(ns.rpcs.size()));
+            for (std::size_t i = 0; i < ns.rpcs.size(); ++i) {
+                const auto& r = ns.rpcs[i];
+                const auto  o = v8::Object::New(isolate);
+                setProp(context, o, "name", v8Str(isolate, r.name));
+                setProp(context, o, "ownerKey", v8Str(isolate, r.ownerKey));
+                setProp(context, o, "visibility", v8Str(isolate, visibilityName(r.visibility)));
+                setProp(context, o, "exposure", v8Str(isolate, exposureName(r.exposure)));
+                setProp(context, o, "execution", v8Str(isolate, executionName(r.execution)));
+                setProp(context, o, "supportsWire", v8::Boolean::New(isolate, r.supportsWire));
+                (void) rpcsArr->Set(context, static_cast<std::uint32_t>(i), o);
+            }
+            setProp(context, nsObj, "rpcs", rpcsArr);
+
+            const auto streamsArr = v8::Array::New(isolate, static_cast<int>(ns.streams.size()));
+            for (std::size_t i = 0; i < ns.streams.size(); ++i) {
+                const auto& s = ns.streams[i];
+                const auto  o = v8::Object::New(isolate);
+                setProp(context, o, "name", v8Str(isolate, s.name));
+                setProp(context, o, "ownerKey", v8Str(isolate, s.ownerKey));
+                setProp(context, o, "visibility", v8Str(isolate, visibilityName(s.visibility)));
+                setProp(context, o, "exposure", v8Str(isolate, exposureName(s.exposure)));
+                setProp(context, o, "capacity", v8::Number::New(isolate, static_cast<double>(s.capacity)));
+                setProp(context, o, "maxBatchSize", v8::Number::New(isolate, static_cast<double>(s.maxBatchSize)));
+                setProp(context, o, "overflow", v8Str(isolate, overflowName(s.overflow)));
+                setProp(context,
+                        o,
+                        "subscriberCount",
+                        v8::Number::New(isolate, static_cast<double>(s.subscriberCount)));
+                (void) streamsArr->Set(context, static_cast<std::uint32_t>(i), o);
+            }
+            setProp(context, nsObj, "streams", streamsArr);
+
+            const auto shmArr = v8::Array::New(isolate, static_cast<int>(ns.sharedMemories.size()));
+            for (std::size_t i = 0; i < ns.sharedMemories.size(); ++i) {
+                const auto& m = ns.sharedMemories[i];
+                const auto  o = v8::Object::New(isolate);
+                setProp(context, o, "name", v8Str(isolate, m.name));
+                setProp(context, o, "ownerKey", v8Str(isolate, m.ownerKey));
+                setProp(context, o, "visibility", v8Str(isolate, visibilityName(m.visibility)));
+                setProp(context, o, "byteLength", v8::Number::New(isolate, static_cast<double>(m.byteLength)));
+                (void) shmArr->Set(context, static_cast<std::uint32_t>(i), o);
+            }
+            setProp(context, nsObj, "sharedMemories", shmArr);
+
+            (void) out->Set(context, idx++, nsObj);
+        }
+        args.GetReturnValue().Set(out);
+    });
+}
+
+void LinkedBinding::inspectEvents(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    guardedCallback(args, [&] {
+        v8::Isolate* const isolate = args.GetIsolate();
+        const auto         context = isolate->GetCurrentContext();
+        const auto         out     = v8::Array::New(isolate);
+        const auto         er      = Manager::getInstance().getModule<EventRuntime>();
+        if (!er) {
+            args.GetReturnValue().Set(out);
+            return;
+        }
+        const auto    topics = er->topics();
+        std::uint32_t idx    = 0;
+        for (const auto& topic: topics) {
+            const auto item = v8::Object::New(isolate);
+            setProp(context, item, "topic", v8Str(isolate, topic));
+            setProp(context,
+                    item,
+                    "listenerCount",
+                    v8::Number::New(isolate, static_cast<double>(er->listenerCount(topic))));
+            (void) out->Set(context, idx++, item);
+        }
+        args.GetReturnValue().Set(out);
+    });
+}
+
+void LinkedBinding::setLogSink(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    guardedCallback(args, [&] {
+        auto* const state = stateOf(args);
+        if (state == nullptr) {
+            return;
+        }
+        v8::Isolate* const isolate = args.GetIsolate();
+        const auto         context = isolate->GetCurrentContext();
+
+        LogConsumerId oldId = 0;
+        {
+            std::lock_guard lock(state->mMutex);
+            oldId                     = state->mLogSinkConsumerId;
+            state->mLogSinkConsumerId = 0;
+        }
+        if (oldId != 0) {
+            (void) LoggerRegistry::getInstance().removeGlobalConsumer(oldId);
+        }
+
+        if (args.Length() < 1 || args[0]->IsNullOrUndefined()) {
+            return;
+        }
+        if (!args[0]->IsFunction()) {
+            isolate->ThrowException(v8::Exception::TypeError(v8Str(isolate, "setLogSink expects a function or null")));
+            return;
+        }
+        Alka::ConvertCtx cx{isolate, context};
+        Alka::Value      sinkFn{cx, args[0]};
+        auto             consumer =
+                std::make_shared<JsLogSinkConsumer>(state->selfCell(), state->mAlkaDispatcher, std::move(sinkFn));
+        if (auto added = LoggerRegistry::getInstance().addGlobalConsumer(std::move(consumer)); added) {
+            std::lock_guard lock(state->mMutex);
+            state->mLogSinkConsumerId = *added;
+        }
+    });
+}
+
+void LinkedBinding::getRecentLogs(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    guardedCallback(args, [&] {
+        v8::Isolate* const isolate = args.GetIsolate();
+        const auto         context = isolate->GetCurrentContext();
+        std::size_t        limit   = 200;
+        if (args.Length() >= 1 && args[0]->IsNumber()) {
+            const auto raw = args[0]->IntegerValue(context).FromMaybe(200);
+            limit          = raw <= 0 ? 0 : static_cast<std::size_t>(raw);
+        }
+        const auto records = LoggerRegistry::getInstance().recentLogs(limit);
+        const auto out     = v8::Array::New(isolate, static_cast<int>(records.size()));
+        for (std::size_t i = 0; i < records.size(); ++i) {
+            const auto& r = records[i];
+            (void) out->Set(
+                    context,
+                    static_cast<std::uint32_t>(i),
+                    makeLogRecordObject(isolate, context, r.seq, r.timestampMs, r.level, r.title, r.text, r.time));
+        }
+        args.GetReturnValue().Set(out);
+    });
+}
+
+void LinkedBinding::listLoggers(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    guardedCallback(args, [&] {
+        v8::Isolate* const isolate = args.GetIsolate();
+        const auto         context = isolate->GetCurrentContext();
+        const auto         loggers = LoggerRegistry::getInstance().loggers();
+        const auto         out     = v8::Array::New(isolate, static_cast<int>(loggers.size()));
+        std::uint32_t      idx     = 0;
+        for (const auto& logger: loggers) {
+            if (!logger) {
+                continue;
+            }
+            const auto level = logger->minLevel();
+            const auto item  = v8::Object::New(isolate);
+            setProp(context, item, "title", v8Str(isolate, logger->title()));
+            setProp(context, item, "minLevel", v8::Integer::New(isolate, static_cast<int>(level)));
+            setProp(context, item, "minLevelName", v8Str(isolate, LogProtocol::levelName(level)));
+            (void) out->Set(context, idx++, item);
+        }
+        args.GetReturnValue().Set(out);
+    });
+}
+
+void LinkedBinding::setLoggerLevel(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    guardedCallback(args, [&] {
+        v8::Isolate* const isolate = args.GetIsolate();
+        const auto         context = isolate->GetCurrentContext();
+        if (args.Length() < 2 || !args[0]->IsString() || !args[1]->IsNumber()) {
+            isolate->ThrowException(
+                    v8::Exception::TypeError(v8Str(isolate, "setLoggerLevel expects (title: string, level: number)")));
+            return;
+        }
+        const std::string title    = toUtf8(isolate, args[0]);
+        const int         rawLevel = args[1]->Int32Value(context).FromMaybe(static_cast<int>(LogLevel::Info));
+        if (rawLevel < static_cast<int>(LogLevel::Debug) || rawLevel > static_cast<int>(LogLevel::Fatal)) {
+            isolate->ThrowException(v8::Exception::RangeError(v8Str(isolate, "Invalid log level (expected 0..4)")));
+            return;
+        }
+        const auto level = static_cast<LogLevel>(rawLevel);
+        if (title == "*") {
+            const auto loggers = LoggerRegistry::getInstance().loggers();
+            for (const auto& logger: loggers) {
+                if (logger) {
+                    logger->setMinLevel(level);
+                }
+            }
+            args.GetReturnValue().Set(v8::Boolean::New(isolate, true));
+            return;
+        }
+        if (const auto logger = LoggerRegistry::getInstance().tryGet(title)) {
+            logger->setMinLevel(level);
+            args.GetReturnValue().Set(v8::Boolean::New(isolate, true));
+            return;
+        }
+        args.GetReturnValue().Set(v8::Boolean::New(isolate, false));
+    });
+}
+
 void LinkedBinding::getActiveJsUnits(const v8::FunctionCallbackInfo<v8::Value>& args) {
     guardedCallback(args, [&] {
         const auto*        state   = stateOf(args);
@@ -576,6 +941,10 @@ void LinkedBinding::registerBinding(const v8::Local<v8::Object>  exports,
             coreDir = state->mCoreDir.string();
         }
         setProp(context, exports, "coreDir", v8Str(isolate, coreDir));
+        setProp(context, exports, "configDir", v8Str(isolate, Host::configDirectory().string()));
+        setProp(context, exports, "dataDir", v8Str(isolate, Host::dataDirectory().string()));
+        setProp(context, exports, "coreConfigDir", v8Str(isolate, Host::pluginConfigDirectory("CloverCore").string()));
+        setProp(context, exports, "coreDataDir", v8Str(isolate, Host::pluginDataDirectory("CloverCore").string()));
 
         const auto external = v8::External::New(isolate, state->selfCell());
         setProp(context, exports, "log", makeFn(context, &Logger::sink, external));
@@ -591,6 +960,13 @@ void LinkedBinding::registerBinding(const v8::Local<v8::Object>  exports,
                 exports,
                 "setBridgeStreamSink",
                 makeFn(context, &LinkedBinding::setBridgeStreamSink, external));
+        setProp(context, exports, "bridgeGet", makeFn(context, &LinkedBinding::bridgeGet, external));
+        setProp(context, exports, "inspectBridge", makeFn(context, &LinkedBinding::inspectBridge, external));
+        setProp(context, exports, "inspectEvents", makeFn(context, &LinkedBinding::inspectEvents, external));
+        setProp(context, exports, "setLogSink", makeFn(context, &LinkedBinding::setLogSink, external));
+        setProp(context, exports, "getRecentLogs", makeFn(context, &LinkedBinding::getRecentLogs, external));
+        setProp(context, exports, "listLoggers", makeFn(context, &LinkedBinding::listLoggers, external));
+        setProp(context, exports, "setLoggerLevel", makeFn(context, &LinkedBinding::setLoggerLevel, external));
         setProp(context, exports, "getActiveJsUnits", makeFn(context, &LinkedBinding::getActiveJsUnits, external));
         setProp(context, exports, "setLifecycleHook", makeFn(context, &LinkedBinding::setLifecycleHook, external));
         setProp(context,

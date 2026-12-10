@@ -1,13 +1,17 @@
 #include <CloverNT/Core/Nt/Protocol/KernelPacketFallback.hpp>
+#include <CloverNT/Core/Nt/Protocol/MediaInspector.hpp>
 #include <CloverNT/Core/Nt/Protocol/ProtoWire.hpp>
 
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <cctype>
 #include <cstring>
 #include <deque>
 #include <format>
+#include <map>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -698,22 +702,299 @@ auto decodeVipDataSsoGetUserDataRsp(const std::span<const std::uint8_t> rawBody)
     return out;
 }
 
+auto normalizeScUpdateMaterialUrl(const std::string_view rawUrl) -> std::string {
+    std::string_view trimmed = rawUrl;
+    while (!trimmed.empty() && std::isspace(static_cast<unsigned char>(trimmed.front()))) {
+        trimmed.remove_prefix(1);
+    }
+    while (!trimmed.empty() && std::isspace(static_cast<unsigned char>(trimmed.back()))) {
+        trimmed.remove_suffix(1);
+    }
+    if (trimmed.empty()) {
+        return {};
+    }
+
+    std::string out{trimmed};
+    if (out.starts_with("http://gxh.vip.qq.com/") || out.starts_with("http://gxh.material.qq.com/")) {
+        out.replace(0, 7, "https://");
+    }
+    if (!out.starts_with("https://") && !out.starts_with("http://")) {
+        return {};
+    }
+
+    const auto schemeEnd = out.find("://");
+    const auto pathStart = out.find('/', schemeEnd + 3);
+    if (pathStart == std::string::npos) {
+        return {};
+    }
+    std::string_view pathPart{out.data() + pathStart, out.size() - pathStart};
+    if (const auto q = pathPart.find_first_of("?#"); q != std::string_view::npos) {
+        pathPart = pathPart.substr(0, q);
+    }
+    while (!pathPart.empty() && pathPart.front() == '/') {
+        pathPart.remove_prefix(1);
+    }
+    if (pathPart.empty()) {
+        return {};
+    }
+    return out;
+}
+
+namespace {
+
+    constexpr std::uint32_t    kScUpdateAndroidPlat = 109u;
+    constexpr std::string_view kScUpdateAndroidQVer = "9.3.85";
+    constexpr std::string_view kScUpdateAndroidOs   = "34";
+    constexpr std::string_view kScUpdateFrom        = "VasUpdate";
+    std::atomic<std::uint64_t> gScUpdateCookieSeq{1};
+
+    [[nodiscard]] auto stripOptionalMsfLenPrefix(const std::span<const std::uint8_t> raw) noexcept
+            -> std::span<const std::uint8_t> {
+        if (raw.size() > 4) {
+            const std::uint32_t beLen = (static_cast<std::uint32_t>(raw[0]) << 24) |
+                                        (static_cast<std::uint32_t>(raw[1]) << 16) |
+                                        (static_cast<std::uint32_t>(raw[2]) << 8) | static_cast<std::uint32_t>(raw[3]);
+            if (beLen == raw.size() || beLen + 4u == raw.size()) {
+                return raw.subspan(4);
+            }
+        }
+        return raw;
+    }
+
+    [[nodiscard]] constexpr auto readZipLe16(const std::uint8_t* p) noexcept -> std::uint16_t {
+        return static_cast<std::uint16_t>(p[0] | (static_cast<unsigned>(p[1]) << 8));
+    }
+
+    [[nodiscard]] constexpr auto readZipLe32(const std::uint8_t* p) noexcept -> std::uint32_t {
+        return static_cast<std::uint32_t>(p[0]) | (static_cast<std::uint32_t>(p[1]) << 8) |
+               (static_cast<std::uint32_t>(p[2]) << 16) | (static_cast<std::uint32_t>(p[3]) << 24);
+    }
+
+    [[nodiscard]] auto toLowerAscii(const std::string_view sv) -> std::string {
+        std::string out;
+        out.reserve(sv.size());
+        for (const unsigned char ch: sv) {
+            out.push_back(static_cast<char>(std::tolower(ch)));
+        }
+        return out;
+    }
+
+    [[nodiscard]] auto unwrapOuterCompression(std::span<const std::uint8_t> raw, std::vector<std::uint8_t>& scratch)
+            -> std::span<const std::uint8_t> {
+        std::span<const std::uint8_t> cur = raw;
+        for (int depth = 0; depth < 2; ++depth) {
+            if (cur.size() >= 18 && cur[0] == 0x1Fu && cur[1] == 0x8Bu) {
+                if (auto ungz = gzipDecompress(cur); ungz) {
+                    scratch = std::move(*ungz);
+                    cur     = scratch;
+                    continue;
+                }
+                break;
+            }
+            if (cur.size() >= 6 && cur[0] == 0x78u &&
+                (cur[1] == 0x01u || cur[1] == 0x5Eu || cur[1] == 0x9Cu || cur[1] == 0xDAu)) {
+                if (auto unz = zlibDecompress(cur); unz) {
+                    scratch = std::move(*unz);
+                    cur     = scratch;
+                    continue;
+                }
+                break;
+            }
+            break;
+        }
+        return cur;
+    }
+
+    [[nodiscard]] auto parsePkZipEntries(const std::span<const std::uint8_t> raw)
+            -> std::map<std::string, std::vector<std::uint8_t>> {
+        std::map<std::string, std::vector<std::uint8_t>> files;
+        if (raw.size() < 22 || raw[0] != 0x50u || raw[1] != 0x4Bu) {
+            return files;
+        }
+
+        std::size_t       eocdPos   = std::string::npos;
+        const std::size_t minSearch = raw.size() > 65558 ? (raw.size() - 65558) : 0;
+        for (std::size_t i = raw.size() - 22; i >= minSearch; --i) {
+            if (readZipLe32(raw.data() + i) == 0x06054B50u) {
+                eocdPos = i;
+                break;
+            }
+            if (i == minSearch) {
+                break;
+            }
+        }
+        if (eocdPos == std::string::npos) {
+            return files;
+        }
+
+        const auto        totalEntries = readZipLe16(raw.data() + eocdPos + 10);
+        const std::size_t cdSize       = readZipLe32(raw.data() + eocdPos + 12);
+        const std::size_t cdOffset     = readZipLe32(raw.data() + eocdPos + 16);
+        if (cdOffset > raw.size() || cdSize > raw.size() - cdOffset) {
+            return files;
+        }
+
+        std::size_t pos = cdOffset;
+        for (std::uint16_t idx = 0; idx < totalEntries && pos + 46 <= raw.size(); ++idx) {
+            if (readZipLe32(raw.data() + pos) != 0x02014B50u) {
+                break;
+            }
+            const auto        method      = readZipLe16(raw.data() + pos + 10);
+            const std::size_t compSize    = readZipLe32(raw.data() + pos + 20);
+            const std::size_t nameLen     = readZipLe16(raw.data() + pos + 28);
+            const std::size_t extraLen    = readZipLe16(raw.data() + pos + 30);
+            const std::size_t commentLen  = readZipLe16(raw.data() + pos + 32);
+            const std::size_t localOffset = readZipLe32(raw.data() + pos + 42);
+            if (pos + 46 + nameLen + extraLen + commentLen > raw.size()) {
+                break;
+            }
+
+            std::string entryName{reinterpret_cast<const char*>(raw.data() + pos + 46), nameLen};
+            std::ranges::replace(entryName, '\\', '/');
+            while (!entryName.empty() && entryName.front() == '/') {
+                entryName.erase(entryName.begin());
+            }
+            pos += 46 + nameLen + extraLen + commentLen;
+
+            if (entryName.empty() || entryName.back() == '/' || localOffset + 30 > raw.size()) {
+                continue;
+            }
+            if (readZipLe32(raw.data() + localOffset) != 0x04034B50u) {
+                continue;
+            }
+            const std::size_t localNameLen  = readZipLe16(raw.data() + localOffset + 26);
+            const std::size_t localExtraLen = readZipLe16(raw.data() + localOffset + 28);
+            const std::size_t dataStart     = localOffset + 30 + localNameLen + localExtraLen;
+            if (dataStart > raw.size() || compSize > raw.size() - dataStart) {
+                continue;
+            }
+
+            const auto compSpan = raw.subspan(dataStart, compSize);
+            if (method == 0u) {
+                files.emplace(std::move(entryName), std::vector<std::uint8_t>{compSpan.begin(), compSpan.end()});
+            } else if (method == 8u) {
+                if (auto inflated = deflateDecompress(compSpan); inflated) {
+                    files.emplace(std::move(entryName), std::move(*inflated));
+                }
+            }
+        }
+        return files;
+    }
+
+    [[nodiscard]] auto parseTarEntries(const std::span<const std::uint8_t> raw)
+            -> std::map<std::string, std::vector<std::uint8_t>> {
+        std::map<std::string, std::vector<std::uint8_t>> files;
+        if (raw.size() < 512 || (raw.size() % 512) != 0) {
+            return files;
+        }
+        std::size_t pos = 0;
+        while (pos + 512 <= raw.size()) {
+            const auto header  = raw.subspan(pos, 512);
+            bool       allZero = true;
+            for (const auto b: header) {
+                if (b != 0) {
+                    allZero = false;
+                    break;
+                }
+            }
+            if (allZero) {
+                break;
+            }
+
+            std::size_t nameEnd = 0;
+            while (nameEnd < 100 && header[nameEnd] != 0) {
+                ++nameEnd;
+            }
+            std::string entryName{reinterpret_cast<const char*>(header.data()), nameEnd};
+            std::ranges::replace(entryName, '\\', '/');
+            if (entryName.starts_with("./")) {
+                entryName.erase(0, 2);
+            }
+            while (!entryName.empty() && entryName.front() == '/') {
+                entryName.erase(entryName.begin());
+            }
+
+            std::size_t fileSize = 0;
+            bool        sawDigit = false;
+            for (std::size_t i = 124; i < 136; ++i) {
+                const auto ch = header[i];
+                if (ch == 0 || ch == ' ') {
+                    if (sawDigit) {
+                        break;
+                    }
+                    continue;
+                }
+                if (ch < '0' || ch > '7') {
+                    return {};
+                }
+                sawDigit = true;
+                fileSize = (fileSize << 3) + static_cast<std::size_t>(ch - '0');
+            }
+            if (!sawDigit) {
+                return {};
+            }
+
+            const std::size_t dataStart = pos + 512;
+            if (fileSize > raw.size() - dataStart) {
+                break;
+            }
+            const auto typeFlag = header[156];
+            if (!entryName.empty() && (typeFlag == 0 || typeFlag == '0')) {
+                const auto slice = raw.subspan(dataStart, fileSize);
+                files.emplace(std::move(entryName), std::vector<std::uint8_t>{slice.begin(), slice.end()});
+            }
+
+            const std::size_t padded = ((fileSize + 511u) / 512u) * 512u;
+            pos                      = dataStart + padded;
+        }
+        return files;
+    }
+
+    [[nodiscard]] auto findArchiveEntry(const std::map<std::string, std::vector<std::uint8_t>>& entries,
+                                        const std::initializer_list<std::string_view>           wantedLower)
+            -> const std::vector<std::uint8_t>* {
+        for (const auto wanted: wantedLower) {
+            for (const auto& [path, bytes]: entries) {
+                const auto lower = toLowerAscii(path);
+                const auto slash = lower.find_last_of('/');
+                const auto base  = slash != std::string::npos ? std::string_view{lower}.substr(slash + 1)
+                                                              : std::string_view{lower};
+                if (lower == wanted || base == wanted) {
+                    return &bytes;
+                }
+            }
+        }
+        return nullptr;
+    }
+
+} // namespace
+
 auto encodeScUpdateUrlQueryReq(const std::span<const Nt::VasMaterialQueryItem> items,
                                const std::int64_t                              selfUin,
-                               const std::string_view                          qqVersion) -> std::vector<std::uint8_t> {
+                               const std::string_view                          qqVersion,
+                               const std::uint32_t                             compressMode)
+        -> std::vector<std::uint8_t> {
+    (void) qqVersion;
+    const auto cookie = gScUpdateCookieSeq.fetch_add(1, std::memory_order_relaxed);
+
     ProtoWriter comm;
-    comm.writeVarint(1, 111u); // PC QQNT plat
-    comm.writeString(2, qqVersion.empty() ? "9.9.20" : qqVersion);
-    comm.writeString(5, "qqnt");
-    comm.writeVarint(7, 16u);
+    comm.writeVarint(1, kScUpdateAndroidPlat);
+    comm.writeString(2, kScUpdateAndroidQVer);
+    comm.writeString(3, kScUpdateAndroidOs);
+    comm.writeVarint(4, 1u);
+    comm.writeString(5, kScUpdateFrom);
+    comm.writeVarint(6, cookie);
     if (selfUin > 0) {
         comm.writeVarint(8, static_cast<std::uint64_t>(selfUin));
     }
+    comm.writeVarint(9, 1u);
+    comm.writeString(10, kScUpdateAndroidQVer);
+    comm.writeString(11, kScUpdateFrom);
 
     ProtoWriter req2;
     req2.writeVarint(1, 0u);
-    req2.writeVarint(2, 0u);
-    req2.writeVarint(3, 0u);
+    req2.writeVarint(2, 1u);
+    req2.writeVarint(3, compressMode);
     for (const auto& [bid, scid, curVersion]: items) {
         if (scid.empty()) {
             continue;
@@ -723,14 +1004,13 @@ auto encodeScUpdateUrlQueryReq(const std::span<const Nt::VasMaterialQueryItem> i
             resItem.writeVarint(1, static_cast<std::uint32_t>(bid));
         }
         resItem.writeString(2, scid);
-        if (!curVersion.empty()) {
-            resItem.writeString(3, curVersion);
-        }
+        resItem.writeString(3, curVersion);
         req2.writeMessage(4, resItem);
     }
+    req2.writeVarint(5, 0u);
 
     ProtoWriter req;
-    req.writeVarint(1, 2u); // command = 2 (GetUrl)
+    req.writeVarint(1, 2u);
     req.writeMessage(2, comm);
     req.writeMessage(4, req2);
     return std::move(req).finish();
@@ -738,30 +1018,102 @@ auto encodeScUpdateUrlQueryReq(const std::span<const Nt::VasMaterialQueryItem> i
 
 auto decodeScUpdateUrlQueryRsp(const std::span<const std::uint8_t> rawBody) -> std::vector<Nt::VasMaterialUrlInfo> {
     std::vector<Nt::VasMaterialUrlInfo> out;
-    const auto                          rsp2 = ProtoReader::findBytes(rawBody, 6);
+    const auto                          body = stripOptionalMsfLenPrefix(rawBody);
+    if (const auto ret = ProtoReader::findVarint(body, 1); ret && static_cast<std::int64_t>(*ret) != 0) {
+        return out;
+    }
+    const auto rsp2 = ProtoReader::findBytes(body, 6);
     if (!rsp2) {
         return out;
     }
     for (const auto ub: ProtoReader::findAllBytes(*rsp2, 2)) {
+        const auto rawCode = ProtoReader::findVarint(ub, 11).value_or(0);
+        const auto rawUrl  = ProtoReader::findString(ub, 8).value_or("");
         out.push_back(Nt::VasMaterialUrlInfo{
                 .bid        = static_cast<std::int64_t>(ProtoReader::findVarint(ub, 1).value_or(0)),
                 .scid       = ProtoReader::findString(ub, 2).value_or(""),
-                .url        = ProtoReader::findString(ub, 8).value_or(""),
+                .url        = normalizeScUpdateMaterialUrl(rawUrl),
                 .dstVersion = ProtoReader::findString(ub, 3).value_or(""),
                 .fileSize   = static_cast<std::int64_t>(ProtoReader::findVarint(ub, 9).value_or(0)),
-                .code       = static_cast<std::int32_t>(ProtoReader::findVarint(ub, 11).value_or(0)),
+                .code       = static_cast<std::int32_t>(static_cast<std::uint32_t>(rawCode)),
         });
     }
     return out;
+}
+
+auto extractAvatarPendantImageFromArchive(const std::span<const std::uint8_t> archiveBytes)
+        -> std::optional<ExtractedPendantImage> {
+    if (archiveBytes.size() < 16) {
+        return std::nullopt;
+    }
+    std::vector<std::uint8_t> scratch;
+    const auto                unwrapped = unwrapOuterCompression(archiveBytes, scratch);
+
+    if (const auto directImg = inspectImage(unwrapped);
+        directImg.valid && (directImg.extension == "avif" || directImg.extension == "png")) {
+        return ExtractedPendantImage{
+                .extension = directImg.extension,
+                .data      = std::vector<std::uint8_t>{unwrapped.begin(), unwrapped.end()},
+        };
+    }
+
+    auto entries = parsePkZipEntries(unwrapped);
+    if (entries.empty()) {
+        entries = parseTarEntries(unwrapped);
+    }
+    if (entries.empty()) {
+        return std::nullopt;
+    }
+
+    if (const auto* avif = findArchiveEntry(entries, {"special-avif-image.avif", "avif-image.avif"});
+        avif != nullptr && inspectImage(*avif).extension == "avif") {
+        return ExtractedPendantImage{.extension = "avif", .data = *avif};
+    }
+    for (const auto& [name, bytes]: entries) {
+        if (toLowerAscii(name).ends_with(".avif") && inspectImage(bytes).extension == "avif") {
+            return ExtractedPendantImage{.extension = "avif", .data = bytes};
+        }
+    }
+
+    if (const auto* png = findArchiveEntry(
+                entries,
+                {"preview_50.png", "aio_50.png", "special_shape_aio_file/1.png", "aio_file/1.png", "1.png"});
+        png != nullptr && inspectImage(*png).extension == "png") {
+        return ExtractedPendantImage{.extension = "png", .data = *png};
+    }
+
+    if (const auto* nestedZip = findArchiveEntry(entries, {"special_shape_aio_file.zip", "aio_file.zip"});
+        nestedZip != nullptr) {
+        std::vector<std::uint8_t> nestedScratch;
+        const auto                nestedRaw     = unwrapOuterCompression(*nestedZip, nestedScratch);
+        auto                      nestedEntries = parsePkZipEntries(nestedRaw);
+        if (nestedEntries.empty()) {
+            nestedEntries = parseTarEntries(nestedRaw);
+        }
+        if (const auto* frame = findArchiveEntry(nestedEntries, {"1.png", "0001.png", "01.png"});
+            frame != nullptr && inspectImage(*frame).extension == "png") {
+            return ExtractedPendantImage{.extension = "png", .data = *frame};
+        }
+        for (const auto& [name, bytes]: nestedEntries) {
+            if (toLowerAscii(name).ends_with(".png") && inspectImage(bytes).extension == "png") {
+                return ExtractedPendantImage{.extension = "png", .data = bytes};
+            }
+        }
+    }
+
+    for (const auto& [name, bytes]: entries) {
+        if (toLowerAscii(name).ends_with(".png") && inspectImage(bytes).extension == "png") {
+            return ExtractedPendantImage{.extension = "png", .data = bytes};
+        }
+    }
+    return std::nullopt;
 }
 
 auto buildAvatarPendantPreviewUrl(const std::int64_t pendantId) -> std::string {
     if (pendantId <= 0) {
         return {};
     }
-    const auto idStr  = std::to_string(pendantId);
-    const auto prefix = idStr.size() >= 2 ? idStr.substr(0, 2) : "0" + idStr;
-    return std::format("https://gxh.vip.qq.com/club/item/parcel/item/{}/{}/300x300.png", prefix, idStr);
+    return std::format("https://gxh.vip.qq.com/qqshow/admindata/comdata/vipFaceAddon_{}/aio_50.png", pendantId);
 }
 
 auto buildNameplateScid(const std::int32_t nameplateId, const bool isAlphabetDiy, const bool preferAvif)
@@ -819,18 +1171,26 @@ auto decodeZplanAvatar0x114b_0Rsp(const std::span<const std::uint8_t> rawBody) -
 auto encodeProfileLikeResource0xd14_1Req(const std::span<const std::string> scids,
                                          const std::int64_t                 selfUin,
                                          const std::string_view             qqVersion) -> std::vector<std::uint8_t> {
+    (void) qqVersion;
+    const auto cookie = gScUpdateCookieSeq.fetch_add(1, std::memory_order_relaxed);
+
     ProtoWriter comm;
-    comm.writeVarint(1, 111u);
-    comm.writeString(2, qqVersion.empty() ? "9.9.20" : qqVersion);
-    comm.writeString(5, "qqnt");
-    comm.writeVarint(7, 16u);
+    comm.writeVarint(1, kScUpdateAndroidPlat);
+    comm.writeString(2, kScUpdateAndroidQVer);
+    comm.writeString(3, kScUpdateAndroidOs);
+    comm.writeVarint(4, 1u);
+    comm.writeString(5, kScUpdateFrom);
+    comm.writeVarint(6, cookie);
     if (selfUin > 0) {
         comm.writeVarint(8, static_cast<std::uint64_t>(selfUin));
     }
+    comm.writeVarint(9, 1u);
+    comm.writeString(10, kScUpdateAndroidQVer);
+    comm.writeString(11, kScUpdateFrom);
 
     ProtoWriter req2;
     req2.writeVarint(1, 0u);
-    req2.writeVarint(2, 0u);
+    req2.writeVarint(2, 1u);
     req2.writeVarint(3, 0u);
     for (const auto& scid: scids) {
         if (scid.empty()) {
@@ -840,6 +1200,7 @@ auto encodeProfileLikeResource0xd14_1Req(const std::span<const std::string> scid
         item.writeString(2, scid);
         req2.writeMessage(4, item);
     }
+    req2.writeVarint(5, 0u);
 
     ProtoWriter req;
     req.writeVarint(1, 2u);
@@ -851,16 +1212,19 @@ auto encodeProfileLikeResource0xd14_1Req(const std::span<const std::string> scid
 auto decodeProfileLikeResource0xd14_1Rsp(const std::span<const std::uint8_t> rawBody)
         -> std::vector<Nt::ProfileLikeResourceInfo> {
     std::vector<Nt::ProfileLikeResourceInfo> out;
-    const auto                               upd = ProtoReader::findBytes(rawBody, 6);
+    const auto                               body = stripOptionalMsfLenPrefix(rawBody);
+    const auto                               upd  = ProtoReader::findBytes(body, 6);
     if (!upd) {
         return out;
     }
     for (const auto ib: ProtoReader::findAllBytes(*upd, 2)) {
+        const auto rawCode = ProtoReader::findVarint(ib, 11).value_or(0);
+        const auto rawUrl  = ProtoReader::findString(ib, 8).value_or("");
         out.push_back(Nt::ProfileLikeResourceInfo{
                 .scid       = ProtoReader::findString(ib, 2).value_or(""),
                 .dstVersion = ProtoReader::findString(ib, 3).value_or(""),
-                .url        = ProtoReader::findString(ib, 8).value_or(""),
-                .updateRet  = static_cast<std::int32_t>(ProtoReader::findVarint(ib, 11).value_or(0)),
+                .url        = normalizeScUpdateMaterialUrl(rawUrl),
+                .updateRet  = static_cast<std::int32_t>(static_cast<std::uint32_t>(rawCode)),
         });
     }
     return out;

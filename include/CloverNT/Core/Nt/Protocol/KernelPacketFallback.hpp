@@ -99,9 +99,20 @@ queryThirdPartySig(std::int32_t sigType, std::int64_t appId, std::int32_t client
 [[nodiscard]] auto decodeVipDataSsoGetUserDataRsp(std::span<const std::uint8_t> rawBody)
         -> std::vector<Nt::VasVipUserData>;
 
+struct ExtractedPendantImage {
+    std::string               extension;
+    std::vector<std::uint8_t> data;
+};
+
+[[nodiscard]] auto normalizeScUpdateMaterialUrl(std::string_view rawUrl) -> std::string;
+[[nodiscard]] auto extractAvatarPendantImageFromArchive(std::span<const std::uint8_t> archiveBytes)
+        -> std::optional<ExtractedPendantImage>;
+
 [[nodiscard]] auto encodeScUpdateUrlQueryReq(std::span<const Nt::VasMaterialQueryItem> items,
-                                             std::int64_t                              selfUin = 0,
-                                             std::string_view qqVersion = {}) -> std::vector<std::uint8_t>;
+                                             std::int64_t                              selfUin      = 0,
+                                             std::string_view                          qqVersion    = {},
+                                             std::uint32_t                             compressMode = 0)
+        -> std::vector<std::uint8_t>;
 [[nodiscard]] auto decodeScUpdateUrlQueryRsp(std::span<const std::uint8_t> rawBody)
         -> std::vector<Nt::VasMaterialUrlInfo>;
 

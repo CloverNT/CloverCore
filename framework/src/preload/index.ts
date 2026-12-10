@@ -20,6 +20,10 @@ const ALLOWED_CLOVER_INVOKE = new Set<string>([
     Channel.EnsureWindowSize,
     Channel.GetGuard,
     Channel.SetGuard,
+    Channel.GetRemoteDebugState,
+    Channel.UpdateRemoteDebugConfig,
+    Channel.RegenerateRemoteDebugToken,
+    Channel.DisconnectRemoteDebugClients,
     Channel.GetFonts,
     Channel.SetFonts,
     Channel.ListSystemFonts,
@@ -33,6 +37,7 @@ const ALLOWED_CLOVER_INVOKE = new Set<string>([
 const ALLOWED_CLOVER_EVENTS = new Set<string>([
     Channel.PluginsChanged,
     Channel.GuardChanged,
+    Channel.RemoteDebugStateChanged,
     Channel.FontsChanged,
     Channel.BridgeStreamBatch,
 ]);

@@ -182,6 +182,8 @@ struct JsRuntime::State {
     bool                                mProcessDlopenPatched{};
     v8::Global<v8::Function>            mLifecycleNotifyHook;
     v8::Global<v8::Function>            mContextDecoratorHook;
+    v8::Global<v8::Function>            mHeadlessDebugShutdown;
+    LogConsumerId                       mLogSinkConsumerId{};
     v8::Global<v8::Function>            mRendererLogListener;
     v8::Global<v8::Function>            mSessionCreatedListener;
     v8::Global<v8::Function>            mAppQuitListener;

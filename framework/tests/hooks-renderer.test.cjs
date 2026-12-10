@@ -954,3 +954,67 @@ test("hot-unload cleans up bridge/runtime/fonts/ui listeners, aborts waitFor, an
     unregister();
     assert.equal(events.length, prevCount, "ui.onSettingsPagesChange listener detached on unload");
 });
+
+test("chat.registerMenu consumes context target one-shot and does not leak into subsequent left-click popup menus or avatar menus", () => {
+    const env = createDomSandbox("#/main/message", "MainWindow");
+    const { chat } = env.ctx.clovernt;
+
+    const msgEl = new env.FakeHTMLElement("div");
+    msgEl.className = "message-container";
+    const avatarEl = new env.FakeHTMLElement("span");
+    avatarEl.className = "avatar-span";
+    const bubbleEl = new env.FakeHTMLElement("div");
+    bubbleEl.className = "msg-content-container";
+    msgEl.append(avatarEl);
+    msgEl.append(bubbleEl);
+    env.document.body.append(msgEl);
+
+    const hamburgerBtn = new env.FakeHTMLElement("button");
+    hamburgerBtn.className = "sidebar-more-btn";
+    env.document.body.append(hamburgerBtn);
+
+    const offMsgMenu = chat.registerMenu("message", () => ({
+        id: "test:copy-recall",
+        label: "复制撤回信息",
+        onClick() {},
+    }));
+    const offAvatarMenu = chat.registerMenu("avatar", () => ({
+        id: "test:avatar-action",
+        label: "查看头像",
+        onClick() {},
+    }));
+
+    env.document.dispatchDocEvent("contextmenu", { target: bubbleEl, button: 2 });
+    const msgMenuEl = new env.FakeHTMLElement("div");
+    msgMenuEl.className = "q-context-menu aio-right-click-menu";
+    env.document.body.append(msgMenuEl);
+    assert.equal(msgMenuEl.children.length, 1, "message right-click menu receives message item");
+    assert.equal(msgMenuEl.children[0].dataset.cloverntMenuItem, "test:copy-recall");
+    msgMenuEl.remove();
+
+    env.document.dispatchDocEvent("mousedown", { target: hamburgerBtn, button: 0 });
+    const hamburgerMenuEl = new env.FakeHTMLElement("div");
+    hamburgerMenuEl.className = "q-context-menu";
+    env.document.body.append(hamburgerMenuEl);
+    assert.equal(hamburgerMenuEl.children.length, 0, "left-click hamburger menu must not inherit stale message menu items");
+    hamburgerMenuEl.remove();
+
+    env.document.dispatchDocEvent("contextmenu", { target: bubbleEl, button: 2 });
+    env.document.dispatchDocEvent("pointerdown", { target: hamburgerBtn, button: 0 });
+    const hamburgerMenuEl2 = new env.FakeHTMLElement("div");
+    hamburgerMenuEl2.className = "q-context-menu";
+    env.document.body.append(hamburgerMenuEl2);
+    assert.equal(hamburgerMenuEl2.children.length, 0, "unconsumed context target cleared on left-click before popup opens");
+    hamburgerMenuEl2.remove();
+
+    env.document.dispatchDocEvent("contextmenu", { target: avatarEl, button: 2 });
+    const avatarMenuEl = new env.FakeHTMLElement("div");
+    avatarMenuEl.className = "q-context-menu buddy-avatar-context-menu";
+    env.document.body.append(avatarMenuEl);
+    assert.equal(avatarMenuEl.children.length, 1, "avatar right-click triggers avatar scope only, not parent message scope");
+    assert.equal(avatarMenuEl.children[0].dataset.cloverntMenuItem, "test:avatar-action");
+    avatarMenuEl.remove();
+
+    offMsgMenu();
+    offAvatarMenu();
+});

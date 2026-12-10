@@ -16,7 +16,7 @@
         "test:trust": "node --test tests/trust.test.cjs",
         "test:styles": "node --test tests/styles.test.cjs",
         "test:sdk": "node --test tests/packaged-sdk.test.cjs",
-        "build:core": "tsdown --filter clovernt-main && tsdown --filter clovernt-preload && tsdown --filter clovernt-renderer",
+        "build:core": "tsdown --filter clovernt-main && tsdown --filter clovernt-debug && tsdown --filter clovernt-preload && tsdown --filter clovernt-renderer",
         "build:sdk": "tsdown --filter sdk && npm run build:dts",
         "build:dts": "tsdown --filter clovernt-dts"
     },

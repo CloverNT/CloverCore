@@ -1,0 +1,60 @@
+import type { Events, HostEnvironment, PacketApi } from "../clovernt.gen";
+import type { CloverBinding, DebugLogRecord } from "../main/binding";
+import type { CloverLogger } from "../sdk/shared/log";
+import type { WsConnection } from "./ws-server";
+
+export interface DebugWindowInfo {
+    id: number;
+    kind: string;
+    name: string;
+    route: string;
+    url: string;
+}
+
+export interface DebugCloverGlobal {
+    env?: HostEnvironment;
+    events?: Events;
+    packet?: PacketApi;
+    nt?: Record<string, unknown>;
+    log?: (scope: string) => CloverLogger;
+}
+
+export interface BridgeStreamSubscriptionHandle {
+    subId: number;
+    unsubscribe: () => void;
+}
+
+export interface DebugHostAdapter {
+    readonly mode: "desktop" | "headless";
+    readonly hasUI: boolean;
+    readonly binding: CloverBinding;
+    readonly cloverGlobal: DebugCloverGlobal;
+    readonly logger?: CloverLogger;
+    listWindows: () => DebugWindowInfo[];
+    reloadWindows: (filter?: { windowId?: number; kind?: string }) => number;
+    evalInRenderer: (windowId: number, code: string, awaitPromise: boolean, timeoutMs: number) => Promise<unknown>;
+    subscribeBridgeStream: (
+        targetPlugin: string,
+        name: string,
+        onBatch: (batch: unknown[]) => void,
+    ) => BridgeStreamSubscriptionHandle;
+    onPluginsChanged?: () => void;
+}
+
+export interface LogSubscriptionFilter {
+    minLevel: number;
+    titles?: Set<string>;
+}
+
+export interface DebugSessionHub {
+    readonly adapter: DebugHostAdapter;
+    subscribeLogs: (
+        conn: WsConnection,
+        filter: LogSubscriptionFilter,
+    ) => number;
+    unsubscribeLogs: (conn: WsConnection, subId: number) => boolean;
+    subscribePlugins: (conn: WsConnection) => number;
+    unsubscribePlugins: (conn: WsConnection, subId: number) => boolean;
+    notifyPluginsChanged: (reason?: string) => void;
+    getRecentLogs: (limit: number) => DebugLogRecord[];
+}

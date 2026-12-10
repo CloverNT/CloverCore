@@ -3,6 +3,7 @@
 #include <CloverNT/Core/Utils/System.hpp>
 #include <CloverNT/Runtime/Kernel.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -459,16 +460,18 @@ void Logger::logString(LogLevel level, std::string message) const noexcept {
             }
         }
 
-        if (consumerSnapshot.empty()) {
-            return;
-        }
-
         LogMessage logMessage{
                 .level = level,
                 .title = std::move(titleSnapshot),
                 .text  = std::move(message),
                 .time  = Utils::System::GetCurrentTimeWithMs(),
         };
+        LoggerRegistry::getInstance().recordAndAppendGlobalConsumers(logMessage, consumerSnapshot);
+
+        if (consumerSnapshot.empty()) {
+            return;
+        }
+
         auto plainLine   = formatPlain(logMessage);
         auto coloredLine = formatColored(logMessage, colorSnapshot);
 
@@ -496,8 +499,20 @@ void Logger::removeConsumerLocked(LogConsumerId id) {
 
 class LoggerRegistry::Impl {
 public:
+    static constexpr std::size_t kMaxRecentLogs = 500;
+
+    struct GlobalConsumerEntry {
+        LogConsumerId                id{};
+        std::shared_ptr<LogConsumer> consumer;
+    };
+
     mutable std::mutex                                        mutex;
     std::map<std::string, std::weak_ptr<Logger>, std::less<>> loggers;
+    mutable std::mutex                                        globalMutex;
+    LogConsumerId                                             nextGlobalConsumerId{1};
+    std::vector<GlobalConsumerEntry>                          globalConsumers;
+    std::uint64_t                                             nextSeq{1};
+    std::deque<LogRecord>                                     recent;
 };
 
 LoggerRegistry::LoggerRegistry() : mImpl(std::make_unique<Impl>()) {}
@@ -543,6 +558,61 @@ std::vector<std::shared_ptr<Logger>> LoggerRegistry::loggers() const {
         }
     }
     return result;
+}
+
+auto LoggerRegistry::addGlobalConsumer(std::shared_ptr<LogConsumer> consumer) const -> Expected<LogConsumerId> {
+    if (!consumer) {
+        return unexpected(ErrorCategory::Logger, CommonErrorCode::InvalidArgument, "Log consumer is null");
+    }
+    std::lock_guard lock(mImpl->globalMutex);
+    const auto      id = mImpl->nextGlobalConsumerId++;
+    mImpl->globalConsumers.push_back(Impl::GlobalConsumerEntry{.id = id, .consumer = std::move(consumer)});
+    return id;
+}
+
+auto LoggerRegistry::removeGlobalConsumer(const LogConsumerId id) const -> Expected<void> {
+    std::lock_guard lock(mImpl->globalMutex);
+    const auto      oldSize = mImpl->globalConsumers.size();
+    std::erase_if(mImpl->globalConsumers, [id](Impl::GlobalConsumerEntry const& entry) { return entry.id == id; });
+    if (mImpl->globalConsumers.size() == oldSize) {
+        return unexpected(ErrorCategory::Logger, CommonErrorCode::NotFound, "Global log consumer was not found");
+    }
+    return {};
+}
+
+auto LoggerRegistry::recentLogs(const std::size_t maxCount) const -> std::vector<LogRecord> {
+    std::lock_guard        lock(mImpl->globalMutex);
+    const std::size_t      total = mImpl->recent.size();
+    const std::size_t      count = maxCount == 0 ? total : std::min(maxCount, total);
+    std::vector<LogRecord> result;
+    result.reserve(count);
+    const auto start = mImpl->recent.begin() + static_cast<std::ptrdiff_t>(total - count);
+    result.insert(result.end(), start, mImpl->recent.end());
+    return result;
+}
+
+void LoggerRegistry::recordAndAppendGlobalConsumers(LogMessage const&                          message,
+                                                    std::vector<std::shared_ptr<LogConsumer>>& outConsumers) const {
+    const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::system_clock::now().time_since_epoch())
+                               .count();
+    std::lock_guard lock(mImpl->globalMutex);
+    mImpl->recent.push_back(LogRecord{
+            .seq         = mImpl->nextSeq++,
+            .timestampMs = static_cast<std::int64_t>(nowMs),
+            .level       = message.level,
+            .title       = message.title,
+            .text        = message.text,
+            .time        = message.time,
+    });
+    while (mImpl->recent.size() > Impl::kMaxRecentLogs) {
+        mImpl->recent.pop_front();
+    }
+    for (const auto& entry: mImpl->globalConsumers) {
+        if (entry.consumer) {
+            outConsumers.emplace_back(entry.consumer);
+        }
+    }
 }
 
 } // namespace CloverNT

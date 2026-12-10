@@ -272,56 +272,77 @@ auto NtEngineServiceBackend::getVasMaterialLocalInfo(const std::int64_t bid, std
     }
 
     if (NtSessionBridge::instance().isSessionReady()) {
-        auto wrapperInfo = co_await NtSessionBridge::instance().runAsync<Nt::VasMaterialLocalInfo>(
-                [bid, scid](v8::Isolate*                                    iso,
-                            const v8::Local<v8::Context>                    ctx,
-                            const Async::Promise<Nt::VasMaterialLocalInfo>& p) {
-                    Nt::VasMaterialLocalInfo out{.bid = bid, .scid = scid};
-                    const auto               svc = resolveKernelService(iso, ctx, "VasSystemUpdateService");
-                    if (svc.IsEmpty()) {
-                        p.resolve(std::move(out));
-                        return;
-                    }
-                    if (bid > 0) {
-                        v8::Local<v8::Value> pArgs[2] = {v8::Number::New(iso, static_cast<double>(bid)),
-                                                         v8Str(iso, scid)};
-                        if (const auto pathRes = callMethod(ctx, svc, "getResPathByBid", pArgs);
-                            pathRes && (*pathRes)->IsString()) {
-                            out.localPath = toUtf8(iso, *pathRes);
-                        }
-                        v8::Local<v8::Value> eArgs[3] = {v8::Number::New(iso, static_cast<double>(bid)),
-                                                         v8Str(iso, scid),
-                                                         v8::Boolean::New(iso, true)};
-                        if (const auto exRes = callMethod(ctx, svc, "isExistByBid", eArgs); exRes) {
-                            out.exists = toBool(iso, *exRes, false);
-                        }
-                    } else {
-                        v8::Local<v8::Value> sArgs[1] = {v8Str(iso, scid)};
-                        if (const auto pathRes = callMethod(ctx, svc, "getResPath", sArgs);
-                            pathRes && (*pathRes)->IsString()) {
-                            out.localPath = toUtf8(iso, *pathRes);
-                        }
-                        if (const auto exRes = callMethod(ctx, svc, "isExist", sArgs); exRes) {
-                            out.exists = toBool(iso, *exRes, false);
-                        }
-                    }
-                    p.resolve(std::move(out));
-                });
-        if (wrapperInfo) {
-            info = std::move(*wrapperInfo);
+        if (bid > 0) {
+            auto exRes = co_await callKernel<bool>(
+                    "VasSystemUpdateService",
+                    "isExistByBid",
+                    [bid, scid](v8::Isolate* iso, v8::Local<v8::Context>, std::vector<v8::Local<v8::Value>>& args) {
+                        args.emplace_back(v8::Number::New(iso, static_cast<double>(bid)));
+                        args.emplace_back(v8Str(iso, scid));
+                        args.emplace_back(v8::Boolean::New(iso, true));
+                    },
+                    [](v8::Isolate* iso, v8::Local<v8::Context>, const v8::Local<v8::Value> val) {
+                        return toBool(iso, val, false);
+                    },
+                    false);
+            if (exRes) {
+                info.exists = *exRes;
+            }
+            auto pathRes = co_await callKernel<std::string>(
+                    "VasSystemUpdateService",
+                    "getResPathByBid",
+                    [bid, scid](v8::Isolate* iso, v8::Local<v8::Context>, std::vector<v8::Local<v8::Value>>& args) {
+                        args.emplace_back(v8::Number::New(iso, static_cast<double>(bid)));
+                        args.emplace_back(v8Str(iso, scid));
+                    },
+                    [](v8::Isolate* iso, v8::Local<v8::Context>, const v8::Local<v8::Value> val) {
+                        return val->IsString() ? toUtf8(iso, val) : std::string{};
+                    },
+                    false);
+            if (pathRes && !pathRes->empty()) {
+                info.localPath = std::move(*pathRes);
+            }
+        } else {
+            auto exRes = co_await callKernel<bool>(
+                    "VasSystemUpdateService",
+                    "isExist",
+                    [scid](v8::Isolate* iso, v8::Local<v8::Context>, std::vector<v8::Local<v8::Value>>& args) {
+                        args.emplace_back(v8Str(iso, scid));
+                    },
+                    [](v8::Isolate* iso, v8::Local<v8::Context>, const v8::Local<v8::Value> val) {
+                        return toBool(iso, val, false);
+                    },
+                    false);
+            if (exRes) {
+                info.exists = *exRes;
+            }
+            auto pathRes = co_await callKernel<std::string>(
+                    "VasSystemUpdateService",
+                    "getResPath",
+                    [scid](v8::Isolate* iso, v8::Local<v8::Context>, std::vector<v8::Local<v8::Value>>& args) {
+                        args.emplace_back(v8Str(iso, scid));
+                    },
+                    [](v8::Isolate* iso, v8::Local<v8::Context>, const v8::Local<v8::Value> val) {
+                        return val->IsString() ? toUtf8(iso, val) : std::string{};
+                    },
+                    false);
+            if (pathRes && !pathRes->empty()) {
+                info.localPath = std::move(*pathRes);
+            }
         }
     }
 
     std::error_code ec;
-    if (!info.localPath.empty() && std::filesystem::exists(utf8ToPath(info.localPath), ec) && !ec) {
-        info.exists = true;
+    if (info.exists && !info.localPath.empty() && std::filesystem::exists(utf8ToPath(info.localPath), ec) && !ec) {
         co_return info;
     }
+    ec.clear();
     if (const auto fallbackCache = defaultVasCacheFilePath(bid, scid);
         std::filesystem::exists(fallbackCache, ec) && !ec) {
         info.localPath = pathToUtf8(fallbackCache);
         info.exists    = true;
     } else {
+        info.localPath.clear();
         info.exists = false;
     }
     co_return info;
@@ -345,8 +366,18 @@ auto NtEngineServiceBackend::downloadVasMaterial(const std::int64_t bid,
                 if (dst.has_parent_path()) {
                     std::filesystem::create_directories(dst.parent_path(), ec);
                 }
+                ec.clear();
                 if (std::filesystem::is_regular_file(src, ec) && !ec) {
                     std::filesystem::copy_file(src, dst, std::filesystem::copy_options::overwrite_existing, ec);
+                    if (!ec) {
+                        info.localPath = pathToUtf8(dst);
+                    }
+                } else if (ec.clear(); std::filesystem::is_directory(src, ec) && !ec) {
+                    std::filesystem::copy(src,
+                                          dst,
+                                          std::filesystem::copy_options::recursive |
+                                                  std::filesystem::copy_options::overwrite_existing,
+                                          ec);
                     if (!ec) {
                         info.localPath = pathToUtf8(dst);
                     }
@@ -371,7 +402,7 @@ auto NtEngineServiceBackend::downloadVasMaterial(const std::int64_t bid,
                             v8::Isolate* iso, v8::Local<v8::Context>, std::vector<v8::Local<v8::Value>>& args) {
                         args.emplace_back(v8::Number::New(iso, static_cast<double>(bid)));
                         args.emplace_back(v8Str(iso, scid));
-                        args.emplace_back(v8::Boolean::New(iso, false));
+                        args.emplace_back(v8::Boolean::New(iso, true));
                         args.emplace_back(v8::Boolean::New(iso, forceUpdate));
                     },
                     [](v8::Isolate*, v8::Local<v8::Context>, v8::Local<v8::Value>) { return 0; },
@@ -402,7 +433,7 @@ auto NtEngineServiceBackend::downloadVasMaterial(const std::int64_t bid,
     }
     std::string cdnUrl;
     for (const auto& item: *urlList) {
-        if (!item.url.empty()) {
+        if (item.code == 0 && !item.url.empty()) {
             cdnUrl = item.url;
             break;
         }
@@ -433,51 +464,150 @@ auto NtEngineServiceBackend::getAvatarPendantResource(const std::int64_t pendant
         co_return out;
     }
 
-    const auto staticScid = std::format("pendant.{}.static.png", pendantId);
-    const auto animScid   = std::format("pendant.{}.other.zip", pendantId);
-    const auto xydataScid = std::format("pendant.{}.xydata", pendantId);
+    const auto avifScid = std::format("pendant.{}.other.avif.zip", pendantId);
+    const auto zipScid  = std::format("pendant.{}.other.zip", pendantId);
 
-    auto urls = co_await PacketFallback::queryScUpdateMaterialUrls({
-            Nt::VasMaterialQueryItem{.bid = 4, .scid = staticScid, .curVersion = {}},
-            Nt::VasMaterialQueryItem{.bid = 4, .scid = animScid, .curVersion = {}},
-            Nt::VasMaterialQueryItem{.bid = 4, .scid = xydataScid, .curVersion = {}},
-    });
-    if (urls) {
+    out.localStaticPath = findCachedPendantImagePath(pendantId);
+    if (download && !out.localStaticPath.empty()) {
+        std::error_code ec;
+        for (const auto& scid: {avifScid, zipScid}) {
+            const auto cachedArchive = defaultVasCacheFilePath(4, scid);
+            if (std::filesystem::exists(cachedArchive, ec) && !ec) {
+                out.localDynamicZipPath = pathToUtf8(cachedArchive);
+                break;
+            }
+        }
+        co_return out;
+    }
+
+    std::string avifZipUrl;
+    std::string otherZipUrl;
+    bool        avifNotFound = false;
+    bool        zipNotFound  = false;
+
+    if (auto urls = co_await PacketFallback::queryScUpdateMaterialUrls({
+                Nt::VasMaterialQueryItem{.bid = 4, .scid = avifScid, .curVersion = {}},
+                Nt::VasMaterialQueryItem{.bid = 4, .scid = zipScid, .curVersion = {}},
+        });
+        urls) {
         for (const auto& u: *urls) {
-            if (u.scid == staticScid && !u.url.empty()) {
-                out.staticUrl = u.url;
-            } else if (u.scid == animScid && !u.url.empty()) {
-                out.dynamicZipUrl = u.url;
-            } else if (u.scid == xydataScid && !u.url.empty()) {
-                out.xydataUrl = u.url;
+            if (u.scid == avifScid) {
+                if (u.code == 0 && !u.url.empty()) {
+                    avifZipUrl = u.url;
+                } else if (u.code == -20002 || u.code == -20011) {
+                    avifNotFound = true;
+                }
+            } else if (u.scid == zipScid) {
+                if (u.code == 0 && !u.url.empty()) {
+                    otherZipUrl = u.url;
+                } else if (u.code == -20002 || u.code == -20011) {
+                    zipNotFound = true;
+                }
             }
         }
     }
-    if (out.staticUrl.empty()) {
+
+    out.dynamicZipUrl = !avifZipUrl.empty() ? avifZipUrl : otherZipUrl;
+    if (out.dynamicZipUrl.empty() && avifNotFound && zipNotFound) {
         out.staticUrl = PacketFallback::buildAvatarPendantPreviewUrl(pendantId);
     }
 
-    if (download) {
-        if (!out.staticUrl.empty()) {
-            const auto staticPath = defaultVasCacheFilePath(4, staticScid);
-            if (auto dl = co_await downloadUrl(out.staticUrl, pathToUtf8(staticPath)); dl) {
-                out.localStaticPath = std::move(*dl);
+    for (const auto& scid: {avifScid, zipScid}) {
+        if (auto loc = co_await getVasMaterialLocalInfo(4, scid); loc && loc->exists && !loc->localPath.empty()) {
+            if (out.localDynamicZipPath.empty()) {
+                out.localDynamicZipPath = loc->localPath;
             }
-        }
-        if (!out.dynamicZipUrl.empty()) {
-            const auto animPath = defaultVasCacheFilePath(4, animScid);
-            if (auto dl = co_await downloadUrl(out.dynamicZipUrl, pathToUtf8(animPath)); dl) {
-                out.localDynamicZipPath = std::move(*dl);
+            if (out.localStaticPath.empty()) {
+                out.localStaticPath = extractPendantImageFromLocalPath(pendantId, utf8ToPath(loc->localPath));
             }
-        }
-    } else {
-        if (auto stLocal = co_await getVasMaterialLocalInfo(4, staticScid); stLocal && stLocal->exists) {
-            out.localStaticPath = std::move(stLocal->localPath);
-        }
-        if (auto anLocal = co_await getVasMaterialLocalInfo(4, animScid); anLocal && anLocal->exists) {
-            out.localDynamicZipPath = std::move(anLocal->localPath);
+            if (!out.localStaticPath.empty()) {
+                break;
+            }
         }
     }
+
+    if (!download) {
+        co_return out;
+    }
+
+    const std::array<std::pair<std::string, std::string>, 2> candidates = {{
+            {avifScid, avifZipUrl},
+            {zipScid, otherZipUrl},
+    }};
+    for (const auto& [scid, cdnUrl]: candidates) {
+        if (!out.localStaticPath.empty()) {
+            break;
+        }
+        if (cdnUrl.empty() && avifNotFound && scid == avifScid) {
+            continue;
+        }
+        if (cdnUrl.empty() && zipNotFound && scid == zipScid) {
+            continue;
+        }
+
+        if (!cdnUrl.empty()) {
+            const auto archivePath = defaultVasCacheFilePath(4, scid);
+            if (auto dl = co_await downloadUrl(cdnUrl, pathToUtf8(archivePath)); dl && !dl->empty()) {
+                out.localStaticPath = extractPendantImageFromLocalPath(pendantId, utf8ToPath(*dl));
+                if (!out.localStaticPath.empty()) {
+                    if (out.localDynamicZipPath.empty()) {
+                        out.localDynamicZipPath = *dl;
+                    }
+                    break;
+                }
+                std::error_code remEc;
+                std::filesystem::remove(utf8ToPath(*dl), remEc);
+            }
+        }
+
+        if (auto mat = co_await downloadVasMaterial(4, scid, {}, true);
+            mat && mat->exists && !mat->localPath.empty()) {
+            if (out.localDynamicZipPath.empty()) {
+                out.localDynamicZipPath = mat->localPath;
+            }
+            if (out.dynamicZipUrl.empty() && !mat->url.empty()) {
+                out.dynamicZipUrl = mat->url;
+            }
+            out.localStaticPath = extractPendantImageFromLocalPath(pendantId, utf8ToPath(mat->localPath));
+            if (!out.localStaticPath.empty()) {
+                break;
+            }
+        }
+    }
+
+    if (out.localStaticPath.empty()) {
+        const auto legacyUrl = !out.staticUrl.empty() ? out.staticUrl
+                                                      : PacketFallback::buildAvatarPendantPreviewUrl(pendantId);
+        if (!legacyUrl.empty()) {
+            const auto tmpLegacy = defaultVasCacheFilePath(4, std::format("pendant.{}.legacy.tmp", pendantId));
+            if (auto dl = co_await downloadUrl(legacyUrl, pathToUtf8(tmpLegacy)); dl && !dl->empty()) {
+                const auto tmpFs = utf8ToPath(*dl);
+                if (const auto img = inspectImageFile(tmpFs); img.valid && img.extension == "png") {
+                    const auto finalPng = defaultPendantImageCachePath(pendantId, "png");
+                    std::error_code ec;
+                    std::filesystem::rename(tmpFs, finalPng, ec);
+                    if (ec) {
+                        ec.clear();
+                        std::filesystem::copy_file(
+                                tmpFs, finalPng, std::filesystem::copy_options::overwrite_existing, ec);
+                        std::error_code remEc;
+                        std::filesystem::remove(tmpFs, remEc);
+                    }
+                    if (!ec) {
+                        out.localStaticPath = pathToUtf8(finalPng);
+                        out.staticUrl       = legacyUrl;
+                    }
+                } else {
+                    std::error_code remEc;
+                    std::filesystem::remove(tmpFs, remEc);
+                    out.staticUrl.clear();
+                }
+            } else {
+                out.staticUrl.clear();
+            }
+        }
+    }
+
     co_return out;
 }
 
@@ -516,11 +646,14 @@ auto NtEngineServiceBackend::getBubbleResource(const std::int32_t bubbleId, cons
     });
     if (urls) {
         for (const auto& u: *urls) {
-            if (u.scid == cfgScid && !u.url.empty()) {
+            if (u.code != 0 || u.url.empty()) {
+                continue;
+            }
+            if (u.scid == cfgScid) {
                 out.configUrl = u.url;
-            } else if (u.scid == staticScid && !u.url.empty()) {
+            } else if (u.scid == staticScid) {
                 out.staticZipUrl = u.url;
-            } else if (u.scid == animScid && !u.url.empty()) {
+            } else if (u.scid == animScid) {
                 out.dynamicZipUrl = u.url;
             }
         }
@@ -589,11 +722,14 @@ auto NtEngineServiceBackend::getNameplateResource(const std::int32_t nameplateId
     if (auto urls = co_await PacketFallback::queryScUpdateMaterialUrls(std::move(queries)); urls) {
         std::string fallbackUrl;
         for (const auto& u: *urls) {
-            if (u.scid == scid && !u.url.empty()) {
+            if (u.code != 0 || u.url.empty()) {
+                continue;
+            }
+            if (u.scid == scid) {
                 out.zipUrl = u.url;
                 break;
             }
-            if (!fallbackScid.empty() && u.scid == fallbackScid && !u.url.empty()) {
+            if (!fallbackScid.empty() && u.scid == fallbackScid) {
                 fallbackUrl = u.url;
             }
         }

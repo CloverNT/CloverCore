@@ -331,6 +331,10 @@ file(WRITE "${_clover_stage_script}" [=[
 if (CLOVER_RUNTIME_MODE STREQUAL "desktop" AND EXISTS "${FRAMEWORK_DIST_DIR}")
     execute_process(COMMAND "${CMAKE_COMMAND}" -E copy_directory_if_different
         "${FRAMEWORK_DIST_DIR}" "${CLOVERCORE_DIST}/framework")
+elseif (EXISTS "${FRAMEWORK_DIST_DIR}/clovernt-debug.cjs")
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E make_directory "${CLOVERCORE_DIST}/framework")
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+        "${FRAMEWORK_DIST_DIR}/clovernt-debug.cjs" "${CLOVERCORE_DIST}/framework/clovernt-debug.cjs")
 endif ()
 if (EXISTS "${SDK_DIST_DIR}")
     execute_process(COMMAND "${CMAKE_COMMAND}" -E copy_directory_if_different

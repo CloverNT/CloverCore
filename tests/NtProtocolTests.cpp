@@ -671,9 +671,13 @@ void testVasProtocolCodecsAndHelpers() {
 
     assert(PacketFallback::buildAvatarPendantPreviewUrl(0).empty());
     assert(PacketFallback::buildAvatarPendantPreviewUrl(5) ==
-           "https://gxh.vip.qq.com/club/item/parcel/item/05/5/300x300.png");
+           "https://gxh.vip.qq.com/qqshow/admindata/comdata/vipFaceAddon_5/aio_50.png");
     assert(PacketFallback::buildAvatarPendantPreviewUrl(45678) ==
-           "https://gxh.vip.qq.com/club/item/parcel/item/45/45678/300x300.png");
+           "https://gxh.vip.qq.com/qqshow/admindata/comdata/vipFaceAddon_45678/aio_50.png");
+
+    assert(PacketFallback::normalizeScUpdateMaterialUrl("https://gxh.material.qq.com/").empty());
+    assert(PacketFallback::normalizeScUpdateMaterialUrl("http://gxh.vip.qq.com/qqshow/item.zip") ==
+           "https://gxh.vip.qq.com/qqshow/item.zip");
 
     const auto [stdBid, stdScid] = PacketFallback::buildNameplateScid(1024, false, true);
     assert(stdBid == 34 && stdScid == "namePlate.1024.avif.zip");
@@ -797,27 +801,125 @@ void testVasProtocolCodecsAndHelpers() {
     assert(vipList[0].colourNick.itemId == 512 && !vipList[0].colourNick.isClose);
 
     const std::array<Nt::VasMaterialQueryItem, 1> scQueries = {
-            Nt::VasMaterialQueryItem{.bid = 4, .scid = "pendant.998877.static.png", .curVersion = {}},
+            Nt::VasMaterialQueryItem{.bid = 4, .scid = "pendant.157045.other.avif.zip", .curVersion = {}},
     };
     const auto scReq = PacketFallback::encodeScUpdateUrlQueryReq(scQueries, 123456789LL, "9.9.26");
     assert(ProtoReader::findVarint(scReq, 1) == 2u);
+    const auto scComm = ProtoReader::findBytes(scReq, 2);
+    assert(scComm.has_value());
+    assert(ProtoReader::findVarint(*scComm, 1) == 109u);
+    assert(ProtoReader::findVarint(*scComm, 8) == 123456789ULL);
+    assert(ProtoReader::findVarint(*scComm, 9) == 1u);
+    const auto scReq2 = ProtoReader::findBytes(scReq, 4);
+    assert(scReq2.has_value());
+    assert(ProtoReader::findVarint(*scReq2, 2) == 1u);
 
-    ProtoWriter scItem;
-    scItem.writeVarint(1, 4u)
-            .writeString(2, "pendant.998877.static.png")
+    ProtoWriter scItemOk;
+    scItemOk.writeVarint(1, 4u)
+            .writeString(2, "pendant.157045.other.avif.zip")
             .writeString(3, "v2")
-            .writeString(8, "https://gxh.vip.qq.com/pendant.png")
+            .writeString(8, "http://gxh.material.qq.com/pendant/157045/other.avif.zip")
             .writeVarint(9, 4096u)
             .writeVarint(11, 0u);
+    ProtoWriter scItemBare;
+    scItemBare.writeVarint(1, 4u)
+            .writeString(2, "pendant.157045.other.zip")
+            .writeString(8, "https://gxh.material.qq.com/")
+            .writeVarint(11, 0u);
+    ProtoWriter scItemMissing;
+    scItemMissing.writeVarint(1, 4u)
+            .writeString(2, "pendant.157045.static.png")
+            .writeInt64(11, -20002);
     ProtoWriter scRsp2;
-    scRsp2.writeMessage(2, scItem);
+    scRsp2.writeMessage(2, scItemOk).writeMessage(2, scItemBare).writeMessage(2, scItemMissing);
     ProtoWriter scRsp;
     scRsp.writeVarint(1, 0u).writeMessage(6, scRsp2);
 
     const auto scDecoded = PacketFallback::decodeScUpdateUrlQueryRsp(scRsp.bytes());
-    assert(scDecoded.size() == 1);
-    assert(scDecoded[0].bid == 4 && scDecoded[0].scid == "pendant.998877.static.png");
-    assert(scDecoded[0].url == "https://gxh.vip.qq.com/pendant.png" && scDecoded[0].fileSize == 4096);
+    assert(scDecoded.size() == 3);
+    assert(scDecoded[0].bid == 4 && scDecoded[0].scid == "pendant.157045.other.avif.zip");
+    assert(scDecoded[0].url == "https://gxh.material.qq.com/pendant/157045/other.avif.zip" &&
+           scDecoded[0].fileSize == 4096 && scDecoded[0].code == 0);
+    assert(scDecoded[1].url.empty() && scDecoded[1].code == 0);
+    assert(scDecoded[2].code == -20002);
+
+    std::vector<std::uint8_t> syntheticAvis = {
+            0x00, 0x00, 0x00, 0x14, 'f',  't',  'y',  'p',  'a',  'v',  'i',  's',  0x00, 0x00, 0x00, 0x00,
+            'a',  'v',  'i',  'f',  0x00, 0x00, 0x00, 0x14, 'i',  's',  'p',  'e',  0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x01, 0x2C, 0x00, 0x00, 0x01, 0x2C,
+    };
+    const auto avisInfo = inspectImage(syntheticAvis);
+    assert(avisInfo.valid && avisInfo.extension == "avif" && avisInfo.isAnimated);
+    assert(avisInfo.width == 300 && avisInfo.height == 300);
+
+    auto buildStoredZip = [](const std::string_view name, const std::span<const std::uint8_t> payload) {
+        auto pushLe16 = [](std::vector<std::uint8_t>& out, const std::uint16_t v) {
+            out.push_back(static_cast<std::uint8_t>(v & 0xFFu));
+            out.push_back(static_cast<std::uint8_t>((v >> 8) & 0xFFu));
+        };
+        auto pushLe32 = [](std::vector<std::uint8_t>& out, const std::uint32_t v) {
+            out.push_back(static_cast<std::uint8_t>(v & 0xFFu));
+            out.push_back(static_cast<std::uint8_t>((v >> 8) & 0xFFu));
+            out.push_back(static_cast<std::uint8_t>((v >> 16) & 0xFFu));
+            out.push_back(static_cast<std::uint8_t>((v >> 24) & 0xFFu));
+        };
+        const auto                crc = crc32Checksum(payload);
+        std::vector<std::uint8_t> z;
+        pushLe32(z, 0x04034B50u);
+        pushLe16(z, 20u);
+        pushLe16(z, 0u);
+        pushLe16(z, 0u);
+        pushLe16(z, 0u);
+        pushLe16(z, 0u);
+        pushLe32(z, crc);
+        pushLe32(z, static_cast<std::uint32_t>(payload.size()));
+        pushLe32(z, static_cast<std::uint32_t>(payload.size()));
+        pushLe16(z, static_cast<std::uint16_t>(name.size()));
+        pushLe16(z, 0u);
+        z.insert(z.end(), name.begin(), name.end());
+        z.insert(z.end(), payload.begin(), payload.end());
+
+        const auto cdOff = static_cast<std::uint32_t>(z.size());
+        pushLe32(z, 0x02014B50u);
+        pushLe16(z, 20u);
+        pushLe16(z, 20u);
+        pushLe16(z, 0u);
+        pushLe16(z, 0u);
+        pushLe16(z, 0u);
+        pushLe16(z, 0u);
+        pushLe32(z, crc);
+        pushLe32(z, static_cast<std::uint32_t>(payload.size()));
+        pushLe32(z, static_cast<std::uint32_t>(payload.size()));
+        pushLe16(z, static_cast<std::uint16_t>(name.size()));
+        pushLe16(z, 0u);
+        pushLe16(z, 0u);
+        pushLe16(z, 0u);
+        pushLe16(z, 0u);
+        pushLe32(z, 0u);
+        pushLe32(z, 0u);
+        z.insert(z.end(), name.begin(), name.end());
+        const auto cdSize = static_cast<std::uint32_t>(z.size()) - cdOff;
+
+        pushLe32(z, 0x06054B50u);
+        pushLe16(z, 0u);
+        pushLe16(z, 0u);
+        pushLe16(z, 1u);
+        pushLe16(z, 1u);
+        pushLe32(z, cdSize);
+        pushLe32(z, cdOff);
+        pushLe16(z, 0u);
+        return z;
+    };
+
+    const auto avifZip     = buildStoredZip("special-avif-image.avif", syntheticAvis);
+    const auto exAvif      = PacketFallback::extractAvatarPendantImageFromArchive(avifZip);
+    assert(exAvif.has_value() && exAvif->extension == "avif" && exAvif->data == syntheticAvis);
+
+    const auto samplePng   = buildSyntheticQrPng();
+    const auto innerPngZip = buildStoredZip("1.png", samplePng);
+    const auto outerPngZip = buildStoredZip("special_shape_aio_file.zip", innerPngZip);
+    const auto exNestedPng = PacketFallback::extractAvatarPendantImageFromArchive(outerPngZip);
+    assert(exNestedPng.has_value() && exNestedPng->extension == "png" && exNestedPng->data == samplePng);
 
     ProtoWriter grpDetail;
     grpDetail.writeVarint(30, 1700000001u)

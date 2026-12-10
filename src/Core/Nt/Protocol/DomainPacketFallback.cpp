@@ -434,11 +434,31 @@ auto queryScUpdateMaterialUrls(std::vector<Nt::VasMaterialQueryItem> items)
     }
     const auto self = NtStore::instance().getSelfAccount();
     const auto env  = Host::environment();
-    auto       rsp  = co_await sendRawSso("scupdate.handle", encodeScUpdateUrlQueryReq(items, self.uin, env.qqVersion));
+    auto rsp = co_await sendRawSso("scupdate.handle", encodeScUpdateUrlQueryReq(items, self.uin, env.qqVersion, 0u));
     if (!rsp) {
         co_return unexpected(rsp.error());
     }
-    co_return decodeScUpdateUrlQueryRsp(*rsp);
+    auto decoded = decodeScUpdateUrlQueryRsp(*rsp);
+    const bool needsCompressedRetry = std::ranges::any_of(
+            decoded, [](const Nt::VasMaterialUrlInfo& u) { return u.code == 0 && u.url.empty(); });
+    if (needsCompressedRetry) {
+        if (auto rspComp = co_await sendRawSso(
+                    "scupdate.handle", encodeScUpdateUrlQueryReq(items, self.uin, env.qqVersion, 1u));
+            rspComp) {
+            for (auto& retryItem: decodeScUpdateUrlQueryRsp(*rspComp)) {
+                if (retryItem.url.empty()) {
+                    continue;
+                }
+                for (auto& origItem: decoded) {
+                    if (origItem.scid == retryItem.scid && origItem.url.empty()) {
+                        origItem = std::move(retryItem);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    co_return decoded;
 }
 
 auto queryZplanAvatarInfos0x114b_0(std::vector<std::string> uids) -> Async::Future<std::vector<Nt::ZplanAvatarInfo>> {

@@ -3,6 +3,7 @@
 #include <CloverNT/API/HostEnv.hpp>
 #include <CloverNT/API/Nt/Services.hpp>
 #include <CloverNT/Core/Nt/Protocol/KernelPacketFallback.hpp>
+#include <CloverNT/Core/Nt/Protocol/MediaInspector.hpp>
 #include <CloverNT/Core/Nt/Services/NtEngineServiceBackend.hpp>
 #include <CloverNT/Core/Nt/Session/NtEventRouter.hpp>
 #include <CloverNT/Core/Nt/Session/NtKernelDispatcher.hpp>
@@ -51,17 +52,164 @@ constexpr std::int32_t kSettingKeyPersonalizedBubble = 103;
     return out;
 }
 
-[[nodiscard]] inline auto defaultVasCacheFilePath(const std::int64_t bid, const std::string_view scid)
-        -> std::filesystem::path {
+[[nodiscard]] inline auto defaultVasCacheRootDir() -> std::filesystem::path {
     std::error_code ec;
-    auto            base = std::filesystem::temp_directory_path(ec);
+    auto            base = Host::dataDirectory();
+    if (!base.empty()) {
+        const auto dir = base / "vas_cache";
+        std::filesystem::create_directories(dir, ec);
+        if (!ec) {
+            return dir;
+        }
+    }
+    ec.clear();
+    base = std::filesystem::temp_directory_path(ec);
     if (ec || base.empty()) {
         base = utf8ToPath(Host::environment().dataDir);
     }
     const auto dir = base / "CloverNT" / "vas_cache";
     std::filesystem::create_directories(dir, ec);
+    return dir;
+}
+
+[[nodiscard]] inline auto defaultVasCacheFilePath(const std::int64_t bid, const std::string_view scid)
+        -> std::filesystem::path {
+    const auto dir      = defaultVasCacheRootDir();
     const auto safeName = sanitizeCacheFileName(scid);
     return dir / (bid > 0 ? std::format("{}_{}", bid, safeName) : safeName);
+}
+
+[[nodiscard]] inline auto defaultPendantImageCachePath(const std::int64_t pendantId, const std::string_view ext)
+        -> std::filesystem::path {
+    std::error_code ec;
+    const auto      dir = defaultVasCacheRootDir() / "pendants";
+    std::filesystem::create_directories(dir, ec);
+    return dir / std::format("{}.{}", pendantId, ext);
+}
+
+[[nodiscard]] inline auto findCachedPendantImagePath(const std::int64_t pendantId) -> std::string {
+    if (pendantId <= 0) {
+        return {};
+    }
+    std::error_code ec;
+    for (const std::string_view ext: {"avif", "png"}) {
+        const auto candidate = defaultPendantImageCachePath(pendantId, ext);
+        if (std::filesystem::is_regular_file(candidate, ec) && !ec) {
+            if (const auto sz = std::filesystem::file_size(candidate, ec); !ec && sz > 64) {
+                return pathToUtf8(candidate);
+            }
+        }
+    }
+    return {};
+}
+
+[[nodiscard]] inline auto writeBinaryFileAtomic(const std::filesystem::path&        finalPath,
+                                                const std::span<const std::uint8_t> bytes) -> bool {
+    if (finalPath.empty() || bytes.empty()) {
+        return false;
+    }
+    std::error_code ec;
+    if (finalPath.has_parent_path()) {
+        std::filesystem::create_directories(finalPath.parent_path(), ec);
+    }
+    const auto tempPath = utf8ToPath(std::format("{}.{}.tmp", pathToUtf8(finalPath), nowEpochMillis()));
+    {
+        std::ofstream ofs(tempPath, std::ios::binary | std::ios::trunc);
+        if (!ofs) {
+            return false;
+        }
+        ofs.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        ofs.flush();
+        if (!ofs) {
+            ofs.close();
+            std::filesystem::remove(tempPath, ec);
+            return false;
+        }
+    }
+    std::filesystem::rename(tempPath, finalPath, ec);
+    if (ec) {
+        ec.clear();
+        std::filesystem::copy_file(tempPath, finalPath, std::filesystem::copy_options::overwrite_existing, ec);
+        std::error_code remEc;
+        std::filesystem::remove(tempPath, remEc);
+        return !ec;
+    }
+    return true;
+}
+
+[[nodiscard]] inline auto readBinaryFileBytes(const std::filesystem::path& p,
+                                              const std::size_t            maxBytes = 16 * 1024 * 1024)
+        -> std::vector<std::uint8_t> {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(p, ec) || ec) {
+        return {};
+    }
+    const auto sz = std::filesystem::file_size(p, ec);
+    if (ec || sz == 0 || sz > maxBytes) {
+        return {};
+    }
+    std::ifstream ifs(p, std::ios::binary);
+    if (!ifs) {
+        return {};
+    }
+    std::vector<std::uint8_t> buf(static_cast<std::size_t>(sz));
+    ifs.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(sz));
+    if (!ifs) {
+        return {};
+    }
+    return buf;
+}
+
+[[nodiscard]] inline auto extractPendantImageFromLocalPath(const std::int64_t           pendantId,
+                                                           const std::filesystem::path& localPath) -> std::string {
+    std::error_code ec;
+    if (localPath.empty() || !std::filesystem::exists(localPath, ec) || ec) {
+        return {};
+    }
+
+    if (std::filesystem::is_regular_file(localPath, ec) && !ec) {
+        const auto raw = readBinaryFileBytes(localPath);
+        if (auto extracted = PacketFallback::extractAvatarPendantImageFromArchive(raw)) {
+            const auto outPath = defaultPendantImageCachePath(pendantId, extracted->extension);
+            if (writeBinaryFileAtomic(outPath, extracted->data)) {
+                return pathToUtf8(outPath);
+            }
+        }
+        return {};
+    }
+
+    if (std::filesystem::is_directory(localPath, ec) && !ec) {
+        static constexpr std::array<std::pair<std::string_view, std::string_view>, 5> kDirectFiles = {{
+                {"special-avif-image.avif", "avif"},
+                {"avif-image.avif", "avif"},
+                {"preview_50.png", "png"},
+                {"special_shape_aio_file/1.png", "png"},
+                {"aio_file/1.png", "png"},
+        }};
+        for (const auto& [rel, ext]: kDirectFiles) {
+            const auto full = localPath / utf8ToPath(rel);
+            if (std::filesystem::is_regular_file(full, ec) && !ec) {
+                if (const auto sz = std::filesystem::file_size(full, ec); !ec && sz > 64) {
+                    const auto outPath = defaultPendantImageCachePath(pendantId, ext);
+                    std::filesystem::copy_file(full, outPath, std::filesystem::copy_options::overwrite_existing, ec);
+                    return !ec ? pathToUtf8(outPath) : pathToUtf8(full);
+                }
+            }
+        }
+        for (const std::string_view nestedName: {"special_shape_aio_file.zip", "aio_file.zip"}) {
+            const auto nestedFull = localPath / utf8ToPath(nestedName);
+            if (std::filesystem::is_regular_file(nestedFull, ec) && !ec) {
+                const auto raw = readBinaryFileBytes(nestedFull);
+                if (auto extracted = PacketFallback::extractAvatarPendantImageFromArchive(raw)) {
+                    const auto outPath = defaultPendantImageCachePath(pendantId, extracted->extension);
+                    if (writeBinaryFileAtomic(outPath, extracted->data)) {
+                        return pathToUtf8(outPath);
+                    }
+                }
+            }
+        }
+    }
+    return {};
 }
 
 [[nodiscard]] inline auto readSmallTextFile(const std::filesystem::path& p) -> std::string {

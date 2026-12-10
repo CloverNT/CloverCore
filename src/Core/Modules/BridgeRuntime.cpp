@@ -155,6 +155,11 @@ public:
         return mOptions;
     }
 
+    [[nodiscard]] auto subscriberCount() const noexcept -> std::size_t {
+        std::lock_guard lock(mSubMutex);
+        return mSubscribers ? mSubscribers->size() : 0;
+    }
+
     void detachRuntime() noexcept {
         close();
         std::lock_guard subLock(mSubMutex);
@@ -1634,6 +1639,69 @@ auto BridgeRuntime::clearPlugin(const std::string_view ownerKey) -> Expected<voi
     }
 
     return {};
+}
+
+auto BridgeRuntime::inspect() const -> std::vector<InspectPluginNamespace> {
+    std::shared_lock                    lock(mMutex);
+    std::vector<InspectPluginNamespace> out;
+    out.reserve(mNamespaces.size());
+    for (const auto& [plugin, ns]: mNamespaces) {
+        InspectPluginNamespace item;
+        item.plugin = plugin;
+        item.exposed.reserve(ns.exposed.size());
+        for (const auto& [name, entry]: ns.exposed) {
+            item.exposed.push_back(InspectExposed{
+                    .name       = name,
+                    .ownerKey   = entry.ownerKey,
+                    .visibility = entry.visibility,
+            });
+        }
+        item.rpcs.reserve(ns.rpcs.size());
+        for (const auto& [name, entry]: ns.rpcs) {
+            Bridge::HandleOptions opts{};
+            bool                  wire = false;
+            if (entry.endpoint) {
+                opts = entry.endpoint->options();
+                wire = entry.endpoint->supportsWire();
+            }
+            item.rpcs.push_back(InspectRpc{
+                    .name         = name,
+                    .ownerKey     = entry.ownerKey,
+                    .visibility   = opts.visibility,
+                    .exposure     = opts.exposure,
+                    .execution    = opts.execution,
+                    .supportsWire = wire,
+            });
+        }
+        item.streams.reserve(ns.streams.size());
+        for (const auto& [name, ch]: ns.streams) {
+            if (!ch) {
+                continue;
+            }
+            const auto& opts = ch->options();
+            item.streams.push_back(InspectStream{
+                    .name            = name,
+                    .ownerKey        = std::string{ch->ownerKey()},
+                    .visibility      = opts.visibility,
+                    .exposure        = opts.exposure,
+                    .capacity        = opts.capacity,
+                    .maxBatchSize    = opts.maxBatchSize,
+                    .overflow        = opts.overflow,
+                    .subscriberCount = ch->subscriberCount(),
+            });
+        }
+        item.sharedMemories.reserve(ns.sharedMemories.size());
+        for (const auto& [name, entry]: ns.sharedMemories) {
+            item.sharedMemories.push_back(InspectSharedMemory{
+                    .name       = name,
+                    .ownerKey   = entry.ownerKey,
+                    .visibility = entry.visibility,
+                    .byteLength = entry.buffer.size(),
+            });
+        }
+        out.push_back(std::move(item));
+    }
+    return out;
 }
 
 auto BridgeRuntime::waitPluginIdle(const std::string_view ownerKey) -> Expected<void> {

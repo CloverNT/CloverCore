@@ -132,6 +132,15 @@ struct LogMessage {
     Utils::System::TimeWithMs time;
 };
 
+struct LogRecord {
+    std::uint64_t             seq{};
+    std::int64_t              timestampMs{};
+    LogLevel                  level{};
+    std::string               title;
+    std::string               text;
+    Utils::System::TimeWithMs time;
+};
+
 class CloverNT_API LogConsumer {
 public:
     virtual ~LogConsumer();
@@ -261,9 +270,17 @@ public:
     auto               erase(std::string_view title) const -> bool;
     [[nodiscard]] auto loggers() const -> std::vector<std::shared_ptr<Logger>>;
 
+    [[nodiscard]] auto addGlobalConsumer(std::shared_ptr<LogConsumer> consumer) const -> Expected<LogConsumerId>;
+    [[nodiscard]] auto removeGlobalConsumer(LogConsumerId id) const -> Expected<void>;
+    [[nodiscard]] auto recentLogs(std::size_t maxCount = 200) const -> std::vector<LogRecord>;
+
 private:
     LoggerRegistry();
     ~LoggerRegistry();
+
+    void recordAndAppendGlobalConsumers(LogMessage const&                          message,
+                                        std::vector<std::shared_ptr<LogConsumer>>& outConsumers) const;
+    friend class Logger;
 
     class Impl;
     std::unique_ptr<Impl> mImpl;

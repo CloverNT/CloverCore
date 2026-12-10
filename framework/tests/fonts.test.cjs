@@ -495,7 +495,7 @@ test("saved settings keep only well-formed values, and a plain string is a font 
 test("fonts are saved beside the file's other settings and read back", () => {
     const coreDir = fs.mkdtempSync(join(scratch, "core-"));
     const file = fonts.settingsFile(coreDir);
-    assert.equal(file, join(coreDir, "config", "ui.json"));
+    assert.equal(file, join(coreDir, "ui.json"));
     assert.deepEqual(fonts.readFonts(file), {
         ui: choice({}),
         mono: choice({}),

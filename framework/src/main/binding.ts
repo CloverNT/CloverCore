@@ -21,12 +21,70 @@ export interface JsUnitLifecycleEvent {
     readonly hasRenderer: boolean;
 }
 
+export interface DebugLogRecord {
+    readonly seq: number;
+    readonly timestampMs: number;
+    readonly time: string;
+    readonly level: number;
+    readonly levelName: string;
+    readonly title: string;
+    readonly text: string;
+}
+
+export interface DebugLoggerInfo {
+    readonly title: string;
+    readonly minLevel: number;
+    readonly minLevelName: string;
+}
+
+export interface DebugEventTopicInfo {
+    readonly topic: string;
+    readonly listenerCount: number;
+}
+
+export interface DebugBridgeNamespaceInfo {
+    readonly plugin: string;
+    readonly exposed: ReadonlyArray<{
+        readonly name: string;
+        readonly ownerKey: string;
+        readonly visibility: "public" | "private";
+    }>;
+    readonly rpcs: ReadonlyArray<{
+        readonly name: string;
+        readonly ownerKey: string;
+        readonly visibility: "public" | "private";
+        readonly exposure: "main" | "renderer";
+        readonly execution: "inline" | "jsThread" | "workerPool";
+        readonly supportsWire: boolean;
+    }>;
+    readonly streams: ReadonlyArray<{
+        readonly name: string;
+        readonly ownerKey: string;
+        readonly visibility: "public" | "private";
+        readonly exposure: "main" | "renderer";
+        readonly capacity: number;
+        readonly maxBatchSize: number;
+        readonly overflow: "dropOldest" | "dropNewest" | "coalesceLatest" | "block";
+        readonly subscriberCount: number;
+    }>;
+    readonly sharedMemories: ReadonlyArray<{
+        readonly name: string;
+        readonly ownerKey: string;
+        readonly visibility: "public" | "private";
+        readonly byteLength: number;
+    }>;
+}
+
 export interface CloverBinding {
     readonly version: string;
     readonly loaderVersion: string;
     readonly qqVersion: string;
     readonly coreDir: string;
     readonly pluginsDir: string;
+    readonly configDir?: string;
+    readonly dataDir?: string;
+    readonly coreConfigDir?: string;
+    readonly coreDataDir?: string;
     readonly pluginManager: PluginManager;
 
     getGuardLocked: () => number | null;
@@ -42,6 +100,20 @@ export interface CloverBinding {
     bridgeUnsubscribe: (subId: number) => boolean;
 
     setBridgeStreamSink: (sink: ((subId: number, batch: unknown[]) => void) | null) => void;
+
+    bridgeGet?: (targetPlugin: string, name: string) => unknown;
+
+    inspectBridge?: () => DebugBridgeNamespaceInfo[];
+
+    inspectEvents?: () => DebugEventTopicInfo[];
+
+    setLogSink?: (sink: ((entry: DebugLogRecord) => void) | null) => void;
+
+    getRecentLogs?: (limit?: number) => DebugLogRecord[];
+
+    listLoggers?: () => DebugLoggerInfo[];
+
+    setLoggerLevel?: (title: string, level: number) => boolean;
 
     getActiveJsUnits: () => ActiveJsUnit[];
 

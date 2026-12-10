@@ -42,6 +42,7 @@ export class SettingsPanel implements ViewContext {
             uiRegistry().subscribe(() => this.onRegistryChange()),
             subscribe(Channel.PluginsChanged, () => void this.refresh()),
             subscribe(Channel.GuardChanged, mask => this.store.setGuardMask(mask)),
+            subscribe(Channel.RemoteDebugStateChanged, state => this.store.setRemoteDebug(state)),
             subscribe(Channel.FontsChanged, fonts => this.store.setFonts(fonts)),
         ];
         void this.refresh();
