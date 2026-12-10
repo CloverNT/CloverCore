@@ -66,10 +66,20 @@ interface ImportedBinding {
     imported: string;
 }
 
-interface CompiledModule {
+type DependencyResolution =
+    | { external: true; specifier: string }
+    | { external: false; filePath: string };
+
+interface DiscoveredModule {
     id: string;
-    code: string;
+    filePath: string;
+    rawSource: string;
+    format: ModuleFormat | "json";
+    resolved: Map<string, DependencyResolution>;
+    async: boolean;
 }
+
+type ResolveDependency = (specifier: string, mode: "sync" | "async" | "dynamic") => string;
 
 export interface CompilePreloadOptions {
     ownerKey: string;
@@ -316,11 +326,143 @@ function isNonReferenceIdentifier(node: Identifier, parent: Node | null): boolea
     return false;
 }
 
+function nodeChildren(node: Node): Node[] {
+    const out: Node[] = [];
+    const record = node as unknown as Record<string, unknown>;
+    for (const val of Object.values(record)) {
+        if (Array.isArray(val)) {
+            for (const item of val) {
+                if (item && typeof item === "object" && "type" in item) {
+                    out.push(item as Node);
+                }
+            }
+        }
+        else if (val && typeof val === "object" && "type" in val) {
+            out.push(val as Node);
+        }
+    }
+    return out;
+}
+
+function moduleSourceValue(node: Node): string | null {
+    const source = (node as { source?: Node | null }).source;
+    if (!source || source.type !== "Literal") {
+        return null;
+    }
+    const value = (source as Literal).value;
+    return typeof value === "string"
+        ? value
+        : null;
+}
+
+function collectEsmDependencies(ast: Node): string[] {
+    const out: string[] = [];
+    const stack: Node[] = [ast];
+    while (stack.length > 0) {
+        const node = stack.pop()!;
+        if (
+            node.type === "ImportDeclaration"
+            || node.type === "ExportNamedDeclaration"
+            || node.type === "ExportAllDeclaration"
+        ) {
+            const value = moduleSourceValue(node);
+            if (value !== null) {
+                out.push(value);
+            }
+        }
+        else if (node.type === "ImportExpression") {
+            const source = (node as ImportExpression).source;
+            if (source.type === "Literal" && typeof source.value === "string") {
+                out.push(source.value);
+            }
+        }
+        for (const child of nodeChildren(node)) {
+            stack.push(child);
+        }
+    }
+    return out;
+}
+
+function collectCjsDependencies(ast: Node): string[] {
+    const out: string[] = [];
+    const stack: Node[] = [ast];
+    while (stack.length > 0) {
+        const node = stack.pop()!;
+        if (node.type === "CallExpression") {
+            const call = node as CallExpression;
+            const arg = call.arguments[0];
+            if (
+                call.callee.type === "Identifier"
+                && call.callee.name === "require"
+                && call.arguments.length === 1
+                && arg?.type === "Literal"
+                && typeof arg.value === "string"
+            ) {
+                out.push(arg.value);
+            }
+        }
+        for (const child of nodeChildren(node)) {
+            stack.push(child);
+        }
+    }
+    return out;
+}
+
+function esmHasTopLevelAwait(ast: Node): boolean {
+    const stack: Node[] = [ast];
+    while (stack.length > 0) {
+        const node = stack.pop()!;
+        if (
+            node.type === "FunctionDeclaration"
+            || node.type === "FunctionExpression"
+            || node.type === "ArrowFunctionExpression"
+        ) {
+            continue;
+        }
+        if (node.type === "AwaitExpression") {
+            return true;
+        }
+        if (node.type === "ForOfStatement" && (node as ForOfStatement).await === true) {
+            return true;
+        }
+        for (const child of nodeChildren(node)) {
+            stack.push(child);
+        }
+    }
+    return false;
+}
+
+function analyzeEsmSource(source: string): { deps: string[]; hasTla: boolean } {
+    const ast = parse(source, {
+        ecmaVersion: "latest",
+        sourceType: "module",
+    });
+    return {
+        deps: collectEsmDependencies(ast),
+        hasTla: esmHasTopLevelAwait(ast),
+    };
+}
+
+function analyzeCjsSource(source: string): string[] {
+    try {
+        const ast = parse(source, {
+            ecmaVersion: "latest",
+            sourceType: "script",
+            allowReturnOutsideFunction: true,
+        });
+        return collectCjsDependencies(ast);
+    }
+    catch {
+        return [];
+    }
+}
+
 function transformEsmModule(
     source: string,
     filePath: string,
     metaUrl: string,
-    resolveDep: (specifier: string) => string,
+    resolveDep: ResolveDependency,
+    asyncMode: boolean,
 ): string {
     const ast = parse(source, {
         ecmaVersion: "latest",
@@ -338,7 +480,7 @@ function transformEsmModule(
         if (stmt.type === "ImportDeclaration") {
             const imp = stmt;
             const spec = String(imp.source.value);
-            const reqExpr = resolveDep(spec);
+            const reqExpr = resolveDep(spec, asyncMode ? "async" : "sync");
             if (imp.specifiers.length === 0) {
                 patches.push({ start: imp.start, end: imp.end, text: `${reqExpr};` });
                 continue;
@@ -368,7 +510,7 @@ function transformEsmModule(
         else if (stmt.type === "ExportNamedDeclaration") {
             const exp = stmt;
             if (exp.source) {
-                const reqExpr = resolveDep(String(exp.source.value));
+                const reqExpr = resolveDep(String(exp.source.value), asyncMode ? "async" : "sync");
                 const reVar = `__re_${helperCounter++}`;
                 const lines = [`const ${reVar} = __toESM(${reqExpr});`];
                 for (const sp of exp.specifiers) {
@@ -419,7 +561,7 @@ function transformEsmModule(
         }
         else if (stmt.type === "ExportAllDeclaration") {
             const expAll = stmt;
-            const reqExpr = resolveDep(String(expAll.source.value));
+            const reqExpr = resolveDep(String(expAll.source.value), asyncMode ? "async" : "sync");
             if (expAll.exported) {
                 const nsVar = `__ns_${helperCounter++}`;
                 const exportedName = moduleExportName(expAll.exported);
@@ -456,11 +598,11 @@ function transformEsmModule(
             if (impExpr.source.type === "Literal") {
                 const lit = impExpr.source;
                 if (typeof lit.value === "string") {
-                    const reqExpr = resolveDep(lit.value);
+                    const reqExpr = resolveDep(lit.value, "dynamic");
                     patches.push({
                         start: node.start,
                         end: node.end,
-                        text: `Promise.resolve().then(() => __toESM(${reqExpr}))`,
+                        text: `${reqExpr}.then(__toESM)`,
                     });
                     return;
                 }
@@ -640,17 +782,19 @@ function transformEsmModule(
     const header = [
         "Object.defineProperty(__exports, \"__esModule\", { value: true });",
         `const __importMeta = ${metaJson};`,
-        ...exportDefs,
     ].join("\n");
+    const exportsBody = exportDefs.join("\n");
     const footer = [
         ...starExports,
         `//# sourceURL=${metaUrl}`,
     ].join("\n");
 
-    if (hasTopLevelAwait) {
-        return `function(__module, __exports, __req, __sandboxReq, __defExport, __toESM, __exportStar) {\n${header}\nreturn (async () => {\n${transformedBody}\n${footer}\n})();\n}`;
+    if (asyncMode || hasTopLevelAwait) {
+        // Export getters must be defined inside the async closure: they capture the module bindings, which live there.
+        // They run before the body so circular imports can read live bindings while this module is still awaiting.
+        return `function(__module, __exports, __req, __sandboxReq, __defExport, __toESM, __exportStar) {\n${header}\nreturn (async () => {\n${exportsBody}\n${transformedBody}\n${footer}\n})();\n}`;
     }
-    return `function(__module, __exports, __req, __sandboxReq, __defExport, __toESM, __exportStar) {\n${header}\n${transformedBody}\n${footer}\n}`;
+    return `function(__module, __exports, __req, __sandboxReq, __defExport, __toESM, __exportStar) {\n${header}\n${exportsBody}\n${transformedBody}\n${footer}\n}`;
 }
 
 function transformCjsModule(
@@ -724,11 +868,11 @@ export function compilePreloadBundle(options: CompilePreloadOptions): string {
         throw new Error(`Preload entry resolves outside plugin directory: ${options.entryPath}`);
     }
 
-    const modules = new Map<string, CompiledModule>();
+    const modules = new Map<string, DiscoveredModule>();
     const idByPath = new Map<string, string>();
     let nextId = 0;
 
-    const visit = (filePath: string): string => {
+    const discover = (filePath: string): string => {
         const existing = idByPath.get(filePath);
         if (existing !== undefined) {
             return existing;
@@ -738,49 +882,195 @@ export function compilePreloadBundle(options: CompilePreloadOptions): string {
 
         const ext = extname(filePath).toLowerCase();
         const rawSource = readFileSync(filePath, "utf8");
-        const metaUrl = computeMetaUrl(options.ownerKey, options.pluginDir, sdkDir, filePath);
-
+        const inSdk = sdkDir !== null && isPathInside(filePath, sdkDir);
+        let format: DiscoveredModule["format"];
         if (ext === ".json") {
-            modules.set(id, {
-                id,
-                code: `function(__module) { __module.exports = ${rawSource}; }`,
+            format = "json";
+        }
+        else if (inSdk) {
+            format = "esm";
+        }
+        else {
+            format = detectFileFormat(filePath, rawSource, {
+                pluginDir: options.pluginDir,
+                manifestFormat: options.manifestFormat,
             });
-            return id;
         }
 
-        const inSdk = sdkDir !== null && isPathInside(filePath, sdkDir);
-        const format = inSdk
-            ? "esm"
-            : detectFileFormat(filePath, rawSource, {
-                    pluginDir: options.pluginDir,
-                    manifestFormat: options.manifestFormat,
-                });
+        let analyzed: { deps: string[]; hasTla: boolean };
+        if (format === "esm") {
+            analyzed = analyzeEsmSource(rawSource);
+        }
+        else if (format === "cjs") {
+            analyzed = {
+                deps: analyzeCjsSource(rawSource),
+                hasTla: false,
+            };
+        }
+        else {
+            analyzed = { deps: [], hasTla: false };
+        }
 
-        const resolveDep = (specifier: string): string => {
-            const target = resolveImportSpecifier(specifier, filePath, options.pluginDir, sdkDir);
-            if (target.external) {
-                return `__sandboxReq(${JSON.stringify(target.specifier)})`;
-            }
-            const childId = visit(target.filePath);
-            return `__req(${JSON.stringify(childId)})`;
+        const record: DiscoveredModule = {
+            id,
+            filePath,
+            rawSource,
+            format,
+            resolved: new Map(),
+            async: analyzed.hasTla,
         };
+        modules.set(id, record);
 
-        const factoryCode = format === "esm"
-            ? transformEsmModule(rawSource, filePath, metaUrl, resolveDep)
-            : transformCjsModule(rawSource, filePath, metaUrl, resolveDep);
-        modules.set(id, { id, code: factoryCode });
+        for (const specifier of analyzed.deps) {
+            if (record.resolved.has(specifier)) {
+                continue;
+            }
+            const target = resolveImportSpecifier(specifier, filePath, options.pluginDir, sdkDir);
+            record.resolved.set(specifier, target);
+            if (!target.external) {
+                discover(target.filePath);
+            }
+        }
         return id;
     };
 
-    const entryId = visit(entryReal);
+    const entryId = discover(entryReal);
+
+    let propagated = true;
+    while (propagated) {
+        propagated = false;
+        for (const record of modules.values()) {
+            if (record.async) {
+                continue;
+            }
+            for (const target of record.resolved.values()) {
+                if (target.external) {
+                    continue;
+                }
+                const childId = idByPath.get(target.filePath);
+                const child = childId
+                    ? modules.get(childId)
+                    : undefined;
+                if (child?.async) {
+                    record.async = true;
+                    propagated = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    // Async modules await each other's completion, so a cycle would deadlock instead of settling.
+    const cycleStack: string[] = [];
+    const visited = new Set<string>();
+    const findCycle = (id: string): string[] | null => {
+        if (visited.has(id)) {
+            return null;
+        }
+        const record = modules.get(id);
+        if (!record?.async) {
+            return null;
+        }
+        const cycleStart = cycleStack.indexOf(id);
+        if (cycleStart !== -1) {
+            return [
+                ...cycleStack.slice(cycleStart),
+                id,
+            ];
+        }
+        cycleStack.push(id);
+        for (const target of record.resolved.values()) {
+            if (target.external) {
+                continue;
+            }
+            const childId = idByPath.get(target.filePath);
+            const cycle = childId
+                ? findCycle(childId)
+                : null;
+            if (cycle) {
+                return cycle;
+            }
+        }
+        cycleStack.pop();
+        visited.add(id);
+        return null;
+    };
+    let asyncCycle: string[] | null = null;
+    for (const id of modules.keys()) {
+        asyncCycle = findCycle(id);
+        if (asyncCycle) {
+            break;
+        }
+    }
+    if (asyncCycle) {
+        const chain = asyncCycle.map(id => modules.get(id)!.filePath).join(" -> ");
+        throw new Error(`Preload top-level-await modules form a cycle: ${chain}`);
+    }
+
+    for (const record of modules.values()) {
+        if (record.format !== "cjs") {
+            continue;
+        }
+        for (const [specifier, target] of record.resolved) {
+            if (target.external) {
+                continue;
+            }
+            const childId = idByPath.get(target.filePath);
+            const child = childId
+                ? modules.get(childId)
+                : undefined;
+            if (child?.async) {
+                throw new Error(
+                    `Preload CommonJS module "${record.filePath}" cannot require top-level-await module "${specifier}"`,
+                );
+            }
+        }
+    }
+
+    const entryRecord = modules.get(entryId)!;
+
+    const resolveDep = (record: DiscoveredModule): ResolveDependency => (specifier, mode) => {
+        const target = record.resolved.get(specifier);
+        if (!target) {
+            throw new Error(`Unresolved preload import "${specifier}" from "${record.filePath}"`);
+        }
+        if (target.external) {
+            return `__sandboxReq(${JSON.stringify(target.specifier)})`;
+        }
+        const childId = idByPath.get(target.filePath);
+        if (!childId) {
+            throw new Error(`Unresolved preload module "${target.filePath}"`);
+        }
+        const ref = `__req(${JSON.stringify(childId)})`;
+        if (mode === "sync") {
+            return ref;
+        }
+        const asyncRef = `__reqAsync(${JSON.stringify(childId)})`;
+        return mode === "dynamic"
+            ? asyncRef
+            : `await ${asyncRef}`;
+    };
+
     const registryEntries = [
         ...modules.values(),
     ]
-        .map(m => `${JSON.stringify(m.id)}: ${m.code}`)
+        .map(record => {
+            if (record.format === "json") {
+                return `${JSON.stringify(record.id)}: function(__module) { __module.exports = ${record.rawSource}; }`;
+            }
+            const metaUrl = computeMetaUrl(options.ownerKey, options.pluginDir, sdkDir, record.filePath);
+            const dep = resolveDep(record);
+            const code = record.format === "esm"
+                ? transformEsmModule(record.rawSource, record.filePath, metaUrl, dep, record.async)
+                : transformCjsModule(record.rawSource, record.filePath, metaUrl, spec => dep(spec, "sync"));
+            return `${JSON.stringify(record.id)}: ${code}`;
+        })
         .join(",\n");
 
     const bundle = [
-        "(function(__hostRequire, __cloverContext) {",
+        entryRecord.async
+            ? "(async function(__hostRequire, __cloverContext) {"
+            : "(function(__hostRequire, __cloverContext) {",
         "  const __cache = Object.create(null);",
         "  const __hasOwn = Object.prototype.hasOwnProperty;",
         "  function __sandboxReq(spec) {",
@@ -817,21 +1107,36 @@ export function compilePreloadBundle(options: CompilePreloadOptions): string {
         `  const __modules = {\n${registryEntries}\n  };`,
         "  function __req(id) {",
         "    if (__cache[id]) return __cache[id].exports;",
-        "    const mod = __cache[id] = { id, loaded: false, exports: {} };",
-        "    __modules[id](mod, mod.exports, __req, __sandboxReq, __defExport, __toESM, __exportStar);",
+        "    const mod = __cache[id] = { id, loaded: false, exports: {}, pending: null };",
+        "    const ret = __modules[id](mod, mod.exports, __req, __sandboxReq, __defExport, __toESM, __exportStar);",
+        "    if (ret && typeof ret.then === \"function\") mod.pending = ret;",
         "    mod.loaded = true;",
         "    return mod.exports;",
         "  }",
-        `  const __entryExports = __req(${JSON.stringify(entryId)});`,
-        "  const __cand = (__entryExports && typeof __entryExports === \"object\" && \"default\" in __entryExports) ? __entryExports.default : __entryExports;",
-        "  if (typeof __cand === \"function\") {",
-        "    __cand(__cloverContext);",
-        "  } else if (__cand && typeof __cand === \"object\" && typeof __cand.onLoad === \"function\") {",
-        "    __cand.onLoad(__cloverContext);",
-        "  } else if (__entryExports && typeof __entryExports === \"object\" && typeof __entryExports.onLoad === \"function\") {",
-        "    __entryExports.onLoad(__cloverContext);",
+        "  function __reqAsync(id) {",
+        "    const exports = __req(id);",
+        "    const mod = __cache[id];",
+        "    return mod.pending ? mod.pending.then(() => mod.exports) : Promise.resolve(exports);",
         "  }",
-        "  return __entryExports;",
+        "  function __run(__exports) {",
+        "    const __cand = (__exports && typeof __exports === \"object\" && \"default\" in __exports) ? __exports.default : __exports;",
+        "    if (typeof __cand === \"function\") return __cand(__cloverContext);",
+        "    const __owner = (__cand && typeof __cand === \"object\" && typeof __cand.onLoad === \"function\")",
+        "      ? __cand",
+        "      : (__exports && typeof __exports === \"object\" && typeof __exports.onLoad === \"function\") ? __exports : null;",
+        "    if (!__owner) return undefined;",
+        "    const __cleanup = __owner.onLoad(__cloverContext);",
+        "    if (typeof __owner.onUnload !== \"function\") return __cleanup;",
+        "    return async () => {",
+        "      const __fn = await __cleanup;",
+        "      if (typeof __fn === \"function\") await __fn();",
+        "      await __owner.onUnload();",
+        "    };",
+        "  }",
+        entryRecord.async
+            ? `  const __entryExports = await __reqAsync(${JSON.stringify(entryId)});`
+            : `  const __entryExports = __req(${JSON.stringify(entryId)});`,
+        "  return __run(__entryExports);",
         "})",
     ].join("\n");
 

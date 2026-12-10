@@ -65,7 +65,7 @@ function assertAllowedChannel(channel: unknown, mode: "invoke" | "send" | "on"):
     }
 }
 
-const api = {
+const api: Omit<PreloadCloverApi, "bridge"> = {
     log: (scope: string) => makeLogger(sink, scope),
     invoke: (channel: string, ...args: unknown[]) => {
         assertAllowedChannel(channel, "invoke");
@@ -89,9 +89,7 @@ const api = {
 };
 
 const preloadBridge = createPluginBridgeApi({
-    invoke: api.invoke as Parameters<typeof createPluginBridgeApi>[0] extends infer T
-        ? T extends { invoke: infer I } ? I : never
-        : never,
+    invoke: api.invoke,
     subscribe: api.on as Parameters<typeof createPluginBridgeApi>[0] extends infer T
         ? T extends { subscribe: infer S } ? S : never
         : never,
@@ -101,6 +99,49 @@ const preloadApi: PreloadCloverApi = {
     ...api,
     bridge: preloadBridge,
 };
+
+interface PreloadLifecycle {
+    cleanup?: () => unknown;
+    disposed: boolean;
+}
+
+const preloadLifecycles = new Map<string, PreloadLifecycle>();
+
+function runPreloadCleanup(name: string, cleanup: () => unknown): void {
+    try {
+        const result = cleanup();
+        if (result && typeof (result as PromiseLike<unknown>).then === "function") {
+            void Promise.resolve(result).catch((error: unknown) => {
+                sink(LogLevel.Error, `clovernt:${name}`, `preload cleanup failed: ${errorMessage(error)}`);
+            });
+        }
+    }
+    catch (error: unknown) {
+        sink(LogLevel.Error, `clovernt:${name}`, `preload cleanup failed: ${errorMessage(error)}`);
+    }
+}
+
+function registerPreloadResult(name: string, result: unknown): void {
+    const state = preloadLifecycles.get(name) ?? { disposed: false };
+    preloadLifecycles.set(name, state);
+    const register = (cleanup: unknown): void => {
+        if (typeof cleanup !== "function") {
+            return;
+        }
+        if (state.disposed) {
+            runPreloadCleanup(name, cleanup as () => unknown);
+            return;
+        }
+        state.cleanup = cleanup as () => unknown;
+    };
+    if (result && typeof (result as PromiseLike<unknown>).then === "function") {
+        void Promise.resolve(result).then(register, (error: unknown) => {
+            sink(LogLevel.Error, `clovernt:${name}`, `preload entry failed: ${errorMessage(error)}`);
+        });
+        return;
+    }
+    register(result);
+}
 
 const trusted = isTrustedOrigin(location.origin);
 // Electron extends process in preload; node:process is the bare module instance.
@@ -116,6 +157,28 @@ if (trusted) {
         contextBridge.exposeInMainWorld("__clovernt_ipc__", api);
     }
 
+    ipcRenderer.on(Channel.PreloadUnload, (_event, names: unknown) => {
+        if (!Array.isArray(names)) {
+            return;
+        }
+        for (const name of names) {
+            if (typeof name !== "string") {
+                continue;
+            }
+            const state = preloadLifecycles.get(name);
+            if (!state) {
+                preloadLifecycles.set(name, { disposed: true });
+                continue;
+            }
+            state.disposed = true;
+            const cleanup = state.cleanup;
+            state.cleanup = undefined;
+            if (cleanup) {
+                runPreloadCleanup(name, cleanup);
+            }
+        }
+    });
+
     if (typeof ipcRenderer.sendSync === "function") {
         try {
             const preloadEntries = ipcRenderer.sendSync(Channel.PreloadEntries) as PreloadEntry[] | undefined;
@@ -130,7 +193,7 @@ if (trusted) {
                         // eslint-disable-next-line no-eval -- executes main-compiled preload module graph in isolated world
                         const factory = (0, eval)(entry.code) as (req: NodeRequire, ctx: CloverPreloadContext) => unknown;
 
-                        factory(require, entryCtx);
+                        registerPreloadResult(entry.name, factory(require, entryCtx));
                     }
                     catch (error: unknown) {
                         sink(LogLevel.Error, `clovernt:${entry.name}`, `preload entry failed: ${errorMessage(error)}`);

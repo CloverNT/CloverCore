@@ -211,6 +211,14 @@ export type {
     RendererPluginSetup,
     TypedPluginConfig,
 } from "./plugin";
+export { definePreload } from "./preload";
+export type {
+    PreloadCleanup,
+    PreloadDefinition,
+    PreloadHooks,
+    PreloadSetup,
+    PreloadSetupResult,
+} from "./preload";
 export { clovernt, cloverntPreload, cloverntRenderer } from "./runtime";
 export type { CloverApi, Deasync, MainCloverApi, PreloadCloverApi, RendererCloverApi } from "./runtime";
 export type {

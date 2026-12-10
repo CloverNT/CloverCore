@@ -38,6 +38,7 @@ test("published SDK resolves in a downstream plugin without exposing framework D
         "decodeWire",
         "decodeWireArgs",
         "definePlugin",
+        "definePreload",
         "definePreloadPlugin",
         "defineRendererPlugin",
         "encodeWire",
@@ -121,8 +122,9 @@ test("published SDK resolves in a downstream plugin without exposing framework D
     assert.deepEqual(builtinElectron.BrowserWindow.getAllWindows(), []);
 
     writeFileSync(join(consumer, "consumer.ts"), [
-        "import {ChatType, clovernt, decodeWire, definePlugin, encodeWire, EventPriority, MessageBuilder, nt, Peers, seg, Wire, type Bridge, type CloverBuiltinEventMap, type CloverContext, type CloverRendererBridgeApi, type HostEnvironment, type InferWire, type NtClientApi, type Packet, type PluginListing, type SettingsPageConfig, type SettingsPagePlacement} from \"@clovernt/sdk\";",
+        "import {ChatType, clovernt, decodeWire, definePlugin, definePreload, encodeWire, EventPriority, MessageBuilder, nt, Peers, seg, Wire, type Bridge, type CloverBuiltinEventMap, type CloverContext, type CloverRendererBridgeApi, type HostEnvironment, type InferWire, type NtClientApi, type Packet, type PluginListing, type PreloadCleanup, type PreloadHooks, type PreloadSetup, type SettingsPageConfig, type SettingsPagePlacement} from \"@clovernt/sdk\";",
         "import {nt as subpathNt} from \"@clovernt/sdk/nt\";",
+        "import {definePreload as subpathDefinePreload} from \"@clovernt/sdk/preload\";",
         "import {MessageBuilder as SubpathBuilder, seg as subpathSeg} from \"@clovernt/sdk/msg\";",
         "import {msg as virtMsg, auth as virtAuth, friend as virtFriend, user as virtUser, isReady as virtReady} from \"clover:nt\";",
         "import {on as virtOn, EventPriority as VirtPrio} from \"clover:events\";",
@@ -265,6 +267,14 @@ test("published SDK resolves in a downstream plugin without exposing framework D
         "void cloverntRenderer.runtime.setGuard;",
         "// @ts-expect-error The fonts are \"ui\" and \"mono\".",
         "void cloverntRenderer.fonts.set(\"emoji\", {family: \"x\"});",
+        "const subpathEntry: PreloadSetup = subpathDefinePreload((ctx: PreloadCloverApi): PreloadCleanup => () => void ctx.invoke(\"x\")); void subpathEntry;",
+        "const preloadEntry: PreloadSetup = definePreload((ctx) => () => void ctx.send(\"bye\")); void preloadEntry;",
+        "const preloadBridgeApi: CloverPreloadContext = {} as CloverPreloadContext; void preloadBridgeApi.bridge;",
+        "const preloadHooks: PreloadHooks = definePreload({onLoad: (ctx) => void ctx.log(\"p\").info(\"up\"), onUnload: () => {}}); void preloadHooks;",
+        "// @ts-expect-error Preload entries receive the preload context, not CloverContext.",
+        "definePreload((ctx: CloverContext) => {});",
+        "// @ts-expect-error The preload cleanup takes no preload context.",
+        "definePreload({onLoad: () => {}, onUnload: (ctx: PreloadCloverApi) => ctx});",
         "// @ts-expect-error Framework UI channels are not SDK exports.",
         "import type {Channel} from \"@clovernt/sdk\";",
         "// @ts-expect-error Framework IPC DTOs are not SDK exports.",

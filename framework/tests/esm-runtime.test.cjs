@@ -142,6 +142,212 @@ test("compilePreloadBundle preserves ESM live bindings, circular imports, SDK im
     });
 });
 
+function rejectSandboxRequire(id) {
+    throw new Error(`unexpected sandbox require: ${id}`);
+}
+
+function noopUnsubscribe() {}
+
+function runPreload(files, entryName, ctx) {
+    const coreDir = resolve(__dirname, "..", "..");
+    const pluginDir = fs.mkdtempSync(join(scratch, "preload-run-"));
+    for (const [name, source] of Object.entries(files)) {
+        fs.writeFileSync(join(pluginDir, name), source);
+    }
+    const code = helpers.compilePreloadBundle({
+        ownerKey: "LifecyclePlugin",
+        pluginDir,
+        entryPath: join(pluginDir, entryName),
+        coreDir,
+        epoch: 1,
+    });
+    const factory = vm.runInNewContext(code, { Object, Promise, JSON, console });
+    return factory(rejectSandboxRequire, ctx);
+}
+
+function recordingContext() {
+    const sent = [];
+    return {
+        sent,
+        ctx: {
+            log: () => ({}),
+            invoke: () => Promise.resolve(),
+            send: (...args) => sent.push(args),
+            on: () => noopUnsubscribe,
+        },
+    };
+}
+
+test("preload function entry returns its cleanup function", () => {
+    const { sent, ctx } = recordingContext();
+    const result = runPreload({
+        "preload.mjs": [
+            "export default function(ctx) {",
+            "  ctx.send('loaded');",
+            "  return () => ctx.send('cleaned');",
+            "}",
+        ].join("\n"),
+    }, "preload.mjs", ctx);
+
+    assert.deepEqual(sent, [
+        ["loaded"],
+    ]);
+    assert.equal(typeof result, "function");
+    result();
+    assert.deepEqual(sent, [
+        ["loaded"],
+        ["cleaned"],
+    ]);
+});
+
+test("preload entry may return a promise resolving to its cleanup", async () => {
+    const { sent, ctx } = recordingContext();
+    const result = runPreload({
+        "preload.mjs": [
+            "export default async function(ctx) {",
+            "  await Promise.resolve();",
+            "  ctx.send('loaded');",
+            "  return () => ctx.send('cleaned');",
+            "}",
+        ].join("\n"),
+    }, "preload.mjs", ctx);
+
+    const cleanup = await result;
+    assert.equal(typeof cleanup, "function");
+    assert.deepEqual(sent, [
+        ["loaded"],
+    ]);
+    cleanup();
+    assert.deepEqual(sent, [
+        ["loaded"],
+        ["cleaned"],
+    ]);
+});
+
+test("preload object entry runs onLoad cleanup and onUnload", async () => {
+    const { sent, ctx } = recordingContext();
+    const result = runPreload({
+        "preload.mjs": [
+            "let api;",
+            "export default {",
+            "  onLoad(ctx) {",
+            "    api = ctx;",
+            "    ctx.send('load');",
+            "    return () => ctx.send('load-cleanup');",
+            "  },",
+            "  onUnload() { api.send('unload'); },",
+            "}",
+        ].join("\n"),
+    }, "preload.mjs", ctx);
+
+    assert.deepEqual(sent, [
+        ["load"],
+    ]);
+    await result();
+    assert.deepEqual(sent, [
+        ["load"],
+        ["load-cleanup"],
+        ["unload"],
+    ]);
+});
+
+test("preload entry with top-level await is dispatched after its module resolves", async () => {
+    const { sent, ctx } = recordingContext();
+    const result = runPreload({
+        "dep.mjs": [
+            "export const ready = await Promise.resolve(7);",
+        ].join("\n"),
+        "preload.mjs": [
+            "import { ready } from './dep.mjs';",
+            "export default function(ctx) { ctx.send('entry', ready); }",
+        ].join("\n"),
+    }, "preload.mjs", ctx);
+
+    await result;
+    assert.deepEqual(sent, [
+        ["entry", 7],
+    ]);
+});
+
+test("preload entry without top-level await still awaits a top-level-await dependency", async () => {
+    const { sent, ctx } = recordingContext();
+    const result = runPreload({
+        "dep.mjs": [
+            "export const ready = await Promise.resolve('dep-ready');",
+        ].join("\n"),
+        "preload.mjs": [
+            "import { ready } from './dep.mjs';",
+            "export function value() { return ready; }",
+            "export default function(ctx) { ctx.send('entry', value()); }",
+        ].join("\n"),
+    }, "preload.mjs", ctx);
+
+    await result;
+    assert.deepEqual(sent, [
+        ["entry", "dep-ready"],
+    ]);
+});
+
+test("preload dynamic import resolves to the imported module namespace", async () => {
+    const { sent, ctx } = recordingContext();
+    const result = runPreload({
+        "dep.mjs": [
+            "export const value = 'dynamic';",
+        ].join("\n"),
+        "preload.mjs": [
+            "export default async function(ctx) {",
+            "  const mod = await import('./dep.mjs');",
+            "  ctx.send('dyn', mod.value);",
+            "}",
+        ].join("\n"),
+    }, "preload.mjs", ctx);
+
+    await result;
+    assert.deepEqual(sent, [
+        ["dyn", "dynamic"],
+    ]);
+});
+
+test("preload top-level-await modules in a cycle fail at compile time", () => {
+    const coreDir = resolve(__dirname, "..", "..");
+    const pluginDir = fs.mkdtempSync(join(scratch, "preload-tla-cycle-"));
+    fs.writeFileSync(join(pluginDir, "a.mjs"), [
+        "import { b } from './b.mjs';",
+        "export const a = 'a';",
+        "export const both = () => a + b;",
+        "await Promise.resolve();",
+    ].join("\n"));
+    fs.writeFileSync(join(pluginDir, "b.mjs"), [
+        "import { a } from './a.mjs';",
+        "export const b = 'b';",
+        "export const seen = () => a;",
+        "await Promise.resolve();",
+    ].join("\n"));
+
+    assert.throws(() => helpers.compilePreloadBundle({
+        ownerKey: "LifecyclePlugin",
+        pluginDir,
+        entryPath: join(pluginDir, "a.mjs"),
+        coreDir,
+        epoch: 1,
+    }), /top-level-await modules form a cycle/);
+});
+
+test("preload CommonJS entry cannot require a top-level-await module", () => {
+    const coreDir = resolve(__dirname, "..", "..");
+    const pluginDir = fs.mkdtempSync(join(scratch, "preload-cjs-tla-"));
+    fs.writeFileSync(join(pluginDir, "dep.mjs"), "export const ready = await Promise.resolve(1);\n");
+    fs.writeFileSync(join(pluginDir, "preload.cjs"), "const dep = require('./dep.mjs');\nmodule.exports = () => dep;\n");
+
+    assert.throws(() => helpers.compilePreloadBundle({
+        ownerKey: "LifecyclePlugin",
+        pluginDir,
+        entryPath: join(pluginDir, "preload.cjs"),
+        coreDir,
+        epoch: 1,
+    }), /cannot require top-level-await module/);
+});
+
 test("resolveCloverUrlToFile serves active SDK and plugin files with @v<epoch> and blocks traversal", () => {
     const root = fs.mkdtempSync(join(scratch, "proto-"));
     const sdkDir = join(root, "sdk");
