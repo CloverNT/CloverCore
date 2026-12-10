@@ -81,53 +81,40 @@ export interface CloverBinding {
     readonly qqVersion: string;
     readonly coreDir: string;
     readonly pluginsDir: string;
-    readonly configDir?: string;
-    readonly dataDir?: string;
-    readonly coreConfigDir?: string;
-    readonly coreDataDir?: string;
+    readonly configDir: string;
+    readonly dataDir: string;
+    readonly coreConfigDir: string;
+    readonly coreDataDir: string;
     readonly pluginManager: PluginManager;
 
     getGuardLocked: () => number | null;
-
     setGuardLocked: (families: number, locked: boolean) => Promise<GuardSetResult>;
 
     bridgeInvoke: (targetPlugin: string, name: string, callArgs: unknown[]) => Promise<unknown>;
-
     bridgeInvokeWire: (targetPlugin: string, name: string, frame: Uint8Array) => Promise<Uint8Array>;
-
     bridgeSubscribe: (targetPlugin: string, name: string) => number;
-
     bridgeUnsubscribe: (subId: number) => boolean;
-
     setBridgeStreamSink: (sink: ((subId: number, batch: unknown[]) => void) | null) => void;
+    bridgeGet: (targetPlugin: string, name: string) => unknown;
 
-    bridgeGet?: (targetPlugin: string, name: string) => unknown;
+    inspectBridge: () => DebugBridgeNamespaceInfo[];
+    inspectEvents: () => DebugEventTopicInfo[];
 
-    inspectBridge?: () => DebugBridgeNamespaceInfo[];
-
-    inspectEvents?: () => DebugEventTopicInfo[];
-
-    setLogSink?: (sink: ((entry: DebugLogRecord) => void) | null) => void;
-
-    getRecentLogs?: (limit?: number) => DebugLogRecord[];
-
-    listLoggers?: () => DebugLoggerInfo[];
-
-    setLoggerLevel?: (title: string, level: number) => boolean;
+    setLogSink: (sink: ((entry: DebugLogRecord) => void) | null) => void;
+    getRecentLogs: (limit?: number) => DebugLogRecord[];
+    listLoggers: () => DebugLoggerInfo[];
+    setLoggerLevel: (title: string, level: number) => boolean;
 
     getActiveJsUnits: () => ActiveJsUnit[];
-
     setLifecycleHook: (hook: ((event: JsUnitLifecycleEvent) => void) | null) => void;
-
-    setContextDecorator?: (
+    setContextDecorator: (
         decorator: ((
             ctx: Record<string, unknown>,
             ownerKey: string,
             registerCleanup: (fn: () => void) => boolean,
         ) => void) | null,
     ) => void;
-
-    resolveCallerOwner?: () => string;
+    resolveCallerOwner: () => string;
 }
 
 export function loadBinding(): CloverBinding {

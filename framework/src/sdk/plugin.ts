@@ -11,6 +11,7 @@ import type {
     ReadyEvent,
 } from "../clovernt.gen";
 import type { CloverEvents } from "./events";
+import type { PreloadCloverApi, RendererCloverApi } from "./runtime";
 import type { Cleanup, CloverIpcApi, CloverWindowsApi } from "./shared/hooks";
 import type { CloverLogger } from "./shared/log";
 
@@ -82,5 +83,47 @@ export type PluginDefinition = PluginHooks | PluginSetup;
 export function definePlugin(setup: PluginSetup): PluginSetup;
 export function definePlugin<T extends PluginHooks>(hooks: T): T;
 export function definePlugin(plugin: PluginDefinition): PluginDefinition {
+    return plugin;
+}
+
+export interface CloverPreloadContext extends PreloadCloverApi {
+    readonly name: string;
+    readonly logger: CloverLogger;
+}
+
+export interface PreloadPluginHooks {
+    onLoad: (ctx: CloverPreloadContext) => unknown;
+}
+
+export type PreloadPluginSetup = (ctx: CloverPreloadContext) => unknown;
+
+export type PreloadPluginDefinition = PreloadPluginHooks | PreloadPluginSetup;
+
+export function definePreloadPlugin(setup: PreloadPluginSetup): PreloadPluginSetup;
+export function definePreloadPlugin<T extends PreloadPluginHooks>(hooks: T): T;
+export function definePreloadPlugin(plugin: PreloadPluginDefinition): PreloadPluginDefinition {
+    return plugin;
+}
+
+export interface CloverRendererContext extends RendererCloverApi {
+    readonly name: string;
+    readonly logger: CloverLogger;
+
+    onUnload: (fn: () => unknown) => Cleanup;
+}
+
+export interface RendererPluginHooks {
+    onLoad: (ctx: CloverRendererContext) => unknown;
+
+    onUnload?: () => unknown;
+}
+
+export type RendererPluginSetup = (ctx: CloverRendererContext) => unknown | (() => unknown);
+
+export type RendererPluginDefinition = RendererPluginHooks | RendererPluginSetup;
+
+export function defineRendererPlugin(setup: RendererPluginSetup): RendererPluginSetup;
+export function defineRendererPlugin<T extends RendererPluginHooks>(hooks: T): T;
+export function defineRendererPlugin(plugin: RendererPluginDefinition): RendererPluginDefinition {
     return plugin;
 }

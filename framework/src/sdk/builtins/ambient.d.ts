@@ -29,6 +29,11 @@ declare module "clover:storage" {
     export { default } from "@clovernt/sdk/builtins/storage";
 }
 
+declare module "clover:preload" {
+    export * from "@clovernt/sdk/builtins/preload";
+    export { default } from "@clovernt/sdk/builtins/preload";
+}
+
 declare module "clover:renderer" {
     export * from "@clovernt/sdk/builtins/renderer";
     export { default } from "@clovernt/sdk/builtins/renderer";

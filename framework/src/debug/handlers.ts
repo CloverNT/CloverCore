@@ -22,7 +22,6 @@ import {
     parseJsonRpcMessage,
     RpcError,
     RpcErrorCode,
-    serializeValue,
 } from "./codec";
 
 const PACKET_TOPIC_MAP: Record<string, string> = {
@@ -287,7 +286,6 @@ export function createMethodHandlers(hub: DebugSessionHub): Map<string, MethodHa
     // --- runtime ---
     register("runtime.info", () => {
         const { electron, chrome, node, v8 } = process.versions;
-        const env = cloverGlobal.env;
         return {
             mode: adapter.mode,
             hasUI: adapter.hasUI,
@@ -296,17 +294,17 @@ export function createMethodHandlers(hub: DebugSessionHub): Map<string, MethodHa
             qqVersion: binding.qqVersion,
             coreDir: binding.coreDir,
             pluginsDir: binding.pluginsDir,
-            configDir: binding.configDir ?? env?.configDir ?? "",
-            dataDir: binding.dataDir ?? env?.dataDir ?? "",
-            coreConfigDir: binding.coreConfigDir ?? "",
-            coreDataDir: binding.coreDataDir ?? "",
-            logsDir: env?.logsDir ?? "",
+            configDir: binding.configDir,
+            dataDir: binding.dataDir,
+            coreConfigDir: binding.coreConfigDir,
+            coreDataDir: binding.coreDataDir,
+            logsDir: cloverGlobal.env.logsDir,
             platform: process.platform,
             arch: process.arch,
             osRelease: release(),
             pid: process.pid,
             uptimeSec: Math.floor(process.uptime()),
-            packetReady: Boolean(cloverGlobal.packet?.ready()),
+            packetReady: cloverGlobal.packet.ready(),
             versions: { electron, chrome, node, v8 },
         };
     });
@@ -448,17 +446,9 @@ export function createMethodHandlers(hub: DebugSessionHub): Map<string, MethodHa
         };
     });
 
-    register("logs.listLoggers", () => {
-        if (!binding.listLoggers) {
-            throw new RpcError(RpcErrorCode.Unavailable, "listLoggers binding is not available");
-        }
-        return binding.listLoggers();
-    });
+    register("logs.listLoggers", () => binding.listLoggers());
 
     register("logs.setLevel", params => {
-        if (!binding.setLoggerLevel) {
-            throw new RpcError(RpcErrorCode.Unavailable, "setLoggerLevel binding is not available");
-        }
         const title = requireString(params, "title");
         const level = parseLogLevel(params.level, 1);
         const updated = binding.setLoggerLevel(title, level);
@@ -534,22 +524,13 @@ export function createMethodHandlers(hub: DebugSessionHub): Map<string, MethodHa
     });
 
     // --- events ---
-    register("events.topics", () => {
-        if (!binding.inspectEvents) {
-            throw new RpcError(RpcErrorCode.Unavailable, "inspectEvents binding is not available");
-        }
-        return binding.inspectEvents();
-    });
+    register("events.topics", () => binding.inspectEvents());
 
     register("events.subscribe", (params, session) => {
-        const events = cloverGlobal.events;
-        if (!events) {
-            throw new RpcError(RpcErrorCode.Unavailable, "clovernt.events is not available");
-        }
+        const { events } = cloverGlobal;
         const topic = requireString(params, "topic");
         let localId = 0;
         const subId = events.monitor(topic, (...eventArgs: unknown[]) => {
-            // Trailing argument on CloverNT events may be EventControl; strip functions via serializeValue.
             session.notify("events.message", {
                 subscriptionId: localId,
                 topic,
@@ -571,30 +552,18 @@ export function createMethodHandlers(hub: DebugSessionHub): Map<string, MethodHa
     });
 
     register("events.emit", params => {
-        const events = cloverGlobal.events;
-        if (!events) {
-            throw new RpcError(RpcErrorCode.Unavailable, "clovernt.events is not available");
-        }
         const topic = requireString(params, "topic");
         const rawArgs = Array.isArray(params.args)
             ? params.args.map(arg => deserializeValue(arg))
             : [];
-        const delivered = events.emit(topic, ...rawArgs);
+        const delivered = cloverGlobal.events.emit(topic, ...rawArgs);
         return { delivered, topic };
     });
 
     // --- bridge ---
-    register("bridge.inspect", () => {
-        if (!binding.inspectBridge) {
-            throw new RpcError(RpcErrorCode.Unavailable, "inspectBridge binding is not available");
-        }
-        return binding.inspectBridge();
-    });
+    register("bridge.inspect", () => binding.inspectBridge());
 
     register("bridge.get", params => {
-        if (!binding.bridgeGet) {
-            throw new RpcError(RpcErrorCode.Unavailable, "bridgeGet binding is not available");
-        }
         const plugin = requireString(params, "plugin");
         const name = requireString(params, "name");
         const value = binding.bridgeGet(plugin, name);
@@ -637,10 +606,7 @@ export function createMethodHandlers(hub: DebugSessionHub): Map<string, MethodHa
 
     // --- nt ---
     register("nt.services", () => {
-        const nt = cloverGlobal.nt;
-        if (!nt || typeof nt !== "object") {
-            throw new RpcError(RpcErrorCode.Unavailable, "clovernt.nt is not available");
-        }
+        const { nt } = cloverGlobal;
         const services: Record<string, string[]> = {};
         const topMethods: string[] = [];
         const topKeys = new Set<string>(Object.keys(nt));
@@ -674,10 +640,7 @@ export function createMethodHandlers(hub: DebugSessionHub): Map<string, MethodHa
     });
 
     register("nt.call", async params => {
-        const nt = cloverGlobal.nt;
-        if (!nt || typeof nt !== "object") {
-            throw new RpcError(RpcErrorCode.Unavailable, "clovernt.nt is not available");
-        }
+        const { nt } = cloverGlobal;
         const serviceName = optionalString(params, "service");
         const methodName = requireString(params, "method");
         const rawArgs = Array.isArray(params.args)
@@ -712,18 +675,8 @@ export function createMethodHandlers(hub: DebugSessionHub): Map<string, MethodHa
 
     // --- packet ---
     register("packet.status", () => {
-        const packet = cloverGlobal.packet;
-        if (!packet) {
-            return {
-                available: false,
-                ready: false,
-                guardAvailable: false,
-                packetLocked: true,
-                credentialLocked: true,
-            };
-        }
+        const { packet } = cloverGlobal;
         return {
-            available: true,
             ready: packet.ready(),
             guardAvailable: packet.guardAvailable(),
             packetLocked: packet.packetLocked(),
@@ -732,10 +685,7 @@ export function createMethodHandlers(hub: DebugSessionHub): Map<string, MethodHa
     });
 
     register("packet.send", params => {
-        const packet = cloverGlobal.packet;
-        if (!packet) {
-            throw new RpcError(RpcErrorCode.Unavailable, "clovernt.packet is not available");
-        }
+        const { packet } = cloverGlobal;
         if (packet.packetLocked()) {
             throw new RpcError(RpcErrorCode.GuardLocked, "Packet API is locked by CloverGuard");
         }
@@ -749,10 +699,7 @@ export function createMethodHandlers(hub: DebugSessionHub): Map<string, MethodHa
     });
 
     register("packet.call", params => {
-        const packet = cloverGlobal.packet;
-        if (!packet) {
-            throw new RpcError(RpcErrorCode.Unavailable, "clovernt.packet is not available");
-        }
+        const { packet } = cloverGlobal;
         if (packet.packetLocked()) {
             throw new RpcError(RpcErrorCode.GuardLocked, "Packet API is locked by CloverGuard");
         }
@@ -767,11 +714,7 @@ export function createMethodHandlers(hub: DebugSessionHub): Map<string, MethodHa
     });
 
     register("packet.subscribe", (params, session) => {
-        const packet = cloverGlobal.packet;
-        const events = cloverGlobal.events;
-        if (!packet || !events) {
-            throw new RpcError(RpcErrorCode.Unavailable, "clovernt.packet or clovernt.events is not available");
-        }
+        const { packet, events } = cloverGlobal;
         const channel = optionalString(params, "channel") ?? "sso-recv";
         const topic = PACKET_TOPIC_MAP[channel];
         if (!topic) {
@@ -886,5 +829,3 @@ export function attachJsonRpcSession(
 
     return session;
 }
-
-export { serializeValue };

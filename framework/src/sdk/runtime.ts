@@ -77,14 +77,24 @@ export interface MainCloverApi {
     unregisterLoader: (id: string) => boolean;
 }
 
-export interface RendererCloverApi {
+export interface PreloadCloverApi {
+    readonly bridge: CloverRendererBridgeApi;
+
+    log: (scope: string) => CloverLogger;
+
+    invoke: (channel: string, ...args: unknown[]) => Promise<unknown>;
+
+    send: (channel: string, ...args: unknown[]) => void;
+
+    on: (channel: string, listener: (...args: unknown[]) => void) => () => void;
+}
+
+export interface RendererCloverApi extends PreloadCloverApi {
     readonly ui: CloverUiApi;
 
     readonly runtime: CloverRuntimeApi;
 
     readonly fonts: CloverFontsApi;
-
-    readonly bridge: CloverRendererBridgeApi;
 
     readonly page: CloverPageApi;
 
@@ -97,17 +107,9 @@ export interface RendererCloverApi {
     readonly vue: CloverVueApi;
 
     readonly chat: CloverChatApi;
-
-    log: (scope: string) => CloverLogger;
-
-    invoke: (channel: string, ...args: unknown[]) => Promise<unknown>;
-
-    send: (channel: string, ...args: unknown[]) => void;
-
-    on: (channel: string, listener: (...args: unknown[]) => void) => () => void;
 }
 
-export type CloverApi = MainCloverApi | RendererCloverApi;
+export type CloverApi = MainCloverApi | PreloadCloverApi | RendererCloverApi;
 
 /**
  * The runtime object installed by the framework, read on every access so a runtime installed after this copy loaded is
@@ -121,10 +123,23 @@ export function cloverntGlobal(): MainCloverApi {
     return installed;
 }
 
-/** The renderer runtime object (`window.clovernt`), or `undefined` outside a trusted renderer page. */
+/** The preload/renderer IPC runtime (`globalThis.clovernt`), or `undefined` outside a trusted QQ page. */
+export function preloadGlobal(): PreloadCloverApi | undefined {
+    const installed = cloverntGlobal() as unknown as Record<string, unknown>;
+    if (
+        typeof installed.invoke === "function"
+        && typeof installed.send === "function"
+        && typeof installed.on === "function"
+    ) {
+        return installed as unknown as PreloadCloverApi;
+    }
+    return undefined;
+}
+
+/** The renderer main-world runtime (`window.clovernt`), or `undefined` outside a trusted top-level renderer page. */
 export function rendererGlobal(): RendererCloverApi | undefined {
     const installed = cloverntGlobal() as unknown as Record<string, unknown>;
-    if ("ui" in installed || typeof installed.invoke === "function") {
+    if ("ui" in installed && typeof installed.invoke === "function") {
         return installed as unknown as RendererCloverApi;
     }
     return undefined;
@@ -135,6 +150,10 @@ export const clovernt: MainCloverApi = new Proxy({}, {
     set: (_target, property, value) => Reflect.set(cloverntGlobal(), property, value),
     has: (_target, property) => property in cloverntGlobal(),
 }) as MainCloverApi;
+
+export const cloverntPreload: PreloadCloverApi = new Proxy({}, {
+    get: (_target, property): unknown => Reflect.get(preloadGlobal() ?? {}, property),
+}) as PreloadCloverApi;
 
 export const cloverntRenderer: RendererCloverApi = new Proxy({}, {
     get: (_target, property): unknown => Reflect.get(rendererGlobal() ?? {}, property),

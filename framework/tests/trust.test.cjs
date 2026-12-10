@@ -161,6 +161,7 @@ async function runPreload(origin, {
     oopif = false,
     withIsMainFrame = true,
     slowBootstrap = false,
+    preloadEntries,
 } = {}) {
     const did = {
         exposed: [],
@@ -229,7 +230,10 @@ async function runPreload(origin, {
                 return Promise.reject(new Error(`unexpected ${channel}`));
             },
             on: channel => did.listened.push(channel),
-            send: channel => did.sent.push(channel),
+            send: (channel, ...args) => did.sent.push(channel, ...args),
+            sendSync: channel => channel === "clovernt:preload-entries"
+                ? preloadEntries
+                : undefined,
             removeListener() {},
         },
         webFrame,
@@ -319,6 +323,21 @@ test("main-world bootstrap succeeds when contextBridge defines non-configurable 
 });
 
 test("preload IPC bridge blocks internal Electron, QQNT, and native CloverNT channels", async () => {
+    const own = await runPreload("app://.", {
+        preloadEntries: [
+            {
+                name: "DemoPreload",
+                epoch: 1,
+                code: "(function(_req, ctx) { globalThis.__demoPreloadCtx = ctx; ctx.logger.info('ready'); })",
+            },
+        ],
+    });
+    assert.equal(typeof own.page.clovernt?.bridge?.plugin, "function");
+    assert.equal(own.page.__demoPreloadCtx?.name, "DemoPreload");
+    assert.equal(typeof own.page.__demoPreloadCtx?.logger?.info, "function");
+    assert.equal(typeof own.page.__demoPreloadCtx?.bridge?.plugin, "function");
+    assert.ok(own.did.sent.includes("DemoPreload"), "ctx.logger scopes logs to the preload plugin name");
+
     const { page, did } = await runPreload("app://.");
     const api = page.clovernt;
     for (const channel of [

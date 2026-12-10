@@ -195,16 +195,24 @@ export { ChatType, MessageBuilder, Peers, seg } from "./msg";
 export type { ChatTypeValue, ForwardNodeInput, PeerInput, Sendable, UinLike } from "./msg";
 
 export { nt } from "./nt";
-export { definePlugin } from "./plugin";
+export { definePlugin, definePreloadPlugin, defineRendererPlugin } from "./plugin";
 export type {
     CloverContext,
+    CloverPreloadContext,
+    CloverRendererContext,
     PluginDefinition,
     PluginHooks,
     PluginSetup,
+    PreloadPluginDefinition,
+    PreloadPluginHooks,
+    PreloadPluginSetup,
+    RendererPluginDefinition,
+    RendererPluginHooks,
+    RendererPluginSetup,
     TypedPluginConfig,
 } from "./plugin";
-export { clovernt, cloverntRenderer } from "./runtime";
-export type { CloverApi, Deasync, MainCloverApi, RendererCloverApi } from "./runtime";
+export { clovernt, cloverntPreload, cloverntRenderer } from "./runtime";
+export type { CloverApi, Deasync, MainCloverApi, PreloadCloverApi, RendererCloverApi } from "./runtime";
 export type {
     Cleanup,
     CloverChatApi,

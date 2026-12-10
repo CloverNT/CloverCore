@@ -1,3 +1,4 @@
+import type { CloverRendererContext } from "../../sdk/plugin";
 import type {
     Cleanup,
     CloverChatApi,
@@ -109,6 +110,7 @@ const IMPORT_MAP = {
         "@clovernt/sdk": "clover://sdk/sdk/index.js",
         "@clovernt/sdk/": "clover://sdk/sdk/",
         "clover:core": "clover://sdk/sdk/builtins/core.js",
+        "clover:preload": "clover://sdk/sdk/builtins/preload.js",
         "clover:renderer": "clover://sdk/sdk/builtins/renderer.js",
     },
 };
@@ -446,9 +448,47 @@ async function runSingleRendererEntry(entry: RendererEntry): Promise<void> {
         abortController: createPluginAbortController(),
     };
     activePlugins.set(entry.name, state);
-    const pluginCtx = entry.name === "clovernt-ui"
+    const registerOnUnload = (fn: () => unknown): Cleanup => {
+        if (typeof fn !== "function") {
+            throw new TypeError("onUnload expects a cleanup function");
+        }
+        if (activePlugins.get(entry.name) !== state) {
+            try {
+                void fn();
+            }
+            catch {
+                // ignore immediate cleanup error
+            }
+            return () => {};
+        }
+        let active = true;
+        const wrapped = () => {
+            if (!active) {
+                return;
+            }
+            active = false;
+            return fn();
+        };
+        state.cleanups.push(wrapped);
+        return () => {
+            if (!active) {
+                return;
+            }
+            active = false;
+            const idx = state.cleanups.indexOf(wrapped);
+            if (idx >= 0) {
+                state.cleanups.splice(idx, 1);
+            }
+        };
+    };
+    const pluginCtx: typeof cloverntGlobal | CloverRendererContext = entry.name === "clovernt-ui"
         ? cloverntGlobal
-        : createOwnerScopedClovernt(entry.name);
+        : {
+                ...createOwnerScopedClovernt(entry.name),
+                name: entry.name,
+                logger: ipc.log(entry.name),
+                onUnload: registerOnUnload,
+            };
 
     try {
         if (entry.mode === "esm") {
@@ -470,20 +510,20 @@ async function runSingleRendererEntry(entry: RendererEntry): Promise<void> {
             currentEvaluatingOwner = entry.name;
             try {
                 if (typeof candidate === "function") {
-                    const ret = await (candidate as (ctx: typeof cloverntGlobal) => unknown)(pluginCtx);
+                    const ret = await (candidate as (ctx: typeof pluginCtx) => unknown)(pluginCtx);
                     if (typeof ret === "function") {
                         state.cleanups.push(ret as () => unknown);
                     }
                 }
                 else if (candidate && typeof candidate === "object" && typeof (candidate as { onLoad?: unknown }).onLoad === "function") {
-                    const obj = candidate as { onLoad: (ctx: typeof cloverntGlobal) => unknown; onUnload?: () => unknown };
+                    const obj = candidate as { onLoad: (ctx: typeof pluginCtx) => unknown; onUnload?: () => unknown };
                     await obj.onLoad(pluginCtx);
                     if (typeof obj.onUnload === "function") {
                         state.cleanups.push(() => obj.onUnload!());
                     }
                 }
                 else if (typeof ns.onLoad === "function") {
-                    await (ns.onLoad as (ctx: typeof cloverntGlobal) => unknown)(pluginCtx);
+                    await (ns.onLoad as (ctx: typeof pluginCtx) => unknown)(pluginCtx);
                 }
                 if (typeof ns.onUnload === "function") {
                     state.cleanups.push(() => (ns.onUnload as () => unknown)());
@@ -501,7 +541,7 @@ async function runSingleRendererEntry(entry: RendererEntry): Promise<void> {
                     ? "clover://framework/clovernt-renderer.js"
                     : `clover://plugin/${encodeURIComponent(entry.name)}/renderer.cjs`;
                 // eslint-disable-next-line no-eval -- executes classic script entry in main world
-                const factory = (0, eval)(`(function(clovernt){\n${entry.source}\n})\n//# sourceURL=${sourceUrl}`) as (ctx: typeof cloverntGlobal) => unknown;
+                const factory = (0, eval)(`(function(clovernt){\n${entry.source}\n})\n//# sourceURL=${sourceUrl}`) as (ctx: typeof pluginCtx) => unknown;
                 const ret = await factory(pluginCtx);
                 if (typeof ret === "function") {
                     state.cleanups.push(ret as () => unknown);

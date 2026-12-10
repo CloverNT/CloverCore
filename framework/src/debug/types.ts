@@ -12,11 +12,11 @@ export interface DebugWindowInfo {
 }
 
 export interface DebugCloverGlobal {
-    env?: HostEnvironment;
-    events?: Events;
-    packet?: PacketApi;
-    nt?: Record<string, unknown>;
-    log?: (scope: string) => CloverLogger;
+    readonly env: HostEnvironment;
+    readonly events: Events;
+    readonly packet: PacketApi;
+    readonly nt: Record<string, unknown>;
+    readonly log: (scope: string) => CloverLogger;
 }
 
 export interface BridgeStreamSubscriptionHandle {
@@ -29,7 +29,7 @@ export interface DebugHostAdapter {
     readonly hasUI: boolean;
     readonly binding: CloverBinding;
     readonly cloverGlobal: DebugCloverGlobal;
-    readonly logger?: CloverLogger;
+    readonly logger: CloverLogger;
     listWindows: () => DebugWindowInfo[];
     reloadWindows: (filter?: { windowId?: number; kind?: string }) => number;
     evalInRenderer: (windowId: number, code: string, awaitPromise: boolean, timeoutMs: number) => Promise<unknown>;
@@ -48,10 +48,7 @@ export interface LogSubscriptionFilter {
 
 export interface DebugSessionHub {
     readonly adapter: DebugHostAdapter;
-    subscribeLogs: (
-        conn: WsConnection,
-        filter: LogSubscriptionFilter,
-    ) => number;
+    subscribeLogs: (conn: WsConnection, filter: LogSubscriptionFilter) => number;
     unsubscribeLogs: (conn: WsConnection, subId: number) => boolean;
     subscribePlugins: (conn: WsConnection) => number;
     unsubscribePlugins: (conn: WsConnection, subId: number) => boolean;

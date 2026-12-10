@@ -412,7 +412,16 @@ function createMockRuntime(mode = "desktop") {
         setLifecycleHook: () => {},
     };
 
+    const mockLogger = {
+        debug() {},
+        info() {},
+        warn() {},
+        error() {},
+        fatal() {},
+    };
+
     const cloverGlobal = {
+        log: () => mockLogger,
         env: {
             mode,
             hasUI: mode === "desktop",
@@ -489,6 +498,7 @@ function createMockRuntime(mode = "desktop") {
             hasUI: mode === "desktop",
             binding,
             cloverGlobal,
+            logger: mockLogger,
             listWindows: () => windows,
             reloadWindows: filter => {
                 reloadedCalls.push(filter);

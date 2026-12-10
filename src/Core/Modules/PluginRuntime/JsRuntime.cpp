@@ -646,10 +646,7 @@ void JsRuntime::State::abandonHandlesOffThread() noexcept {
         leaked->processObj              = std::move(mProcessObj);
         leaked->originalProcessDlopen   = std::move(mOriginalProcessDlopen);
         leaked->patchedProcessDlopen    = std::move(mPatchedProcessDlopen);
-        LogConsumerId logConsumerId = 0;
-        logConsumerId               = mLogSinkConsumerId;
-        mLogSinkConsumerId          = 0;
-        if (logConsumerId != 0) {
+        if (const auto logConsumerId = std::exchange(mLogSinkConsumerId, 0); logConsumerId != 0) {
             (void) LoggerRegistry::getInstance().removeGlobalConsumer(logConsumerId);
         }
         leaked->lifecycleNotifyHook     = std::move(mLifecycleNotifyHook);
@@ -815,9 +812,7 @@ void JsRuntime::State::detachState() {
 
     std::lock_guard lock(mMutex);
 
-    if (mLogSinkConsumerId != 0) {
-        const auto id      = mLogSinkConsumerId;
-        mLogSinkConsumerId = 0;
+    if (const auto id = std::exchange(mLogSinkConsumerId, 0); id != 0) {
         (void) LoggerRegistry::getInstance().removeGlobalConsumer(id);
     }
     if (mIsolate != nullptr && !mContext.IsEmpty() && !mHeadlessDebugShutdown.IsEmpty()) {

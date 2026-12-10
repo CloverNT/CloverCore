@@ -1,5 +1,5 @@
 import type { DebugCloverGlobal } from "../debug/types";
-import type { CloverIpcApi, CloverWindowsApi } from "../sdk/shared/hooks";
+import type { CloverIpcApi, CloverWindowKind, CloverWindowsApi } from "../sdk/shared/hooks";
 import type { CloverLogger } from "../sdk/shared/log";
 import { app, webContents } from "electron";
 import { RpcError, RpcErrorCode } from "../debug/codec";
@@ -15,14 +15,7 @@ import { installPluginEntries } from "./plugin-entries";
 import { collectPlugins, runPluginAction } from "./plugins";
 import { installCloverProtocol } from "./protocol";
 import { buildRuntimeInfo } from "./runtime-info";
-import {
-    completeFonts,
-    coreConfigDirectory,
-    migrateLegacyUiSettings,
-    readFonts,
-    saveFonts,
-    settingsFile,
-} from "./settings";
+import { completeFonts, readFonts, saveFonts, settingsFile } from "./settings";
 import { ensureSettingsWindowWidth } from "./settings-window";
 import { openTarget } from "./shell";
 import { listSystemFonts } from "./system-fonts";
@@ -37,16 +30,12 @@ import {
 const binding = loadBinding();
 const cloverGlobal = (globalThis as unknown as {
     clovernt: DebugCloverGlobal & {
-        log: (scope: string) => CloverLogger;
         ipc?: CloverIpcApi;
         windows?: CloverWindowsApi;
     };
 }).clovernt;
-const logger = cloverGlobal.log("clovernt-ui");
-const coreConfigDir = coreConfigDirectory(binding);
-const uiSettings = settingsFile(coreConfigDir);
-migrateLegacyUiSettings(uiSettings, binding.coreDir);
-
+const logger: CloverLogger = cloverGlobal.log("clovernt-ui");
+const uiSettings = settingsFile(binding.coreConfigDir);
 const bridgeStreamRouter = createBridgeStreamRouter(binding);
 
 installWindowsHook(logger);
@@ -56,11 +45,9 @@ installBridgeGateway(binding, handle, bridgeStreamRouter);
 installPluginEntries(binding, logger);
 
 function buildRendererEvalScript(code: string, awaitPromise: boolean): string {
-    const body = JSON.stringify(code);
-    const asyncFlag = awaitPromise ? "true" : "false";
     return String.raw`(() => {
-        const __code = ${body};
-        const __await = ${asyncFlag};
+        const __code = ${JSON.stringify(code)};
+        const __await = ${awaitPromise ? "true" : "false"};
         const __run = async () => {
             let __fn;
             try {
@@ -73,31 +60,32 @@ function buildRendererEvalScript(code: string, awaitPromise: boolean): string {
             const __res = __fn();
             return __await ? await __res : __res;
         };
-        const __safe = (v, depth = 0, seen = new WeakSet()) => {
-            if (v === null || typeof v === "boolean") return v;
+        const __cloneable = (v, depth = 0, seen = new WeakSet()) => {
+            if (v === null || typeof v === "boolean" || typeof v === "string") return v;
             if (typeof v === "number") return Number.isFinite(v) ? v : { $type: "number", value: String(v) };
-            if (typeof v === "string") return v.length > 65536 ? v.slice(0, 65536) + "...[truncated]" : v;
             if (typeof v === "undefined") return { $type: "undefined" };
             if (typeof v === "bigint") return { $type: "bigint", value: v.toString() };
             if (typeof v === "function") return { $type: "function", name: v.name || "anonymous" };
             if (v instanceof Error) return { $type: "error", name: v.name, message: v.message, stack: v.stack };
+            if (v instanceof Uint8Array) return v;
             if (typeof v !== "object") return String(v);
+            if (typeof Node !== "undefined" && v instanceof Node) return { $type: "domNode", nodeName: v.nodeName };
             if (seen.has(v)) return { $type: "circular" };
             if (depth >= 6) return { $type: "maxDepth", tag: Object.prototype.toString.call(v) };
             seen.add(v);
             try {
-                if (Array.isArray(v)) return v.slice(0, 200).map(item => __safe(item, depth + 1, seen));
+                if (Array.isArray(v)) return v.slice(0, 200).map(item => __cloneable(item, depth + 1, seen));
                 const out = {};
                 for (const k of Object.keys(v).slice(0, 100)) {
-                    try { out[k] = __safe(v[k], depth + 1, seen); }
+                    try { out[k] = __cloneable(v[k], depth + 1, seen); }
                     catch (e) { out[k] = { $type: "getterError", message: String(e) }; }
                 }
                 return out;
             } finally { seen.delete(v); }
         };
         return __run().then(
-            value => ({ ok: true, value: __safe(value) }),
-            error => ({ ok: false, error: __safe(error) }),
+            value => ({ ok: true, value: __cloneable(value) }),
+            error => ({ ok: false, error: __cloneable(error) }),
         );
     })()`;
 }
@@ -108,8 +96,7 @@ async function evalInRendererWindow(
     awaitPromise: boolean,
     timeoutMs: number,
 ): Promise<unknown> {
-    const trusted = listWindows().some(win => win.id === windowId);
-    if (!trusted) {
+    if (!listWindows().some(win => win.id === windowId)) {
         throw new RpcError(RpcErrorCode.ActionFailed, `Window ${windowId} not found or not trusted`);
     }
     const contents = webContents.fromId(windowId);
@@ -166,10 +153,9 @@ const remoteDebug = new RemoteDebugController(
                 target.reload();
                 return 1;
             }
-            if (filter?.kind) {
-                return reloadWindows({ kind: filter.kind as Parameters<typeof reloadWindows>[0] extends { kind?: infer K } ? K : never });
-            }
-            return reloadWindows();
+            return reloadWindows(filter?.kind
+                ? { kind: filter.kind as CloverWindowKind }
+                : undefined);
         },
         evalInRenderer: evalInRendererWindow,
         subscribeBridgeStream: (targetPlugin, name, onBatch) => {
@@ -185,7 +171,7 @@ const remoteDebug = new RemoteDebugController(
             broadcast(Channel.PluginsChanged);
         },
     },
-    coreConfigDir,
+    binding.coreConfigDir,
 );
 
 remoteDebug.onStateChange(state => {
@@ -196,21 +182,20 @@ app.on("before-quit", () => {
     void remoteDebug.shutdown();
 });
 
-const resolveOwner = (): string => binding.resolveCallerOwner?.() ?? "CloverCore";
 Object.defineProperties(cloverGlobal, {
     ipc: {
         configurable: true,
         enumerable: true,
-        get: () => createScopedIpcApi(resolveOwner()),
+        get: () => createScopedIpcApi(binding.resolveCallerOwner()),
     },
     windows: {
         configurable: true,
         enumerable: true,
-        get: () => createScopedWindowsApi(resolveOwner()),
+        get: () => createScopedWindowsApi(binding.resolveCallerOwner()),
     },
 });
 
-binding.setContextDecorator?.((ctx, ownerKey, registerCleanup) => {
+binding.setContextDecorator((ctx, ownerKey, registerCleanup) => {
     ctx.ipc = createScopedIpcApi(ownerKey, registerCleanup);
     ctx.windows = createScopedWindowsApi(ownerKey, registerCleanup);
 });

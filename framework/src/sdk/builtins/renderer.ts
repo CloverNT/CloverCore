@@ -41,8 +41,15 @@ import type {
 import type { CloverLogger } from "../../sdk/shared/log";
 import type { CloverFontsApi, CloverRendererBridgeApi, CloverRuntimeApi } from "../../sdk/shared/public";
 import type { CloverUiApi } from "../../sdk/shared/settings";
+import type {
+    CloverRendererContext,
+    RendererPluginDefinition,
+    RendererPluginHooks,
+    RendererPluginSetup,
+} from "../plugin";
 import type { RendererCloverApi } from "../runtime";
 import { lazySubProxy } from "../loader";
+import { defineRendererPlugin } from "../plugin";
 import { cloverntRenderer } from "../runtime";
 
 export type {
@@ -59,6 +66,7 @@ export type {
     CloverPageApi,
     CloverPageInfo,
     CloverRendererBridgeApi,
+    CloverRendererContext,
     CloverRuntimeApi,
     CloverSelectOption,
     CloverStoresApi,
@@ -80,6 +88,9 @@ export type {
     ProtoMethodWrapper,
     ProtoPatch,
     RendererCloverApi,
+    RendererPluginDefinition,
+    RendererPluginHooks,
+    RendererPluginSetup,
     RouteMatcher,
     StoreMatcher,
     VueComponentHooks,
@@ -119,5 +130,5 @@ export function on(channel: string, listener: (...args: unknown[]) => void): () 
     return cloverntRenderer.on(channel, listener);
 }
 
-export { cloverntRenderer };
+export { cloverntRenderer, defineRendererPlugin };
 export default cloverntRenderer;

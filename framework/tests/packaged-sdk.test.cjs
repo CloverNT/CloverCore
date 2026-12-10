@@ -33,10 +33,13 @@ test("published SDK resolves in a downstream plugin without exposing framework D
         "WireReader",
         "WireWriter",
         "clovernt",
+        "cloverntPreload",
         "cloverntRenderer",
         "decodeWire",
         "decodeWireArgs",
         "definePlugin",
+        "definePreloadPlugin",
+        "defineRendererPlugin",
         "encodeWire",
         "encodeWireArgs",
         "encodeWireError",
@@ -46,6 +49,8 @@ test("published SDK resolves in a downstream plugin without exposing framework D
         "seg",
     ]);
     assert.equal(sdk.definePlugin(setup), setup);
+    assert.equal(sdk.definePreloadPlugin(setup), setup);
+    assert.equal(sdk.defineRendererPlugin(setup), setup);
     assert.equal(sdk.EventPriority.Monitor, -128);
     assert.ok(sdk.EventPriority.Monitor < sdk.EventPriority.Lowest);
     assert.ok(sdk.EventPriority.Lowest < sdk.EventPriority.Low);
@@ -76,6 +81,7 @@ test("published SDK resolves in a downstream plugin without exposing framework D
     const builtinEvents = await import(pathToFileURL(join(output, "sdk", "builtins", "events.js")).href);
     const builtinBridge = await import(pathToFileURL(join(output, "sdk", "builtins", "bridge.js")).href);
     const builtinStorage = await import(pathToFileURL(join(output, "sdk", "builtins", "storage.js")).href);
+    const builtinPreload = await import(pathToFileURL(join(output, "sdk", "builtins", "preload.js")).href);
     const builtinRenderer = await import(pathToFileURL(join(output, "sdk", "builtins", "renderer.js")).href);
     const builtinElectron = await import(pathToFileURL(join(output, "sdk", "builtins", "electron-headless.js")).href);
     assert.equal(typeof builtinNt.msg, "object");
@@ -89,6 +95,13 @@ test("published SDK resolves in a downstream plugin without exposing framework D
     assert.equal(typeof builtinEvents.on, "function");
     assert.equal(typeof builtinBridge.handle, "function");
     assert.equal(typeof builtinStorage.config, "function");
+    assert.equal(typeof builtinPreload.bridge, "object");
+    assert.equal(typeof builtinPreload.log, "function");
+    assert.equal(typeof builtinPreload.invoke, "function");
+    assert.equal(typeof builtinPreload.send, "function");
+    assert.equal(typeof builtinPreload.on, "function");
+    assert.equal(builtinPreload.definePreloadPlugin(setup), setup);
+    assert.equal(builtinRenderer.defineRendererPlugin(setup), setup);
     for (const key of [
         "ui",
         "runtime",
@@ -115,9 +128,29 @@ test("published SDK resolves in a downstream plugin without exposing framework D
         "import {on as virtOn, EventPriority as VirtPrio} from \"clover:events\";",
         "import {handle as virtHandle} from \"clover:bridge\";",
         "import {config as virtConfig, storage as virtStore} from \"clover:storage\";",
-        "import {page as virtPage, dom as virtDom, webpack as virtWebpack, stores as virtStores, vue as virtVue, chat as virtChat, ui as virtUi} from \"clover:renderer\";",
-        "import {cloverntRenderer, type Cleanup, type CloverFontSettings, type CloverPanelHandle, type CloverPluginInfo, type CloverRuntimeInfo} from \"@clovernt/sdk\";",
-        "void subpathNt; void SubpathBuilder; void subpathSeg; void virtMsg; void virtAuth; void virtFriend; void virtUser; void virtReady; void virtOn; void VirtPrio; void virtHandle; void virtConfig; void virtStore; void virtPage; void virtDom; void virtWebpack; void virtStores; void virtVue; void virtChat; void virtUi;",
+        "import {cloverntPreload as corePreload} from \"clover:core\";",
+        "import {bridge as preloadBridge, definePreloadPlugin as virtDefPreload, invoke as preloadInvoke, log as preloadLog, on as preloadOn, send as preloadSend} from \"clover:preload\";",
+        "import {page as virtPage, dom as virtDom, webpack as virtWebpack, stores as virtStores, vue as virtVue, chat as virtChat, ui as virtUi, defineRendererPlugin as virtDefRenderer} from \"clover:renderer\";",
+        "import {cloverntPreload, cloverntRenderer, definePreloadPlugin, defineRendererPlugin, type Cleanup, type CloverFontSettings, type CloverPanelHandle, type CloverPluginInfo, type CloverPreloadContext, type CloverRendererContext, type CloverRuntimeInfo, type PreloadCloverApi} from \"@clovernt/sdk\";",
+        "void subpathNt; void SubpathBuilder; void subpathSeg; void virtMsg; void virtAuth; void virtFriend; void virtUser; void virtReady; void virtOn; void VirtPrio; void virtHandle; void virtConfig; void virtStore; void corePreload; void preloadBridge; void virtDefPreload; void preloadInvoke; void preloadLog; void preloadOn; void preloadSend; void virtPage; void virtDom; void virtWebpack; void virtStores; void virtVue; void virtChat; void virtUi; void virtDefRenderer; void cloverntPreload;",
+        "definePreloadPlugin((ctx: CloverPreloadContext) => {",
+        "    const apiCheck: PreloadCloverApi = ctx; void apiCheck;",
+        "    const pluginName: string = ctx.name; ctx.logger.info(pluginName);",
+        "    void ctx.bridge.plugin(\"Target\").call(\"ping\", 1);",
+        "    void ctx.invoke(\"demo:get\"); ctx.send(\"demo:fire\", 1);",
+        "    const off = ctx.on(\"demo:evt\", () => {}); off();",
+        "    // @ts-expect-error Preload context does not expose main-process nt client.",
+        "    void ctx.nt;",
+        "    // @ts-expect-error Preload context does not expose main-world DOM hooks.",
+        "    void ctx.dom;",
+        "});",
+        "defineRendererPlugin((ctx: CloverRendererContext) => {",
+        "    const pluginName: string = ctx.name; ctx.logger.info(pluginName);",
+        "    const offUnload: Cleanup = ctx.onUnload(() => {}); offUnload();",
+        "    void ctx.ui; void ctx.page; void ctx.bridge.plugin(\"Target\");",
+        "    // @ts-expect-error Renderer context does not expose main-process nt client.",
+        "    void ctx.nt;",
+        "});",
         "const SampleWire = Wire.struct({seq: Wire.u32, label: Wire.optional(Wire.str)});",
         "type SamplePayload = InferWire<typeof SampleWire>;",
         "const _wireRoundtrip: SamplePayload = decodeWire(SampleWire, encodeWire(SampleWire, {seq: 1, label: \"ok\"})); void _wireRoundtrip;",

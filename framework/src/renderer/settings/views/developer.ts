@@ -34,24 +34,6 @@ const FAMILIES = [
     { family: GuardFamily.Credential, title: "Credential 登录凭据接口", desc: "读取登录凭据（A2、D2、D2Key）" },
 ] as const;
 
-interface RemoteDebugDraft {
-    host: string;
-    port: string;
-    syncedHost: string;
-    syncedPort: string;
-    tokenVisible: boolean;
-}
-
-async function copyText(text: string, label: string): Promise<void> {
-    try {
-        await navigator.clipboard.writeText(text);
-        showToast(`已复制${label}`, "success", 2000);
-    }
-    catch {
-        showToast(`复制${label}失败`, "error", 2400);
-    }
-}
-
 function lockSummary(mask: number): string {
     switch (mask & GuardFamily.Api) {
         case GuardFamily.Api:
@@ -78,6 +60,16 @@ function patchGuardSummary(mask: number): { text: string; icon: string; tone?: T
         return { text: "重启后开启", icon: ICONS.lock, tone: "ok" };
     }
     return { text: "已关闭", icon: ICONS.unlock, tone: "warn" };
+}
+
+async function copyText(text: string, label: string): Promise<void> {
+    try {
+        await navigator.clipboard.writeText(text);
+        showToast(`已复制${label}`, "success", 2000);
+    }
+    catch {
+        showToast(`复制${label}失败`, "error", 2400);
+    }
 }
 
 function unsupportedNotice(store: SettingsStore): HTMLElement | undefined {
@@ -116,6 +108,30 @@ function restartNotice(store: SettingsStore): HTMLElement | undefined {
         text: enabledNext
             ? "PatchGuard 将在下次启动 QQ 时开启；当前进程仍未启用完整性检测。"
             : "PatchGuard 将在下次启动 QQ 时关闭；当前进程仍处于保护中。",
+    });
+}
+
+function remoteDebugErrorNotice(store: SettingsStore): HTMLElement | undefined {
+    const error = store.remoteDebug?.error;
+    if (!error) {
+        return undefined;
+    }
+    return alert({
+        block: true,
+        tone: "error",
+        text: `远程调试服务启动失败：${error}`,
+    });
+}
+
+function remoteDebugExposureNotice(store: SettingsStore): HTMLElement | undefined {
+    const state = store.remoteDebug;
+    if (!state || !state.config.enabled || state.isLoopback) {
+        return undefined;
+    }
+    return alert({
+        block: true,
+        tone: "warn",
+        text: "远程调试当前监听非本机地址，拥有访问令牌的局域网设备可以管理插件并执行代码，请妥善保管令牌。",
     });
 }
 
@@ -255,22 +271,22 @@ function patchGuardGroup(store: SettingsStore): HTMLElement {
 
 function remoteDebugGroup(
     store: SettingsStore,
-    draft: RemoteDebugDraft,
-    rerender: () => void,
+    hostInput: HTMLInputElement,
+    portInput: HTMLInputElement,
+    tokenVisible: boolean,
+    toggleTokenVisible: () => void,
 ): HTMLElement {
     const state = store.remoteDebug;
     const busy = store.remoteDebugBusy || !state;
 
+    hostInput.disabled = busy;
+    portInput.disabled = busy;
     if (state) {
-        const nextHost = state.config.host;
-        const nextPort = String(state.config.port);
-        if (draft.syncedHost !== nextHost) {
-            draft.host = nextHost;
-            draft.syncedHost = nextHost;
+        if (document.activeElement !== hostInput) {
+            hostInput.value = state.config.host;
         }
-        if (draft.syncedPort !== nextPort) {
-            draft.port = nextPort;
-            draft.syncedPort = nextPort;
+        if (document.activeElement !== portInput) {
+            portInput.value = String(state.config.port);
         }
     }
 
@@ -294,72 +310,20 @@ function remoteDebugGroup(
     }
 
     const enabled = state?.config.enabled ?? false;
-    const hostInput = h("input", {
-        class: "clovernt-input clovernt-input--host",
-        type: "text",
-        value: draft.host,
-        placeholder: "127.0.0.1",
-        disabled: busy,
-        "aria-label": "监听主机地址",
-    });
-    hostInput.addEventListener("input", () => {
-        draft.host = hostInput.value;
-    });
-
-    const portInput = h("input", {
-        class: "clovernt-input clovernt-input--port",
-        type: "number",
-        min: "1",
-        max: "65535",
-        value: draft.port,
-        placeholder: "19850",
-        disabled: busy,
-        "aria-label": "监听端口",
-    });
-    portInput.addEventListener("input", () => {
-        draft.port = portInput.value;
-    });
-
-    const applyEndpoint = (): void => {
-        const host = draft.host.trim();
-        const port = Number(draft.port.trim());
-        if (!host || /\s/.test(host)) {
-            showToast("请输入有效的监听地址", "error", 2400);
-            return;
-        }
-        if (!Number.isInteger(port) || port < 1 || port > 65535) {
-            showToast("端口必须为 1 到 65535 之间的整数", "error", 2400);
-            return;
-        }
-        void store.updateRemoteDebug({ host, port }, "已保存监听地址");
-    };
-
     const wsUrl = state
         ? state.url ?? formatDebugWsUrl(state.config.host, state.config.port)
-        : "";
-    let tokenText = "";
+        : undefined;
+    let tokenTip: string | undefined;
     if (state) {
-        tokenText = draft.tokenVisible ? state.config.token : "••••••••••••••••••••••••";
+        tokenTip = tokenVisible
+            ? state.config.token
+            : "••••••••••••••••••••••••";
     }
 
-    const body: Content[] = [];
-    if (state?.error) {
-        body.push(alert({
-            tone: "error",
-            text: `远程调试服务启动失败：${state.error}`,
-        }));
-    }
-    if (state && !state.isLoopback) {
-        body.push(alert({
-            tone: "warn",
-            text: "当前监听地址不限于本机环回，请妥善保管访问令牌，避免局域网内未授权设备控制当前实例。",
-        }));
-    }
-
-    body.push(
+    const body: Content[] = [
         row({
             title: "启用远程调试",
-            tip: "开启 WebSocket 调试服务，远程访问插件管理、日志流、事件总线、Bridge、NT 接口和代码求值",
+            tip: "开启 WebSocket 调试服务，重启 QQ 后保持当前开关状态",
             wrapTip: true,
             tail: [
                 store.remoteDebugBusy && spinner(),
@@ -375,45 +339,32 @@ function remoteDebugGroup(
             ],
         }),
         row({
-            title: "监听地址与端口",
-            tip: "默认仅绑定本机 127.0.0.1，修改后点击应用生效",
+            title: "监听地址",
+            tip: "默认仅绑定本机 127.0.0.1，按回车或离开输入框保存",
             wrapTip: true,
-            tail: [
-                hostInput,
-                portInput,
-                button("应用", {
-                    disabled: busy,
-                    onClick: applyEndpoint,
-                }),
-            ],
+            tail: hostInput,
+        }),
+        row({
+            title: "监听端口",
+            tip: "1 到 65535 之间的 TCP 端口，按回车或离开输入框保存",
+            wrapTip: true,
+            tail: portInput,
         }),
         row({
             title: "连接地址",
-            tip: "客户端可通过 WebSocket 连接此地址，并在请求头或查询参数中携带访问令牌",
-            wrapTip: true,
-            tail: [
-                wsUrl && h("span", { class: "clovernt-code", title: wsUrl }, wsUrl),
-                button("复制地址", {
-                    disabled: !wsUrl,
-                    onClick: () => void copyText(wsUrl, "连接地址"),
-                }),
-            ],
+            tip: wsUrl,
+            tail: button("复制地址", {
+                disabled: !wsUrl,
+                onClick: () => void copyText(wsUrl!, "连接地址"),
+            }),
         }),
         row({
             title: "访问令牌",
-            tip: "握手时使用 Authorization: Bearer <令牌> 或 ?token=<令牌> 鉴权",
-            wrapTip: true,
+            tip: tokenTip,
             tail: [
-                tokenText && h("span", {
-                    class: "clovernt-code",
-                    title: draft.tokenVisible ? tokenText : "访问令牌已隐藏",
-                }, tokenText),
-                button(draft.tokenVisible ? "隐藏" : "显示", {
+                button(tokenVisible ? "隐藏" : "显示", {
                     disabled: !state,
-                    onClick: () => {
-                        draft.tokenVisible = !draft.tokenVisible;
-                        rerender();
-                    },
+                    onClick: toggleTokenVisible,
                 }),
                 button("复制令牌", {
                     disabled: !state,
@@ -425,7 +376,7 @@ function remoteDebugGroup(
                 }),
             ],
         }),
-    );
+    ];
 
     if (state?.running) {
         body.push(row({
@@ -443,7 +394,7 @@ function remoteDebugGroup(
     return group("远程调试", body, {
         extra,
         note: state
-            ? `配置文件保存在 ${state.configPath}，桌面与无头模式共用该配置，重启后保持开启状态。不用时请关闭。`
+            ? `配置文件保存在 ${state.configPath}，桌面与无头模式共用该配置。不用时请关闭。`
             : "基于 WebSocket JSON-RPC 2.0 协议，不用时请关闭。",
     });
 }
@@ -467,22 +418,69 @@ function developerModeGroup(): HTMLElement {
 }
 
 export function developerView({ store }: ViewContext): View {
-    const draft: RemoteDebugDraft = {
-        host: store.remoteDebug?.config.host ?? "127.0.0.1",
-        port: String(store.remoteDebug?.config.port ?? 19850),
-        syncedHost: store.remoteDebug?.config.host ?? "",
-        syncedPort: store.remoteDebug
-            ? String(store.remoteDebug.config.port)
-            : "",
-        tokenVisible: false,
-    };
+    let tokenVisible = false;
+
+    const hostInput = h("input", {
+        class: "clovernt-input",
+        type: "text",
+        placeholder: "127.0.0.1",
+        spellcheck: false,
+        "aria-label": "监听地址",
+        onChange: () => {
+            const state = store.remoteDebug;
+            if (!state) {
+                return;
+            }
+            const host = hostInput.value.trim();
+            if (!host || /\s/.test(host)) {
+                hostInput.value = state.config.host;
+                showToast("请输入有效的监听地址", "error", 2400);
+                return;
+            }
+            if (host !== state.config.host) {
+                void store.updateRemoteDebug({ host }, "已保存监听地址");
+            }
+        },
+    });
+    hostInput.style.width = "160px";
+
+    const portInput = h("input", {
+        class: "clovernt-input clovernt-num",
+        type: "number",
+        min: "1",
+        max: "65535",
+        placeholder: "19850",
+        "aria-label": "监听端口",
+        onChange: () => {
+            const state = store.remoteDebug;
+            if (!state) {
+                return;
+            }
+            const port = Number(portInput.value.trim());
+            if (!Number.isInteger(port) || port < 1 || port > 65535) {
+                portInput.value = String(state.config.port);
+                showToast("端口必须为 1 到 65535 之间的整数", "error", 2400);
+                return;
+            }
+            if (port !== state.config.port) {
+                void store.updateRemoteDebug({ port }, "已保存监听端口");
+            }
+        },
+    });
+    portInput.style.width = "96px";
+
     const view = rebuiltView(() => [
         unsupportedNotice(store),
         confirmationNotice(store),
         restartNotice(store),
+        remoteDebugErrorNotice(store),
+        remoteDebugExposureNotice(store),
         guardGroup(store),
         patchGuardGroup(store),
-        remoteDebugGroup(store, draft, () => view.update()),
+        remoteDebugGroup(store, hostInput, portInput, tokenVisible, () => {
+            tokenVisible = !tokenVisible;
+            view.update();
+        }),
         developerModeGroup(),
     ]);
     const timer = setInterval(() => {

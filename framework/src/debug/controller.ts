@@ -280,17 +280,13 @@ export class RemoteDebugController {
     }
 
     private syncLogSink(): void {
-        const setLogSink = this.adapter.binding.setLogSink;
-        if (!setLogSink) {
-            return;
-        }
         const needSink = this.logSubscribers.size > 0;
         if (needSink && !this.logSinkAttached) {
-            setLogSink((entry: DebugLogRecord) => this.dispatchLogEntry(entry));
+            this.adapter.binding.setLogSink((entry: DebugLogRecord) => this.dispatchLogEntry(entry));
             this.logSinkAttached = true;
         }
         else if (!needSink && this.logSinkAttached) {
-            setLogSink(null);
+            this.adapter.binding.setLogSink(null);
             this.logSinkAttached = false;
         }
     }

@@ -1,5 +1,7 @@
+import type { CloverPreloadContext, PreloadCloverApi } from "../sdk";
 import { contextBridge, ipcRenderer, type IpcRendererEvent, webFrame } from "electron";
 
+import { createPluginBridgeApi } from "../renderer/core/plugin-bridge";
 import { errorMessage, unwrapError } from "../sdk/shared/errors";
 import { LogLevel, type LogSink, makeLogger } from "../sdk/shared/log";
 import { fontCss, type FontSettings } from "../shared/fonts";
@@ -75,7 +77,7 @@ const api = {
         assertAllowedChannel(channel, "send");
         ipcRenderer.send(channel, ...args);
     },
-    on(channel: string, listener: (...args: unknown[]) => void): () => void {
+    on: (channel: string, listener: (...args: unknown[]) => void): () => void => {
         assertAllowedChannel(channel, "on");
         if (typeof listener !== "function") {
             throw new TypeError("IPC listener must be a function");
@@ -84,6 +86,20 @@ const api = {
         ipcRenderer.on(channel, forward);
         return () => void ipcRenderer.removeListener(channel, forward);
     },
+};
+
+const preloadBridge = createPluginBridgeApi({
+    invoke: api.invoke as Parameters<typeof createPluginBridgeApi>[0] extends infer T
+        ? T extends { invoke: infer I } ? I : never
+        : never,
+    subscribe: api.on as Parameters<typeof createPluginBridgeApi>[0] extends infer T
+        ? T extends { subscribe: infer S } ? S : never
+        : never,
+});
+
+const preloadApi: PreloadCloverApi = {
+    ...api,
+    bridge: preloadBridge,
 };
 
 const trusted = isTrustedOrigin(location.origin);
@@ -95,7 +111,7 @@ const isTopFrame = typeof electronProcess.isMainFrame === "boolean"
     : webFrame.top !== null && webFrame.top.routingId === webFrame.routingId;
 
 if (trusted) {
-    (globalThis as Record<string, unknown>).clovernt = api;
+    (globalThis as Record<string, unknown>).clovernt = preloadApi;
     if (isTopFrame && electronProcess.contextIsolated) {
         contextBridge.exposeInMainWorld("__clovernt_ipc__", api);
     }
@@ -106,10 +122,15 @@ if (trusted) {
             if (Array.isArray(preloadEntries)) {
                 for (const entry of preloadEntries) {
                     try {
+                        const entryCtx: CloverPreloadContext = {
+                            ...preloadApi,
+                            name: entry.name,
+                            logger: api.log(entry.name),
+                        };
                         // eslint-disable-next-line no-eval -- executes main-compiled preload module graph in isolated world
-                        const factory = (0, eval)(entry.code) as (req: NodeRequire, ctx: typeof api) => unknown;
+                        const factory = (0, eval)(entry.code) as (req: NodeRequire, ctx: CloverPreloadContext) => unknown;
 
-                        factory(require, api);
+                        factory(require, entryCtx);
                     }
                     catch (error: unknown) {
                         sink(LogLevel.Error, `clovernt:${entry.name}`, `preload entry failed: ${errorMessage(error)}`);
