@@ -2,9 +2,8 @@
 name: publish
 
 on:
-  push:
-    branches: [main, develop]
-    tags: ['v*']
+  # Releases whatever main currently builds. The version and the npm version both come from cmake/Version.cmake;
+  # an untagged main gets a GitHub release under the next patch tag.
   workflow_dispatch:
 
 permissions:
@@ -24,36 +23,44 @@ jobs:
     name: Release
     needs: ci
     runs-on: ubuntu-latest
-    # C++ version comes from an exact `vX.Y.Z[-pre]` tag on HEAD. An SDK-only change ships no new binaries, so it
-    # skips the release and is published to npm by publish-sdk alone.
+    # An SDK-only change ships no new binaries, so it skips the release and is published to npm by publish-sdk alone.
     if: needs.ci.outputs.nonFrameworkChange == 'true'
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: main
           fetch-depth: 0
       - uses: lukka/get-cmake@latest
 
-      # The C++ version is a release version only when cmake/Version.cmake sees an exact `vX.Y.Z[-pre]` tag on HEAD;
-      # otherwise it is a commit SHA, which cannot name a release or an npm version.
+      # Version.cmake prints the version the SDK is built with: `<base>-<sha>` for an untagged main, or the tag's
+      # version on a tagged commit. release names the GitHub release, npm names the SDK version.
       - name: Read C++ version
         id: version
         run: |
           set -euo pipefail
           full="$(cmake -DFIELD=full -P cmake/Version.cmake 2>&1 | tail -n 1)"
-          if ! [[ "$full" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-              echo "::error::CloverCore $full is not a release version; tag HEAD as v<major>.<minor>.<patch> to release"
-              exit 1
+          tagged="$(cmake -DFIELD=tagged -P cmake/Version.cmake 2>&1 | tail -n 1)"
+          if [ "$tagged" = "ON" ]; then
+              release="$full"
+          else
+              version="$(cmake -DFIELD=numeric -P cmake/Version.cmake 2>&1 | tail -n 1)"
+              if ! [[ "$version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+                  echo "::error::CloverCore version $version is not major.minor.patch"
+                  exit 1
+              fi
+              release="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))"
           fi
-          echo "version=$full" >> "$GITHUB_OUTPUT"
+          echo "full=$full" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
 
       - name: Fail on an existing version
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          version="${{ steps.version.outputs.version }}"
+          version="${{ steps.version.outputs.release }}"
           if gh release view "v$version" >/dev/null 2>&1; then
               echo "::error::Release v$version already exists"
               exit 1
@@ -72,7 +79,7 @@ jobs:
       - name: Package artifacts
         run: |
           set -euo pipefail
-          version="${{ steps.version.outputs.version }}"
+          version="${{ steps.version.outputs.release }}"
           mkdir -p release
           for dir in out/*/; do
               name="$(basename "$dir")"
@@ -87,10 +94,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          version="${{ steps.version.outputs.version }}"
+          version="${{ steps.version.outputs.release }}"
           args=(release create "v$version" release/*.zip
                 --target "$GITHUB_SHA"
-                --title "CloverNT $version"
+                --title "CloverNT ${{ steps.version.outputs.full }}"
                 --generate-notes)
           if [[ "$version" == *-* ]]; then
               args+=(--prerelease)
@@ -151,4 +158,4 @@ jobs:
               tag=latest
           fi
           # Trusted Publishing authenticates through the OIDC id-token, so no NPM_TOKEN is needed.
-          npm publish --tag "$tag" --access public
+          npm publish --tag "$tag"

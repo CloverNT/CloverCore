@@ -1,22 +1,25 @@
 name: ci
 
 on:
-  workflow_call:
-    outputs:
-      nonFrameworkChange:
-        description: Whether anything outside `framework/` changed against the event's base.
-        value: ${{ jobs.check.outputs.nonFrameworkChange }}
+  pull_request:
+    branches: [main, develop]
+  push:
+    branches: [main, develop]
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   check:
     uses: ./.github/workflows/check.yml
 
   build:
-    # An SDK-only change uploads the same artifacts as the last build, and the publish order relies on that.
+    # An SDK-only change uploads the same artifacts as the last build, and release reuses them.
     if: needs.check.outputs.nonFrameworkChange == 'true'
     needs: check
     uses: ./.github/workflows/build.yml
