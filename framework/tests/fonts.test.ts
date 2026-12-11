@@ -1,46 +1,44 @@
-const assert = require("node:assert/strict");
-const { Buffer } = require("node:buffer");
-const fs = require("node:fs");
-const { tmpdir } = require("node:os");
-const { join, resolve } = require("node:path");
-const { after, before, test } = require("node:test");
-const { buildSync } = require("esbuild");
+import type { FontChoice, SystemFontFamily } from "../src/shared/fonts";
+import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 
-let scratch;
-let fonts;
-before(() => {
+import { join } from "node:path";
+import { bundleCjs } from "./helpers/build.ts";
+import { after, before, test } from "./helpers/node-test.ts";
+
+const require = createRequire(import.meta.url);
+
+type FontsEntry = typeof import("./entries/fonts.ts");
+
+let scratch: string;
+let fonts: FontsEntry;
+before(async () => {
     scratch = fs.mkdtempSync(join(tmpdir(), "clover-fonts-"));
-    const bundle = join(scratch, "fonts.cjs");
-    buildSync({
-        stdin: {
-            resolveDir: resolve(__dirname, "../src"),
-            contents: [
-                "export * from \"./shared/fonts\";",
-                "export {completeFonts, readFonts, saveFonts, settingsFile, writeFonts} from \"./main/settings\";",
-                "export {scanFonts} from \"./main/system-fonts\";",
-            ].join("\n"),
-        },
-        platform: "node",
-        bundle: true,
-        outfile: bundle,
-        format: "cjs",
+    const bundle = await bundleCjs({
+        entry: join(import.meta.dirname, "entries", "fonts.ts"),
+        outDir: scratch,
+        name: "fonts",
     });
-    fonts = require(bundle);
+    fonts = require(bundle) as FontsEntry;
+    await prepareFamilies();
 });
 after(() => fs.rmSync(scratch, { recursive: true, force: true }));
 
 /** Minimal sfnt fonts: a name table (Windows, US English), OS/2 weight and italic bit, GSUB features, fvar. */
-function u16(value) {
+function u16(value: number) {
     const b = Buffer.alloc(2);
     b.writeUInt16BE(value);
     return b;
 }
-function fixed(value) {
+function fixed(value: number) {
     const b = Buffer.alloc(4);
     b.writeInt32BE(Math.round(value * 65536));
     return b;
 }
-function nameTable(names) {
+function nameTable(names: Record<number, string>) {
     const entries = Object.entries(names).map(([id, value]) => ({
         id: Number(id),
         data: Buffer.from(value, "utf16le").swap16(),
@@ -67,13 +65,13 @@ function nameTable(names) {
         ...entries.map(e => e.data),
     ]);
 }
-function os2Table(weight, italic) {
+function os2Table(weight: number, italic: boolean) {
     const table = Buffer.alloc(78);
     table.writeUInt16BE(weight, 4);
     table.writeUInt16BE(italic ? 0x01 : 0x40, 62);
     return table;
 }
-function gsubTable(tags) {
+function gsubTable(tags: string[]) {
     return Buffer.concat([
         u16(1),
         u16(0),
@@ -87,7 +85,7 @@ function gsubTable(tags) {
         ])),
     ]);
 }
-function fvarTable(axis, instances) {
+function fvarTable(axis: { tag: string; min: number; default: number; max: number }, instances: Array<{ nameId: number; value: number }>) {
     const axisRecord = Buffer.concat([
         Buffer.from(axis.tag, "latin1"),
         fixed(axis.min),
@@ -114,11 +112,11 @@ function fvarTable(axis, instances) {
         ...records,
     ]);
 }
-function sfnt(tables) {
+function sfnt(tables: Record<string, Buffer>) {
     const entries = Object.entries(tables);
     let offset = 12 + entries.length * 16;
-    const directory = [];
-    const bodies = [];
+    const directory: Buffer[] = [];
+    const bodies: Buffer[] = [];
     for (const [tag, data] of entries) {
         directory.push(Buffer.concat([
             Buffer.from(tag.padEnd(4), "latin1"),
@@ -126,8 +124,9 @@ function sfnt(tables) {
             Buffer.alloc(4),
             Buffer.alloc(4),
         ]));
-        directory.at(-1).writeUInt32BE(offset, 8);
-        directory.at(-1).writeUInt32BE(data.length, 12);
+        const entry = directory[directory.length - 1];
+        entry.writeUInt32BE(offset, 8);
+        entry.writeUInt32BE(data.length, 12);
         const padded = Buffer.alloc(data.length + 3 & ~3);
         data.copy(padded);
         bodies.push(padded);
@@ -146,9 +145,18 @@ function sfnt(tables) {
         ...bodies,
     ]);
 }
-function face({ family, style, full, ps, weight, italic = false, legacy = family, features = ["liga"] }) {
+function face({ family, style, full, ps, weight, italic = false, legacy = family, features = ["liga"] }: {
+    family: string;
+    style: string;
+    full: string;
+    ps: string;
+    weight: number;
+    italic?: boolean;
+    legacy?: string;
+    features?: string[];
+}) {
     return sfnt({
-        name: nameTable({
+        "name": nameTable({
             1: legacy,
             2: italic ? "Italic" : "Regular",
             4: full,
@@ -157,10 +165,10 @@ function face({ family, style, full, ps, weight, italic = false, legacy = family
             17: style,
         }),
         "OS/2": os2Table(weight, italic),
-        GSUB: gsubTable(features),
+        "GSUB": gsubTable(features),
     });
 }
-function collection(fontsInside) {
+function collection(fontsInside: Buffer[]) {
     const header = Buffer.concat([
         Buffer.from("ttcf", "latin1"),
         u16(1),
@@ -168,9 +176,9 @@ function collection(fontsInside) {
         Buffer.alloc(4),
     ]);
     header.writeUInt32BE(fontsInside.length, 8);
-    const offsets = [];
+    const offsets: number[] = [];
     let offset = header.length + fontsInside.length * 4;
-    const rebased = fontsInside.map(font => {
+    const rebased = fontsInside.map((font) => {
         offsets.push(offset);
         const copy = Buffer.from(font);
         const count = copy.readUInt16BE(4);
@@ -181,7 +189,7 @@ function collection(fontsInside) {
     });
     return Buffer.concat([
         header,
-        ...offsets.map(value => {
+        ...offsets.map((value) => {
             const b = Buffer.alloc(4);
             b.writeUInt32BE(value);
             return b;
@@ -190,8 +198,8 @@ function collection(fontsInside) {
     ]);
 }
 
-let families;
-before(async () => {
+let families: SystemFontFamily[];
+async function prepareFamilies() {
     const dir = join(scratch, "installed");
     fs.mkdirSync(join(dir, "nested"), { recursive: true });
     // Weights like MiSans, which strays from the CSS scale.
@@ -259,7 +267,7 @@ before(async () => {
         }),
     ]));
     fs.writeFileSync(join(dir, "TestVF.ttf"), sfnt({
-        name: nameTable({
+        "name": nameTable({
             1: "Test VF",
             2: "Regular",
             4: "Test VF",
@@ -272,7 +280,7 @@ before(async () => {
             259: "Bold",
         }),
         "OS/2": os2Table(400, false),
-        fvar: fvarTable({
+        "fvar": fvarTable({
             tag: "wght",
             min: 100,
             default: 400,
@@ -289,17 +297,21 @@ before(async () => {
         dir,
         join(scratch, "missing"),
     ]);
-});
+}
 
-const family = name => families.find(f => f.name === name);
-function choice(fields) {
+function family(name: string): SystemFontFamily {
+    const found = families.find(f => f.name === name);
+    assert.ok(found !== undefined, name);
+    return found;
+}
+function choice(fields: Partial<FontChoice> = {}): FontChoice {
     return {
         ...fonts.emptyChoice(),
         ...fields,
     };
 }
 
-test("the scan groups faces into typographic families, from collections and subfolders, skipping other files", () => {
+void test("the scan groups faces into typographic families, from collections and subfolders, skipping other files", () => {
     assert.deepEqual(families.map(f => f.name), ["Test Mono", "Test Sans", "Test VF"]);
     const sans = family("Test Sans");
     assert.deepEqual(sans.faces.map(f => [f.style, f.weight, f.italic]), [
@@ -322,6 +334,7 @@ test("the scan groups faces into typographic families, from collections and subf
             max: 900,
         },
     ]);
+    assert.ok(vf.instances !== undefined);
     assert.deepEqual(vf.instances.map(i => [i.style, i.coordinates.wght]), [
         ["Light", 300],
         ["Regular", 400],
@@ -330,7 +343,7 @@ test("the scan groups faces into typographic families, from collections and subf
     assert.equal(fonts.findFamily(families, "test sans medium, Arial"), family("Test Sans"));
 });
 
-test("weights map to the faces named regular, medium and bold, whatever the font's own weights", () => {
+void test("weights map to the faces named regular, medium and bold, whatever the font's own weights", () => {
     const options = fonts.faceOptions(family("Test Sans"));
     assert.deepEqual(fonts.resolveFaces(options, "", ""), [
         {
@@ -382,7 +395,7 @@ test("weights map to the faces named regular, medium and bold, whatever the font
     ]);
 });
 
-test("a variable font has no faces to pick, its weight axis follows the CSS weight", () => {
+void test("a variable font has no faces to pick, its weight axis follows the CSS weight", () => {
     const vf = family("Test VF");
     assert.ok(fonts.isVariableFamily(vf));
     assert.deepEqual(fonts.faceOptions(vf), []);
@@ -392,13 +405,13 @@ test("a variable font has no faces to pick, its weight axis follows the CSS weig
     assert.deepEqual(fonts.familyFeatures(family("Test Sans"), "Test Sans Bold"), ["liga"]);
 });
 
-test("font names are split on commas and lose their quotes and control characters", () => {
+void test("font names are split on commas and lose their quotes and control characters", () => {
     assert.deepEqual(fonts.parseFamilies(" \"Microsoft YaHei\" , 'Noto Sans SC',,  Inter "), ["Microsoft YaHei", "Noto Sans SC", "Inter"]);
     assert.deepEqual(fonts.parseFamilies("Fira\u0000 Code\n"), ["Fira Code"]);
     assert.deepEqual(fonts.parseFamilies("  "), []);
 });
 
-test("names become CSS strings that cannot end early, while generic families stay keywords", () => {
+void test("names become CSS strings that cannot end early, while generic families stay keywords", () => {
     assert.equal(fonts.cssFamily(String.raw`a"b\c`), String.raw`"a\"b\\c"`);
     assert.equal(fonts.cssFamily("Monospace"), "monospace");
     const css = fonts.fontCss({
@@ -409,14 +422,14 @@ test("names become CSS strings that cannot end early, while generic families sta
     assert.equal(css.split("!important").length, 2, "one declaration in one rule");
 });
 
-test("no font names means no stylesheet", () => {
+void test("no font names means no stylesheet", () => {
     assert.equal(fonts.fontCss({
         ui: choice({}),
         mono: choice({ family: " , " }),
     }), "");
 });
 
-test("without faces the typed fonts come before QQ's, leaving code and math alone", () => {
+void test("without faces the typed fonts come before QQ's, leaving code and math alone", () => {
     const css = fonts.fontCss({
         ui: choice({ family: "HarmonyOS Sans SC" }),
         mono: choice({}),
@@ -426,7 +439,7 @@ test("without faces the typed fonts come before QQ's, leaving code and math alon
     assert.ok(css.endsWith(" sans-serif, \"Apple Braille\", \"Color Emoji Fix\" !important; }"));
 });
 
-test("faces become an alias family; a bold face turns fake bold off, and features are set", () => {
+void test("faces become an alias family; a bold face turns fake bold off, and features are set", () => {
     const faces = fonts.resolveFaces(fonts.faceOptions(family("Test Mono")), "", "");
     const css = fonts.fontCss({
         ui: choice({}),
@@ -445,12 +458,12 @@ test("faces become an alias family; a bold face turns fake bold off, and feature
     ].join("\n"));
 });
 
-test("an empty field previews exactly QQ's own stack", () => {
+void test("an empty field previews exactly QQ's own stack", () => {
     assert.equal(fonts.fontStack(choice({}), "mono"), "Consolas, Monaco, \"Andale Mono\", \"Ubuntu Mono\", monospace");
     assert.ok(fonts.fontStack(choice({ family: " " }), "ui").startsWith("\"Color Emoji\", system-ui, \"PingFang SC\""));
 });
 
-test("saved settings keep only well-formed values, and a plain string is a font list", () => {
+void test("saved settings keep only well-formed values, and a plain string is a font list", () => {
     assert.deepEqual(fonts.normalizeFonts({ ui: "  Inter ", mono: 5 }), {
         ui: choice({ family: "Inter" }),
         mono: choice({}),
@@ -463,7 +476,7 @@ test("saved settings keep only well-formed values, and a plain string is a font 
         ui: {
             family: "x".repeat(1000),
             regular: 1,
-            features: { liga: false, "bad tag": true, zero: "yes" },
+            features: { "liga": false, "bad tag": true, "zero": "yes" },
             faces: [
                 {
                     src: ["A", 2],
@@ -492,7 +505,7 @@ test("saved settings keep only well-formed values, and a plain string is a font 
     ]);
 });
 
-test("fonts are saved beside the file's other settings and read back", () => {
+void test("fonts are saved beside the file's other settings and read back", () => {
     const coreDir = fs.mkdtempSync(join(scratch, "core-"));
     const file = fonts.settingsFile(coreDir);
     assert.equal(file, join(coreDir, "ui.json"));
@@ -509,7 +522,7 @@ test("fonts are saved beside the file's other settings and read back", () => {
         ui: choice({ family: " Inter " }),
         mono: choice({}),
     });
-    assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), {
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")) as unknown, {
         other: 1,
         fonts: {
             ui: choice({ family: "Inter" }),
@@ -518,14 +531,15 @@ test("fonts are saved beside the file's other settings and read back", () => {
     });
 });
 
-test("fonts saved without faces get them once the installed fonts are known", async () => {
+void test("fonts saved without faces get them once the installed fonts are known", async () => {
     const coreDir = fs.mkdtempSync(join(scratch, "core-"));
     const file = fonts.settingsFile(coreDir);
     fs.mkdirSync(join(coreDir, "config"));
     fs.writeFileSync(file, JSON.stringify({
         fonts: { ui: "Test Sans", mono: "Not Installed" },
     }));
-    const saved = await fonts.completeFonts(file, () => Promise.resolve(families));
+    const saved = await fonts.completeFonts(file, async () => families);
+    assert.ok(saved !== undefined);
     assert.deepEqual(saved.ui.faces.map(f => f.src[0]), [
         "Test Sans",
         "Test Sans Italic",
@@ -534,16 +548,16 @@ test("fonts saved without faces get them once the installed fonts are known", as
     ]);
     assert.deepEqual(saved.mono.faces, []);
     assert.deepEqual(fonts.readFonts(file), saved);
-    assert.equal(await fonts.completeFonts(file, () => Promise.resolve(families)), undefined, "a font that is not installed changes nothing");
+    assert.equal(await fonts.completeFonts(file, async () => families), undefined, "a font that is not installed changes nothing");
 });
 
-test("saving resolves the faces of the fonts given, from the installed fonts, and keeps the other", async () => {
+void test("saving resolves the faces of the fonts given, from the installed fonts, and keeps the other", async () => {
     const coreDir = fs.mkdtempSync(join(scratch, "core-"));
     const file = fonts.settingsFile(coreDir);
     let scans = 0;
-    const list = () => {
+    const list = async (): Promise<SystemFontFamily[]> => {
         scans++;
-        return Promise.resolve(families);
+        return families;
     };
     const first = await fonts.saveFonts(file, {
         ui: {
@@ -585,7 +599,7 @@ test("saving resolves the faces of the fonts given, from the installed fonts, an
     });
 });
 
-test("a corrupt settings file is reported, and the next save replaces it", () => {
+void test("a corrupt settings file is reported, and the next save replaces it", () => {
     const coreDir = fs.mkdtempSync(join(scratch, "core-"));
     const file = fonts.settingsFile(coreDir);
     fs.mkdirSync(join(coreDir, "config"));
@@ -600,7 +614,7 @@ test("a corrupt settings file is reported, and the next save replaces it", () =>
     assert.equal(fonts.readFonts(file).ui.family, "Inter");
 });
 
-test("malformed fonts with absurd table lengths or TTC counts are skipped safely", async () => {
+void test("malformed fonts with absurd table lengths or TTC counts are skipped safely", async () => {
     const badDir = fs.mkdtempSync(join(scratch, "bad-fonts-"));
     // TTC header claiming 0xffffffff faces
     const badTtc = Buffer.alloc(16);
@@ -618,7 +632,7 @@ test("malformed fonts with absurd table lengths or TTC counts are skipped safely
     assert.deepEqual(await fonts.scanFonts([badDir]), []);
 });
 
-test("concurrent saveFonts and completeFonts serialize cleanly without clobbering newer saves", async () => {
+void test("concurrent saveFonts and completeFonts serialize cleanly without clobbering newer saves", async () => {
     const coreDir = fs.mkdtempSync(join(scratch, "race-"));
     const file = fonts.settingsFile(coreDir);
     fs.mkdirSync(join(coreDir, "config"));
@@ -626,20 +640,20 @@ test("concurrent saveFonts and completeFonts serialize cleanly without clobberin
         fonts: { ui: "Test Sans", mono: "" },
     }));
 
-    let releaseScan;
-    const slowList = () => new Promise(res => {
-        releaseScan = () => res(families);
+    let releaseScan: (families: SystemFontFamily[]) => void = () => {};
+    const slowList = async (): Promise<SystemFontFamily[]> => new Promise<SystemFontFamily[]>((resolve) => {
+        releaseScan = listed => resolve(listed);
     });
     const completing = fonts.completeFonts(file, slowList);
     // While completeFonts is scanning, user concurrently updates ui and mono
     const saveUi = fonts.saveFonts(file, {
         ui: { family: "Test Mono" },
-    }, () => Promise.resolve(families));
+    }, async () => families);
     const saveMono = fonts.saveFonts(file, {
         mono: { family: "Test Sans" },
-    }, () => Promise.resolve(families));
+    }, async () => families);
     await Promise.all([saveUi, saveMono]);
-    releaseScan();
+    releaseScan(families);
     assert.equal(await completing, undefined, "completeFonts must not clobber a newer save");
     const final = fonts.readFonts(file);
     assert.equal(final.ui.family, "Test Mono");

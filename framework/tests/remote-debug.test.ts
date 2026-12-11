@@ -1,19 +1,117 @@
-const assert = require("node:assert/strict");
-const { Buffer } = require("node:buffer");
-const { createHash, randomBytes } = require("node:crypto");
-const fs = require("node:fs");
-const http = require("node:http");
-const os = require("node:os");
-const path = require("node:path");
-const { after, before, test } = require("node:test");
-const esbuild = require("esbuild");
+import type { AddressInfo, Socket } from "node:net";
+import type { ActiveJsUnit, DebugBridgeNamespaceInfo, DebugLogRecord } from "../src/main/binding";
+import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
+import { createHash, randomBytes } from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import { createRequire } from "node:module";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { bundleCjs } from "./helpers/build.ts";
+import { after, before, test } from "./helpers/node-test.ts";
 
-const frameworkRoot = path.resolve(__dirname, "..");
+const require = createRequire(import.meta.url);
+const frameworkRoot = path.resolve(import.meta.dirname, "..");
 
-let scratch;
-let debugMod;
+type RemoteDebugEntry = typeof import("./entries/remote-debug.ts");
 
-function maskClientFrame(opcode, payload, fin = true) {
+let scratch: string;
+let debugMod: RemoteDebugEntry;
+
+interface DebugBig {
+    $type?: string;
+    value?: string;
+}
+
+interface CyclicPayload {
+    a?: number;
+    big?: bigint;
+    bytes?: Uint8Array;
+    err?: Error;
+    self?: CyclicPayload;
+}
+
+interface SerializedField {
+    $type?: string;
+    value?: string;
+    data?: string;
+    message?: string;
+}
+
+interface SerializedValue {
+    big: SerializedField;
+    bytes: SerializedField;
+    err: SerializedField;
+    self: SerializedField;
+}
+
+interface RevivedValue {
+    uin: bigint;
+    payload: Uint8Array;
+}
+
+interface DebugValue {
+    evaluatedIn?: number;
+    val?: DebugBig;
+    echoed?: unknown[];
+    uin?: DebugBig;
+    raw?: DebugBig;
+}
+
+interface DebugResult {
+    mode: string;
+    hasUI: boolean;
+    methods: string[];
+    coreConfigDir: string;
+    available: boolean;
+    packetLocked: boolean;
+    activeJsUnits: unknown[];
+    ok: boolean;
+    reloaded: number;
+    updated: boolean;
+    value: unknown;
+    services: { self?: string[] };
+    seq: number;
+    pong: boolean;
+    name: string;
+    title: string;
+    plugin: string;
+    listenerCount: number;
+}
+
+type RpcResult = DebugResult & DebugResult[];
+
+interface RpcReply {
+    id?: number;
+    method?: string;
+    $pong?: string;
+    params: {
+        reason?: string;
+        entry: { text: string };
+        args: unknown[];
+        batch: unknown;
+    };
+    result: RpcResult;
+    error: { code?: number };
+}
+
+interface WsUpgrade {
+    upgraded: boolean;
+    client?: TestWsClient;
+    statusCode?: number;
+    body?: string;
+}
+
+interface Waiter {
+    predicate: (msg: RpcReply) => boolean;
+    resolve: (msg: RpcReply) => void;
+    reject: (error: Error) => void;
+    timer: NodeJS.Timeout | undefined;
+}
+
+function maskClientFrame(opcode: number, payload: Buffer | string, fin = true): Buffer {
     const data = Buffer.isBuffer(payload)
         ? payload
         : Buffer.from(payload, "utf8");
@@ -47,20 +145,24 @@ function maskClientFrame(opcode, payload, fin = true) {
 }
 
 class TestWsClient {
-    constructor(socket, head) {
+    socket: Socket;
+    rx: Buffer = Buffer.alloc(0);
+    messages: RpcReply[] = [];
+    waiters: Waiter[] = [];
+    closed = false;
+    closedPromise: Promise<void>;
+    resolveClosed: () => void = () => {};
+
+    constructor(socket: Socket, head: Buffer) {
         this.socket = socket;
-        this.rx = Buffer.alloc(0);
-        this.messages = [];
-        this.waiters = [];
-        this.closed = false;
-        this.closedPromise = new Promise(resolve => {
+        this.closedPromise = new Promise<void>((resolve) => {
             this.resolveClosed = resolve;
         });
 
         socket.on("data", chunk => this.onData(chunk));
         socket.on("close", () => this.onClose());
         socket.on("error", () => this.onClose());
-        if (head && head.length > 0) {
+        if (head.length > 0) {
             this.onData(head);
         }
     }
@@ -76,7 +178,7 @@ class TestWsClient {
         }
     }
 
-    onData(chunk) {
+    onData(chunk: Buffer) {
         this.rx = this.rx.length === 0
             ? chunk
             : Buffer.concat([this.rx, chunk]);
@@ -85,14 +187,16 @@ class TestWsClient {
             let len = this.rx[1] & 0x7F;
             let offset = 2;
             if (len === 126) {
-                if (this.rx.length < 4)
+                if (this.rx.length < 4) {
                     return;
+                }
                 len = this.rx.readUInt16BE(2);
                 offset = 4;
             }
             else if (len === 127) {
-                if (this.rx.length < 10)
+                if (this.rx.length < 10) {
                     return;
+                }
                 len = Number(this.rx.readBigUInt64BE(2));
                 offset = 10;
             }
@@ -110,17 +214,18 @@ class TestWsClient {
                 this.onClose();
             }
             else if (opcode === 0x1 || opcode === 0xA) {
+                const pong = {
+                    $pong: payload.toString("utf8"),
+                } as unknown as RpcReply;
                 const msg = opcode === 0xA
-                    ? {
-                            $pong: payload.toString("utf8"),
-                        }
-                    : JSON.parse(payload.toString("utf8"));
+                    ? pong
+                    : JSON.parse(payload.toString("utf8")) as RpcReply;
                 this.deliver(msg);
             }
         }
     }
 
-    deliver(msg) {
+    deliver(msg: RpcReply) {
         const idx = this.waiters.findIndex(w => w.predicate(msg));
         if (idx >= 0) {
             const [waiter] = this.waiters.splice(idx, 1);
@@ -131,22 +236,22 @@ class TestWsClient {
         this.messages.push(msg);
     }
 
-    sendRaw(buffer) {
+    sendRaw(buffer: Buffer) {
         this.socket.write(buffer);
     }
 
-    sendJson(obj) {
+    sendJson(obj: unknown) {
         this.socket.write(maskClientFrame(0x1, JSON.stringify(obj)));
     }
 
-    waitFor(predicate, timeoutMs = 3000) {
+    async waitFor(predicate: (msg: RpcReply) => boolean, timeoutMs = 3000): Promise<RpcReply> {
         const existingIdx = this.messages.findIndex(predicate);
         if (existingIdx >= 0) {
             const [msg] = this.messages.splice(existingIdx, 1);
-            return Promise.resolve(msg);
+            return msg;
         }
-        return new Promise((resolve, reject) => {
-            const entry = {
+        return new Promise<RpcReply>((resolve, reject) => {
+            const entry: Waiter = {
                 predicate,
                 resolve,
                 reject,
@@ -163,7 +268,7 @@ class TestWsClient {
         });
     }
 
-    rpc(method, params) {
+    async rpc(method: string, params?: unknown): Promise<RpcReply> {
         const id = Math.floor(Math.random() * 1e9);
         this.sendJson({
             jsonrpc: "2.0",
@@ -176,7 +281,7 @@ class TestWsClient {
         return this.waitFor(msg => msg.id === id);
     }
 
-    close() {
+    async close(): Promise<void> {
         if (!this.closed) {
             this.socket.write(maskClientFrame(0x8, Buffer.alloc(0)));
             this.socket.end();
@@ -185,16 +290,21 @@ class TestWsClient {
     }
 }
 
-function connectWs({ host = "127.0.0.1", port, path: reqPath = "/", headers = {} }) {
-    return new Promise((resolve, reject) => {
+async function connectWs({ host = "127.0.0.1", port, path: reqPath = "/", headers = {} }: {
+    host?: string;
+    port: number;
+    path?: string;
+    headers?: Record<string, string>;
+}): Promise<WsUpgrade> {
+    return new Promise<WsUpgrade>((resolve, reject) => {
         const key = randomBytes(16).toString("base64");
         const req = http.request({
             host,
             port,
             path: reqPath,
             headers: {
-                Connection: "Upgrade",
-                Upgrade: "websocket",
+                "Connection": "Upgrade",
+                "Upgrade": "websocket",
                 "Sec-WebSocket-Version": "13",
                 "Sec-WebSocket-Key": key,
                 ...headers,
@@ -210,9 +320,9 @@ function connectWs({ host = "127.0.0.1", port, path: reqPath = "/", headers = {}
                 client: new TestWsClient(socket, head),
             });
         });
-        req.on("response", res => {
+        req.on("response", (res) => {
             let body = "";
-            res.on("data", chunk => body += chunk.toString("utf8"));
+            res.on("data", (chunk: Buffer) => body += chunk.toString("utf8"));
             res.on("end", () => resolve({ upgraded: false, statusCode: res.statusCode, body }));
         });
         req.on("error", reject);
@@ -220,7 +330,7 @@ function connectWs({ host = "127.0.0.1", port, path: reqPath = "/", headers = {}
     });
 }
 
-function createMockRuntime(mode = "desktop") {
+function createMockRuntime(mode: "desktop" | "headless" = "desktop") {
     const tmpRoot = fs.mkdtempSync(path.join(scratch, `rt-${mode}-`));
     const coreDir = path.join(tmpRoot, "plugins", "CloverCore");
     const pluginsDir = path.join(tmpRoot, "plugins");
@@ -258,19 +368,19 @@ function createMockRuntime(mode = "desktop") {
             text: "boom",
         },
     ];
-    let logSink = null;
-    const loggerLevels = new Map([
+    let logSink: ((entry: DebugLogRecord) => void) | null = null;
+    const loggerLevels = new Map<string, number>([
         ["CloverCore", 1],
         ["DemoPlugin", 1],
     ]);
-    const eventListeners = new Map();
+    const eventListeners = new Map<number, { topic: string; cb: (...args: unknown[]) => void }>();
     let nextEventSubId = 1;
-    let bridgeStreamSink = null;
-    const bridgeSubs = new Map();
+    let bridgeStreamSink: ((subId: number, batch: unknown[]) => void) | null = null;
+    const bridgeSubs = new Map<number, { plugin: string; name: string }>();
     let nextBridgeSubId = 1;
     let packetLocked = false;
-    const reloadedCalls = [];
-    const pluginActionCalls = [];
+    const reloadedCalls: unknown[] = [];
+    const pluginActionCalls: unknown[][] = [];
 
     const binding = {
         version: "0.0.0-test",
@@ -283,6 +393,15 @@ function createMockRuntime(mode = "desktop") {
         coreConfigDir,
         coreDataDir,
         pluginManager: {
+            list: () => [],
+            load: () => true,
+            unload: () => true,
+            reload: () => true,
+            enable: () => true,
+            disable: () => true,
+            isDisabled: () => false,
+            registerLoader: () => true,
+            unregisterLoader: () => true,
             scan: () => [
                 {
                     name: "cloverjs:DemoPlugin",
@@ -297,23 +416,23 @@ function createMockRuntime(mode = "desktop") {
                     builtin: false,
                 },
             ],
-            loadWithResult: name => {
+            loadWithResult: (name: string) => {
                 pluginActionCalls.push(["load", name]);
                 return { ok: true, count: 1 };
             },
-            unloadWithResult: name => {
+            unloadWithResult: (name: string) => {
                 pluginActionCalls.push(["unload", name]);
                 return { ok: true, count: 1 };
             },
-            reloadWithResult: name => {
+            reloadWithResult: (name: string) => {
                 pluginActionCalls.push(["reload", name]);
                 return { ok: true, count: 1 };
             },
-            enableWithResult: name => {
+            enableWithResult: (name: string) => {
                 pluginActionCalls.push(["enable", name]);
                 return { ok: true, count: 1 };
             },
-            disableWithResult: name => {
+            disableWithResult: (name: string) => {
                 pluginActionCalls.push(["disable", name]);
                 return { ok: true, count: 1 };
             },
@@ -323,22 +442,22 @@ function createMockRuntime(mode = "desktop") {
             },
         },
         getGuardLocked: () => packetLocked ? 3 : 0,
-        setGuardLocked: () => Promise.resolve({ status: 0, lockedMask: 0 }),
-        bridgeInvoke: (plugin, name, args) => Promise.resolve({
+        setGuardLocked: async () => ({ status: 0, lockedMask: 0 }),
+        bridgeInvoke: async (plugin: string, name: string, args: unknown[]) => ({
             echoed: [plugin, name, ...args],
         }),
-        bridgeInvokeWire: () => Promise.resolve(new Uint8Array([1, 2])),
-        bridgeSubscribe: (plugin, name) => {
+        bridgeInvokeWire: async () => new Uint8Array([1, 2]),
+        bridgeSubscribe: (plugin: string, name: string) => {
             const id = nextBridgeSubId++;
             bridgeSubs.set(id, { plugin, name });
             return id;
         },
-        bridgeUnsubscribe: id => bridgeSubs.delete(id),
-        setBridgeStreamSink: sink => {
+        bridgeUnsubscribe: (id: number) => bridgeSubs.delete(id),
+        setBridgeStreamSink: (sink: ((subId: number, batch: unknown[]) => void) | null) => {
             bridgeStreamSink = sink;
         },
-        bridgeGet: (plugin, name) => ({ plugin, name, val: 42n }),
-        inspectBridge: () => [
+        bridgeGet: (plugin: string, name: string) => ({ plugin, name, val: 42n }),
+        inspectBridge: (): DebugBridgeNamespaceInfo[] => [
             {
                 plugin: "DemoPlugin",
                 exposed: [
@@ -377,10 +496,12 @@ function createMockRuntime(mode = "desktop") {
                 ].filter(e => e.topic === "demo:ping").length,
             },
         ],
-        setLogSink: sink => {
+        setLogSink: (sink: ((entry: DebugLogRecord) => void) | null) => {
             logSink = sink;
         },
-        getRecentLogs: limit => logRecords.slice(-limit),
+        getRecentLogs: (limit?: number) => limit === undefined
+            ? logRecords
+            : logRecords.slice(-limit),
         listLoggers: () => [
             ...loggerLevels.entries(),
         ].map(([title, minLevel]) => ({
@@ -388,18 +509,20 @@ function createMockRuntime(mode = "desktop") {
             minLevel,
             minLevelName: ["DBG", "INF", "WRN", "ERR", "FTL"][minLevel],
         })),
-        setLoggerLevel: (title, level) => {
+        setLoggerLevel: (title: string, level: number) => {
             if (title === "*") {
-                for (const key of loggerLevels.keys())
+                for (const key of loggerLevels.keys()) {
                     loggerLevels.set(key, level);
+                }
                 return true;
             }
-            if (!loggerLevels.has(title))
+            if (!loggerLevels.has(title)) {
                 return false;
+            }
             loggerLevels.set(title, level);
             return true;
         },
-        getActiveJsUnits: () => [
+        getActiveJsUnits: (): ActiveJsUnit[] => [
             {
                 key: "DemoPlugin",
                 name: "DemoPlugin",
@@ -410,6 +533,8 @@ function createMockRuntime(mode = "desktop") {
             },
         ],
         setLifecycleHook: () => {},
+        setContextDecorator: () => {},
+        resolveCallerOwner: () => "",
     };
 
     const mockLogger = {
@@ -439,13 +564,15 @@ function createMockRuntime(mode = "desktop") {
             uvVersion: process.versions.uv,
         },
         events: {
-            monitor: (topic, cb) => {
+            on: () => 0,
+            once: () => 0,
+            monitor: (topic: string, cb: (...args: unknown[]) => void) => {
                 const id = nextEventSubId++;
                 eventListeners.set(id, { topic, cb });
                 return id;
             },
-            off: id => eventListeners.delete(id),
-            emit: (topic, ...args) => {
+            off: (id: number) => eventListeners.delete(id),
+            emit: (topic: string, ...args: unknown[]) => {
                 for (const entry of [
                     ...eventListeners.values(),
                 ]) {
@@ -458,7 +585,7 @@ function createMockRuntime(mode = "desktop") {
         },
         nt: {
             self: {
-                getSelfInfo: uin => Promise.resolve({
+                getSelfInfo: async (uin: unknown) => ({
                     uin,
                     nick: "CloverTester",
                     raw: new Uint8Array([0xCA, 0xFE]),
@@ -468,14 +595,26 @@ function createMockRuntime(mode = "desktop") {
         packet: {
             ready: () => true,
             guardAvailable: () => true,
+            lockedFamilies: () => 0,
             packetLocked: () => packetLocked,
             credentialLocked: () => packetLocked,
-            send: (cmd, body) => cmd.length + body.byteLength,
-            call: (cmd, body) => ({
+            patchGuardState: () => 0,
+            patchGuardActive: () => false,
+            patchGuardEnabledNext: () => false,
+            patchGuardRestartPending: () => false,
+            credential: () => undefined,
+            send: (cmd: string, body: Uint8Array) => cmd.length + body.byteLength,
+            call: (cmd: string, body: Uint8Array) => ({
                 command: cmd,
                 seq: 99,
+                uin: "",
+                uid: "",
+                encryption: 0,
                 body: new Uint8Array([...body, 0xFF]),
+                injected: false,
             }),
+            receive: () => undefined,
+            receiveSeq: () => undefined,
         },
     };
 
@@ -500,14 +639,14 @@ function createMockRuntime(mode = "desktop") {
             cloverGlobal,
             logger: mockLogger,
             listWindows: () => windows,
-            reloadWindows: filter => {
+            reloadWindows: (filter: unknown) => {
                 reloadedCalls.push(filter);
                 return mode === "desktop"
                     ? windows.length
                     : 0;
             },
-            evalInRenderer: (windowId, code) => Promise.resolve({ evaluatedIn: windowId, code }),
-            subscribeBridgeStream: (plugin, name, onBatch) => {
+            evalInRenderer: async (windowId: number, code: string) => ({ evaluatedIn: windowId, code }),
+            subscribeBridgeStream: (plugin: string, name: string, onBatch: (batch: unknown[]) => void) => {
                 const subId = router.subscribe(plugin, name, onBatch);
                 return {
                     subId,
@@ -521,12 +660,12 @@ function createMockRuntime(mode = "desktop") {
     return {
         controller,
         coreConfigDir,
-        emitLog: entry => logSink?.(entry),
+        emitLog: (entry: DebugLogRecord) => logSink?.(entry),
         isLogSinkAttached: () => logSink !== null,
-        pushBridgeBatch: (subId, batch) => bridgeStreamSink?.(subId, batch),
+        pushBridgeBatch: (subId: number, batch: unknown[]) => bridgeStreamSink?.(subId, batch),
         getBridgeSubs: () => bridgeSubs,
         getEventSubs: () => eventListeners,
-        setPacketLocked: locked => {
+        setPacketLocked: (locked: boolean) => {
             packetLocked = locked;
         },
         getPluginActions: () => pluginActionCalls,
@@ -540,33 +679,19 @@ function createMockRuntime(mode = "desktop") {
 
 before(async () => {
     scratch = fs.mkdtempSync(path.join(os.tmpdir(), "clovernt-remote-debug-test-"));
-    const bundle = path.join(scratch, "debug.cjs");
-    await esbuild.build({
-        stdin: {
-            contents: [
-                "export * from \"./shared/remote-debug\";",
-                "export * from \"./debug/config\";",
-                "export * from \"./debug/codec\";",
-                "export * from \"./debug/controller\";",
-                "export { createBridgeStreamRouter } from \"./debug/bridge-stream-router\";",
-            ].join("\n"),
-            resolveDir: path.join(frameworkRoot, "src"),
-            loader: "ts",
-        },
-        bundle: true,
-        platform: "node",
-        format: "cjs",
-        external: ["electron"],
-        outfile: bundle,
+    const bundle = await bundleCjs({
+        entry: path.join(frameworkRoot, "tests", "entries", "remote-debug.ts"),
+        outDir: scratch,
+        name: "debug",
     });
-    debugMod = require(bundle);
+    debugMod = require(bundle) as RemoteDebugEntry;
 });
 
 after(() => {
     fs.rmSync(scratch, { recursive: true, force: true });
 });
 
-test("config stores in unified coreConfigDir without env var override and validates non-loopback tokens", () => {
+void test("config stores in unified coreConfigDir without env var override and validates non-loopback tokens", () => {
     const dir = fs.mkdtempSync(path.join(scratch, "cfg-"));
     const file = debugMod.remoteDebugConfigFile(dir);
     assert.equal(file, path.join(dir, "remote-debug.json"));
@@ -587,8 +712,8 @@ test("config stores in unified coreConfigDir without env var override and valida
     assert.throws(() => debugMod.mergeRemoteDebugPatch(initial.config, { port: 70000 }));
 });
 
-test("codec round-trips bigint, bytes, Error, and circular structures safely", () => {
-    const cyclic = {
+void test("codec round-trips bigint, bytes, Error, and circular structures safely", () => {
+    const cyclic: CyclicPayload = {
         a: 1,
         big: 9007199254740993n,
         bytes: new Uint8Array([1, 2, 3]),
@@ -596,7 +721,7 @@ test("codec round-trips bigint, bytes, Error, and circular structures safely", (
     };
     cyclic.self = cyclic;
 
-    const encoded = debugMod.serializeValue(cyclic);
+    const encoded = debugMod.serializeValue(cyclic) as SerializedValue;
     assert.deepEqual(encoded.big, { $type: "bigint", value: "9007199254740993" });
     assert.equal(encoded.bytes.$type, "bytes");
     assert.equal(encoded.bytes.data, Buffer.from([1, 2, 3]).toString("base64"));
@@ -604,53 +729,57 @@ test("codec round-trips bigint, bytes, Error, and circular structures safely", (
     assert.equal(encoded.err.message, "oops");
     assert.deepEqual(encoded.self, { $type: "circular" });
 
-    const revived = debugMod.deserializeValue({ uin: encoded.big, payload: encoded.bytes });
+    const revived = debugMod.deserializeValue({ uin: encoded.big, payload: encoded.bytes }) as RevivedValue;
     assert.equal(revived.uin, 9007199254740993n);
     assert.deepEqual(Array.from(revived.payload), [1, 2, 3]);
 });
 
-test("Desktop WebSocket JSON-RPC enforces auth/origin and serves all CloverNT debug facilities with clean teardown", async () => {
-    const net = require("node:net");
-    const freePort = await new Promise((resolve, reject) => {
+async function freePort(): Promise<number> {
+    return new Promise((resolve, reject) => {
         const probe = net.createServer();
         probe.listen(0, "127.0.0.1", () => {
-            const port = probe.address().port;
+            const port = (probe.address() as AddressInfo).port;
             probe.close(() => resolve(port));
         });
         probe.on("error", reject);
     });
+}
+
+void test("Desktop WebSocket JSON-RPC enforces auth/origin and serves all CloverNT debug facilities with clean teardown", async () => {
+    const port = await freePort();
 
     const mock = createMockRuntime("desktop");
     try {
-        const started = await mock.controller.updateConfig({ enabled: true, host: "127.0.0.1", port: freePort });
+        const started = await mock.controller.updateConfig({ enabled: true, host: "127.0.0.1", port });
         assert.equal(started.running, true);
-        assert.equal(started.listeningPort, freePort);
+        assert.equal(started.listeningPort, port);
         const token = started.config.token;
 
-        const httpStatus = await new Promise((resolve, reject) => {
-            http.get({ host: "127.0.0.1", port: freePort, path: "/" }, res => {
+        const httpStatus = await new Promise<number | undefined>((resolve, reject) => {
+            http.get({ host: "127.0.0.1", port, path: "/" }, (res) => {
                 res.resume();
                 resolve(res.statusCode);
             }).on("error", reject);
         });
         assert.equal(httpStatus, 426);
 
-        const noAuth = await connectWs({ port: freePort });
+        const noAuth = await connectWs({ port });
         assert.equal(noAuth.upgraded, false);
         assert.equal(noAuth.statusCode, 401);
 
         const badOrigin = await connectWs({
-            port: freePort,
+            port,
             headers: { Authorization: `Bearer ${token}`, Origin: "https://evil.example" },
         });
         assert.equal(badOrigin.upgraded, false);
         assert.equal(badOrigin.statusCode, 403);
 
         const { upgraded, client } = await connectWs({
-            port: freePort,
+            port,
             headers: { Authorization: `Bearer ${token}` },
         });
         assert.equal(upgraded, true);
+        assert.ok(client);
         assert.equal(mock.controller.getState().clientCount, 1);
 
         const hello = await client.rpc("debug.hello");
@@ -719,7 +848,7 @@ test("Desktop WebSocket JSON-RPC enforces auth/origin and serves all CloverNT de
         const evalAsync = await client.rpc("eval.run", { target: "main", code: "await Promise.resolve(binding.version)" });
         assert.equal(evalAsync.result.value, "0.0.0-test");
         const evalRenderer = await client.rpc("eval.run", { target: "renderer", windowId: 7, code: "document.title" });
-        assert.equal(evalRenderer.result.value.evaluatedIn, 7);
+        assert.equal((evalRenderer.result.value as DebugValue).evaluatedIn, 7);
 
         await client.rpc("events.subscribe", { topic: "demo:ping" });
         const topics = await client.rpc("events.topics");
@@ -737,13 +866,13 @@ test("Desktop WebSocket JSON-RPC enforces auth/origin and serves all CloverNT de
         const bInspect = await client.rpc("bridge.inspect");
         assert.equal(bInspect.result[0].plugin, "DemoPlugin");
         const bGet = await client.rpc("bridge.get", { plugin: "DemoPlugin", name: "state" });
-        assert.deepEqual(bGet.result.value.val, { $type: "bigint", value: "42" });
+        assert.deepEqual((bGet.result.value as DebugValue).val, { $type: "bigint", value: "42" });
         const bCall = await client.rpc("bridge.call", {
             plugin: "DemoPlugin",
             name: "ping",
             args: ["hi"],
         });
-        assert.deepEqual(bCall.result.value.echoed, ["DemoPlugin", "ping", "hi"]);
+        assert.deepEqual((bCall.result.value as DebugValue).echoed, ["DemoPlugin", "ping", "hi"]);
         await client.rpc("bridge.subscribe", { plugin: "DemoPlugin", name: "ticks" });
         const [activeSubId] = [
             ...mock.getBridgeSubs().keys(),
@@ -766,8 +895,9 @@ test("Desktop WebSocket JSON-RPC enforces auth/origin and serves all CloverNT de
                 { $type: "bigint", value: "10001" },
             ],
         });
-        assert.deepEqual(ntCall.result.value.uin, { $type: "bigint", value: "10001" });
-        assert.equal(ntCall.result.value.raw.$type, "bytes");
+        const ntValue = ntCall.result.value as DebugValue;
+        assert.deepEqual(ntValue.uin, { $type: "bigint", value: "10001" });
+        assert.equal(ntValue.raw?.$type, "bytes");
 
         const pStatus = await client.rpc("packet.status");
         assert.equal(pStatus.result.packetLocked, false);
@@ -793,7 +923,7 @@ test("Desktop WebSocket JSON-RPC enforces auth/origin and serves all CloverNT de
         assert.equal(pongRpc.result.pong, true);
 
         await client.close();
-        await new Promise(resolve => {
+        await new Promise((resolve) => {
             setTimeout(resolve, 40);
         });
         assert.equal(mock.controller.getState().clientCount, 0);
@@ -801,13 +931,14 @@ test("Desktop WebSocket JSON-RPC enforces auth/origin and serves all CloverNT de
         assert.equal(mock.getEventSubs().size, 0);
         assert.equal(mock.getBridgeSubs().size, 0);
 
-        const qConn = await connectWs({ port: freePort, path: `/?token=${encodeURIComponent(token)}` });
+        const qConn = await connectWs({ port, path: `/?token=${encodeURIComponent(token)}` });
         assert.equal(qConn.upgraded, true);
+        assert.ok(qConn.client);
         const regenerated = await mock.controller.regenerateToken();
         assert.notEqual(regenerated.config.token, token);
         await qConn.client.closedPromise;
 
-        const oldRejected = await connectWs({ port: freePort, path: `/?token=${encodeURIComponent(token)}` });
+        const oldRejected = await connectWs({ port, path: `/?token=${encodeURIComponent(token)}` });
         assert.equal(oldRejected.upgraded, false);
         assert.equal(oldRejected.statusCode, 401);
     }
@@ -816,25 +947,18 @@ test("Desktop WebSocket JSON-RPC enforces auth/origin and serves all CloverNT de
     }
 });
 
-test("Headless mode reports hasUI=false and rejects renderer eval cleanly", async () => {
-    const net = require("node:net");
-    const freePort = await new Promise((resolve, reject) => {
-        const probe = net.createServer();
-        probe.listen(0, "127.0.0.1", () => {
-            const port = probe.address().port;
-            probe.close(() => resolve(port));
-        });
-        probe.on("error", reject);
-    });
+void test("Headless mode reports hasUI=false and rejects renderer eval cleanly", async () => {
+    const port = await freePort();
 
     const mock = createMockRuntime("headless");
     try {
-        const started = await mock.controller.updateConfig({ enabled: true, host: "127.0.0.1", port: freePort });
+        const started = await mock.controller.updateConfig({ enabled: true, host: "127.0.0.1", port });
         const { upgraded, client } = await connectWs({
-            port: freePort,
+            port,
             headers: { Authorization: `Bearer ${started.config.token}` },
         });
         assert.equal(upgraded, true);
+        assert.ok(client);
 
         const hello = await client.rpc("debug.hello");
         assert.equal(hello.result.mode, "headless");

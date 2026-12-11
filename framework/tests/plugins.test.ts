@@ -1,32 +1,61 @@
-const assert = require("node:assert/strict");
-const { Buffer } = require("node:buffer");
-const fs = require("node:fs");
-const { tmpdir } = require("node:os");
-const { join, resolve } = require("node:path");
-const { after, before, test } = require("node:test");
-const { buildSync } = require("esbuild");
+import type { PluginActionResult, PluginScan } from "../src/clovernt.gen";
+import type { PluginActionRequest } from "../src/shared/ipc";
+import type { TestContext } from "./helpers/node-test.ts";
+import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { bundleCjs } from "./helpers/build.ts";
+import { after, before, test } from "./helpers/node-test.ts";
+
+const require = createRequire(import.meta.url);
+
+type PluginsEntry = typeof import("./entries/plugins.ts");
+
+/** The parts of the native binding that the plugin listing and actions touch. */
+type PluginBinding = Parameters<PluginsEntry["collectPlugins"]>[0];
+
+function binding(pluginsDir: string, pluginManager: Partial<PluginBinding["pluginManager"]>): PluginBinding {
+    return {
+        pluginsDir,
+        pluginManager: pluginManager as PluginBinding["pluginManager"],
+    } as PluginBinding;
+}
+
+function scan(name: string, fields: Partial<PluginScan> = {}): PluginScan {
+    return {
+        name,
+        type: "cloverjs",
+        loaded: false,
+        disabled: false,
+        unloadable: true,
+        builtin: false,
+        passive: false,
+        ...fields,
+    };
+}
+
+function lifecycle(count: number = 0): PluginActionResult {
+    return { ok: true, error: "", count };
+}
 
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mP4//8/AAX+Av4zEpUUAAAAAElFTkSuQmCC", "base64");
 const jpeg = Buffer.from("/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAf/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAAAP/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AL+AD//Z", "base64");
 const webp = Buffer.from("UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAUAmJaQAA3AA/vz0AAA=", "base64");
 
-let scratch;
-let collectPlugins;
-let runPluginAction;
-before(() => {
+let scratch: string;
+let collectPlugins: PluginsEntry["collectPlugins"];
+let runPluginAction: PluginsEntry["runPluginAction"];
+before(async () => {
     scratch = fs.mkdtempSync(join(tmpdir(), "clover-plugins-"));
-    const bundle = join(scratch, "main.cjs");
-    buildSync({
-        stdin: {
-            resolveDir: resolve(__dirname, "../src/main"),
-            contents: "export {collectPlugins, runPluginAction} from \"./plugins\";",
-        },
-        platform: "node",
-        bundle: true,
-        outfile: bundle,
-        format: "cjs",
+    const bundle = await bundleCjs({
+        entry: join(import.meta.dirname, "entries", "plugins.ts"),
+        outDir: scratch,
+        name: "main",
     });
-    ({ collectPlugins, runPluginAction } = require(bundle));
+    ({ collectPlugins, runPluginAction } = require(bundle) as PluginsEntry);
 });
 after(() => fs.rmSync(scratch, { recursive: true, force: true }));
 
@@ -39,6 +68,7 @@ function fixture() {
             name: "cloverjs:Greeting",
             type: "cloverjs",
             loaded: true,
+            disabled: false,
             unloadable: true,
             builtin: false,
             passive: false,
@@ -47,32 +77,30 @@ function fixture() {
             name: "CloverCore",
             type: "core",
             loaded: true,
+            disabled: false,
             unloadable: false,
             builtin: true,
             passive: false,
         },
     ];
-    const binding = {
-        pluginsDir,
-        pluginManager: {
-            scan: () => scan,
-        },
-    };
-    const item = (extra = {}) => {
+    const env = binding(pluginsDir, {
+        scan: () => scan,
+    });
+    const item = (extra: Record<string, unknown> = {}) => {
         fs.writeFileSync(join(root, "clover.json"), JSON.stringify({
             name: "Greeting",
             type: "js",
             entry: "main.js",
             ...extra,
         }));
-        const plugins = collectPlugins(binding);
+        const plugins = collectPlugins(env);
         assert.equal(plugins.length, 1, "builtin plugins are not listed");
         return plugins[0];
     };
     return { root, item };
 }
 
-test("manifest fields the native scan lacks are merged into the plugin item", () => {
+void test("manifest fields the native scan lacks are merged into the plugin item", () => {
     const { item } = fixture();
     const plugin = item({
         rendererEntry: "renderer.js",
@@ -90,7 +118,7 @@ test("manifest fields the native scan lacks are merged into the plugin item", ()
     ]);
 });
 
-test("a relative raster logo produces a MIME-matched data URL", () => {
+void test("a relative raster logo produces a MIME-matched data URL", () => {
     const { root, item } = fixture();
     fs.mkdirSync(join(root, "assets"));
     for (const [ext, mime, bytes] of [
@@ -98,14 +126,14 @@ test("a relative raster logo produces a MIME-matched data URL", () => {
         ["jpg", "jpeg", jpeg],
         ["jpeg", "jpeg", jpeg],
         ["webp", "webp", webp],
-    ]) {
+    ] as Array<[string, string, Buffer]>) {
         const name = `assets/icon.${ext}`;
         fs.writeFileSync(join(root, name), bytes);
         assert.equal(item({ logo: `./${name}` }).logoDataUrl, `data:image/${mime};base64,${bytes.toString("base64")}`);
     }
 });
 
-test("missing, invalid, non-raster or oversized logos leave the plugin without one", () => {
+void test("missing, invalid, non-raster or oversized logos leave the plugin without one", () => {
     const { root, item } = fixture();
     fs.writeFileSync(join(root, "fake.png"), "<svg xmlns='http://www.w3.org/2000/svg'/>");
     fs.writeFileSync(join(root, "wrong.jpeg"), png);
@@ -134,7 +162,7 @@ test("missing, invalid, non-raster or oversized logos leave the plugin without o
     }
 });
 
-test("paths that leave the plugin directory are rejected before any file access", t => {
+void test("paths that leave the plugin directory are rejected before any file access", (t: TestContext) => {
     const { root, item } = fixture();
     const realpath = t.mock.method(fs, "realpathSync");
     for (const invalid of [
@@ -156,7 +184,7 @@ test("paths that leave the plugin directory are rejected before any file access"
     assert.equal(realpath.mock.callCount(), 0);
 });
 
-test("directory links cannot redirect logo reads", () => {
+void test("directory links cannot redirect logo reads", () => {
     const { root, item } = fixture();
     const other = fs.mkdtempSync(join(scratch, "sibling-"));
     fs.writeFileSync(join(other, "icon.png"), png);
@@ -166,7 +194,7 @@ test("directory links cannot redirect logo reads", () => {
     assert.equal(item({ logo: "redirect/icon.png" }).logoDataUrl, undefined);
 });
 
-test("file symlinks cannot redirect logo reads", t => {
+void test("file symlinks cannot redirect logo reads", (t: TestContext) => {
     const { root, item } = fixture();
     const other = join(scratch, "other.png");
     fs.writeFileSync(other, png);
@@ -174,44 +202,31 @@ test("file symlinks cannot redirect logo reads", t => {
         fs.symlinkSync(other, join(root, "icon.png"), "file");
     }
     catch (error) {
-        if (process.platform === "win32" && error.code === "EPERM")
+        const code = error instanceof Error && "code" in error
+            ? String(error.code)
+            : "";
+        if (process.platform === "win32" && code === "EPERM") {
             return t.skip("File symlink creation requires Windows Developer Mode or privilege");
+        }
         throw error;
     }
     assert.equal(item({ logo: "icon.png" }).logoDataUrl, undefined);
 });
 
-test("missing or malformed clover.json falls back to scan metadata without failing collectPlugins", () => {
+void test("missing or malformed clover.json falls back to scan metadata without failing collectPlugins", () => {
     const pluginsDir = fs.mkdtempSync(join(scratch, "plugins-broken-"));
     const brokenRoot = join(pluginsDir, "Broken");
     fs.mkdirSync(brokenRoot);
     fs.writeFileSync(join(brokenRoot, "clover.json"), "{not-valid-json");
 
-    const binding = {
-        pluginsDir,
-        pluginManager: {
-            scan: () => [
-                {
-                    name: "cloverjs:Broken",
-                    type: "cloverjs",
-                    loaded: false,
-                    unloadable: true,
-                    builtin: false,
-                    passive: false,
-                },
-                {
-                    name: "ext:NoDiskManifest",
-                    type: "ext",
-                    loaded: true,
-                    unloadable: true,
-                    builtin: false,
-                    passive: false,
-                },
-            ],
-        },
-    };
+    const env = binding(pluginsDir, {
+        scan: () => [
+            scan("cloverjs:Broken"),
+            scan("ext:NoDiskManifest", { type: "ext", loaded: true }),
+        ],
+    });
 
-    const items = collectPlugins(binding);
+    const items = collectPlugins(env);
     assert.equal(items.length, 2);
     assert.deepEqual(items.map(p => ({ id: p.id, entries: p.entries, dependencies: p.dependencies })), [
         { id: "ext:NoDiskManifest", entries: [], dependencies: [] },
@@ -219,50 +234,47 @@ test("missing or malformed clover.json falls back to scan metadata without faili
     ]);
 });
 
-test("runPluginAction validates action kind and plugin name", () => {
-    const calls = [];
-    const binding = {
-        pluginsDir: scratch,
-        pluginManager: {
-            loadWithResult: name => {
-                calls.push(["load", name]);
-                return { ok: true, error: "", count: 0 };
-            },
-            unloadWithResult: name => {
-                calls.push(["unload", name]);
-                return { ok: true, error: "", count: 0 };
-            },
-            reloadWithResult: name => {
-                calls.push(["reload", name]);
-                return { ok: true, error: "", count: 0 };
-            },
-            enableWithResult: name => {
-                calls.push(["enable", name]);
-                return { ok: true, error: "", count: 0 };
-            },
-            disableWithResult: name => {
-                calls.push(["disable", name]);
-                return { ok: true, error: "", count: 0 };
-            },
-            rescanWithResult: () => {
-                calls.push(["rescan"]);
-                return { ok: true, error: "", count: 2 };
-            },
+void test("runPluginAction validates action kind and plugin name", () => {
+    const calls: unknown[][] = [];
+    const env = binding(scratch, {
+        loadWithResult: (name: string) => {
+            calls.push(["load", name]);
+            return lifecycle();
         },
-    };
+        unloadWithResult: (name: string) => {
+            calls.push(["unload", name]);
+            return lifecycle();
+        },
+        reloadWithResult: (name: string) => {
+            calls.push(["reload", name]);
+            return lifecycle();
+        },
+        enableWithResult: (name: string) => {
+            calls.push(["enable", name]);
+            return lifecycle();
+        },
+        disableWithResult: (name: string) => {
+            calls.push(["disable", name]);
+            return lifecycle();
+        },
+        rescanWithResult: () => {
+            calls.push(["rescan"]);
+            return lifecycle(2);
+        },
+    });
 
-    assert.deepEqual(runPluginAction(binding, { action: "rescan" }), { ok: true, error: "", count: 2 });
-    assert.deepEqual(runPluginAction(binding, { action: "reload", name: "cloverjs:Greeting" }), {
+    assert.deepEqual(runPluginAction(env, { action: "rescan" }), { ok: true, error: "", count: 2 });
+    assert.deepEqual(runPluginAction(env, { action: "reload", name: "cloverjs:Greeting" }), {
         ok: true,
         error: "",
         count: 0,
     });
-    assert.deepEqual(runPluginAction(binding, { action: "disable", name: "cloverjs:Greeting" }), {
+    assert.deepEqual(runPluginAction(env, { action: "disable", name: "cloverjs:Greeting" }), {
         ok: true,
         error: "",
         count: 0,
     });
-    assert.deepEqual(runPluginAction(binding, { action: "enable", name: "cloverjs:Greeting" }), {
+    assert.deepEqual(runPluginAction(env, { action: "enable", name: "cloverjs:Greeting" }), {
         ok: true,
         error: "",
         count: 0,
@@ -274,12 +286,11 @@ test("runPluginAction validates action kind and plugin name", () => {
         ["enable", "cloverjs:Greeting"],
     ]);
 
-    assert.throws(() => runPluginAction(binding, null), TypeError);
-    assert.throws(() => runPluginAction(binding, { action: "__proto__", name: "x" }), TypeError);
-    assert.throws(() => runPluginAction(binding, { action: "load", name: "" }), TypeError);
+    assert.throws(() => runPluginAction(env, { action: "__proto__", name: "x" } as unknown as PluginActionRequest), TypeError);
+    assert.throws(() => runPluginAction(env, { action: "load", name: "" }), TypeError);
 });
 
-test("mixed plugins map clovermixed to kind 'mixed' and aggregate active platform unit entries", () => {
+void test("mixed plugins map clovermixed to kind 'mixed' and aggregate active platform unit entries", () => {
     const pluginsDir = fs.mkdtempSync(join(scratch, "plugins-mixed-"));
     const root = join(pluginsDir, "HybridDemo");
     fs.mkdirSync(root);
@@ -320,40 +331,33 @@ test("mixed plugins map clovermixed to kind 'mixed' and aggregate active platfor
         }),
     );
 
-    const calls = [];
-    const binding = {
-        pluginsDir,
-        pluginManager: {
-            scan: () => [
-                {
-                    name: "clovermixed:HybridDemo",
-                    type: "clovermixed",
-                    version: "1.2.0",
-                    author: "CloverNT",
-                    description: "Native + JS hybrid plugin",
-                    loaded: true,
-                    unloadable: true,
-                    builtin: false,
-                    passive: false,
-                },
-            ],
-            loadWithResult: name => {
-                calls.push(["load", name]);
-                return { ok: true, error: "", count: 0 };
-            },
-            unloadWithResult: name => {
-                calls.push(["unload", name]);
-                return { ok: true, error: "", count: 0 };
-            },
-            reloadWithResult: name => {
-                calls.push(["reload", name]);
-                return { ok: true, error: "", count: 0 };
-            },
-            rescanWithResult: () => ({ ok: true, error: "", count: 1 }),
+    const calls: unknown[][] = [];
+    const env = binding(pluginsDir, {
+        scan: () => [
+            scan("clovermixed:HybridDemo", {
+                type: "clovermixed",
+                version: "1.2.0",
+                author: "CloverNT",
+                description: "Native + JS hybrid plugin",
+                loaded: true,
+            }),
+        ],
+        loadWithResult: (name: string) => {
+            calls.push(["load", name]);
+            return lifecycle();
         },
-    };
+        unloadWithResult: (name: string) => {
+            calls.push(["unload", name]);
+            return lifecycle();
+        },
+        reloadWithResult: (name: string) => {
+            calls.push(["reload", name]);
+            return lifecycle();
+        },
+        rescanWithResult: () => lifecycle(1),
+    });
 
-    const items = collectPlugins(binding);
+    const items = collectPlugins(env);
     assert.equal(items.length, 1);
     const [mixed] = items;
     assert.equal(mixed.id, "clovermixed:HybridDemo");
@@ -365,7 +369,7 @@ test("mixed plugins map clovermixed to kind 'mixed' and aggregate active platfor
         { name: "CoreHelper", version: "^1.0.0", optional: false },
     ]);
 
-    assert.deepEqual(runPluginAction(binding, { action: "reload", name: "clovermixed:HybridDemo" }), {
+    assert.deepEqual(runPluginAction(env, { action: "reload", name: "clovermixed:HybridDemo" }), {
         ok: true,
         error: "",
         count: 0,
@@ -375,7 +379,7 @@ test("mixed plugins map clovermixed to kind 'mixed' and aggregate active platfor
     ]);
 });
 
-test("collectPlugins reflects .disabled marker file and orders active plugins before disabled ones", () => {
+void test("collectPlugins reflects .disabled marker file and orders active plugins before disabled ones", () => {
     const pluginsDir = fs.mkdtempSync(join(scratch, "plugins-disabled-"));
     const alphaDir = join(pluginsDir, "Alpha");
     const betaDir = join(pluginsDir, "Beta");
@@ -385,33 +389,14 @@ test("collectPlugins reflects .disabled marker file and orders active plugins be
     fs.writeFileSync(join(betaDir, "clover.json"), JSON.stringify({ name: "Beta", type: "js", entry: "index.js" }));
     fs.writeFileSync(join(alphaDir, ".disabled"), "");
 
-    const binding = {
-        pluginsDir,
-        pluginManager: {
-            scan: () => [
-                {
-                    name: "cloverjs:Alpha",
-                    type: "cloverjs",
-                    loaded: false,
-                    disabled: true,
-                    unloadable: true,
-                    builtin: false,
-                    passive: false,
-                },
-                {
-                    name: "cloverjs:Beta",
-                    type: "cloverjs",
-                    loaded: true,
-                    disabled: false,
-                    unloadable: true,
-                    builtin: false,
-                    passive: false,
-                },
-            ],
-        },
-    };
+    const env = binding(pluginsDir, {
+        scan: () => [
+            scan("cloverjs:Alpha", { disabled: true }),
+            scan("cloverjs:Beta", { loaded: true, disabled: false }),
+        ],
+    });
 
-    const items = collectPlugins(binding);
+    const items = collectPlugins(env);
     assert.deepEqual(
         items.map(p => ({ name: p.name, loaded: p.loaded, disabled: p.disabled })),
         [

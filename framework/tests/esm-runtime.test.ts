@@ -1,15 +1,38 @@
-const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const { tmpdir } = require("node:os");
-const { join, resolve } = require("node:path");
-const { after, before, test } = require("node:test");
-const vm = require("node:vm");
-const { buildSync } = require("esbuild");
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import vm from "node:vm";
+import { bundleCjs } from "./helpers/build.ts";
+import { after, before, test } from "./helpers/node-test.ts";
 
-let scratch;
-let helpers;
+const require = createRequire(import.meta.url);
 
-before(() => {
+type EsmRuntimeEntry = typeof import("./entries/esm-runtime.ts");
+
+type PreloadCleanup = () => unknown;
+type PreloadResult = PreloadCleanup | Promise<PreloadCleanup>;
+
+interface RunContext {
+    log: () => unknown;
+    invoke: () => Promise<void>;
+    send: (...args: unknown[]) => void;
+    on: () => () => void;
+}
+
+type SandboxRequire = (id: string) => unknown;
+type SandboxFactory = (hostRequire: SandboxRequire, ctx: RunContext) => PreloadResult | undefined;
+
+interface RecordingContext {
+    sent: unknown[][];
+    ctx: RunContext;
+}
+
+let scratch: string;
+let helpers: EsmRuntimeEntry;
+
+before(async () => {
     scratch = fs.mkdtempSync(join(tmpdir(), "clover-esm-runtime-"));
     const fakeElectron = join(scratch, "node_modules", "electron", "index.js");
     fs.mkdirSync(join(scratch, "node_modules", "electron"), { recursive: true });
@@ -21,28 +44,19 @@ before(() => {
         "};",
     ].join("\n"));
 
-    const bundle = join(scratch, "esm-helpers.cjs");
-    buildSync({
-        stdin: {
-            resolveDir: resolve(__dirname, "../src"),
-            contents: [
-                "export * from \"./main/module-format\";",
-                "export * from \"./main/preload-compiler\";",
-                "export { resolveCloverUrlToFile } from \"./main/protocol\";",
-            ].join("\n"),
-        },
-        platform: "node",
-        bundle: true,
-        outfile: bundle,
-        format: "cjs",
-        external: ["electron"],
+    const bundle = await bundleCjs({
+        entry: join(import.meta.dirname, "entries", "esm-runtime.ts"),
+        outDir: scratch,
+        name: "esm-helpers",
     });
-    helpers = require(bundle);
+    helpers = require(bundle) as EsmRuntimeEntry;
 });
 
-after(() => fs.rmSync(scratch, { recursive: true, force: true }));
+after(() => {
+    fs.rmSync(scratch, { recursive: true, force: true });
+});
 
-test("detectFileFormat handles extensions, package.json type, clover.json format, and typeless JS syntax", () => {
+void test("detectFileFormat handles extensions, package.json type, clover.json format, and typeless JS syntax", () => {
     const pluginDir = fs.mkdtempSync(join(scratch, "fmt-"));
     const mjsFile = join(pluginDir, "a.mjs");
     const cjsFile = join(pluginDir, "b.cjs");
@@ -61,8 +75,8 @@ test("detectFileFormat handles extensions, package.json type, clover.json format
     assert.equal(helpers.detectFileFormat(cjsJs, "console.log('pkg module');", { pluginDir }), "esm");
 });
 
-test("compilePreloadBundle preserves ESM live bindings, circular imports, SDK imports, electron externals, and import.meta", () => {
-    const coreDir = resolve(__dirname, "..", "..");
+void test("compilePreloadBundle preserves ESM live bindings, circular imports, SDK imports, electron externals, and import.meta", () => {
+    const coreDir = resolve(import.meta.dirname, "..", "..");
     const pluginDir = fs.mkdtempSync(join(scratch, "preload-plugin-"));
 
     fs.writeFileSync(join(pluginDir, "circle-a.js"), [
@@ -111,12 +125,12 @@ test("compilePreloadBundle preserves ESM live bindings, circular imports, SDK im
         epoch: 1,
     });
 
-    const exposed = {};
-    const sandboxRequire = id => {
+    const exposed: Record<string, Record<string, unknown>> = {};
+    const sandboxRequire: SandboxRequire = (id: string) => {
         if (id === "electron") {
             return {
                 contextBridge: {
-                    exposeInMainWorld(name, val) {
+                    exposeInMainWorld(name: string, val: Record<string, unknown>) {
                         exposed[name] = val;
                     },
                 },
@@ -125,9 +139,14 @@ test("compilePreloadBundle preserves ESM live bindings, circular imports, SDK im
         throw new Error(`unexpected sandbox require: ${id}`);
     };
 
-    const factory = vm.runInNewContext(code, { Object, Promise, JSON, console });
-    factory(sandboxRequire, {
+    const factory = vm.runInNewContext(code, { Object, Promise, JSON, console }) as SandboxFactory;
+    void factory(sandboxRequire, {
         log: () => ({}),
+        invoke: async () => {
+        },
+        send: () => {
+        },
+        on: () => noopUnsubscribe,
     });
 
     assert.deepEqual({ ...exposed.probeApi }, {
@@ -142,14 +161,15 @@ test("compilePreloadBundle preserves ESM live bindings, circular imports, SDK im
     });
 });
 
-function rejectSandboxRequire(id) {
+function rejectSandboxRequire(id: string): never {
     throw new Error(`unexpected sandbox require: ${id}`);
 }
 
-function noopUnsubscribe() {}
+function noopUnsubscribe(): void {
+}
 
-function runPreload(files, entryName, ctx) {
-    const coreDir = resolve(__dirname, "..", "..");
+function runPreload(files: Record<string, string>, entryName: string, ctx: RunContext): PreloadResult | undefined {
+    const coreDir = resolve(import.meta.dirname, "..", "..");
     const pluginDir = fs.mkdtempSync(join(scratch, "preload-run-"));
     for (const [name, source] of Object.entries(files)) {
         fs.writeFileSync(join(pluginDir, name), source);
@@ -161,24 +181,27 @@ function runPreload(files, entryName, ctx) {
         coreDir,
         epoch: 1,
     });
-    const factory = vm.runInNewContext(code, { Object, Promise, JSON, console });
+    const factory = vm.runInNewContext(code, { Object, Promise, JSON, console }) as SandboxFactory;
     return factory(rejectSandboxRequire, ctx);
 }
 
-function recordingContext() {
-    const sent = [];
+function recordingContext(): RecordingContext {
+    const sent: unknown[][] = [];
     return {
         sent,
         ctx: {
             log: () => ({}),
-            invoke: () => Promise.resolve(),
-            send: (...args) => sent.push(args),
+            invoke: async () => {
+            },
+            send: (...args: unknown[]) => {
+                sent.push(args);
+            },
             on: () => noopUnsubscribe,
         },
     };
 }
 
-test("preload function entry returns its cleanup function", () => {
+void test("preload function entry returns its cleanup function", () => {
     const { sent, ctx } = recordingContext();
     const result = runPreload({
         "preload.mjs": [
@@ -192,7 +215,12 @@ test("preload function entry returns its cleanup function", () => {
     assert.deepEqual(sent, [
         ["loaded"],
     ]);
-    assert.equal(typeof result, "function");
+    assert.deepEqual(typeof result, "function");
+    assert.notEqual(result, undefined);
+    assert.notEqual(result instanceof Promise, true);
+    if (typeof result !== "function") {
+        throw new TypeError("expected cleanup function");
+    }
     result();
     assert.deepEqual(sent, [
         ["loaded"],
@@ -200,7 +228,7 @@ test("preload function entry returns its cleanup function", () => {
     ]);
 });
 
-test("preload entry may return a promise resolving to its cleanup", async () => {
+void test("preload entry may return a promise resolving to its cleanup", async () => {
     const { sent, ctx } = recordingContext();
     const result = runPreload({
         "preload.mjs": [
@@ -213,10 +241,13 @@ test("preload entry may return a promise resolving to its cleanup", async () => 
     }, "preload.mjs", ctx);
 
     const cleanup = await result;
-    assert.equal(typeof cleanup, "function");
+    assert.deepEqual(typeof cleanup, "function");
     assert.deepEqual(sent, [
         ["loaded"],
     ]);
+    if (typeof cleanup !== "function") {
+        throw new TypeError("expected cleanup function");
+    }
     cleanup();
     assert.deepEqual(sent, [
         ["loaded"],
@@ -224,7 +255,7 @@ test("preload entry may return a promise resolving to its cleanup", async () => 
     ]);
 });
 
-test("preload object entry runs onLoad cleanup and onUnload", async () => {
+void test("preload object entry runs onLoad cleanup and onUnload", async () => {
     const { sent, ctx } = recordingContext();
     const result = runPreload({
         "preload.mjs": [
@@ -243,7 +274,9 @@ test("preload object entry runs onLoad cleanup and onUnload", async () => {
     assert.deepEqual(sent, [
         ["load"],
     ]);
-    await result();
+    assert.notEqual(result, undefined);
+    const disposable = result as PreloadCleanup;
+    await disposable();
     assert.deepEqual(sent, [
         ["load"],
         ["load-cleanup"],
@@ -251,7 +284,7 @@ test("preload object entry runs onLoad cleanup and onUnload", async () => {
     ]);
 });
 
-test("preload entry with top-level await is dispatched after its module resolves", async () => {
+void test("preload entry with top-level await is dispatched after its module resolves", async () => {
     const { sent, ctx } = recordingContext();
     const result = runPreload({
         "dep.mjs": [
@@ -269,7 +302,7 @@ test("preload entry with top-level await is dispatched after its module resolves
     ]);
 });
 
-test("preload entry without top-level await still awaits a top-level-await dependency", async () => {
+void test("preload entry without top-level await still awaits a top-level-await dependency", async () => {
     const { sent, ctx } = recordingContext();
     const result = runPreload({
         "dep.mjs": [
@@ -288,7 +321,7 @@ test("preload entry without top-level await still awaits a top-level-await depen
     ]);
 });
 
-test("preload dynamic import resolves to the imported module namespace", async () => {
+void test("preload dynamic import resolves to the imported module namespace", async () => {
     const { sent, ctx } = recordingContext();
     const result = runPreload({
         "dep.mjs": [
@@ -308,8 +341,8 @@ test("preload dynamic import resolves to the imported module namespace", async (
     ]);
 });
 
-test("preload top-level-await modules in a cycle fail at compile time", () => {
-    const coreDir = resolve(__dirname, "..", "..");
+void test("preload top-level-await modules in a cycle fail at compile time", () => {
+    const coreDir = resolve(import.meta.dirname, "..", "..");
     const pluginDir = fs.mkdtempSync(join(scratch, "preload-tla-cycle-"));
     fs.writeFileSync(join(pluginDir, "a.mjs"), [
         "import { b } from './b.mjs';",
@@ -333,8 +366,8 @@ test("preload top-level-await modules in a cycle fail at compile time", () => {
     }), /top-level-await modules form a cycle/);
 });
 
-test("preload CommonJS entry cannot require a top-level-await module", () => {
-    const coreDir = resolve(__dirname, "..", "..");
+void test("preload CommonJS entry cannot require a top-level-await module", () => {
+    const coreDir = resolve(import.meta.dirname, "..", "..");
     const pluginDir = fs.mkdtempSync(join(scratch, "preload-cjs-tla-"));
     fs.writeFileSync(join(pluginDir, "dep.mjs"), "export const ready = await Promise.resolve(1);\n");
     fs.writeFileSync(join(pluginDir, "preload.cjs"), "const dep = require('./dep.mjs');\nmodule.exports = () => dep;\n");
@@ -348,7 +381,7 @@ test("preload CommonJS entry cannot require a top-level-await module", () => {
     }), /cannot require top-level-await module/);
 });
 
-test("resolveCloverUrlToFile serves active SDK and plugin files with @v<epoch> and blocks traversal", () => {
+void test("resolveCloverUrlToFile serves active SDK and plugin files with @v<epoch> and blocks traversal", () => {
     const root = fs.mkdtempSync(join(scratch, "proto-"));
     const sdkDir = join(root, "sdk");
     const pluginDir = join(root, "plugins", "Alpha");
@@ -388,7 +421,7 @@ test("resolveCloverUrlToFile serves active SDK and plugin files with @v<epoch> a
     }
 });
 
-test("resolveBuiltinSdkFile generically resolves clover:* and @clovernt/sdk/* with builtins priority and sdk fallback", () => {
+void test("resolveBuiltinSdkFile generically resolves clover:* and @clovernt/sdk/* with builtins priority and sdk fallback", () => {
     const sdkDir = fs.mkdtempSync(join(scratch, "sdk-generic-"));
     fs.mkdirSync(join(sdkDir, "sdk", "builtins"), { recursive: true });
     fs.mkdirSync(join(sdkDir, "shared"), { recursive: true });

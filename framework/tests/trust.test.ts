@@ -1,15 +1,74 @@
-const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const { tmpdir } = require("node:os");
-const { join, resolve } = require("node:path");
-const { after, before, test } = require("node:test");
-const vm = require("node:vm");
-const { buildSync } = require("esbuild");
+import type { IpcMainInvokeEvent, WebFrameMain } from "electron";
 
-let scratch;
-let main;
-let electron;
-let preloadSource;
+import type { CloverBinding } from "../src/main/binding";
+import type { Handler } from "../src/main/ipc";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import vm from "node:vm";
+import { bundleCjs, bundleIife } from "./helpers/build.ts";
+import { after, before, test } from "./helpers/node-test.ts";
+
+const require = createRequire(import.meta.url);
+
+type TrustEntry = typeof import("./entries/trust.ts");
+
+interface FakePage {
+    sent: unknown[][];
+    isDestroyed: () => boolean;
+    mainFrame: { origin: string };
+    send: (...args: unknown[]) => void;
+}
+
+interface FakeElectron {
+    handlers: Map<string, (event: unknown) => unknown>;
+    contents: FakePage[];
+    openedPaths: string[];
+    openedUrls: string[];
+}
+
+interface PreloadLogger {
+    info?: (...args: unknown[]) => void;
+}
+
+interface PreloadBridge {
+    plugin?: (name: string) => unknown;
+}
+
+interface PreloadApi {
+    invoke: (channel: string, ...args: unknown[]) => Promise<unknown>;
+    send: (channel: string, ...args: unknown[]) => void;
+    on: (channel: string, listener: unknown) => () => void;
+    bridge?: PreloadBridge;
+    ui?: { registerSettingsPage?: (...args: unknown[]) => unknown };
+    runtime?: { info?: (...args: unknown[]) => unknown };
+    fonts?: { get?: (...args: unknown[]) => unknown };
+}
+
+interface PreloadPluginContext {
+    name?: string;
+    logger?: PreloadLogger;
+    bridge?: PreloadBridge;
+}
+
+interface PreloadPage {
+    clovernt?: PreloadApi;
+    __demoPreloadCtx?: PreloadPluginContext;
+}
+
+interface MainWorldWindow {
+    window?: MainWorldWindow;
+    globalThis?: MainWorldWindow;
+    clovernt?: PreloadApi;
+    [key: string]: unknown;
+}
+
+let scratch: string;
+let main: TrustEntry;
+let electron: FakeElectron;
+let preloadSource: string;
 
 function noop() {
 }
@@ -20,8 +79,8 @@ function stubIpcApi() {
         log() {
             return {};
         },
-        invoke() {
-            return Promise.resolve({});
+        async invoke() {
+            return {};
         },
         send() {
         },
@@ -31,18 +90,18 @@ function stubIpcApi() {
     };
 }
 
-function fakePage(origin, destroyed = false) {
+function fakePage(origin: string, destroyed = false): FakePage {
     return {
-        sent: [],
+        sent: [] as unknown[][],
         isDestroyed: () => destroyed,
         mainFrame: { origin },
-        send(...args) {
+        send(...args: unknown[]) {
             this.sent.push(args);
         },
     };
 }
 
-before(() => {
+before(async () => {
     scratch = fs.mkdtempSync(join(tmpdir(), "clover-trust-"));
     const fake = join(scratch, "node_modules", "electron", "index.js");
     fs.mkdirSync(join(scratch, "node_modules", "electron"), { recursive: true });
@@ -62,30 +121,17 @@ before(() => {
         "    handlers, contents, openedPaths, openedUrls,",
         "};",
     ].join("\n"));
-    const bundle = join(scratch, "main.cjs");
-    buildSync({
-        stdin: {
-            resolveDir: resolve(__dirname, "../src"),
-            contents: "export * from \"./shared/trust\"; export * from \"./sdk/shared/errors\"; export * from \"./main/ipc\"; export {openTarget} from \"./main/shell\";",
-        },
-        platform: "node",
-        bundle: true,
-        outfile: bundle,
-        format: "cjs",
-        external: ["electron"],
+    const bundle = await bundleCjs({
+        entry: join(import.meta.dirname, "entries", "trust.ts"),
+        outDir: scratch,
+        name: "main",
     });
-    main = require(bundle);
-    electron = require(fake);
-    const preload = join(scratch, "preload.cjs");
-    buildSync({
-        entryPoints: [
-            resolve(__dirname, "../src/preload/index.ts"),
-        ],
-        platform: "node",
-        bundle: true,
-        outfile: preload,
-        format: "cjs",
-        external: ["electron"],
+    main = require(bundle) as TrustEntry;
+    electron = require(fake) as FakeElectron;
+    const preload = await bundleCjs({
+        entry: resolve(import.meta.dirname, "../src/preload/index.ts"),
+        outDir: scratch,
+        name: "preload",
         define: {
             MAIN_WORLD_BOOTSTRAP: JSON.stringify("bootstrap()"),
         },
@@ -94,15 +140,15 @@ before(() => {
 });
 after(() => fs.rmSync(scratch, { recursive: true, force: true }));
 
-function event(origin) {
+function event(origin: string | null): Pick<IpcMainInvokeEvent, "senderFrame"> {
     return {
         senderFrame: origin === null
             ? null
-            : { origin },
+            : { origin } as unknown as WebFrameMain,
     };
 }
 
-test("only QQ's own pages are trusted", () => {
+void test("only QQ's own pages are trusted", () => {
     assert.equal(main.TRUSTED_ORIGIN, "app://.");
     assert.ok(main.isTrustedOrigin("app://."));
     for (const origin of [
@@ -119,11 +165,14 @@ test("only QQ's own pages are trusted", () => {
     assert.ok(!main.isTrustedSender(event(null)), "a closed or navigated frame is not trusted");
 });
 
-test("handlers turn away other pages unless opened to every page", async () => {
-    main.handle("clovernt:ui:get-plugins", () => "plugins");
-    main.handle("clovernt:ui:get-fonts", () => "fonts", { anyOrigin: true });
+void test("handlers turn away other pages unless opened to every page", async () => {
+    // Handlers return non-contract values to prove the trust gate runs first.
+    main.handle("clovernt:ui:get-plugins", (() => "plugins") as unknown as Handler<"clovernt:ui:get-plugins">);
+    main.handle("clovernt:ui:get-fonts", (() => "fonts") as unknown as Handler<"clovernt:ui:get-fonts">, { anyOrigin: true });
     const plugins = electron.handlers.get("clovernt:ui:get-plugins");
     const fonts = electron.handlers.get("clovernt:ui:get-fonts");
+    assert.ok(plugins);
+    assert.ok(fonts);
     assert.equal(await plugins(event("app://.")), "plugins");
     for (const origin of ["app://pagehost", "https://pd.qq.com", null]) {
         assert.throws(() => plugins(event(origin)), /is not available to/, String(origin));
@@ -141,35 +190,36 @@ function emptyChoice(family = "") {
     };
 }
 
-let bootstrapSource;
-before(() => {
-    const out = buildSync({
-        entryPoints: [
-            resolve(__dirname, "../src/renderer/runtime/main-world.ts"),
-        ],
-        platform: "browser",
+let bootstrapSource: string;
+before(async () => {
+    bootstrapSource = await bundleIife({
+        entry: resolve(import.meta.dirname, "../src/renderer/runtime/main-world.ts"),
         target: "chrome128",
-        bundle: true,
-        format: "iife",
-        write: false,
     });
-    bootstrapSource = out.outputFiles[0].text;
 });
 
-async function runPreload(origin, {
+interface PreloadOptions {
+    subframe?: boolean;
+    oopif?: boolean;
+    withIsMainFrame?: boolean;
+    slowBootstrap?: boolean;
+    preloadEntries?: unknown[];
+}
+
+async function runPreload(origin: string, {
     subframe = false,
     oopif = false,
     withIsMainFrame = true,
     slowBootstrap = false,
     preloadEntries,
-} = {}) {
+}: PreloadOptions = {}) {
     const did = {
-        exposed: [],
-        invoked: [],
-        sent: [],
-        listened: [],
-        inserted: [],
-        executed: [],
+        exposed: [] as string[],
+        invoked: [] as string[],
+        sent: [] as unknown[],
+        listened: [] as string[],
+        inserted: [] as string[],
+        executed: [] as string[],
     };
     const frameId = subframe ? 42 : 7;
     const webFrame = {
@@ -179,59 +229,60 @@ async function runPreload(origin, {
                 ? null
                 : { routingId: 7 };
         },
-        insertCSS: css => {
+        insertCSS: (css: string) => {
             did.inserted.push(css);
             return "sheet";
         },
         removeInsertedCSS() {
         },
-        executeJavaScript: async code => {
+        executeJavaScript: async (code: string) => {
             if (slowBootstrap && code === "bootstrap()") {
-                await new Promise(done => {
+                await new Promise((done) => {
                     setImmediate(done);
                 });
-                await new Promise(done => {
+                await new Promise((done) => {
                     setImmediate(done);
                 });
             }
             did.executed.push(code);
         },
     };
-    const proc = { contextIsolated: true };
+    const proc: { contextIsolated: boolean; isMainFrame?: boolean } = { contextIsolated: true };
     if (withIsMainFrame) {
         proc.isMainFrame = !subframe;
     }
     const stub = {
         contextBridge: {
-            exposeInMainWorld: name => did.exposed.push(name),
+            exposeInMainWorld: (name: string) => did.exposed.push(name),
         },
         ipcRenderer: {
-            invoke: channel => {
+            invoke: async (channel: string): Promise<unknown> => {
                 did.invoked.push(channel);
                 if (channel === "clovernt:ui:get-fonts") {
-                    return Promise.resolve({
+                    return {
                         ui: emptyChoice("Test Sans"),
                         mono: emptyChoice(),
-                    });
+                    };
                 }
                 if (channel === "clovernt:renderer-entries") {
-                    return Promise.resolve([
+                    return [
                         { name: "clovernt-ui", source: "ui()" },
-                    ]);
+                    ];
                 }
-                if (channel === "my-plugin:ping")
-                    return Promise.resolve("pong");
+                if (channel === "my-plugin:ping") {
+                    return "pong";
+                }
                 if (channel === "my-plugin:fail") {
-                    return Promise.reject(new Error("Error invoking remote method 'my-plugin:fail': Error: Error: connection refused"));
+                    throw new Error("Error invoking remote method 'my-plugin:fail': Error: Error: connection refused");
                 }
                 if (channel === "my-plugin:type-fail") {
-                    return Promise.reject(new Error("Error invoking remote method 'my-plugin:type-fail': TypeError: invalid payload"));
+                    throw new Error("Error invoking remote method 'my-plugin:type-fail': TypeError: invalid payload");
                 }
-                return Promise.reject(new Error(`unexpected ${channel}`));
+                throw new Error(`unexpected ${channel}`);
             },
-            on: channel => did.listened.push(channel),
-            send: (channel, ...args) => did.sent.push(channel, ...args),
-            sendSync: channel => channel === "clovernt:preload-entries"
+            on: (channel: string) => did.listened.push(channel),
+            send: (channel: string, ...args: unknown[]) => did.sent.push(channel, ...args),
+            sendSync: (channel: string) => channel === "clovernt:preload-entries"
                 ? preloadEntries
                 : undefined,
             removeListener() {},
@@ -242,23 +293,23 @@ async function runPreload(origin, {
     const page = vm.createContext({
         module,
         exports: module.exports,
-        require: id => id === "electron"
+        require: (id: string): unknown => id === "electron"
             ? stub
-            : require(id),
+            : require(id) as unknown,
         location: { origin },
         process: proc,
         console,
-    });
+    }) as PreloadPage;
     vm.runInContext(preloadSource, page);
     for (let i = 0; i < 8; i++) {
-        await new Promise(done => {
+        await new Promise((done) => {
             setImmediate(done);
         });
     }
     return { did, page };
 }
 
-test("the preload gives other pages the fonts and nothing else", async () => {
+void test("the preload gives other pages the fonts and nothing else", async () => {
     for (const withIsMainFrame of [true, false]) {
         const own = await runPreload("app://.", { slowBootstrap: true, withIsMainFrame });
         assert.equal(typeof own.page.clovernt?.invoke, "function");
@@ -287,7 +338,7 @@ test("the preload gives other pages the fonts and nothing else", async () => {
     }
 });
 
-test("main-world bootstrap succeeds when contextBridge defines non-configurable __clovernt_ipc__", () => {
+void test("main-world bootstrap succeeds when contextBridge defines non-configurable __clovernt_ipc__", () => {
     const win = vm.createContext({
         localStorage: {
             getItem: () => null,
@@ -305,7 +356,7 @@ test("main-world bootstrap succeeds when contextBridge defines non-configurable 
         addEventListener() {
         },
         console,
-    });
+    }) as MainWorldWindow;
     win.window = win;
     win.globalThis = win;
     // Electron's contextBridge.exposeInMainWorld defines window[key] as ReadOnly | DontDelete (configurable: false).
@@ -322,7 +373,7 @@ test("main-world bootstrap succeeds when contextBridge defines non-configurable 
     assert.equal(typeof win.clovernt?.fonts?.get, "function");
 });
 
-test("preload IPC bridge blocks internal Electron, QQNT, and native CloverNT channels", async () => {
+void test("preload IPC bridge blocks internal Electron, QQNT, and native CloverNT channels", async () => {
     const own = await runPreload("app://.", {
         preloadEntries: [
             {
@@ -340,6 +391,7 @@ test("preload IPC bridge blocks internal Electron, QQNT, and native CloverNT cha
 
     const { page, did } = await runPreload("app://.");
     const api = page.clovernt;
+    assert.ok(api);
     for (const channel of [
         "",
         "clovernt:renderer-entries",
@@ -352,7 +404,9 @@ test("preload IPC bridge blocks internal Electron, QQNT, and native CloverNT cha
         "___!boot",
         "nodeIKernelMsg",
     ]) {
-        assert.throws(() => api.invoke(channel), /IPC channel/, `invoke ${channel}`);
+        assert.throws(() => {
+            void api.invoke(channel);
+        }, /IPC channel/, `invoke ${channel}`);
         assert.throws(() => api.send(channel), /IPC channel/, `send ${channel}`);
         assert.throws(() => api.on(channel, () => {
         }), /IPC channel/, `on ${channel}`);
@@ -373,7 +427,7 @@ test("preload IPC bridge blocks internal Electron, QQNT, and native CloverNT cha
     off();
 });
 
-test("errors are unwrapped without nested Error: or Electron IPC prefixes", async () => {
+void test("errors are unwrapped without nested Error: or Electron IPC prefixes", async () => {
     assert.equal(main.errorMessage(new Error("Error: TypeError: Error: boom")), "boom");
     assert.equal(main.errorMessage("Error invoking remote method 'clovernt:ui:set-guard': TypeError: bad mask"), "bad mask");
     assert.equal(main.errorMessage("Error:"), "Error:");
@@ -383,17 +437,19 @@ test("errors are unwrapped without nested Error: or Electron IPC prefixes", asyn
     assert.equal(typed.message, "bad input");
 
     const { page } = await runPreload("app://.");
-    await assert.rejects(() => page.clovernt.invoke("my-plugin:fail"), {
+    const api = page.clovernt;
+    assert.ok(api);
+    await assert.rejects(async () => api.invoke("my-plugin:fail"), {
         name: "Error",
         message: "connection refused",
     });
-    await assert.rejects(() => page.clovernt.invoke("my-plugin:type-fail"), {
+    await assert.rejects(async () => api.invoke("my-plugin:type-fail"), {
         name: "TypeError",
         message: "invalid payload",
     });
 });
 
-test("openTarget rejects malformed URLs, non-HTTPS URLs, traversal, files, and symlinks", async () => {
+void test("openTarget rejects malformed URLs, non-HTTPS URLs, traversal, files, and symlinks", async () => {
     const root = fs.mkdtempSync(join(scratch, "shell-"));
     const pluginsDir = join(root, "plugins");
     const outsideDir = join(root, "outside");
@@ -407,7 +463,7 @@ test("openTarget rejects malformed URLs, non-HTTPS URLs, traversal, files, and s
     catch {
         // Skip symlink creation if environment forbids it.
     }
-    const binding = { coreDir: root, pluginsDir };
+    const binding = { coreDir: root, pluginsDir } as unknown as CloverBinding;
 
     assert.match(await main.openTarget(binding, { kind: "external", url: "not a url" }), /无效的外部链接/);
     assert.match(await main.openTarget(binding, { kind: "external", url: "http://example.com" }), /HTTPS/);
@@ -431,20 +487,26 @@ test("openTarget rejects malformed URLs, non-HTTPS URLs, traversal, files, and s
     assert.equal(electron.openedPaths.at(-1), fs.realpathSync(validPlugin));
 });
 
-test("broadcasts reach QQ's pages, and font changes reach every page", () => {
+void test("broadcasts reach QQ's pages, and font changes reach every page", () => {
     const own = fakePage("app://.");
     const web = fakePage("https://pd.qq.com");
     const closed = fakePage("app://.", true);
     electron.contents.push(own, web, closed);
     main.broadcast("clovernt:ui:plugins-changed");
-    main.broadcastToAll("clovernt:ui:fonts-changed", { ui: {}, mono: {} });
+    main.broadcastToAll(
+        "clovernt:ui:fonts-changed",
+        {
+            ui: emptyChoice(),
+            mono: emptyChoice(),
+        },
+    );
     assert.deepEqual(own.sent.map(([channel]) => channel), ["clovernt:ui:plugins-changed", "clovernt:ui:fonts-changed"]);
     assert.deepEqual(web.sent.map(([channel]) => channel), ["clovernt:ui:fonts-changed"]);
     assert.deepEqual(closed.sent, []);
 });
 
-test("built framework bundles match native runtime expected filenames and inline MAIN_WORLD_BOOTSTRAP", () => {
-    const fwDir = resolve(__dirname, "../dist/framework");
+void test("built framework bundles match native runtime expected filenames and inline MAIN_WORLD_BOOTSTRAP", () => {
+    const fwDir = resolve(import.meta.dirname, "../dist/framework");
     for (const expected of ["clovernt-main.cjs", "clovernt-preload.cjs", "clovernt-renderer.js"]) {
         assert.ok(fs.existsSync(join(fwDir, expected)), `dist/framework/${expected} exists`);
     }

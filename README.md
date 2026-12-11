@@ -5,7 +5,7 @@
 [![Documentation](https://img.shields.io/badge/Docs-clovernt.github.io-10b981?style=flat-square)](https://clovernt.github.io/docs/core)
 [![License: LGPL v3](https://img.shields.io/badge/License-LGPL_3.0-blue.svg?style=flat-square)](./LICENSE)
 [![C++23](https://img.shields.io/badge/C%2B%2B-23-00599C?style=flat-square&logo=cplusplus)](https://en.cppreference.com/w/cpp/23)
-[![TypeScript](https://img.shields.io/badge/SDK-%40clovernt%2Fsdk-3178C6?style=flat-square&logo=typescript)](https://github.com/CloverNT/clovernt-sdk)
+[![TypeScript](https://img.shields.io/badge/SDK-%40clovernt%2Fsdk-3178C6?style=flat-square&logo=typescript)](https://www.npmjs.com/package/@clovernt/sdk)
 
 **[文档](https://clovernt.github.io/docs/core)** | **[C++ API 参考](https://clovernt.github.io/docs/core/api)** |
 **[JavaScript SDK 参考](https://clovernt.github.io/docs/core/js-api)** |
@@ -134,16 +134,14 @@ CloverNT_REGISTER_PLUGIN(MyNativePlugin)
 
 ### 2. JavaScript / TypeScript 插件
 
-使用 **[JsPluginTemplate](https://github.com/CloverNT/JsPluginTemplate)** 起步，或通过 Git 依赖在 `devDependencies`
-中安装类型与运行时代理包 **[@clovernt/sdk](https://github.com/CloverNT/clovernt-sdk)**：
+使用 **[JsPluginTemplate](https://github.com/CloverNT/JsPluginTemplate)** 起步，或从 npm 安装类型与运行时代理包
+**[@clovernt/sdk](https://www.npmjs.com/package/@clovernt/sdk)**：
 
-```json
-{
-  "devDependencies": {
-    "@clovernt/sdk": "git+https://github.com/CloverNT/clovernt-sdk.git#dev"
-  }
-}
+```bash
+pnpm add -D @clovernt/sdk
 ```
+
+预发布版本（带 `-<commit>` 或 `-rc` 后缀）发布在 `next` 标签下：`pnpm add -D @clovernt/sdk@next`。
 
 通过 `ctx` 注册的 IPC 处理器、事件监听、Bridge 端点、流订阅与定时器均会在插件卸载时自动回收：
 

@@ -1,50 +1,53 @@
-const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const { tmpdir } = require("node:os");
-const { join, resolve } = require("node:path");
-const { after, before, test } = require("node:test");
-const { buildSync } = require("esbuild");
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { bundleCjs } from "./helpers/build.ts";
+import { after, before, test } from "./helpers/node-test.ts";
 
-let scratch;
-let wireMod;
-let Channel;
-let installBridgeGateway;
-let createPluginBridgeApi;
+const require = createRequire(import.meta.url);
 
-before(() => {
+type BridgeWireEntry = typeof import("./entries/bridge-wire.ts");
+type BridgeBinding = Parameters<BridgeWireEntry["installBridgeGateway"]>[0];
+type BridgeStreamSink = (subId: number, batch: unknown[]) => void;
+
+interface MockWebContents {
+    readonly id: number;
+    isDestroyed: () => boolean;
+    once: (event: string, listener: () => void) => void;
+    send: (channel: string, subId: number, batch: unknown[]) => void;
+}
+
+type GatewayHandler = (event: { sender: MockWebContents }, ...args: unknown[]) => unknown;
+
+let scratch: string;
+let wireMod: BridgeWireEntry["wireMod"];
+let Channel: BridgeWireEntry["Channel"];
+let installBridgeGateway: BridgeWireEntry["installBridgeGateway"];
+let createPluginBridgeApi: BridgeWireEntry["createPluginBridgeApi"];
+
+before(async () => {
     scratch = fs.mkdtempSync(join(tmpdir(), "clover-bridge-wire-"));
     fs.mkdirSync(join(scratch, "node_modules", "electron"), { recursive: true });
     fs.writeFileSync(
         join(scratch, "node_modules", "electron", "index.js"),
         "module.exports = {ipcMain: {handle: () => {}}, webContents: {getAllWebContents: () => []}, BrowserWindow: {}, screen: {}};\n",
     );
-    const bundle = join(scratch, "bundle.cjs");
-    buildSync({
-        stdin: {
-            resolveDir: resolve(__dirname, "../src"),
-            contents: [
-                "export * as wireMod from \"./sdk/shared/wire\";",
-                "export {Channel} from \"./shared/ipc\";",
-                "export {installBridgeGateway} from \"./main/bridge-gateway\";",
-                "export {createPluginBridgeApi} from \"./renderer/core/plugin-bridge\";",
-            ].join("\n"),
-        },
-        platform: "node",
-        bundle: true,
-        outfile: bundle,
-        format: "cjs",
-        external: ["electron"],
+    const bundle = await bundleCjs({
+        entry: join(import.meta.dirname, "entries", "bridge-wire.ts"),
+        outDir: scratch,
     });
-    ({ wireMod, Channel, installBridgeGateway, createPluginBridgeApi } = require(bundle));
+    ({ wireMod, Channel, installBridgeGateway, createPluginBridgeApi } = require(bundle) as BridgeWireEntry);
 });
 
 after(() => {
-    if (scratch) {
+    if (scratch !== "") {
         fs.rmSync(scratch, { recursive: true, force: true });
     }
 });
 
-test("CloverWire cross-language FNV-1a schema hash and binary frame layout match C++ WireCrossLangSample", () => {
+void test("CloverWire cross-language FNV-1a schema hash and binary frame layout match C++ WireCrossLangSample", () => {
     const { Wire, fnv1a64, encodeWire, decodeWire } = wireMod;
     const SampleSchema = Wire.struct({
         seq: Wire.u32,
@@ -80,7 +83,7 @@ test("CloverWire cross-language FNV-1a schema hash and binary frame layout match
     assert.deepEqual(decoded.weights, [0.25, 0.5, 0.75]);
 });
 
-test("CloverWire roundtrips primitives, UTF-8 CJK/emoji, typed arrays, optionals, maps, tuples, and variants", () => {
+void test("CloverWire roundtrips primitives, UTF-8 CJK/emoji, typed arrays, optionals, maps, tuples, and variants", () => {
     const {
         Wire,
         WireError,
@@ -119,7 +122,7 @@ test("CloverWire roundtrips primitives, UTF-8 CJK/emoji, typed arrays, optionals
         optA: undefined,
         optB: "present-value",
         meta: { alpha: 1.5, beta: -3.25 },
-        pair: [250, "tuple-ok"],
+        pair: [250, "tuple-ok"] as [number, string],
         choice: { index: 1, value: "variant-branch" },
     };
 
@@ -145,32 +148,32 @@ test("CloverWire roundtrips primitives, UTF-8 CJK/emoji, typed arrays, optionals
 
     assert.throws(
         () => decodeWire(Wire.u32, encoded),
-        err => err instanceof WireError && err.code === WireErrorCode.SchemaMismatch,
+        (err: unknown) => err instanceof WireError && err.code === WireErrorCode.SchemaMismatch,
     );
 
     assert.throws(
         () => decodeWire(ComplexSchema, encoded.subarray(0, 6)),
-        err => err instanceof WireError && err.code === WireErrorCode.WireCorrupted,
+        (err: unknown) => err instanceof WireError && err.code === WireErrorCode.WireCorrupted,
     );
 
     const errFrame = encodeWireError(WireErrorCode.PermissionDenied, "endpoint is private");
     assert.throws(
         () => decodeWire(Wire.u32, errFrame),
-        err => err instanceof WireError
+        (err: unknown) => err instanceof WireError
             && err.code === WireErrorCode.PermissionDenied
             && err.message.includes("endpoint is private"),
     );
 });
 
-test("installBridgeGateway and createPluginBridgeApi support call, 0-unpack CloverWire RPC, and auto-cleaned streams", async () => {
+void test("installBridgeGateway and createPluginBridgeApi support call, 0-unpack CloverWire RPC, and auto-cleaned streams", async () => {
     const { Wire, WireError, WireErrorCode, decodeWireArgs, encodeWire, encodeWireError } = wireMod;
 
-    const handlers = new Map();
-    const rendererEventListeners = new Set();
-    let streamSink = null;
-    const unsubscribedIds = [];
+    const handlers = new Map<string, GatewayHandler>();
+    const rendererEventListeners = new Set<BridgeStreamSink>();
+    let streamSink: BridgeStreamSink | null = null;
+    const unsubscribedIds: number[] = [];
     let nextSubId = 10;
-    let passedWireFrameRef = null;
+    let passedWireFrameRef: Uint8Array | null = null;
 
     const SampleSchema = Wire.struct({
         seq: Wire.u32,
@@ -179,18 +182,18 @@ test("installBridgeGateway and createPluginBridgeApi support call, 0-unpack Clov
         weights: Wire.vector(Wire.f32),
     });
 
-    // Mock WebContents with destroy lifecycl
+    // Mock WebContents with destroy lifecycle handling.
     let wcDestroyed = false;
-    const destroyListeners = [];
-    const mockWebContents = {
+    const destroyListeners: Array<() => void> = [];
+    const mockWebContents: MockWebContents = {
         id: 77,
         isDestroyed: () => wcDestroyed,
-        once: (ev, fn) => {
+        once: (ev: string, fn: () => void) => {
             if (ev === "destroyed") {
                 destroyListeners.push(fn);
             }
         },
-        send: (channel, subId, batch) => {
+        send: (channel: string, subId: number, batch: unknown[]) => {
             if (channel === Channel.BridgeStreamBatch) {
                 for (const listener of rendererEventListeners) {
                     listener(subId, batch);
@@ -199,56 +202,65 @@ test("installBridgeGateway and createPluginBridgeApi support call, 0-unpack Clov
         },
     };
 
-    const mockBinding = {
-        setBridgeStreamSink(sink) {
+    const mockBinding: BridgeBinding = {
+        setBridgeStreamSink(sink: BridgeStreamSink | null) {
             streamSink = sink;
         },
-        bridgeInvoke(targetPlugin, name, args) {
-            return Promise.resolve(`${targetPlugin}:${name}(${args.join(",")})`);
+        async bridgeInvoke(targetPlugin: string, name: string, args: unknown[]) {
+            return `${targetPlugin}:${name}(${args.join(",")})`;
         },
-        bridgeInvokeWire(targetPlugin, name, frame) {
+        async bridgeInvokeWire(targetPlugin: string, name: string, frame: Uint8Array) {
             passedWireFrameRef = frame;
             if (name === "failWire") {
-                return Promise.resolve(encodeWireError(WireErrorCode.InvalidArgument, "invalid sample"));
+                return encodeWireError(WireErrorCode.InvalidArgument, "invalid sample");
             }
             assert.equal(targetPlugin, "Mix");
             assert.equal(name, "heavySum");
             const [req] = decodeWireArgs([SampleSchema], frame);
-            const total = req.weights.reduce((a, b) => a + b, 0);
-            return Promise.resolve(encodeWire(SampleSchema, {
+            const total = req.weights.reduce((a: number, b: number) => a + b, 0);
+            return encodeWire(SampleSchema, {
                 seq: req.seq + 1,
                 tag: `${req.tag}:ok`,
                 note: "computed",
                 weights: [total],
-            }));
+            });
         },
-        bridgeSubscribe(targetPlugin, name) {
+        bridgeSubscribe(targetPlugin: string, name: string) {
             assert.equal(targetPlugin, "Mix");
             assert.ok(name === "metrics" || name === "alerts");
             return ++nextSubId;
         },
-        bridgeUnsubscribe(subId) {
+        bridgeUnsubscribe(subId: number) {
             unsubscribedIds.push(subId);
             return true;
         },
     };
 
-    const disposeGateway = installBridgeGateway(mockBinding, (channel, fn) => {
-        handlers.set(channel, fn);
-    });
+    const registerHandler = (channel: string, handler: GatewayHandler): void => {
+        handlers.set(channel, handler);
+    };
 
-    const rendererBridge = createPluginBridgeApi({
-        invoke: (channel, ...args) => {
+    const disposeGateway = installBridgeGateway(
+        mockBinding,
+        registerHandler as Parameters<BridgeWireEntry["installBridgeGateway"]>[1],
+    );
+
+    const transport: Parameters<BridgeWireEntry["createPluginBridgeApi"]>[0] = {
+        invoke: async (channel: string, ...args: unknown[]) => {
             const h = handlers.get(channel);
             assert.ok(h, `missing IPC handler for ${channel}`);
-            return Promise.resolve(h({ sender: mockWebContents }, ...args));
+            return h({ sender: mockWebContents }, ...args);
         },
         subscribe: (channel, cb) => {
             assert.equal(channel, Channel.BridgeStreamBatch);
-            rendererEventListeners.add(cb);
-            return () => rendererEventListeners.delete(cb);
+            rendererEventListeners.add(cb as unknown as BridgeStreamSink);
+            return () => {
+                rendererEventListeners.delete(cb as unknown as BridgeStreamSink);
+            };
         },
-    });
+    };
+
+    const rendererBridge = createPluginBridgeApi(transport);
 
     const mix = rendererBridge.plugin("Mix");
     assert.equal(mix, rendererBridge.plugin("Mix"), "plugin handle should be cached per logical plugin");
@@ -256,18 +268,20 @@ test("installBridgeGateway and createPluginBridgeApi support call, 0-unpack Clov
     const pingRes = await mix.call("publicPing", "renderer", 1);
     assert.equal(pingRes, "Mix:publicPing(renderer,1)");
 
+    const request: { seq: number; tag: string; note: string | null | undefined; weights: number[] } = {
+        seq: 9,
+        tag: "batch",
+        note: undefined,
+        weights: [1.5, 2.5, 6.0],
+    };
     const typedOut = await mix.callTyped(
         "heavySum",
         [SampleSchema],
         SampleSchema,
-        {
-            seq: 9,
-            tag: "batch",
-            note: undefined,
-            weights: [1.5, 2.5, 6.0],
-        },
+        request,
     );
-    assert.ok(passedWireFrameRef instanceof Uint8Array);
+    const wireFrame = passedWireFrameRef as Uint8Array | null;
+    assert.ok(wireFrame instanceof Uint8Array);
     assert.deepEqual(typedOut, {
         seq: 10,
         tag: "batch:ok",
@@ -276,21 +290,27 @@ test("installBridgeGateway and createPluginBridgeApi support call, 0-unpack Clov
     });
 
     await assert.rejects(
-        () => mix.callTyped("failWire", [Wire.i32], Wire.i32, -1),
-        err => err instanceof WireError && err.code === WireErrorCode.InvalidArgument,
+        async () => mix.callTyped("failWire", [Wire.i32], Wire.i32, -1),
+        (err: unknown) => err instanceof WireError && err.code === WireErrorCode.InvalidArgument,
     );
 
-    const receivedMetrics = [];
-    const receivedAlerts = [];
-    const offMetrics = await mix.subscribe("metrics", batch => receivedMetrics.push(...batch));
-    await mix.subscribe("alerts", batch => receivedAlerts.push(...batch));
+    const receivedMetrics: unknown[] = [];
+    const receivedAlerts: unknown[] = [];
+    const offMetrics = await mix.subscribe("metrics", (batch: unknown[]) => {
+        receivedMetrics.push(...batch);
+    });
+    await mix.subscribe("alerts", (batch: unknown[]) => {
+        receivedAlerts.push(...batch);
+    });
     assert.equal(rendererEventListeners.size, 1, "all renderer subscriptions share 1 IPC listener");
 
-    streamSink(11, [
+    const sink = streamSink as BridgeStreamSink | null;
+    assert.ok(sink !== null);
+    sink(11, [
         { cpu: 12.5 },
         { cpu: 25.0 },
     ]);
-    streamSink(12, ["warn-1"]);
+    sink(12, ["warn-1"]);
     assert.deepEqual(receivedMetrics, [
         { cpu: 12.5 },
         { cpu: 25.0 },
@@ -298,8 +318,10 @@ test("installBridgeGateway and createPluginBridgeApi support call, 0-unpack Clov
     assert.deepEqual(receivedAlerts, ["warn-1"]);
 
     offMetrics();
-    await new Promise(done => {
-        setImmediate(done);
+    await new Promise<void>((resolve) => {
+        setImmediate(() => {
+            resolve();
+        });
     });
     assert.deepEqual(unsubscribedIds, [11]);
 

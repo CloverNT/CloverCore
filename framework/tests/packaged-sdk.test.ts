@@ -1,16 +1,89 @@
-const assert = require("node:assert/strict");
-const { execFileSync } = require("node:child_process");
-const { cpSync, existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } = require("node:fs");
-const { join, resolve, dirname } = require("node:path");
-const { test } = require("node:test");
-const { pathToFileURL } = require("node:url");
+import type { TestContext } from "./helpers/node-test.ts";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { test } from "./helpers/node-test.ts";
 
-// definePlugin returns the init function unchanged; used to assert identity.
-function setup() {
+const require = createRequire(import.meta.url);
+
+interface BuiltMessage {
+    type?: string;
+    uin?: bigint;
+    text?: string;
 }
 
-test("published SDK resolves in a downstream plugin without exposing framework DTOs", async t => {
-    const root = resolve(__dirname, "..");
+interface MessageBuilderInstance {
+    reply: (id: number) => MessageBuilderInstance;
+    at: (uin: number, name?: string) => MessageBuilderInstance;
+    text: (text: string) => MessageBuilderInstance;
+    face: (id: number) => MessageBuilderInstance;
+    image: (url: string, options?: { summary?: string }) => MessageBuilderInstance;
+    build: () => BuiltMessage[];
+}
+
+type MessageBuilderCtor = new () => MessageBuilderInstance;
+
+interface PeerInfo {
+    chatType: number;
+    peerUid: string;
+}
+
+interface PeersApi {
+    group: (id: number) => PeerInfo;
+}
+
+interface EventPriorityMap {
+    Monitor: number;
+    Lowest: number;
+    Low: number;
+    Normal: number;
+    High: number;
+    Highest: number;
+}
+
+interface WireApi {
+    struct: (fields: Record<string, unknown>) => unknown;
+    u32: unknown;
+    str: unknown;
+}
+
+type PluginDefiner = <T>(fn: T) => T;
+
+interface SdkModule {
+    definePlugin: PluginDefiner;
+    definePreloadPlugin: PluginDefiner;
+    defineRendererPlugin: PluginDefiner;
+    EventPriority: EventPriorityMap;
+    MessageBuilder: MessageBuilderCtor;
+    Peers: PeersApi;
+    ChatType: { Group: number };
+    Wire: WireApi;
+    encodeWire: (schema: unknown, value: unknown) => unknown;
+    decodeWire: (schema: unknown, value: unknown) => unknown;
+}
+
+interface BuiltinPreloadModule {
+    definePreloadPlugin: PluginDefiner;
+}
+
+interface BuiltinRendererModule {
+    defineRendererPlugin: PluginDefiner;
+}
+
+interface BuiltinElectronModule {
+    app: { isReady: () => boolean };
+    BrowserWindow: { getAllWindows: () => unknown[] };
+}
+
+// definePlugin returns the init function unchanged; used to assert identity.
+function setup(): void {
+}
+
+void test("published SDK resolves in a downstream plugin without exposing framework DTOs", async (t: TestContext) => {
+    const root = resolve(import.meta.dirname, "..");
     const consumer = mkdtempSync(join(root, "node_modules", ".sdk-consumer-"));
     t.after(() => rmSync(consumer, { recursive: true, force: true }));
     const output = join(consumer, "node_modules", "@clovernt", "sdk");
@@ -20,7 +93,7 @@ test("published SDK resolves in a downstream plugin without exposing framework D
         assert.ok(existsSync(join(output, f)), `${f} is shipped`);
     }
 
-    const sdk = await import(pathToFileURL(join(output, "sdk", "index.js")).href);
+    const sdk = (await import(pathToFileURL(join(output, "sdk", "index.js")).href)) as unknown as SdkModule;
     assert.deepEqual(Object.keys(sdk).sort(), [
         "ChatType",
         "EventPriority",
@@ -78,13 +151,13 @@ test("published SDK resolves in a downstream plugin without exposing framework D
     const encodedSample = sdk.encodeWire(sampleSchema, { seq: 7, tag: "sdk" });
     assert.deepEqual(sdk.decodeWire(sampleSchema, encodedSample), { seq: 7, tag: "sdk" });
 
-    const builtinNt = await import(pathToFileURL(join(output, "sdk", "builtins", "nt.js")).href);
-    const builtinEvents = await import(pathToFileURL(join(output, "sdk", "builtins", "events.js")).href);
-    const builtinBridge = await import(pathToFileURL(join(output, "sdk", "builtins", "bridge.js")).href);
-    const builtinStorage = await import(pathToFileURL(join(output, "sdk", "builtins", "storage.js")).href);
-    const builtinPreload = await import(pathToFileURL(join(output, "sdk", "builtins", "preload.js")).href);
-    const builtinRenderer = await import(pathToFileURL(join(output, "sdk", "builtins", "renderer.js")).href);
-    const builtinElectron = await import(pathToFileURL(join(output, "sdk", "builtins", "electron-headless.js")).href);
+    const builtinNt = (await import(pathToFileURL(join(output, "sdk", "builtins", "nt.js")).href)) as unknown as Record<string, unknown>;
+    const builtinEvents = (await import(pathToFileURL(join(output, "sdk", "builtins", "events.js")).href)) as unknown as Record<string, unknown>;
+    const builtinBridge = (await import(pathToFileURL(join(output, "sdk", "builtins", "bridge.js")).href)) as unknown as Record<string, unknown>;
+    const builtinStorage = (await import(pathToFileURL(join(output, "sdk", "builtins", "storage.js")).href)) as unknown as Record<string, unknown>;
+    const builtinPreload = (await import(pathToFileURL(join(output, "sdk", "builtins", "preload.js")).href)) as unknown as Record<string, unknown> & BuiltinPreloadModule;
+    const builtinRenderer = (await import(pathToFileURL(join(output, "sdk", "builtins", "renderer.js")).href)) as unknown as Record<string, unknown> & BuiltinRendererModule;
+    const builtinElectron = (await import(pathToFileURL(join(output, "sdk", "builtins", "electron-headless.js")).href)) as unknown as BuiltinElectronModule;
     assert.equal(typeof builtinNt.msg, "object");
     assert.equal(typeof builtinNt.auth, "object");
     assert.equal(typeof builtinNt.friend, "object");

@@ -10,6 +10,7 @@
         "types": [
             "node"
         ],
+        "allowImportingTsExtensions": true,
         "strict": true,
         "noUnusedLocals": true,
         "noUnusedParameters": true,
@@ -20,6 +21,7 @@
     },
     "include": [
         "src",
+        "tests",
         "tsdown.config.ts",
         "eslint.config.ts"
     ]

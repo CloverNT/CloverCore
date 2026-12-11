@@ -1,8 +1,9 @@
+import type { UserConfig } from "tsdown";
 import { execFileSync, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import process from "node:process";
-import { defineConfig, type UserConfig } from "tsdown";
+import { defineConfig } from "tsdown";
 
 const root = import.meta.dirname;
 const frameworkDist = join(root, "dist", "framework");
@@ -17,9 +18,9 @@ const cssAsText = {
     resolveId(source: string, importer: string | undefined) {
         if (!source.endsWith(".css"))
             return;
-        const path = importer
-            ? join(dirname(importer), source)
-            : join(root, source);
+        const path = importer === undefined
+            ? join(root, source)
+            : join(dirname(importer), source);
         // Keep the id from matching the built-in CSS pipeline.
         return `\0clovernt:css-text:${path}.js`;
     },
@@ -46,6 +47,9 @@ function sdkManifest() {
             type: "git",
             url: "git+https://github.com/CloverNT/CloverCore.git",
             directory: "framework",
+        },
+        publishConfig: {
+            access: "public",
         },
         sideEffects: [
             "./sdk/runtime.js",
@@ -145,7 +149,7 @@ async function mainWorldBootstrapDefine(): Promise<Record<string, string>> {
         logLevel: "silent",
     });
     const code = bundles.bundles[0]?.chunks.find(chunk => chunk.type === "chunk")?.code;
-    if (!code) {
+    if (code === undefined) {
         throw new Error("Failed to build the main-world bootstrap");
     }
     return {
@@ -163,7 +167,9 @@ function configDebug(name: string): UserConfig {
         format: "cjs",
         platform: "node",
         target: "node24",
-        external: [/^node:/],
+        deps: {
+            neverBundle: [/^node:/],
+        },
         minify: true,
         dts: false,
         sourcemap: false,
@@ -357,16 +363,17 @@ function copyDeclarations(from: string, to: string): void {
  */
 export default defineConfig(async inline => {
     const filter = String(inline.filter);
-    const builds: Record<string, () => UserConfig | Promise<UserConfig>> = {
+    const builds: Record<string, (() => UserConfig | Promise<UserConfig>) | undefined> = {
         "clovernt-main": () => configMain(filter),
         "clovernt-debug": () => configDebug(filter),
-        "clovernt-preload": () => configPreload(filter),
+        // eslint-disable-next-line require-await
+        "clovernt-preload": async () => configPreload(filter),
         "clovernt-renderer": () => configRenderer(filter),
         sdk: () => configSdk(),
         "clovernt-dts": () => configSdkDts(),
     };
     const build = builds[filter];
-    if (!build)
+    if (build === undefined)
         throw new Error(`Unknown build target "${filter}"`);
     return {
         ...await build(),

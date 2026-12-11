@@ -1,0 +1,154 @@
+
+name: publish
+
+on:
+  push:
+    branches: [main, develop]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  release:
+    name: Release
+    needs: ci
+    runs-on: ubuntu-latest
+    # C++ version comes from an exact `vX.Y.Z[-pre]` tag on HEAD. An SDK-only change ships no new binaries, so it
+    # skips the release and is published to npm by publish-sdk alone.
+    if: needs.ci.outputs.nonFrameworkChange == 'true'
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: lukka/get-cmake@latest
+
+      # The C++ version is a release version only when cmake/Version.cmake sees an exact `vX.Y.Z[-pre]` tag on HEAD;
+      # otherwise it is a commit SHA, which cannot name a release or an npm version.
+      - name: Read C++ version
+        id: version
+        run: |
+          set -euo pipefail
+          full="$(cmake -DFIELD=full -P cmake/Version.cmake 2>&1 | tail -n 1)"
+          if ! [[ "$full" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::CloverCore $full is not a release version; tag HEAD as v<major>.<minor>.<patch> to release"
+              exit 1
+          fi
+          echo "version=$full" >> "$GITHUB_OUTPUT"
+
+      - name: Fail on an existing version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="${{ steps.version.outputs.version }}"
+          if gh release view "v$version" >/dev/null 2>&1; then
+              echo "::error::Release v$version already exists"
+              exit 1
+          fi
+          if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+              echo "::error::Tag v$version already exists"
+              exit 1
+          fi
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v7
+        with:
+          pattern: CloverCore-*
+          path: out
+
+      - name: Package artifacts
+        run: |
+          set -euo pipefail
+          version="${{ steps.version.outputs.version }}"
+          mkdir -p release
+          for dir in out/*/; do
+              name="$(basename "$dir")"
+              name="${name#CloverCore-}"
+              (cd "$dir" && zip -qr "$GITHUB_WORKSPACE/release/CloverCore-$version-$name.zip" .)
+          done
+          [ -n "$(ls -A release)" ]
+          ls -l release
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="${{ steps.version.outputs.version }}"
+          args=(release create "v$version" release/*.zip
+                --target "$GITHUB_SHA"
+                --title "CloverNT $version"
+                --generate-notes)
+          if [[ "$version" == *-* ]]; then
+              args+=(--prerelease)
+          fi
+          gh "${args[@]}"
+
+  publish-sdk:
+    name: Publish SDK to npm
+    needs: [ci, release]
+    if: always() && needs.ci.result == 'success' && needs.release.result == 'success'
+    runs-on: ubuntu-latest
+    # Must match the environment of the package's Trusted Publisher on npmjs.com.
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/@clovernt/sdk
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      - name: Download SDK
+        uses: actions/download-artifact@v7
+        with:
+          name: CloverNT-SDK
+          path: framework/dist/sdk
+
+      - name: Publish
+        working-directory: framework/dist/sdk
+        run: |
+          set -euo pipefail
+          current="$(npm --version)"
+          lowest="11.5.1"
+          if [ "$(printf '%s\n%s\n' "$lowest" "$current" | sort -V | head -n 1)" != "$lowest" ]; then
+              echo "::error::npm $current is older than $lowest, which Trusted Publishing requires"
+              exit 1
+          fi
+
+          version="$(node -p 'require("./package.json").version')"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::@clovernt/sdk $version is not a release version"
+              exit 1
+          fi
+
+          published="$(npm view "@clovernt/sdk@$version" version 2>&1 || true)"
+          if [ "$published" = "$version" ]; then
+              echo "@clovernt/sdk@$version is already on the registry; nothing to publish."
+              exit 0
+          fi
+
+          if [[ "$version" == *-* ]]; then
+              tag=next
+          else
+              tag=latest
+          fi
+          # Trusted Publishing authenticates through the OIDC id-token, so no NPM_TOKEN is needed.
+          npm publish --tag "$tag" --access public
