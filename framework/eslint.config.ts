@@ -379,6 +379,16 @@ export default antfu({
         "no-redeclare": "off",
     },
 }, {
+    // Test doubles implement host interfaces: they keep promise signatures without awaiting and use the host's
+    // own naming and nesting.
+    files: ["tests/**"],
+    rules: {
+        "require-await": "off",
+        camelcase: "off",
+        "no-shadow": "off",
+        "unicorn/consistent-function-scoping": "off",
+    },
+}, {
     files: ["**/*.d.ts"],
     rules: {
         "no-duplicate-imports": "off",

@@ -20,7 +20,7 @@ commit, whose version ends in `-<commit>`.
 ```ts
 import { definePlugin } from "@clovernt/sdk";
 
-export default definePlugin((ctx) => {
+export default definePlugin(ctx => {
     ctx.logger.info(`Hello from ${ctx.name}`);
 });
 ```

@@ -204,7 +204,7 @@ after(() => fs.rmSync(scratch, { recursive: true, force: true }));
 void test("windows.onBeforeCreate mutates safe options while strictly locking security webPreferences", () => {
     const api = hooksMain.createScopedWindowsApi("PluginWinA");
 
-    const off = api.onBeforeCreate((opts) => {
+    const off = api.onBeforeCreate(opts => {
         opts.width = 1280;
         opts.height = 820;
         const prefs = opts.webPreferences!;
@@ -247,7 +247,7 @@ void test("windows.list, reportPageInfo, reload, and onCreated lifecycle cleanup
     const seen: number[] = [];
     const cleaned: number[] = [];
 
-    const offCreated = api.onCreated((win) => {
+    const offCreated = api.onCreated(win => {
         seen.push(win.id);
         return () => cleaned.push(win.id);
     });

@@ -330,7 +330,7 @@ function createDomSandbox(
         }
 
         matches(selector: string): boolean {
-            return selector.split(",").some((rawPart) => {
+            return selector.split(",").some(rawPart => {
                 const s = rawPart.trim();
                 if (s === "") {
                     return false;
@@ -480,9 +480,9 @@ function createDomSandbox(
             setItem() {},
             removeItem() {},
         },
-        meta: windowName !== ""
-            ? { windowName }
-            : undefined,
+        meta: windowName === ""
+            ? undefined
+            : { windowName },
         location,
         history: {
             pushState(_state: unknown, _title: unknown, url: string) {
@@ -557,7 +557,7 @@ void test("page.whenReady skips /blank and page.onRouteChange runs effect exit c
     assert.equal(page.info().route, "/blank");
 
     let readyResolved = false;
-    const readyPromise = page.whenReady().then((info) => {
+    const readyPromise = page.whenReady().then(info => {
         readyResolved = true;
         return info;
     });
@@ -566,7 +566,7 @@ void test("page.whenReady skips /blank and page.onRouteChange runs effect exit c
     assert.equal(readyResolved, false, "still waiting while on /blank");
 
     const transitions: string[] = [];
-    const offRoute = page.onRouteChange((info) => {
+    const offRoute = page.onRouteChange(info => {
         transitions.push(`enter:${info.route}`);
         return () => transitions.push(`exit:${info.route}`);
     });
@@ -594,7 +594,7 @@ void test("dom.observe and dom.injectStyle support lifecycle cleanup and route-s
     const { dom } = env.ctx.clovernt;
 
     const events: string[] = [];
-    const offObserve = dom.observe(".chat-bubble", (el) => {
+    const offObserve = dom.observe(".chat-bubble", el => {
         events.push(`mount:${el.id}`);
         return () => events.push(`unmount:${el.id}`);
     });
@@ -709,7 +709,7 @@ void test("webpack & stores probe captures modules at Frame 0 and supports out-o
     `, env.ctx);
 
     assert.equal(
-        env.ctx.webpackChunkqq_chat.some((c) => {
+        env.ctx.webpackChunkqq_chat.some(c => {
             const ids = c[0] as unknown[] | undefined;
             return typeof ids?.[0] === "symbol";
         }),
@@ -725,9 +725,9 @@ void test("webpack & stores probe captures modules at Frame 0 and supports out-o
         {
             code: ["faceIdList"],
         },
-        (val) => {
+        val => {
             if (typeof val !== "function") {
-                return undefined;
+                return;
             }
             const read = val as () => Record<string, unknown>;
             return () => ({
@@ -740,9 +740,9 @@ void test("webpack & stores probe captures modules at Frame 0 and supports out-o
         {
             code: ["faceIdList"],
         },
-        (val) => {
+        val => {
             if (typeof val !== "function") {
-                return undefined;
+                return;
             }
             const read = val as () => Record<string, unknown>;
             return () => ({
@@ -768,7 +768,7 @@ void test("webpack & stores probe captures modules at Frame 0 and supports out-o
             proto: ["isPositiveSticker"],
         },
         "isPositiveSticker",
-        orig => function (this: unknown, id: string) {
+        orig => function(this: unknown, id: string) {
             return id === "999" || orig.call(this, id);
         },
     );
@@ -777,7 +777,7 @@ void test("webpack & stores probe captures modules at Frame 0 and supports out-o
             proto: ["isPositiveSticker"],
         },
         "isPositiveSticker",
-        orig => function (this: unknown, id: string) {
+        orig => function(this: unknown, id: string) {
             return id === "888" || orig.call(this, id);
         },
     );
@@ -787,7 +787,7 @@ void test("webpack & stores probe captures modules at Frame 0 and supports out-o
         },
         "maxCount",
         {
-            get: orig => function (this: unknown) {
+            get: orig => function(this: unknown) {
                 return orig.call(this) + 80;
             },
         },
@@ -823,9 +823,9 @@ void test("webpack hook preserves all pre-pushed vendor chunks during QQNT Webpa
             label: "preboot-login-patch",
             code: ["LOGIN_BANNER_TEXT"],
         },
-        (val) => {
+        val => {
             if (typeof val !== "function") {
-                return undefined;
+                return;
             }
             const read = val as () => string;
             return () => `${read()}-patched`;
@@ -951,7 +951,7 @@ void test("webpack hook preserves all pre-pushed vendor chunks during QQNT Webpa
         "unmatched modules keep their raw zero-overhead Webpack getter",
     );
     assert.equal(
-        env.ctx.webpackChunkqq_chat.some((c) => {
+        env.ctx.webpackChunkqq_chat.some(c => {
             const ids = c[0] as unknown[] | undefined;
             return String(ids?.[0]).startsWith("__clovernt_probe_");
         }),
@@ -1084,7 +1084,6 @@ void test("hot-unload cleans up bridge/runtime/fonts/ui listeners, aborts waitFo
                 unsubscribedBridgeIds.push(args[0] as number);
                 return true;
             }
-            return undefined;
         },
         on: (channel: string, listener: (...args: unknown[]) => void) => {
             if (!ipcListeners.has(channel)) {
@@ -1129,7 +1128,7 @@ void test("hot-unload cleans up bridge/runtime/fonts/ui listeners, aborts waitFo
         },
     ]);
 
-    await new Promise<void>((resolve) => {
+    await new Promise<void>(resolve => {
         setTimeout(resolve, 5);
     });
 
