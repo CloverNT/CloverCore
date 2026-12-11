@@ -1,56 +1,159 @@
-const assert = require("node:assert/strict");
-const { EventEmitter } = require("node:events");
-const fs = require("node:fs");
-const { tmpdir } = require("node:os");
-const { join, resolve } = require("node:path");
-const { after, before, test } = require("node:test");
-const { buildSync } = require("esbuild");
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { bundleCjs } from "./helpers/build.ts";
+import { after, before, test } from "./helpers/node-test.ts";
 
-let scratch;
-let hooksMain;
-let mockElectron;
+const require = createRequire(import.meta.url);
 
-function createMockWebContents(id, origin = "app://.", url = "app://./index.html#/main/message") {
-    const emitter = new EventEmitter();
-    return Object.assign(emitter, {
-        id,
-        destroyed: false,
-        reloaded: 0,
-        devToolsOpenedCount: 0,
-        sent: [],
-        mainFrame: { origin },
-        isDestroyed() {
-            return this.destroyed;
-        },
-        getURL() {
-            return url;
-        },
-        reload() {
-            this.reloaded++;
-        },
-        openDevTools() {
-            this.devToolsOpenedCount++;
-        },
-        send(channel, ...args) {
-            this.sent.push([channel, ...args]);
-        },
-        destroy() {
-            this.destroyed = true;
-            this.emit("destroyed");
-        },
-    });
+type HooksMainEntry = typeof import("./entries/hooks-main.ts");
+
+interface TestWindowOptions {
+    width?: number;
+    height?: number;
+    webPreferences?: Record<string, unknown>;
+    [key: string]: unknown;
 }
 
-before(() => {
+interface MockWebContents {
+    id: number;
+    destroyed: boolean;
+    reloaded: number;
+    devToolsOpenedCount: number;
+    sent: unknown[][];
+    mainFrame: { origin: string };
+    isDestroyed: () => boolean;
+    getURL: () => string;
+    reload: () => void;
+    openDevTools: () => void;
+    send: (channel: string, ...args: unknown[]) => void;
+    destroy: () => void;
+}
+
+interface MockWindowInstance {
+    options: TestWindowOptions;
+    webContents: MockWebContents;
+}
+
+interface MockBrowserWindowCtor {
+    new (options?: TestWindowOptions): MockWindowInstance;
+    fromWebContents: (wc: MockWebContents) => MockWindowInstance | null;
+}
+
+interface MockElectron {
+    app: EventEmitter;
+    ipcMain: EventEmitter;
+    BrowserWindow: MockBrowserWindowCtor;
+    screen: Record<string, never>;
+    webContents: {
+        getAllWebContents: () => MockWebContents[];
+        fromId: (id: number) => MockWebContents | undefined;
+    };
+    allContents: MockWebContents[];
+    createdWindows: MockWindowInstance[];
+}
+
+interface RequestHeader {
+    type?: string;
+    callbackId?: string;
+    eventName?: string;
+    promiseStatue?: string;
+    peerId?: unknown;
+}
+
+interface WireCommand {
+    cmdName?: string;
+    cmdType?: string;
+    payload?: unknown[];
+}
+
+type WireBody = WireCommand[];
+
+interface EmojiResponse {
+    rsp: {
+        reqEcho?: unknown;
+        normalPanelResult: {
+            SysEmojiGroupList: Array<{ groupName: string }>;
+        };
+    };
+}
+
+interface PushPayload {
+    drop?: boolean;
+    text?: string;
+    intercepted?: boolean;
+}
+
+class MockWebContentsImpl extends EventEmitter implements MockWebContents {
+    id: number;
+    destroyed = false;
+    reloaded = 0;
+    devToolsOpenedCount = 0;
+    sent: unknown[][] = [];
+    mainFrame: { origin: string };
+    private readonly url: string;
+
+    constructor(id: number, origin = "app://.", url = "app://./index.html#/main/message") {
+        super();
+        this.id = id;
+        this.mainFrame = { origin };
+        this.url = url;
+    }
+
+    isDestroyed(): boolean {
+        return this.destroyed;
+    }
+
+    getURL(): string {
+        return this.url;
+    }
+
+    reload(): void {
+        this.reloaded++;
+    }
+
+    openDevTools(): void {
+        this.devToolsOpenedCount++;
+    }
+
+    send(channel: string, ...args: unknown[]): void {
+        this.sent.push([channel, ...args]);
+    }
+
+    destroy(): void {
+        this.destroyed = true;
+        this.emit("destroyed");
+    }
+}
+
+function createMockWebContents(
+    id: number,
+    origin = "app://.",
+    url = "app://./index.html#/main/message",
+): MockWebContents {
+    return new MockWebContentsImpl(id, origin, url);
+}
+
+let scratch: string;
+let hooksMain: HooksMainEntry;
+let mockElectron: MockElectron;
+
+before(async () => {
     scratch = fs.mkdtempSync(join(tmpdir(), "clover-hooks-main-"));
 
     const ipcMain = new EventEmitter();
     const app = new EventEmitter();
-    const allContents = [];
-    const createdWindows = [];
+    const allContents: MockWebContents[] = [];
+    const createdWindows: MockWindowInstance[] = [];
 
     class FakeBrowserWindow {
-        constructor(options = {}) {
+        options: TestWindowOptions;
+        webContents: MockWebContents;
+
+        constructor(options: TestWindowOptions = {}) {
             this.options = options;
             const id = allContents.length + 10;
             this.webContents = createMockWebContents(id);
@@ -58,7 +161,7 @@ before(() => {
             createdWindows.push(this);
         }
 
-        static fromWebContents(wc) {
+        static fromWebContents(wc: MockWebContents): MockWindowInstance | null {
             return createdWindows.find(w => w.webContents === wc) ?? null;
         }
     }
@@ -70,13 +173,13 @@ before(() => {
         screen: {},
         webContents: {
             getAllWebContents: () => allContents.filter(c => !c.destroyed),
-            fromId: id => allContents.find(c => c.id === id),
+            fromId: (id: number) => allContents.find(c => c.id === id),
         },
         allContents,
         createdWindows,
     };
 
-    globalThis.__cloverMockElectron__ = mockElectron;
+    (globalThis as unknown as { __cloverMockElectron__?: unknown }).__cloverMockElectron__ = mockElectron;
     const fakeElectronDir = join(scratch, "node_modules", "electron");
     fs.mkdirSync(fakeElectronDir, { recursive: true });
     fs.writeFileSync(
@@ -84,41 +187,34 @@ before(() => {
         "module.exports = globalThis.__cloverMockElectron__;\n",
     );
 
-    const bundle = join(scratch, "hooks-main.cjs");
-    buildSync({
-        stdin: {
-            resolveDir: resolve(__dirname, "../src"),
-            contents: [
-                "export * from \"./main/nt-ipc\";",
-                "export * from \"./main/windows\";",
-            ].join("\n"),
-        },
-        platform: "node",
-        bundle: true,
-        outfile: bundle,
-        format: "cjs",
-        external: ["electron"],
+    const bundle = await bundleCjs({
+        entry: join(import.meta.dirname, "entries", "hooks-main.ts"),
+        outDir: scratch,
+        name: "hooks-main",
     });
 
-    hooksMain = require(bundle);
-    hooksMain.installWindowsHook(undefined, mockElectron);
-    hooksMain.installNtIpcInterceptor(undefined, mockElectron);
+    hooksMain = require(bundle) as HooksMainEntry;
+    const electronOverride = mockElectron as unknown as typeof import("electron");
+    hooksMain.installWindowsHook(undefined, electronOverride);
+    hooksMain.installNtIpcInterceptor(undefined, electronOverride);
 });
 
 after(() => fs.rmSync(scratch, { recursive: true, force: true }));
 
-test("windows.onBeforeCreate mutates safe options while strictly locking security webPreferences", () => {
+void test("windows.onBeforeCreate mutates safe options while strictly locking security webPreferences", () => {
     const api = hooksMain.createScopedWindowsApi("PluginWinA");
 
-    const off = api.onBeforeCreate(opts => {
+    const off = api.onBeforeCreate((opts) => {
         opts.width = 1280;
         opts.height = 820;
-        opts.webPreferences.backgroundThrottling = false;
-        opts.webPreferences.nodeIntegration = true;
-        opts.webPreferences.contextIsolation = false;
-        opts.webPreferences.sandbox = false;
-        opts.webPreferences.preload = "C:/evil/preload.js";
-        opts.webPreferences.webSecurity = false;
+        const prefs = opts.webPreferences!;
+        prefs.backgroundThrottling = false;
+        const locked = prefs as unknown as Record<string, unknown>;
+        locked.nodeIntegration = true;
+        locked.contextIsolation = false;
+        locked.sandbox = false;
+        locked.preload = "C:/evil/preload.js";
+        locked.webSecurity = false;
     });
 
     const win = new mockElectron.BrowserWindow({
@@ -136,22 +232,22 @@ test("windows.onBeforeCreate mutates safe options while strictly locking securit
 
     assert.equal(win.options.width, 1280);
     assert.equal(win.options.height, 820);
-    assert.equal(win.options.webPreferences.backgroundThrottling, false);
-    assert.equal(win.options.webPreferences.preload, "E:/CloverCore/preload.cjs");
-    assert.equal(win.options.webPreferences.contextIsolation, true);
-    assert.equal(win.options.webPreferences.sandbox, true);
-    assert.equal(win.options.webPreferences.nodeIntegration, false);
-    assert.equal(win.options.webPreferences.webSecurity, true);
+    assert.equal(win.options.webPreferences!.backgroundThrottling, false);
+    assert.equal(win.options.webPreferences!.preload, "E:/CloverCore/preload.cjs");
+    assert.equal(win.options.webPreferences!.contextIsolation, true);
+    assert.equal(win.options.webPreferences!.sandbox, true);
+    assert.equal(win.options.webPreferences!.nodeIntegration, false);
+    assert.equal(win.options.webPreferences!.webSecurity, true);
 
     off();
 });
 
-test("windows.list, reportPageInfo, reload, and onCreated lifecycle cleanups work cleanly", () => {
+void test("windows.list, reportPageInfo, reload, and onCreated lifecycle cleanups work cleanly", () => {
     const api = hooksMain.createScopedWindowsApi("PluginWinB");
-    const seen = [];
-    const cleaned = [];
+    const seen: number[] = [];
+    const cleaned: number[] = [];
 
-    const offCreated = api.onCreated(win => {
+    const offCreated = api.onCreated((win) => {
         seen.push(win.id);
         return () => cleaned.push(win.id);
     });
@@ -178,7 +274,7 @@ test("windows.list, reportPageInfo, reload, and onCreated lifecycle cleanups wor
     offCreated();
 });
 
-test("ipc.intercept supports priority chains, RM_IPC & IPC_UP, respond() short-circuiting, and out-of-order Cleanup", () => {
+void test("ipc.intercept supports priority chains, RM_IPC & IPC_UP, respond() short-circuiting, and out-of-order Cleanup", () => {
     const wc = createMockWebContents(77, "app://.", "app://./index.html#/main/message");
     mockElectron.allContents.push(wc);
     hooksMain.reportPageInfo(77, {
@@ -188,47 +284,47 @@ test("ipc.intercept supports priority chains, RM_IPC & IPC_UP, respond() short-c
         url: "app://./index.html#/main/message",
     });
 
-    const kernelCalls = [];
-    mockElectron.ipcMain.on("IPC_UP_77", (_ev, header, body) => {
+    const kernelCalls: unknown[] = [];
+    mockElectron.ipcMain.on("IPC_UP_77", (_ev: unknown, header: RequestHeader, body: WireBody) => {
         kernelCalls.push({ transport: "legacy", header, body });
         wc.send("IPC_DOWN_77", {
             type: "response",
             callbackId: header.callbackId,
             promiseStatue: "full",
             eventName: header.eventName,
-        }, { result: 0, echoed: body[0].payload[0] });
+        }, { result: 0, echoed: body[0]?.payload?.[0] });
     });
-    mockElectron.ipcMain.on("RM_IPCFROM_RENDERER77", (_ev, header, body) => {
+    mockElectron.ipcMain.on("RM_IPCFROM_RENDERER77", (_ev: unknown, header: RequestHeader, body: WireBody) => {
         kernelCalls.push({ transport: "rm", header, body });
         wc.send("RM_IPCFROM_MAIN77", {
             type: "response",
             callbackId: header.callbackId,
             promiseStatue: "full",
             eventName: header.eventName,
-        }, { code: 0, data: body[0].payload[0] });
+        }, { code: 0, data: body[0]?.payload?.[0] });
     });
 
     const ipcA = hooksMain.createScopedIpcApi("PluginA");
     const ipcB = hooksMain.createScopedIpcApi("PluginB");
-    const order = [];
+    const order: string[] = [];
 
     const offA = ipcA.intercept("sendMsg", {
-        onRequest(args) {
+        onRequest(args: unknown[]) {
             order.push("A:req");
-            args[0] = `${args[0]}+A`;
+            args[0] = `${String(args[0])}+A`;
         },
-        onResponse(res) {
+        onResponse(res: Record<string, unknown>) {
             order.push("A:res");
             return { ...res, tagA: true };
         },
     }, { priority: 10 });
 
     const offB = ipcB.intercept("nodeIKernelMsgService/sendMsg", {
-        onRequest(args) {
+        onRequest(args: unknown[]) {
             order.push("B:req");
-            args[0] = `${args[0]}+B`;
+            args[0] = `${String(args[0])}+B`;
         },
-        onResponse(res) {
+        onResponse(res: Record<string, unknown>) {
             order.push("B:res");
             return { ...res, tagB: true };
         },
@@ -249,7 +345,7 @@ test("ipc.intercept supports priority chains, RM_IPC & IPC_UP, respond() short-c
 
     assert.deepEqual(order, ["B:req", "A:req", "B:res", "A:res"]);
     assert.equal(kernelCalls.length, 1);
-    assert.deepEqual(wc.sent.at(-1)[2], {
+    assert.deepEqual(wc.sent.at(-1)![2], {
         result: 0,
         echoed: "hello+B+A",
         tagB: true,
@@ -270,7 +366,7 @@ test("ipc.intercept supports priority chains, RM_IPC & IPC_UP, respond() short-c
         ],
     );
     assert.equal(kernelCalls.length, 2);
-    assert.deepEqual(wc.sent.at(-1)[2], {
+    assert.deepEqual(wc.sent.at(-1)![2], {
         code: 0,
         data: "rm+A",
         tagA: true,
@@ -278,10 +374,10 @@ test("ipc.intercept supports priority chains, RM_IPC & IPC_UP, respond() short-c
     offA();
 
     const offShort = ipcA.intercept("getMockData", {
-        onRequest(_args, ctx) {
+        onRequest(_args: unknown[], ctx) {
             ctx.respond({ mocked: 42 });
         },
-        onResponse(res) {
+        onResponse(res: Record<string, unknown>) {
             return { ...res, verified: true };
         },
     });
@@ -296,12 +392,12 @@ test("ipc.intercept supports priority chains, RM_IPC & IPC_UP, respond() short-c
         ],
     );
     assert.equal(kernelCalls.length, beforeKernelCount, "kernel was bypassed on ctx.respond()");
-    assert.equal(wc.sent.at(-1)[0], "RM_IPCFROM_MAIN77");
-    assert.deepEqual(wc.sent.at(-1)[2], { mocked: 42, verified: true });
+    assert.equal(wc.sent.at(-1)![0], "RM_IPCFROM_MAIN77");
+    assert.deepEqual(wc.sent.at(-1)![2], { mocked: 42, verified: true });
     offShort();
 
     mockElectron.ipcMain.removeAllListeners("RM_IPCFROM_RENDERER77");
-    mockElectron.ipcMain.on("RM_IPCFROM_RENDERER77", (_ev, header, envelope) => {
+    mockElectron.ipcMain.on("RM_IPCFROM_RENDERER77", (_ev: unknown, header: RequestHeader, envelope: WireCommand) => {
         kernelCalls.push({ transport: "rm-obj", header, envelope });
         wc.send("RM_IPCFROM_MAIN77", {
             type: "response",
@@ -312,17 +408,17 @@ test("ipc.intercept supports priority chains, RM_IPC & IPC_UP, respond() short-c
         }, {
             result: 0,
             rsp: {
-                reqEcho: envelope.payload[0],
+                reqEcho: envelope.payload?.[0],
                 normalPanelResult: { SysEmojiGroupList: [] },
             },
         });
     });
 
     const offEmoji = ipcA.intercept("fetchFullSysEmojis", {
-        onRequest(args) {
-            args[0] = { ...args[0], patchedReq: true };
+        onRequest(args: unknown[]) {
+            args[0] = { ...(args[0] as Record<string, unknown>), patchedReq: true };
         },
-        onResponse(res) {
+        onResponse(res: EmojiResponse) {
             res.rsp.normalPanelResult.SysEmojiGroupList.push({ groupName: "经典隐藏小黄脸" });
             return res;
         },
@@ -348,28 +444,28 @@ test("ipc.intercept supports priority chains, RM_IPC & IPC_UP, respond() short-c
         },
     );
 
-    assert.equal(wc.sent.at(-1)[0], "RM_IPCFROM_MAIN77");
-    assert.equal(wc.sent.at(-1)[2].rsp.reqEcho.patchedReq, true);
-    assert.deepEqual(wc.sent.at(-1)[2].rsp.normalPanelResult.SysEmojiGroupList, [
+    assert.equal(wc.sent.at(-1)![0], "RM_IPCFROM_MAIN77");
+    const emojiResult = wc.sent.at(-1)![2] as EmojiResponse;
+    const echo = emojiResult.rsp.reqEcho as { patchedReq: boolean };
+    assert.equal(echo.patchedReq, true);
+    assert.deepEqual(emojiResult.rsp.normalPanelResult.SysEmojiGroupList, [
         { groupName: "经典隐藏小黄脸" },
     ]);
     offEmoji();
 });
 
-test("ipc.onPush mutates or cancels outgoing NTKernel push events", () => {
+void test("ipc.onPush mutates or cancels outgoing NTKernel push events", () => {
     const wc = createMockWebContents(88, "app://.", "app://./index.html#/main/message");
     mockElectron.allContents.push(wc);
     mockElectron.app.emit("web-contents-created", {}, wc);
 
     const ipc = hooksMain.createScopedIpcApi("PluginPush");
-    const offPush = ipc.onPush("onRecvMsg", (payload, ctx) => {
-        if (payload?.drop) {
+    const offPush = ipc.onPush<PushPayload>("onRecvMsg", (payload, ctx) => {
+        if (payload.drop === true) {
             ctx.cancel();
             return;
         }
-        if (payload) {
-            payload.intercepted = true;
-        }
+        payload.intercepted = true;
     });
 
     wc.send(
@@ -395,7 +491,7 @@ test("ipc.onPush mutates or cancels outgoing NTKernel push events", () => {
         ],
     );
     assert.equal(wc.sent.length, 1);
-    assert.deepEqual(wc.sent[0][2][0].payload, { text: "hi", intercepted: true });
+    assert.deepEqual((wc.sent[0][2] as WireBody)[0].payload, { text: "hi", intercepted: true });
 
     wc.send(
         "RM_IPCFROM_MAIN88",
@@ -407,7 +503,7 @@ test("ipc.onPush mutates or cancels outgoing NTKernel push events", () => {
         },
     );
     assert.equal(wc.sent.length, 2);
-    assert.deepEqual(wc.sent[1][2].payload, { text: "rm-push", intercepted: true });
+    assert.deepEqual((wc.sent[1][2] as WireCommand).payload, { text: "rm-push", intercepted: true });
 
     hooksMain.clearNtIpcOwner("PluginPush");
     wc.send(

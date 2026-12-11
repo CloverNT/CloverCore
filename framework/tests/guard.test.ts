@@ -1,59 +1,71 @@
-const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const { tmpdir } = require("node:os");
-const { join, resolve } = require("node:path");
-const { after, before, test } = require("node:test");
-const { build } = require("esbuild");
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { bundleCjs } from "./helpers/build.ts";
+import { after, before, test } from "./helpers/node-test.ts";
 
-let scratch;
-let guard;
-let SettingsStore;
-let toasts;
-let ipcHandler;
+const require = createRequire(import.meta.url);
+
+type GuardEntry = typeof import("./entries/guard.ts");
+type IpcHandler = (channel: string, ...args: unknown[]) => Promise<unknown>;
+type ToastArgs = [message: string, kind?: string, durationMs?: number];
+
+interface CloverTestGlobals {
+    __cloverTestToasts?: ToastArgs[];
+    __cloverTestInvoke?: IpcHandler;
+}
+
+let scratch: string;
+let guard: GuardEntry["guard"];
+let SettingsStore: GuardEntry["SettingsStore"];
+let toasts: ToastArgs[];
+let ipcHandler: IpcHandler;
 
 before(async () => {
     scratch = fs.mkdtempSync(join(tmpdir(), "clover-guard-"));
-    const bundle = join(scratch, "guard.cjs");
-    await build({
-        stdin: {
-            resolveDir: resolve(__dirname, "../src"),
-            contents: [
-                "export * as guard from \"./shared/guard\";",
-                "export {SettingsStore} from \"./renderer/settings/store\";",
-            ].join("\n"),
-        },
-        platform: "node",
-        bundle: true,
-        outfile: bundle,
-        format: "cjs",
+    const bundle = await bundleCjs({
+        entry: join(import.meta.dirname, "entries", "guard.ts"),
+        outDir: scratch,
         plugins: [
             {
                 name: "stubs",
-                setup(api) {
-                    api.onResolve({ filter: /\/core\/toast$/ }, () => ({ path: "toast", namespace: "stub" }));
-                    api.onLoad({ filter: /^toast$/, namespace: "stub" }, () => ({
-                        contents: "export const showToast = (...args) => globalThis.__cloverTestToasts.push(args);",
-                    }));
-                    api.onResolve({ filter: /\/core\/ipc-client$/ }, () => ({ path: "ipc-client", namespace: "stub" }));
-                    api.onLoad({ filter: /^ipc-client$/, namespace: "stub" }, () => ({
-                        contents: "export const invoke = (ch, ...args) => globalThis.__cloverTestInvoke(ch, ...args);",
-                    }));
+                resolveId(source) {
+                    if (source.endsWith("/core/toast")) {
+                        return "\0stub:toast";
+                    }
+                    if (source.endsWith("/core/ipc-client")) {
+                        return "\0stub:ipc-client";
+                    }
+                    return null;
+                },
+                load(id) {
+                    if (id === "\0stub:toast") {
+                        return "export const showToast = (...args) => globalThis.__cloverTestToasts.push(args);";
+                    }
+                    if (id === "\0stub:ipc-client") {
+                        return "export const invoke = (ch, ...args) => globalThis.__cloverTestInvoke(ch, ...args);";
+                    }
+                    return null;
                 },
             },
         ],
     });
-    globalThis.__cloverTestToasts = toasts = [];
-    globalThis.__cloverTestInvoke = (ch, ...args) => ipcHandler(ch, ...args);
-    ({ guard, SettingsStore } = require(bundle));
+    const globals = globalThis as unknown as CloverTestGlobals;
+    globals.__cloverTestToasts = toasts = [];
+    globals.__cloverTestInvoke = async (ch: string, ...args: unknown[]) => ipcHandler(ch, ...args);
+    ({ guard, SettingsStore } = require(bundle) as GuardEntry);
 });
 
 after(() => {
-    delete globalThis.__cloverTestToasts;
-    delete globalThis.__cloverTestInvoke;
+    const globals = globalThis as unknown as CloverTestGlobals;
+    delete globals.__cloverTestToasts;
+    delete globals.__cloverTestInvoke;
     fs.rmSync(scratch, { recursive: true, force: true });
 });
 
-test("guard family masks and PatchGuard 2-bit state match CloverLoader Nt.h", () => {
+void test("guard family masks and PatchGuard 2-bit state match CloverLoader Nt.h", () => {
     const {
         GuardFamily,
         PATCHGUARD_NEXT_BIT,
@@ -100,15 +112,15 @@ test("guard family masks and PatchGuard 2-bit state match CloverLoader Nt.h", ()
     assert.equal(isPatchGuardRestartPending(pendingEnable), true);
 });
 
-test("SettingsStore.setGuard updates mask and reports restart vs session-override semantics", async () => {
+void test("SettingsStore.setGuard updates mask and reports restart vs session-override semantics", async () => {
     const { GuardFamily, GuardStatus, PATCHGUARD_NEXT_BIT } = guard;
     const store = new SettingsStore();
 
     // Disabling PatchGuard while active -> pending restart toast.
     toasts.length = 0;
-    ipcHandler = (_ch, req) => {
+    ipcHandler = async (_ch, req) => {
         assert.deepEqual(req, { families: GuardFamily.PatchGuard, locked: false });
-        return Promise.resolve({ status: GuardStatus.Ok, lockedMask: GuardFamily.All });
+        return { status: GuardStatus.Ok, lockedMask: GuardFamily.All };
     };
     await store.setGuard(GuardFamily.PatchGuard, false, "PatchGuard 进程完整性检测");
     assert.equal(store.guardMask, GuardFamily.All);
@@ -119,7 +131,7 @@ test("SettingsStore.setGuard updates mask and reports restart vs session-overrid
 
     // Re-enabling PatchGuard before restarting -> restored toast (no restart needed).
     toasts.length = 0;
-    ipcHandler = () => Promise.resolve({ status: GuardStatus.Ok, lockedMask: GuardFamily.All | PATCHGUARD_NEXT_BIT });
+    ipcHandler = async () => ({ status: GuardStatus.Ok, lockedMask: GuardFamily.All | PATCHGUARD_NEXT_BIT });
     await store.setGuard(GuardFamily.PatchGuard, true, "PatchGuard 进程完整性检测");
     assert.equal(store.guardMask, GuardFamily.All | PATCHGUARD_NEXT_BIT);
     assert.match(toasts[0][0], /已恢复开启/);
@@ -127,25 +139,25 @@ test("SettingsStore.setGuard updates mask and reports restart vs session-overrid
 
     // PersistFailed on PatchGuard -> error toast (PatchGuard has no session override).
     toasts.length = 0;
-    ipcHandler = () => Promise.resolve({ status: GuardStatus.PersistFailed, lockedMask: GuardFamily.All | PATCHGUARD_NEXT_BIT });
+    ipcHandler = async () => ({ status: GuardStatus.PersistFailed, lockedMask: GuardFamily.All | PATCHGUARD_NEXT_BIT });
     await store.setGuard(GuardFamily.PatchGuard, false, "PatchGuard 进程完整性检测");
     assert.match(toasts[0][0], /写入 CloverLoader\.dat 失败，设置未更改/);
     assert.equal(toasts[0][1], "error");
 
     // PersistFailed on ApiGuard unlock -> info toast (session-only override took effect).
     toasts.length = 0;
-    ipcHandler = () => Promise.resolve({ status: GuardStatus.PersistFailed, lockedMask: GuardFamily.Credential | GuardFamily.PatchGuard | PATCHGUARD_NEXT_BIT });
+    ipcHandler = async () => ({ status: GuardStatus.PersistFailed, lockedMask: GuardFamily.Credential | GuardFamily.PatchGuard | PATCHGUARD_NEXT_BIT });
     await store.setGuard(GuardFamily.Packet, false, "Packet 数据包接口");
     assert.match(toasts[0][0], /已在当前会话解锁/);
     assert.equal(toasts[0][1], "info");
 
     // Older CloverLoader without CloverGetLocked / CloverSetLocked -> null mask and MissingApi error toast.
     toasts.length = 0;
-    ipcHandler = ch => {
+    ipcHandler = async (ch) => {
         if (ch === "clovernt:ui:get-guard") {
-            return Promise.resolve(null);
+            return null;
         }
-        return Promise.resolve({ status: GuardStatus.MissingApi, lockedMask: null });
+        return { status: GuardStatus.MissingApi, lockedMask: null };
     };
     await store.syncGuard();
     assert.equal(store.guardMask, null);

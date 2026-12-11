@@ -1,113 +1,281 @@
-const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const { tmpdir } = require("node:os");
-const { join, resolve } = require("node:path");
-const { after, before, test } = require("node:test");
-const vm = require("node:vm");
-const { buildSync } = require("esbuild");
+import type { RendererCloverApi } from "../src/sdk/runtime";
+import type { RendererEntry, RendererPluginUpdateEvent } from "../src/shared/ipc";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import vm from "node:vm";
+import { bundleIife } from "./helpers/build.ts";
+import { after, before, test } from "./helpers/node-test.ts";
 
-let scratch;
-let bootstrapSource;
+interface TestEvent {
+    type: string;
+    target?: unknown;
+    [key: string]: unknown;
+}
 
-before(() => {
+interface TestElement {
+    nodeType: number;
+    tagName: string;
+    id: string;
+    className: string;
+    textContent: string;
+    innerHTML: string;
+    media: string;
+    dataset: Record<string, unknown>;
+    style: Record<string, unknown>;
+    attributes: Map<string, string>;
+    children: TestElement[];
+    parentElement: TestElement | null;
+    listeners: Map<string, Set<(ev: TestEvent) => void>>;
+    classList: {
+        contains: (cls: string) => boolean;
+        add: (...tokens: string[]) => void;
+        remove: (...tokens: string[]) => void;
+        toggle: (cls: string, force?: boolean) => boolean;
+    };
+    setAttribute: (k: string, v: unknown) => void;
+    getAttribute: (k: string) => string | null;
+    addEventListener: (type: string, fn: (ev: TestEvent) => void) => void;
+    dispatchEvent: (ev: TestEvent) => void;
+    append: (...nodes: unknown[]) => void;
+    prepend: (...nodes: unknown[]) => void;
+    appendChild: (node: TestElement) => TestElement;
+    remove: () => void;
+    contains: (other: TestElement | null) => boolean;
+    matches: (selector: string) => boolean;
+    closest: (selector: string) => TestElement | null;
+    querySelectorAll: (selector: string) => TestElement[];
+    querySelector: (selector: string) => TestElement | null;
+}
+
+interface MutationRecordLike {
+    addedNodes: TestElement[];
+    removedNodes: TestElement[];
+}
+
+interface TestIpcBridge {
+    log: (scope: string) => { info: () => void; warn: () => void; error: () => void; debug: () => void };
+    invoke: (channel: string, ...args: unknown[]) => Promise<unknown>;
+    send: (channel: string, ...args: unknown[]) => void;
+    on: (channel: string, listener: (...args: unknown[]) => void) => () => void;
+}
+
+interface TestLocation {
+    origin: string;
+    hash: string;
+    readonly href: string;
+}
+
+interface FakeDocument {
+    readyState: string;
+    head: TestElement;
+    body: TestElement;
+    documentElement: TestElement;
+    createElement: (tag: string) => TestElement;
+    createTextNode: (text: string) => { nodeType: number; textContent: string };
+    createElementNS: (ns: string, tag: string) => TestElement;
+    querySelectorAll: (sel: string) => TestElement[];
+    querySelector: (sel: string) => TestElement | null;
+    getElementById: (id: string) => TestElement | null;
+    addEventListener: (type: string, fn: (ev: TestEvent) => void) => void;
+    removeEventListener: (type: string, fn: (ev: TestEvent) => void) => void;
+    dispatchDocEvent: (type: string, ev?: Record<string, unknown>) => void;
+}
+
+interface FakeElementCtor {
+    new (tagName?: string): TestElement;
+}
+
+interface WebpackChunkIds {
+    [index: number]: unknown;
+}
+
+interface BootResult {
+    vue: string;
+    banner: string;
+    storeReady: boolean;
+    vueGetterSource: string;
+}
+
+interface ReactionServiceInstance {
+    isPositiveSticker: (id: string) => boolean;
+    readonly maxCount: number;
+}
+
+interface TestModule {
+    Xl: () => Record<string, unknown>;
+    ReactionService: new () => ReactionServiceInstance;
+    [key: string]: unknown;
+}
+
+interface VueDevtoolsHook {
+    emit: (event: string, ...args: unknown[]) => void;
+}
+
+interface VueMixin {
+    created: (this: unknown) => void;
+    mounted: (this: unknown) => void;
+}
+
+interface RawComponent {
+    uid: number;
+    type: { name: string };
+    props: { msgRecord: Record<string, unknown>; limit: number };
+    setupState: Record<string, unknown>;
+    vnode: { el: unknown };
+    subTree: { el: unknown };
+    proxy?: { $: RawComponent };
+    update: () => void;
+    render: () => number;
+}
+
+interface SandboxContext {
+    clovernt: RendererCloverApi;
+    document: FakeDocument;
+    location: TestLocation;
+    window: SandboxContext;
+    self: SandboxContext;
+    globalThis: SandboxContext;
+    dispatchEvent: (ev: TestEvent) => void;
+    addEventListener: (type: string, fn: (ev: TestEvent) => void) => void;
+    removeEventListener: (type: string, fn: (ev: TestEvent) => void) => void;
+    webpackChunkqq_chat: WebpackChunkIds[];
+    __testReq__?: (id: number) => TestModule;
+    __bootResult__?: BootResult;
+    __VUE_PROD_DEVTOOLS__?: boolean;
+    __VUE_DEVTOOLS_GLOBAL_HOOK__?: VueDevtoolsHook;
+    __cloverntLoadRendererEntries__?: (entries: RendererEntry[]) => Promise<void>;
+    __cloverntApplyRendererUpdate__?: (update: RendererPluginUpdateEvent) => Promise<void>;
+    __testEvents: string[];
+    __waitErrors: string[];
+    __clovernt_ui__?: { host?: unknown };
+}
+
+interface DomSandbox {
+    ctx: SandboxContext;
+    document: FakeDocument;
+    location: TestLocation;
+    FakeHTMLElement: FakeElementCtor;
+    reportedPages: unknown[];
+    navigateHash: (nextHash: string) => void;
+}
+
+let scratch: string;
+let bootstrapSource: string;
+
+before(async () => {
     scratch = fs.mkdtempSync(join(tmpdir(), "clover-hooks-renderer-"));
-    const out = buildSync({
-        entryPoints: [
-            resolve(__dirname, "../src/renderer/runtime/main-world.ts"),
-        ],
-        platform: "browser",
+    bootstrapSource = await bundleIife({
+        entry: join(import.meta.dirname, "..", "src", "renderer", "runtime", "main-world.ts"),
         target: "chrome128",
-        bundle: true,
-        format: "iife",
-        write: false,
     });
-    bootstrapSource = out.outputFiles[0].text;
 });
 
 after(() => fs.rmSync(scratch, { recursive: true, force: true }));
 
-function noopUnsub() {}
+function noopUnsub(): void {
+}
 
-function createDomSandbox(initialHash = "#/blank", windowName = "MainWindow", ipcOverrides = {}) {
-    const windowListeners = new Map();
-    const docListeners = new Map();
-    const mutationCallbacks = [];
-    const reportedPages = [];
+function createDomSandbox(
+    initialHash = "#/blank",
+    windowName = "MainWindow",
+    ipcOverrides: Partial<TestIpcBridge> = {},
+): DomSandbox {
+    const windowListeners = new Map<string, Set<(ev: TestEvent) => void>>();
+    const docListeners = new Map<string, Set<(ev: TestEvent) => void>>();
+    const mutationCallbacks: Array<(records: MutationRecordLike[]) => void> = [];
+    const reportedPages: unknown[] = [];
 
     class FakeElement {
+        nodeType = 1;
+        tagName: string;
+        id = "";
+        className = "";
+        textContent = "";
+        innerHTML = "";
+        media = "";
+        dataset: Record<string, unknown> = {};
+        style: Record<string, unknown> = {};
+        attributes = new Map<string, string>();
+        children: FakeElement[] = [];
+        parentElement: FakeElement | null = null;
+        listeners = new Map<string, Set<(ev: TestEvent) => void>>();
+        classList: {
+            contains: (cls: string) => boolean;
+            add: (...tokens: string[]) => void;
+            remove: (...tokens: string[]) => void;
+            toggle: (cls: string, force?: boolean) => boolean;
+        };
+
         constructor(tagName = "div") {
-            this.nodeType = 1;
             this.tagName = tagName.toUpperCase();
-            this.id = "";
-            this.className = "";
-            this.textContent = "";
-            this.innerHTML = "";
-            this.media = "";
-            this.dataset = {};
-            this.style = {};
-            this.attributes = new Map();
-            this.children = [];
-            this.parentElement = null;
-            this.listeners = new Map();
             this.classList = {
-                contains: cls => this.className.split(/\s+/).filter(Boolean).includes(cls),
-                add: (...tokens) => {
+                contains: (cls: string) => this.className.split(/\s+/).filter(Boolean).includes(cls),
+                add: (...tokens: string[]) => {
                     const set = new Set(this.className.split(/\s+/).filter(Boolean));
-                    for (const t of tokens)
+                    for (const t of tokens) {
                         set.add(t);
+                    }
                     this.className = [...set].join(" ");
                 },
-                remove: (...tokens) => {
+                remove: (...tokens: string[]) => {
                     const set = new Set(this.className.split(/\s+/).filter(Boolean));
-                    for (const t of tokens)
+                    for (const t of tokens) {
                         set.delete(t);
+                    }
                     this.className = [...set].join(" ");
                 },
-                toggle: (cls, force) => {
+                toggle: (cls: string, force?: boolean) => {
                     const has = this.classList.contains(cls);
                     const want = force === undefined
                         ? !has
                         : Boolean(force);
-                    if (want)
+                    if (want) {
                         this.classList.add(cls);
-                    else
+                    }
+                    else {
                         this.classList.remove(cls);
+                    }
                     return want;
                 },
             };
         }
 
-        setAttribute(k, v) {
+        setAttribute(k: string, v: unknown): void {
             this.attributes.set(k, String(v));
         }
 
-        getAttribute(k) {
+        getAttribute(k: string): string | null {
             return this.attributes.get(k) ?? null;
         }
 
-        addEventListener(type, fn) {
-            if (!this.listeners.has(type))
+        addEventListener(type: string, fn: (ev: TestEvent) => void): void {
+            if (!this.listeners.has(type)) {
                 this.listeners.set(type, new Set());
-            this.listeners.get(type).add(fn);
+            }
+            this.listeners.get(type)!.add(fn);
         }
 
-        dispatchEvent(ev) {
+        dispatchEvent(ev: TestEvent): void {
             ev.target ??= this;
             for (const fn of this.listeners.get(ev.type) ?? []) {
                 fn(ev);
             }
         }
 
-        append(...nodes) {
+        append(...nodes: unknown[]): void {
             for (const n of nodes) {
-                if (!n || typeof n !== "object")
+                if (n === null || n === undefined || typeof n !== "object") {
                     continue;
-                n.parentElement = this;
-                this.children.push(n);
+                }
+                const el = n as FakeElement;
+                el.parentElement = this;
+                this.children.push(el);
                 for (const cb of mutationCallbacks) {
                     cb([
                         {
-                            addedNodes: [n],
+                            addedNodes: [el],
                             removedNodes: [],
                         },
                     ]);
@@ -115,26 +283,30 @@ function createDomSandbox(initialHash = "#/blank", windowName = "MainWindow", ip
             }
         }
 
-        prepend(...nodes) {
+        prepend(...nodes: unknown[]): void {
             for (const n of nodes) {
-                if (!n || typeof n !== "object")
+                if (n === null || n === undefined || typeof n !== "object") {
                     continue;
-                n.parentElement = this;
-                this.children.unshift(n);
+                }
+                const el = n as FakeElement;
+                el.parentElement = this;
+                this.children.unshift(el);
             }
         }
 
-        appendChild(node) {
+        appendChild(node: FakeElement): FakeElement {
             this.append(node);
             return node;
         }
 
-        remove() {
-            if (!this.parentElement)
+        remove(): void {
+            if (this.parentElement === null) {
                 return;
+            }
             const idx = this.parentElement.children.indexOf(this);
-            if (idx >= 0)
+            if (idx >= 0) {
                 this.parentElement.children.splice(idx, 1);
+            }
             this.parentElement = null;
             for (const cb of mutationCallbacks) {
                 cb([
@@ -146,47 +318,50 @@ function createDomSandbox(initialHash = "#/blank", windowName = "MainWindow", ip
             }
         }
 
-        contains(other) {
+        contains(other: FakeElement | null): boolean {
             let cur = other;
-            while (cur) {
-                if (cur === this)
+            while (cur !== null) {
+                if (cur === this) {
                     return true;
+                }
                 cur = cur.parentElement;
             }
             return false;
         }
 
-        matches(selector) {
-            return selector.split(",").some(rawPart => {
+        matches(selector: string): boolean {
+            return selector.split(",").some((rawPart) => {
                 const s = rawPart.trim();
-                if (!s)
+                if (s === "") {
                     return false;
-                if (s === "*")
+                }
+                if (s === "*") {
                     return true;
-                if (s.startsWith("."))
+                }
+                if (s.startsWith(".")) {
                     return this.classList.contains(s.slice(1));
-                if (s.startsWith("#"))
+                }
+                if (s.startsWith("#")) {
                     return this.id === s.slice(1);
+                }
                 return this.tagName.toLowerCase() === s.toLowerCase();
             });
         }
 
-        closest(selector) {
-            let cur = this;
-            while (cur) {
-                if (cur.matches(selector))
-                    return cur;
-                cur = cur.parentElement;
+        closest(selector: string): FakeElement | null {
+            if (this.matches(selector)) {
+                return this;
             }
-            return null;
+            return this.parentElement?.closest(selector) ?? null;
         }
 
-        querySelectorAll(selector) {
-            const out = [];
-            const visit = node => {
+        querySelectorAll(selector: string): FakeElement[] {
+            const out: FakeElement[] = [];
+            const visit = (node: FakeElement): void => {
                 for (const child of node.children) {
-                    if (child.matches(selector))
+                    if (child.matches(selector)) {
                         out.push(child);
+                    }
                     visit(child);
                 }
             };
@@ -194,7 +369,7 @@ function createDomSandbox(initialHash = "#/blank", windowName = "MainWindow", ip
             return out;
         }
 
-        querySelector(selector) {
+        querySelector(selector: string): FakeElement | null {
             return this.querySelectorAll(selector)[0] ?? null;
         }
     }
@@ -202,19 +377,23 @@ function createDomSandbox(initialHash = "#/blank", windowName = "MainWindow", ip
     class FakeHTMLElement extends FakeElement {}
 
     class FakeMutationObserver {
-        constructor(cb) {
+        cb: (records: MutationRecordLike[]) => void;
+
+        constructor(cb: (records: MutationRecordLike[]) => void) {
             this.cb = cb;
         }
 
-        observe() {
-            if (!mutationCallbacks.includes(this.cb))
+        observe(): void {
+            if (!mutationCallbacks.includes(this.cb)) {
                 mutationCallbacks.push(this.cb);
+            }
         }
 
-        disconnect() {
+        disconnect(): void {
             const idx = mutationCallbacks.indexOf(this.cb);
-            if (idx >= 0)
+            if (idx >= 0) {
                 mutationCallbacks.splice(idx, 1);
+            }
         }
     }
 
@@ -225,7 +404,7 @@ function createDomSandbox(initialHash = "#/blank", windowName = "MainWindow", ip
     head.parentElement = documentElement;
     body.parentElement = documentElement;
 
-    const location = {
+    const location: TestLocation = {
         origin: "app://.",
         hash: initialHash,
         get href() {
@@ -233,26 +412,27 @@ function createDomSandbox(initialHash = "#/blank", windowName = "MainWindow", ip
         },
     };
 
-    const document = {
+    const document: FakeDocument = {
         readyState: "complete",
         head,
         body,
         documentElement,
-        createElement: tag => new FakeHTMLElement(tag),
-        createTextNode: text => ({ nodeType: 3, textContent: text }),
-        createElementNS: (_ns, tag) => new FakeElement(tag),
-        querySelectorAll: sel => documentElement.querySelectorAll(sel),
-        querySelector: sel => documentElement.querySelector(sel),
-        getElementById: id => documentElement.querySelectorAll(`#${id}`)[0] ?? null,
-        addEventListener(type, fn) {
-            if (!docListeners.has(type))
+        createElement: (tag: string) => new FakeHTMLElement(tag),
+        createTextNode: (text: string) => ({ nodeType: 3, textContent: text }),
+        createElementNS: (_ns: string, tag: string) => new FakeElement(tag),
+        querySelectorAll: (sel: string) => documentElement.querySelectorAll(sel),
+        querySelector: (sel: string) => documentElement.querySelector(sel),
+        getElementById: (id: string) => documentElement.querySelectorAll(`#${id}`)[0] ?? null,
+        addEventListener(type: string, fn: (ev: TestEvent) => void) {
+            if (!docListeners.has(type)) {
                 docListeners.set(type, new Set());
-            docListeners.get(type).add(fn);
+            }
+            docListeners.get(type)!.add(fn);
         },
-        removeEventListener(type, fn) {
+        removeEventListener(type: string, fn: (ev: TestEvent) => void) {
             docListeners.get(type)?.delete(fn);
         },
-        dispatchDocEvent(type, ev = {}) {
+        dispatchDocEvent(type: string, ev: Record<string, unknown> = {}) {
             for (const fn of docListeners.get(type) ?? []) {
                 fn({ type, ...ev });
             }
@@ -280,13 +460,18 @@ function createDomSandbox(initialHash = "#/blank", windowName = "MainWindow", ip
         Node: FakeElement,
         MutationObserver: FakeMutationObserver,
         MouseEvent: class MouseEvent {
-            constructor(type, opts = {}) {
+            type: string;
+            bubbles: boolean;
+
+            constructor(type: string, opts: { bubbles?: boolean } = {}) {
                 this.type = type;
                 this.bubbles = Boolean(opts.bubbles);
             }
         },
         CustomEvent: class CustomEvent {
-            constructor(type) {
+            type: string;
+
+            constructor(type: string) {
                 this.type = type;
             }
         },
@@ -295,37 +480,40 @@ function createDomSandbox(initialHash = "#/blank", windowName = "MainWindow", ip
             setItem() {},
             removeItem() {},
         },
-        meta: windowName
+        meta: windowName !== ""
             ? { windowName }
             : undefined,
         location,
         history: {
-            pushState(_state, _title, url) {
+            pushState(_state: unknown, _title: unknown, url: string) {
                 const idx = String(url).indexOf("#");
-                if (idx >= 0)
+                if (idx >= 0) {
                     location.hash = String(url).slice(idx);
+                }
             },
-            replaceState(_state, _title, url) {
+            replaceState(_state: unknown, _title: unknown, url: string) {
                 const idx = String(url).indexOf("#");
-                if (idx >= 0)
+                if (idx >= 0) {
                     location.hash = String(url).slice(idx);
+                }
             },
         },
         document,
-        addEventListener(type, fn) {
-            if (!windowListeners.has(type))
+        addEventListener(type: string, fn: (ev: TestEvent) => void) {
+            if (!windowListeners.has(type)) {
                 windowListeners.set(type, new Set());
-            windowListeners.get(type).add(fn);
+            }
+            windowListeners.get(type)!.add(fn);
         },
-        removeEventListener(type, fn) {
+        removeEventListener(type: string, fn: (ev: TestEvent) => void) {
             windowListeners.get(type)?.delete(fn);
         },
-        dispatchEvent(ev) {
+        dispatchEvent(ev: TestEvent) {
             for (const fn of windowListeners.get(ev.type) ?? []) {
                 fn(ev);
             }
         },
-        // eslint-disable-next-line camelcase -- matches preload bridge global name
+
         __clovernt_ipc__: {
             log: () => ({
                 info() {},
@@ -333,16 +521,16 @@ function createDomSandbox(initialHash = "#/blank", windowName = "MainWindow", ip
                 error() {},
                 debug() {},
             }),
-            invoke: (ch, payload) => {
-                if (ch === "clovernt:page:report-info")
+            invoke: async (ch: string, payload: unknown) => {
+                if (ch === "clovernt:page:report-info") {
                     reportedPages.push(payload);
-                return Promise.resolve();
+                }
             },
             send() {},
             on: () => noopUnsub,
             ...ipcOverrides,
         },
-    });
+    }) as unknown as SandboxContext;
     ctx.window = ctx;
     ctx.self = ctx;
     ctx.globalThis = ctx;
@@ -355,21 +543,21 @@ function createDomSandbox(initialHash = "#/blank", windowName = "MainWindow", ip
         location,
         FakeHTMLElement,
         reportedPages,
-        navigateHash(nextHash) {
+        navigateHash(nextHash: string) {
             location.hash = nextHash;
             ctx.dispatchEvent({ type: "hashchange" });
         },
     };
 }
 
-test("page.whenReady skips /blank and page.onRouteChange runs effect exit cleanups", async () => {
+void test("page.whenReady skips /blank and page.onRouteChange runs effect exit cleanups", async () => {
     const env = createDomSandbox("#/blank", "");
     const { page } = env.ctx.clovernt;
 
     assert.equal(page.info().route, "/blank");
 
     let readyResolved = false;
-    const readyPromise = page.whenReady().then(info => {
+    const readyPromise = page.whenReady().then((info) => {
         readyResolved = true;
         return info;
     });
@@ -377,8 +565,8 @@ test("page.whenReady skips /blank and page.onRouteChange runs effect exit cleanu
     await Promise.resolve();
     assert.equal(readyResolved, false, "still waiting while on /blank");
 
-    const transitions = [];
-    const offRoute = page.onRouteChange(info => {
+    const transitions: string[] = [];
+    const offRoute = page.onRouteChange((info) => {
         transitions.push(`enter:${info.route}`);
         return () => transitions.push(`exit:${info.route}`);
     });
@@ -401,12 +589,12 @@ test("page.whenReady skips /blank and page.onRouteChange runs effect exit cleanu
     assert.equal(transitions.at(-1), "exit:/setting/common");
 });
 
-test("dom.observe and dom.injectStyle support lifecycle cleanup and route-scoped styles", () => {
+void test("dom.observe and dom.injectStyle support lifecycle cleanup and route-scoped styles", () => {
     const env = createDomSandbox("#/main/message", "MainWindow");
     const { dom } = env.ctx.clovernt;
 
-    const events = [];
-    const offObserve = dom.observe(".chat-bubble", el => {
+    const events: string[] = [];
+    const offObserve = dom.observe(".chat-bubble", (el) => {
         events.push(`mount:${el.id}`);
         return () => events.push(`unmount:${el.id}`);
     });
@@ -424,23 +612,23 @@ test("dom.observe and dom.injectStyle support lifecycle cleanup and route-scoped
         id: "demo",
         routes: "/main",
     });
-    assert.equal(style.element.media, "");
+    assert.equal(style.element!.media, "");
 
     env.navigateHash("#/setting");
-    assert.equal(style.element.media, "not all", "disabled outside /main");
+    assert.equal(style.element!.media, "not all", "disabled outside /main");
 
     env.navigateHash("#/main/contact");
-    assert.equal(style.element.media, "", "re-enabled on /main subroute");
+    assert.equal(style.element!.media, "", "re-enabled on /main subroute");
 
     style.update(".demo { color: blue; }");
-    assert.equal(style.element.textContent, ".demo { color: blue; }");
+    assert.equal(style.element!.textContent, ".demo { color: blue; }");
 
     style();
     assert.equal(style.element, null);
     offObserve();
 });
 
-test("webpack & stores probe captures modules at Frame 0 and supports out-of-order multi-plugin patchExport & patchProto", () => {
+void test("webpack & stores probe captures modules at Frame 0 and supports out-of-order multi-plugin patchExport & patchProto", () => {
     const env = createDomSandbox("#/main/message", "MainWindow");
     const { webpack, stores } = env.ctx.clovernt;
 
@@ -521,36 +709,47 @@ test("webpack & stores probe captures modules at Frame 0 and supports out-of-ord
     `, env.ctx);
 
     assert.equal(
-        env.ctx.webpackChunkqq_chat.some(c => typeof c[0]?.[0] === "symbol"),
+        env.ctx.webpackChunkqq_chat.some((c) => {
+            const ids = c[0] as unknown[] | undefined;
+            return typeof ids?.[0] === "symbol";
+        }),
         false,
         "synthetic probe chunk is spliced back out so QQ freeCode() stays safe",
     );
 
-    const mod95739 = env.ctx.__testReq__(95739);
-    const mod72389 = env.ctx.__testReq__(72389);
+    const mod95739 = env.ctx.__testReq__!(95739);
+    const mod72389 = env.ctx.__testReq__!(72389);
     const svc = new mod72389.ReactionService();
 
     const offExpA = webpack.patchExport(
         {
             code: ["faceIdList"],
         },
-        val => typeof val === "function"
-            ? () => ({
-                    ...val(),
-                    faceIdList: [],
-                })
-            : undefined,
+        (val) => {
+            if (typeof val !== "function") {
+                return undefined;
+            }
+            const read = val as () => Record<string, unknown>;
+            return () => ({
+                ...read(),
+                faceIdList: [],
+            });
+        },
     );
     const offExpB = webpack.patchExport(
         {
             code: ["faceIdList"],
         },
-        val => typeof val === "function"
-            ? () => ({
-                    ...val(),
-                    extraB: true,
-                })
-            : undefined,
+        (val) => {
+            if (typeof val !== "function") {
+                return undefined;
+            }
+            const read = val as () => Record<string, unknown>;
+            return () => ({
+                ...read(),
+                extraB: true,
+            });
+        },
     );
 
     assert.deepEqual(structuredClone(mod95739.Xl()), { faceIdList: [], extraB: true });
@@ -564,31 +763,33 @@ test("webpack & stores probe captures modules at Frame 0 and supports out-of-ord
         faceIdList: ["1", "2"],
     });
 
-    const offProto1 = webpack.patchProto(
+    const offProto1 = webpack.patchProto<unknown, [string], boolean>(
         {
             proto: ["isPositiveSticker"],
         },
         "isPositiveSticker",
-        orig => function(id) {
+        orig => function (this: unknown, id: string) {
             return id === "999" || orig.call(this, id);
         },
     );
-    const offProto2 = webpack.patchProto(
+    const offProto2 = webpack.patchProto<unknown, [string], boolean>(
         {
             proto: ["isPositiveSticker"],
         },
         "isPositiveSticker",
-        orig => function(id) {
+        orig => function (this: unknown, id: string) {
             return id === "888" || orig.call(this, id);
         },
     );
-    const offGetter = webpack.patchProto(
+    const offGetter = webpack.patchProto<unknown, [], number>(
         {
             proto: ["isPositiveSticker"],
         },
         "maxCount",
         {
-            get: orig => function() { return orig.call(this) + 80; },
+            get: orig => function (this: unknown) {
+                return orig.call(this) + 80;
+            },
         },
     );
 
@@ -606,12 +807,12 @@ test("webpack & stores probe captures modules at Frame 0 and supports out-of-ord
     assert.equal(svc.isPositiveSticker("1"), true);
     assert.equal(svc.maxCount, 20);
 
-    const store = stores.get("StickerStore");
+    const store = stores.get<{ refreshStickers: () => number }>("StickerStore");
     assert.ok(store);
     assert.equal(store.refreshStickers(), 3);
 });
 
-test("webpack hook preserves all pre-pushed vendor chunks during QQNT Webpack 5 forEach + deferred entry boot", () => {
+void test("webpack hook preserves all pre-pushed vendor chunks during QQNT Webpack 5 forEach + deferred entry boot", () => {
     const env = createDomSandbox("", "");
     const { page, webpack, stores } = env.ctx.clovernt;
 
@@ -622,9 +823,13 @@ test("webpack hook preserves all pre-pushed vendor chunks during QQNT Webpack 5 
             label: "preboot-login-patch",
             code: ["LOGIN_BANNER_TEXT"],
         },
-        val => typeof val === "function"
-            ? () => `${val()}-patched`
-            : undefined,
+        (val) => {
+            if (typeof val !== "function") {
+                return undefined;
+            }
+            const read = val as () => string;
+            return () => `${read()}-patched`;
+        },
     );
 
     vm.runInContext(`
@@ -746,32 +951,35 @@ test("webpack hook preserves all pre-pushed vendor chunks during QQNT Webpack 5 
         "unmatched modules keep their raw zero-overhead Webpack getter",
     );
     assert.equal(
-        env.ctx.webpackChunkqq_chat.some(c => String(c[0]?.[0]).startsWith("__clovernt_probe_")),
+        env.ctx.webpackChunkqq_chat.some((c) => {
+            const ids = c[0] as unknown[] | undefined;
+            return String(ids?.[0]).startsWith("__clovernt_probe_");
+        }),
         false,
         "probe tuple is removed from webpackChunkqq_chat after capture",
     );
-    assert.equal(stores.get("LoginStore")?.getReady(), true, "inline entry module 96762 was wrapped before d(51792) ran");
+    assert.equal(stores.get<{ getReady: () => boolean }>("LoginStore")?.getReady(), true, "inline entry module 96762 was wrapped before d(51792) ran");
 
     offPatch();
 });
 
-test("vue probe sets __VUE_PROD_DEVTOOLS__ and tracks component lifecycle, beforeRender, getInstance, and plugin hot-unload", async () => {
+void test("vue probe sets __VUE_PROD_DEVTOOLS__ and tracks component lifecycle, beforeRender, getInstance, and plugin hot-unload", async () => {
     const env = createDomSandbox("#/main/message", "MainWindow");
     assert.equal(env.ctx.__VUE_PROD_DEVTOOLS__, true);
     assert.equal(typeof env.ctx.__VUE_DEVTOOLS_GLOBAL_HOOK__?.emit, "function");
 
     const { vue, chat } = env.ctx.clovernt;
 
-    const mixins = [];
+    const mixins: VueMixin[] = [];
     const fakeApp = {
         version: "3.4.21",
         _context: { mixins },
-        mixin(m) {
+        mixin(m: VueMixin) {
             mixins.push(m);
         },
         provide() {},
     };
-    env.ctx.__VUE_DEVTOOLS_GLOBAL_HOOK__.emit("app:init", fakeApp, "3.4.21");
+    env.ctx.__VUE_DEVTOOLS_GLOBAL_HOOK__!.emit("app:init", fakeApp, "3.4.21");
     assert.equal(mixins.length, 1, "CloverCore global mixin installed once");
 
     const msgEl = new env.FakeHTMLElement("div");
@@ -782,7 +990,7 @@ test("vue probe sets __VUE_PROD_DEVTOOLS__ and tracks component lifecycle, befor
 
     let updatedCount = 0;
     let renderCalls = 0;
-    const rawComp = {
+    const rawComp: RawComponent = {
         uid: 42,
         type: { name: "ReactionPanel" },
         props: {
@@ -790,7 +998,7 @@ test("vue probe sets __VUE_PROD_DEVTOOLS__ and tracks component lifecycle, befor
             limit: 5,
         },
         setupState: {
-            // eslint-disable-next-line camelcase -- matches QQNT container class metadata key
+
             qq_container__vue_class_name: "ReactionPanel",
         },
         vnode: { el: msgEl },
@@ -807,7 +1015,7 @@ test("vue probe sets __VUE_PROD_DEVTOOLS__ and tracks component lifecycle, befor
     const vmProxy = { $: rawComp };
     rawComp.proxy = vmProxy;
 
-    const hookLog = [];
+    const hookLog: string[] = [];
     const offVue = vue.onComponent(
         {
             name: "ReactionPanel",
@@ -833,8 +1041,8 @@ test("vue probe sets __VUE_PROD_DEVTOOLS__ and tracks component lifecycle, befor
     env.document.body.append(msgEl);
 
     assert.deepEqual(hookLog, ["mounted:42"]);
-    assert.equal(vue.getInstance(contentEl, { closest: true })?.name, "ReactionPanel");
-    assert.equal(chat.getMessage(contentEl)?.msgId, "10086");
+    assert.equal(vue.getInstance(contentEl as unknown as Element, { closest: true })?.name, "ReactionPanel");
+    assert.equal(chat.getMessage(contentEl as unknown as Element)?.msgId, "10086");
 
     assert.equal(vue.forceUpdate({ name: "ReactionPanel" }), 1);
     assert.equal(updatedCount, 1);
@@ -844,7 +1052,7 @@ test("vue probe sets __VUE_PROD_DEVTOOLS__ and tracks component lifecycle, befor
     offVue();
     assert.ok(hookLog.includes("cleanup:42"), "rule removal runs mounted cleanup immediately");
 
-    await env.ctx.__cloverntLoadRendererEntries__([
+    await env.ctx.__cloverntLoadRendererEntries__!([
         {
             name: "TempPlugin",
             mode: "script",
@@ -854,7 +1062,7 @@ test("vue probe sets __VUE_PROD_DEVTOOLS__ and tracks component lifecycle, befor
     ]);
     assert.ok(env.document.getElementById("clovernt-style-temp-plug"), "plugin style mounted");
 
-    await env.ctx.__cloverntApplyRendererUpdate__({ action: "unload", name: "TempPlugin" });
+    await env.ctx.__cloverntApplyRendererUpdate__!({ action: "unload", name: "TempPlugin" });
     assert.equal(
         env.document.getElementById("clovernt-style-temp-plug"),
         null,
@@ -862,38 +1070,38 @@ test("vue probe sets __VUE_PROD_DEVTOOLS__ and tracks component lifecycle, befor
     );
 });
 
-test("hot-unload cleans up bridge/runtime/fonts/ui listeners, aborts waitFor, and serializes reload", async () => {
-    const ipcListeners = new Map();
-    const unsubscribedBridgeIds = [];
+void test("hot-unload cleans up bridge/runtime/fonts/ui listeners, aborts waitFor, and serializes reload", async () => {
+    const ipcListeners = new Map<string, Set<(...args: unknown[]) => void>>();
+    const unsubscribedBridgeIds: number[] = [];
     let nextBridgeSubId = 100;
 
     const env = createDomSandbox("#/main/message", "MainWindow", {
-        invoke: (channel, ...args) => {
+        invoke: async (channel: string, ...args: unknown[]) => {
             if (channel === "clovernt:bridge:subscribe") {
-                return Promise.resolve(++nextBridgeSubId);
+                return ++nextBridgeSubId;
             }
             if (channel === "clovernt:bridge:unsubscribe") {
-                unsubscribedBridgeIds.push(args[0]);
-                return Promise.resolve(true);
+                unsubscribedBridgeIds.push(args[0] as number);
+                return true;
             }
-            return Promise.resolve();
+            return undefined;
         },
-        on: (channel, listener) => {
+        on: (channel: string, listener: (...args: unknown[]) => void) => {
             if (!ipcListeners.has(channel)) {
                 ipcListeners.set(channel, new Set());
             }
-            ipcListeners.get(channel).add(listener);
+            ipcListeners.get(channel)!.add(listener);
             return () => {
                 ipcListeners.get(channel)?.delete(listener);
             };
         },
     });
 
-    const events = [];
+    const events: string[] = [];
     env.ctx.__testEvents = events;
     env.ctx.__waitErrors = [];
 
-    await env.ctx.__cloverntLoadRendererEntries__([
+    await env.ctx.__cloverntLoadRendererEntries__!([
         {
             name: "HotPlugin",
             mode: "script",
@@ -921,12 +1129,12 @@ test("hot-unload cleans up bridge/runtime/fonts/ui listeners, aborts waitFor, an
         },
     ]);
 
-    await new Promise(done => {
-        setTimeout(done, 5);
+    await new Promise<void>((resolve) => {
+        setTimeout(resolve, 5);
     });
 
-    const unloadPromise = env.ctx.__cloverntApplyRendererUpdate__({ action: "unload", name: "HotPlugin" });
-    const reloadPromise = env.ctx.__cloverntApplyRendererUpdate__({
+    const unloadPromise = env.ctx.__cloverntApplyRendererUpdate__!({ action: "unload", name: "HotPlugin" });
+    const reloadPromise = env.ctx.__cloverntApplyRendererUpdate__!({
         action: "load",
         entry: {
             name: "HotPlugin",
@@ -941,7 +1149,7 @@ test("hot-unload cleans up bridge/runtime/fonts/ui listeners, aborts waitFor, an
     assert.deepEqual(unsubscribedBridgeIds, [101], "bridge subscription is automatically unsubscribed on unload");
     assert.equal(ipcListeners.get("clovernt:ui:plugins-changed")?.size ?? 0, 0, "runtime.onPluginsChange detached");
     assert.equal(ipcListeners.get("clovernt:ui:fonts-changed")?.size ?? 0, 0, "fonts.onChange detached");
-    assert.equal(env.ctx.__clovernt_ui__.host, undefined, "ui.setHost restored when owning plugin unloads");
+    assert.equal(env.ctx.__clovernt_ui__?.host, undefined, "ui.setHost restored when owning plugin unloads");
     assert.ok(env.ctx.__waitErrors.some(msg => msg.startsWith("webpack:")), "webpack.waitFor aborted on unload");
     assert.ok(env.ctx.__waitErrors.some(msg => msg.startsWith("stores:")), "stores.waitFor aborted on unload");
 
@@ -949,13 +1157,13 @@ test("hot-unload cleans up bridge/runtime/fonts/ui listeners, aborts waitFor, an
     const unregister = env.ctx.clovernt.ui.registerSettingsPage({
         id: "probe",
         title: "Probe",
-        render: () => new env.FakeHTMLElement("div"),
+        render: () => new env.FakeHTMLElement("div") as unknown as HTMLElement,
     });
     unregister();
     assert.equal(events.length, prevCount, "ui.onSettingsPagesChange listener detached on unload");
 });
 
-test("chat.registerMenu consumes context target one-shot and does not leak into subsequent left-click popup menus or avatar menus", () => {
+void test("chat.registerMenu consumes context target one-shot and does not leak into subsequent left-click popup menus or avatar menus", () => {
     const env = createDomSandbox("#/main/message", "MainWindow");
     const { chat } = env.ctx.clovernt;
 

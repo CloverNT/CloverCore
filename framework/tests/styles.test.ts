@@ -1,46 +1,54 @@
-const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const { tmpdir } = require("node:os");
-const { join, resolve } = require("node:path");
-const { after, before, test } = require("node:test");
-const { buildSync } = require("esbuild");
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { bundleCjs } from "./helpers/build.ts";
+import { cssAsText } from "./helpers/css-text.ts";
+import { after, before, test } from "./helpers/node-test.ts";
 
-let scratch;
-let stylesheet;
-before(() => {
+const require = createRequire(import.meta.url);
+
+type StylesheetEntry = typeof import("../src/renderer/stylesheet.ts");
+
+let scratch: string;
+let stylesheet: StylesheetEntry;
+before(async () => {
     scratch = fs.mkdtempSync(join(tmpdir(), "clover-styles-"));
-    const bundle = join(scratch, "stylesheet.cjs");
-    buildSync({
-        entryPoints: [
-            resolve(__dirname, "../src/renderer/stylesheet.ts"),
-        ],
-        platform: "node",
-        bundle: true,
-        outfile: bundle,
-        format: "cjs",
-        loader: { ".css": "text" },
+    const bundle = await bundleCjs({
+        entry: resolve(import.meta.dirname, "../src/renderer/stylesheet.ts"),
+        outDir: scratch,
+        plugins: [cssAsText],
     });
-    stylesheet = require(bundle);
+    stylesheet = require(bundle) as StylesheetEntry;
 });
 after(() => fs.rmSync(scratch, { recursive: true, force: true }));
 
+interface Rule {
+    selectors: string[];
+    body: string;
+}
+
 /** The style rules of a stylesheet, looking into @media and @supports; keyframes and font faces are skipped. */
-function rules(css) {
-    const found = [];
-    const walk = text => {
+function rules(css: string): Rule[] {
+    const found: Rule[] = [];
+    const walk = (text: string): void => {
         let i = 0;
         while (i < text.length) {
             const open = text.indexOf("{", i);
-            if (open < 0)
+            if (open < 0) {
                 break;
+            }
             const prelude = text.slice(i, open).trim();
             let depth = 1;
             let j = open + 1;
             while (depth > 0 && j < text.length) {
-                if (text[j] === "{")
+                if (text[j] === "{") {
                     depth++;
-                if (text[j] === "}")
+                }
+                if (text[j] === "}") {
                     depth--;
+                }
                 j++;
             }
             const body = text.slice(open + 1, j - 1);
@@ -60,14 +68,14 @@ function rules(css) {
     return found;
 }
 
-const read = file => fs.readFileSync(resolve(__dirname, "../src/renderer", file), "utf8");
-const selectorsOf = file => rules(read(file)).flatMap(rule => rule.selectors);
+const read = (file: string) => fs.readFileSync(resolve(import.meta.dirname, "../src/renderer", file), "utf8");
+const selectorsOf = (file: string) => rules(read(file)).flatMap(rule => rule.selectors);
 
-test("CloverNT's rules are not in a cascade layer, which QQ's unlayered reset would beat", () => {
+void test("CloverNT's rules are not in a cascade layer, which QQ's unlayered reset would beat", () => {
     assert.ok(!/@layer\b/.test(stylesheet.css));
 });
 
-test("tokens are declared without specificity, so any rule of a theme overrides them", () => {
+void test("tokens are declared without specificity, so any rule of a theme overrides them", () => {
     const declaring = rules(stylesheet.css).filter(rule => /--clovernt-[\w-]+\s*:/.test(rule.body));
     assert.ok(declaring.length >= 2);
     for (const rule of declaring) {
@@ -77,7 +85,7 @@ test("tokens are declared without specificity, so any rule of a theme overrides 
     }
 });
 
-test("every CloverNT token a rule uses is declared", () => {
+void test("every CloverNT token a rule uses is declared", () => {
     const declared = new Set([
         ...stylesheet.css.matchAll(/(--clovernt-[\w-]+)\s*:/g),
     ].map(m => m[1]));
@@ -95,7 +103,7 @@ test("every CloverNT token a rule uses is declared", () => {
     }
 });
 
-test("only integration.css and the About page style QQ's own elements", () => {
+void test("only integration.css and the About page style QQ's own elements", () => {
     const files = [
         "core/styles/tokens.css",
         "core/styles/components.css",
@@ -118,17 +126,18 @@ test("only integration.css and the About page style QQ's own elements", () => {
     }
 });
 
-function noopDispose() {}
+function noopDispose(): void {
+}
 
-test("injectCoreStyles and injectStyles delegate to dom.injectStyle and upgrade in-place", () => {
-    const calls = [];
+void test("injectCoreStyles and injectStyles delegate to dom.injectStyle and upgrade in-place", () => {
+    const calls: Array<{ kind: string; id?: string; len: number }> = [];
     let currentCss = "";
     const fakeDom = {
-        injectStyle(cssText, options) {
+        injectStyle(cssText: string, options?: { id?: string }) {
             currentCss = cssText;
             calls.push({ kind: "inject", id: options?.id, len: cssText.length });
             const handle = Object.assign(() => {}, {
-                update(nextCss) {
+                update(nextCss: string) {
                     currentCss = nextCss;
                     calls.push({ kind: "update", len: nextCss.length });
                 },
