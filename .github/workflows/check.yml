@@ -58,7 +58,7 @@ jobs:
           chmod +x /tmp/llvm.sh
           sudo /tmp/llvm.sh ${{ env.LLVM_VERSION }}
           sudo apt-get install -y ninja-build binutils
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         if: steps.non-framework.outputs.nonFrameworkChange == 'true'
         with:
           version: 12

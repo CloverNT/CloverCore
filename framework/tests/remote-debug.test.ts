@@ -155,7 +155,7 @@ class TestWsClient {
 
     constructor(socket: Socket, head: Buffer) {
         this.socket = socket;
-        this.closedPromise = new Promise<void>((resolve) => {
+        this.closedPromise = new Promise<void>(resolve => {
             this.resolveClosed = resolve;
         });
 
@@ -303,8 +303,8 @@ async function connectWs({ host = "127.0.0.1", port, path: reqPath = "/", header
             port,
             path: reqPath,
             headers: {
-                "Connection": "Upgrade",
-                "Upgrade": "websocket",
+                Connection: "Upgrade",
+                Upgrade: "websocket",
                 "Sec-WebSocket-Version": "13",
                 "Sec-WebSocket-Key": key,
                 ...headers,
@@ -320,7 +320,7 @@ async function connectWs({ host = "127.0.0.1", port, path: reqPath = "/", header
                 client: new TestWsClient(socket, head),
             });
         });
-        req.on("response", (res) => {
+        req.on("response", res => {
             let body = "";
             res.on("data", (chunk: Buffer) => body += chunk.toString("utf8"));
             res.on("end", () => resolve({ upgraded: false, statusCode: res.statusCode, body }));
@@ -602,6 +602,7 @@ function createMockRuntime(mode: "desktop" | "headless" = "desktop") {
             patchGuardActive: () => false,
             patchGuardEnabledNext: () => false,
             patchGuardRestartPending: () => false,
+            // eslint-disable-next-line unicorn/no-useless-undefined -- the guest API returns undefined
             credential: () => undefined,
             send: (cmd: string, body: Uint8Array) => cmd.length + body.byteLength,
             call: (cmd: string, body: Uint8Array) => ({
@@ -613,7 +614,9 @@ function createMockRuntime(mode: "desktop" | "headless" = "desktop") {
                 body: new Uint8Array([...body, 0xFF]),
                 injected: false,
             }),
+            // eslint-disable-next-line unicorn/no-useless-undefined -- the guest API returns undefined
             receive: () => undefined,
+            // eslint-disable-next-line unicorn/no-useless-undefined -- the guest API returns undefined
             receiveSeq: () => undefined,
         },
     };
@@ -756,7 +759,7 @@ void test("Desktop WebSocket JSON-RPC enforces auth/origin and serves all Clover
         const token = started.config.token;
 
         const httpStatus = await new Promise<number | undefined>((resolve, reject) => {
-            http.get({ host: "127.0.0.1", port, path: "/" }, (res) => {
+            http.get({ host: "127.0.0.1", port, path: "/" }, res => {
                 res.resume();
                 resolve(res.statusCode);
             }).on("error", reject);
@@ -923,7 +926,7 @@ void test("Desktop WebSocket JSON-RPC enforces auth/origin and serves all Clover
         assert.equal(pongRpc.result.pong, true);
 
         await client.close();
-        await new Promise((resolve) => {
+        await new Promise(resolve => {
             setTimeout(resolve, 40);
         });
         assert.equal(mock.controller.getState().clientCount, 0);

@@ -237,10 +237,10 @@ async function runPreload(origin: string, {
         },
         executeJavaScript: async (code: string) => {
             if (slowBootstrap && code === "bootstrap()") {
-                await new Promise((done) => {
+                await new Promise(done => {
                     setImmediate(done);
                 });
-                await new Promise((done) => {
+                await new Promise(done => {
                     setImmediate(done);
                 });
             }
@@ -302,7 +302,7 @@ async function runPreload(origin: string, {
     }) as PreloadPage;
     vm.runInContext(preloadSource, page);
     for (let i = 0; i < 8; i++) {
-        await new Promise((done) => {
+        await new Promise(done => {
             setImmediate(done);
         });
     }

@@ -153,7 +153,7 @@ void test("SettingsStore.setGuard updates mask and reports restart vs session-ov
 
     // Older CloverLoader without CloverGetLocked / CloverSetLocked -> null mask and MissingApi error toast.
     toasts.length = 0;
-    ipcHandler = async (ch) => {
+    ipcHandler = async ch => {
         if (ch === "clovernt:ui:get-guard") {
             return null;
         }

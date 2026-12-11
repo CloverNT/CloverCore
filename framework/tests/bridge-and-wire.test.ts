@@ -318,7 +318,7 @@ void test("installBridgeGateway and createPluginBridgeApi support call, 0-unpack
     assert.deepEqual(receivedAlerts, ["warn-1"]);
 
     offMetrics();
-    await new Promise<void>((resolve) => {
+    await new Promise<void>(resolve => {
         setImmediate(() => {
             resolve();
         });

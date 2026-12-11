@@ -156,7 +156,7 @@ function face({ family, style, full, ps, weight, italic = false, legacy = family
     features?: string[];
 }) {
     return sfnt({
-        "name": nameTable({
+        name: nameTable({
             1: legacy,
             2: italic ? "Italic" : "Regular",
             4: full,
@@ -165,7 +165,7 @@ function face({ family, style, full, ps, weight, italic = false, legacy = family
             17: style,
         }),
         "OS/2": os2Table(weight, italic),
-        "GSUB": gsubTable(features),
+        GSUB: gsubTable(features),
     });
 }
 function collection(fontsInside: Buffer[]) {
@@ -178,7 +178,7 @@ function collection(fontsInside: Buffer[]) {
     header.writeUInt32BE(fontsInside.length, 8);
     const offsets: number[] = [];
     let offset = header.length + fontsInside.length * 4;
-    const rebased = fontsInside.map((font) => {
+    const rebased = fontsInside.map(font => {
         offsets.push(offset);
         const copy = Buffer.from(font);
         const count = copy.readUInt16BE(4);
@@ -189,7 +189,7 @@ function collection(fontsInside: Buffer[]) {
     });
     return Buffer.concat([
         header,
-        ...offsets.map((value) => {
+        ...offsets.map(value => {
             const b = Buffer.alloc(4);
             b.writeUInt32BE(value);
             return b;
@@ -267,7 +267,7 @@ async function prepareFamilies() {
         }),
     ]));
     fs.writeFileSync(join(dir, "TestVF.ttf"), sfnt({
-        "name": nameTable({
+        name: nameTable({
             1: "Test VF",
             2: "Regular",
             4: "Test VF",
@@ -280,7 +280,7 @@ async function prepareFamilies() {
             259: "Bold",
         }),
         "OS/2": os2Table(400, false),
-        "fvar": fvarTable({
+        fvar: fvarTable({
             tag: "wght",
             min: 100,
             default: 400,
@@ -476,7 +476,7 @@ void test("saved settings keep only well-formed values, and a plain string is a 
         ui: {
             family: "x".repeat(1000),
             regular: 1,
-            features: { "liga": false, "bad tag": true, "zero": "yes" },
+            features: { liga: false, "bad tag": true, zero: "yes" },
             faces: [
                 {
                     src: ["A", 2],
@@ -641,7 +641,7 @@ void test("concurrent saveFonts and completeFonts serialize cleanly without clob
     }));
 
     let releaseScan: (families: SystemFontFamily[]) => void = () => {};
-    const slowList = async (): Promise<SystemFontFamily[]> => new Promise<SystemFontFamily[]>((resolve) => {
+    const slowList = async (): Promise<SystemFontFamily[]> => new Promise<SystemFontFamily[]>(resolve => {
         releaseScan = listed => resolve(listed);
     });
     const completing = fonts.completeFonts(file, slowList);
