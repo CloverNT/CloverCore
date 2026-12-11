@@ -2,7 +2,7 @@
 
 Type declarations and runtime proxies for CloverNT JavaScript plugins. Generated from
 [CloverCore](https://github.com/CloverNT/CloverCore) and published to
-[CloverNT/clovernt-sdk](https://github.com/CloverNT/clovernt-sdk).
+[npm](https://www.npmjs.com/package/@clovernt/sdk).
 
 The package carries the `CloverContext` , event, Wire and settings-page APIs. The framework itself is not
 bundled: `clovernt` and `cloverntRenderer` are thin proxies over globals the runtime injects, so the SDK
@@ -10,19 +10,17 @@ must be bundled into your plugin together with the rest of your code.
 
 ## Quick start
 
-The package is not on npm yet; install it from its repository:
-
 ```bash
-npm install --save-dev "git+https://github.com/CloverNT/clovernt-sdk.git#dev"
+pnpm add -D @clovernt/sdk
 ```
 
-`#main` tracks stable releases, `#dev` tracks the latest `CloverCore` build.
-By now, there's only dev branch available.
+`latest` tracks stable `vX.Y.Z` releases; `next` carries prereleases built from the latest `CloverCore`
+commit, whose version ends in `-<commit>`.
 
 ```ts
 import { definePlugin } from "@clovernt/sdk";
 
-export default definePlugin(ctx => {
+export default definePlugin((ctx) => {
     ctx.logger.info(`Hello from ${ctx.name}`);
 });
 ```

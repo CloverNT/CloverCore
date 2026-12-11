@@ -1,19 +1,22 @@
 name: ci
 
 on:
-  push:
-    branches: [main, develop]
-    tags: ['v*']
-  pull_request:
+  workflow_call:
+    outputs:
+      nonFrameworkChange:
+        description: Whether anything outside `framework/` changed against the event's base.
+        value: ${{ jobs.check.outputs.nonFrameworkChange }}
   workflow_dispatch:
 
-jobs:
-  build:
-    uses: ./.github/workflows/build.yml
+permissions:
+  contents: read
 
-  publish-sdk:
-    needs: build
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
-    uses: ./.github/workflows/publish-sdk.yml
-    secrets:
-      SDK_REPO_DEPLOY_KEY: ${{ secrets.SDK_REPO_DEPLOY_KEY }}
+jobs:
+  check:
+    uses: ./.github/workflows/check.yml
+
+  build:
+    # An SDK-only change uploads the same artifacts as the last build, and the publish order relies on that.
+    if: needs.check.outputs.nonFrameworkChange == 'true'
+    needs: check
+    uses: ./.github/workflows/build.yml
