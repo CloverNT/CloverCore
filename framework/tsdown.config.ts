@@ -48,6 +48,9 @@ function sdkManifest() {
             url: "git+https://github.com/CloverNT/CloverCore.git",
             directory: "framework",
         },
+        publishConfig: {
+            access: "public",
+        },
         sideEffects: [
             "./sdk/runtime.js",
             "./sdk/plugin.js",
