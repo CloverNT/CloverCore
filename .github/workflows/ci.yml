@@ -1,6 +1,11 @@
 name: ci
 
 on:
+  workflow_call:
+    outputs:
+      nonFrameworkChange:
+        description: Whether anything outside `framework/` changed against the event's base.
+        value: ${{ jobs.check.outputs.nonFrameworkChange }}
   pull_request:
     branches: [main, develop]
   push:
