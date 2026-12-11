@@ -2,105 +2,94 @@
 name: publish
 
 on:
-  push:
-    branches: [main, develop]
-    tags: ['v*']
   workflow_dispatch:
+    inputs:
+      ref:
+        description: Commit, branch, or tag to release from (must already exist)
+        required: true
+        default: main
 
 permissions:
   contents: read
 
 concurrency:
-  group: publish-${{ github.ref }}
+  group: publish-${{ inputs.ref }}
   cancel-in-progress: false
 
 jobs:
-  ci:
-    uses: ./.github/workflows/ci.yml
-    permissions:
-      contents: read
+  check:
+    uses: ./.github/workflows/check.yml
+
+  build:
+    # Rebuilds the binaries for this ref instead of reusing older CI artifacts, so the release and the npm package
+    # always come from the same commit.
+    if: needs.check.outputs.nonFrameworkChange == 'true'
+    needs: check
+    uses: ./.github/workflows/build.yml
 
   release:
     name: Release
-    needs: ci
+    needs: [check, build]
+    # An SDK-only change ships no new binaries, so a release would only be retagged; it skips the release and is
+    # published to npm by publish-sdk alone.
+    if: needs.check.outputs.nonFrameworkChange == 'true'
     runs-on: ubuntu-latest
-    # C++ version comes from an exact `vX.Y.Z[-pre]` tag on HEAD. An SDK-only change ships no new binaries, so it
-    # skips the release and is published to npm by publish-sdk alone.
-    if: needs.ci.outputs.nonFrameworkChange == 'true'
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ inputs.ref }}
           fetch-depth: 0
       - uses: lukka/get-cmake@latest
 
-      # The C++ version is a release version only when cmake/Version.cmake sees an exact `vX.Y.Z[-pre]` tag on HEAD;
-      # otherwise it is a commit SHA, which cannot name a release or an npm version.
-      - name: Read C++ version
-        id: version
+      - name: Read version fields
+        id: read
         run: |
           set -euo pipefail
-          full="$(cmake -DFIELD=full -P cmake/Version.cmake 2>&1 | tail -n 1)"
-          if ! [[ "$full" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-              echo "::error::CloverCore $full is not a release version; tag HEAD as v<major>.<minor>.<patch> to release"
+          # CMake appends the HEAD SHA to any version it did not read from an exact tag, so the numeric fields are
+          # read directly; tagged reports whether this commit already is the release.
+          read_field() { cmake -DFIELD="$1" -P cmake/Version.cmake 2>&1 | tail -n 1; }
+          current="$(read_field numeric)"
+          if ! [[ "$current" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+              echo "::error::CloverCore base version $current is not major.minor.patch"
               exit 1
           fi
-          echo "version=$full" >> "$GITHUB_OUTPUT"
+          if [ "$(read_field tagged)" = "ON" ]; then
+              echo "::error::commit $GITHUB_SHA is already tagged v$current; publish from a later commit"
+              exit 1
+          fi
+          echo "next=${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))" >> "$GITHUB_OUTPUT"
 
-      - name: Fail on an existing version
+      # Version.cmake only reports a release version for an exact `vX.Y.Z` tag, so a bare version bump commit still
+      # prints a commit SHA. The bump rewrites CLOVERNT_VERSION_STRING in place and the tag then agrees with it.
+      - name: Bump version and tag
+        id: tag
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          version="${{ steps.version.outputs.version }}"
-          if gh release view "v$version" >/dev/null 2>&1; then
-              echo "::error::Release v$version already exists"
-              exit 1
-          fi
-          if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
-              echo "::error::Tag v$version already exists"
-              exit 1
-          fi
+          next="${{ steps.read.outputs.next }}"
+          sed -i \
+              -e '/^get_filename_component(_cv_root /a set(CLOVERNT_VERSION_STRING "'"$next"'")' \
+              -e 's/^\( *\)set(CLOVERNT_VERSION_STRING "${_cv_tag}")$/\1set(CLOVERNT_VERSION_STRING "$next")/' \
+              -e 's/^\( *\)set(CLOVERNT_VERSION_STRING "${_cv_sha}")$/\1set(CLOVERNT_VERSION_STRING "$next")/' \
+              -e 's/^\( *\)set(CLOVERNT_VERSION_FULL "${CLOVERNT_VERSION_STRING}")$/\1set(CLOVERNT_VERSION_FULL "$next")/' \
+              cmake/Version.cmake
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "chore: release $next"
+          git tag "v$next"
+          # The pipeline publishes everything, so protect the branch instead of enabling bypass for this push.
+          git push --atomic origin "HEAD:${GITHUB_REF_NAME}" "v$next"
+          echo "version=$next" >> "$GITHUB_OUTPUT"
+          echo "created=true" >> "$GITHUB_OUTPUT"
 
-      - name: Download artifacts
-        uses: actions/download-artifact@v7
-        with:
-          pattern: CloverCore-*
-          path: out
-
-      - name: Package artifacts
-        run: |
-          set -euo pipefail
-          version="${{ steps.version.outputs.version }}"
-          mkdir -p release
-          for dir in out/*/; do
-              name="$(basename "$dir")"
-              name="${name#CloverCore-}"
-              (cd "$dir" && zip -qr "$GITHUB_WORKSPACE/release/CloverCore-$version-$name.zip" .)
-          done
-          [ -n "$(ls -A release)" ]
-          ls -l release
-
-      - name: Create release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          version="${{ steps.version.outputs.version }}"
-          args=(release create "v$version" release/*.zip
-                --target "$GITHUB_SHA"
-                --title "CloverNT $version"
-                --generate-notes)
-          if [[ "$version" == *-* ]]; then
-              args+=(--prerelease)
-          fi
-          gh "${args[@]}"
 
   publish-sdk:
     name: Publish SDK to npm
-    needs: [ci, release]
-    if: always() && needs.ci.result == 'success' && needs.release.result == 'success'
+    needs: [check, build, release]
+    if: always() && needs.build.result == 'success' && needs.release.outputs.created == 'true'
     runs-on: ubuntu-latest
     # Must match the environment of the package's Trusted Publisher on npmjs.com.
     environment:
