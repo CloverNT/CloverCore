@@ -140,4 +140,4 @@ jobs:
               tag=latest
           fi
           # Trusted Publishing authenticates through the OIDC id-token, so no NPM_TOKEN is needed.
-          npm publish --tag "$tag" --access public
+          npm publish --tag "$tag"
