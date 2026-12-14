@@ -823,35 +823,8 @@ void LinkedBinding::getActiveJsUnits(const v8::FunctionCallbackInfo<v8::Value>& 
             args.GetReturnValue().Set(out);
             return;
         }
-        struct UnitSnapshot {
-            std::string                          key;
-            std::string                          name;
-            std::filesystem::path                directory;
-            std::optional<std::string>           format;
-            std::uint64_t                        epoch{};
-            std::optional<std::filesystem::path> preloadPath;
-            std::optional<std::filesystem::path> rendererPath;
-        };
-        std::vector<UnitSnapshot> units;
-        {
-            std::lock_guard lock(state->mMutex);
-            units.reserve(state->mRecords.size());
-            for (const auto& [key, rec]: state->mRecords) {
-                if (!rec) {
-                    continue;
-                }
-                units.push_back(UnitSnapshot{
-                        .key          = key,
-                        .name         = rec->name,
-                        .directory    = rec->directory,
-                        .format       = rec->format,
-                        .epoch        = rec->epoch,
-                        .preloadPath  = rec->preloadPath,
-                        .rendererPath = rec->rendererPath,
-                });
-            }
-        }
-        std::uint32_t idx = 0;
+        const auto    units = state->orderedActiveUnits();
+        std::uint32_t idx   = 0;
         for (const auto& u: units) {
             const auto item = v8::Object::New(isolate);
             setProp(context, item, "key", v8Str(isolate, u.key));

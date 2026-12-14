@@ -611,6 +611,22 @@ auto PluginRuntime::plugins() const -> std::vector<std::shared_ptr<Plugin::Plugi
     return result;
 }
 
+auto PluginRuntime::loadedPluginManifests() const -> std::vector<Plugin::Manifest> {
+    std::lock_guard               lock(mMutex);
+    std::vector<Plugin::Manifest> result;
+    result.reserve(mLoadedPlugins.size());
+    for (const auto& plugin: mLoadedPlugins | std::views::values) {
+        if (!plugin) {
+            continue;
+        }
+        if (const auto st = plugin->state();
+            st == Plugin::PluginState::Loaded || st == Plugin::PluginState::Loading) {
+            result.push_back(plugin->manifest());
+        }
+    }
+    return result;
+}
+
 auto PluginRuntime::registerLoader(std::shared_ptr<Plugin::PluginLoader> loader) -> Expected<void> {
     if (!loader) {
         return unexpected(makePluginError("loader is null", CommonErrorCode::InvalidArgument));

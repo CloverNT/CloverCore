@@ -3,11 +3,14 @@
 #include <CloverNT/API/Plugin/Manifest.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime.hpp>
 
+#include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <map>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -30,6 +33,13 @@ struct ParsedManifest {
     std::vector<PluginRuntime::SubPluginSpec> subPlugins;
 };
 
+struct JsUnitOrderNode {
+    std::string      key;
+    std::string      name;
+    std::uint64_t    loadSeq{};
+    Plugin::Manifest manifest;
+};
+
 [[nodiscard]] bool versionMatches(Plugin::Manifest const& real, std::optional<Plugin::Version> const& required);
 [[nodiscard]] bool supportsPlatform(Plugin::Manifest const& manifest);
 [[nodiscard]] bool supportsPlatform(std::optional<std::string> const& platform);
@@ -48,5 +58,8 @@ struct ParsedManifest {
 [[nodiscard]] auto resolveLoadSet(ManifestMap const& manifests) -> LoadSet;
 [[nodiscard]] auto sortLoadOrder(ManifestMap const& manifests, NameSet const& selected)
         -> Expected<std::vector<std::string>>;
+[[nodiscard]] auto sortJsUnitOrder(std::span<const JsUnitOrderNode>  units,
+                                   std::span<const Plugin::Manifest> loadedManifests = {})
+        -> std::vector<std::size_t>;
 
 } // namespace CloverNT::Core::Modules::Resolver

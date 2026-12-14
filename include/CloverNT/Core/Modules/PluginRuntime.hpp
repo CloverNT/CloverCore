@@ -65,6 +65,7 @@ public:
     [[nodiscard]] auto        getPlugin(std::string_view name) const -> std::shared_ptr<Plugin::Plugin>;
     [[nodiscard]] static auto currentPlugin() -> std::shared_ptr<Plugin::Plugin>;
     [[nodiscard]] auto        plugins() const -> std::vector<std::shared_ptr<Plugin::Plugin>>;
+    [[nodiscard]] auto        loadedPluginManifests() const -> std::vector<Plugin::Manifest>;
     [[nodiscard]] auto        scan() const -> std::vector<Plugin::PluginListing>;
 
     [[nodiscard]] auto unloadPlugin(std::string_view name) -> Expected<void>;

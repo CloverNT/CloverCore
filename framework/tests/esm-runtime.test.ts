@@ -1,3 +1,6 @@
+import type { ActiveJsUnit, CloverBinding } from "../src/main/binding";
+import type { CloverLogger } from "../src/sdk/shared/log";
+import type { PreloadEntry, RendererEntry } from "../src/shared/ipc";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -37,10 +40,21 @@ before(async () => {
     const fakeElectron = join(scratch, "node_modules", "electron", "index.js");
     fs.mkdirSync(join(scratch, "node_modules", "electron"), { recursive: true });
     fs.writeFileSync(fakeElectron, [
+        "const handlers = new Map();",
+        "const listeners = new Map();",
         "module.exports = {",
+        "  __handlers: handlers,",
+        "  __listeners: listeners,",
         "  app: { on() {}, whenReady: () => Promise.resolve(), isReady: () => true },",
+        "  BrowserWindow: { getAllWindows: () => [] },",
+        "  ipcMain: {",
+        "    handle(ch, fn) { handlers.set(ch, fn); },",
+        "    on(ch, fn) { listeners.set(ch, fn); },",
+        "    removeHandler(ch) { handlers.delete(ch); },",
+        "  },",
         "  protocol: { registerSchemesAsPrivileged() {} },",
         "  session: { defaultSession: { protocol: { handle() {} } } },",
+        "  webContents: { getAllWebContents: () => [] },",
         "};",
     ].join("\n"));
 
@@ -455,4 +469,100 @@ void test("resolveBuiltinSdkFile generically resolves clover:* and @clovernt/sdk
     assert.equal(helpers.resolveBuiltinSdkFile(sdkDir, "clover:ambient.d"), null);
     assert.equal(helpers.resolveBuiltinSdkFile(sdkDir, "clover:../outside"), null);
     assert.equal(helpers.resolveBuiltinSdkFile(sdkDir, "clover:missing"), null);
+});
+
+interface FakeElectronDouble {
+    __handlers: Map<string, (event: unknown) => Promise<RendererEntry[]> | RendererEntry[]>;
+    __listeners: Map<string, (event: { senderFrame: { origin: string }; returnValue?: PreloadEntry[] }) => void>;
+}
+
+void test("installPluginEntries emits preload and renderer entries in the exact topological order returned by getActiveJsUnits", async () => {
+    const coreDir = fs.mkdtempSync(join(scratch, "core-order-"));
+    fs.mkdirSync(join(coreDir, "framework"), { recursive: true });
+    fs.writeFileSync(join(coreDir, "framework", "clovernt-renderer.js"), "// ui bootstrap\n");
+
+    const pluginsRoot = fs.mkdtempSync(join(scratch, "plugins-order-"));
+    const makeUnit = (name: string, opts: { preloadCode?: string; rendererCode?: string }): ActiveJsUnit => {
+        const dir = join(pluginsRoot, name);
+        fs.mkdirSync(dir, { recursive: true });
+        let preloadPath: string | undefined;
+        let rendererPath: string | undefined;
+        if (opts.preloadCode) {
+            preloadPath = join(dir, "preload.cjs");
+            fs.writeFileSync(preloadPath, opts.preloadCode);
+        }
+        if (opts.rendererCode) {
+            rendererPath = join(dir, "renderer.mjs");
+            fs.writeFileSync(rendererPath, opts.rendererCode);
+        }
+        return {
+            key: name,
+            name,
+            directory: dir,
+            epoch: 0,
+            preloadPath,
+            rendererPath,
+        };
+    };
+
+    const unitsInTopologicalOrder: ActiveJsUnit[] = [
+        makeUnit("ChatFolders", {
+            rendererCode: "export default () => {};\n",
+        }),
+        makeUnit("ThemeCore", {
+            preloadCode: "module.exports = () => {};\n",
+            rendererCode: "export default () => { globalThis.__cloverThemeCore = {}; };\n",
+        }),
+        makeUnit("QQ_OreUI", {
+            preloadCode: "module.exports = () => {};\n",
+            rendererCode: "export default () => {};\n",
+        }),
+        makeUnit("QQ_Telegram", {
+            rendererCode: "export default () => {};\n",
+        }),
+        makeUnit("QQ_WinUI3", {
+            rendererCode: "export default () => {};\n",
+        }),
+    ];
+
+    const fakeElectronMod = require(join(scratch, "node_modules", "electron", "index.js")) as FakeElectronDouble;
+    const binding = {
+        coreDir,
+        getActiveJsUnits: () => unitsInTopologicalOrder,
+        setLifecycleHook: () => {},
+    } as unknown as CloverBinding;
+    const logger: CloverLogger = {
+        debug: () => {},
+        info: () => {},
+        warn: () => {},
+        error: (msg: string) => {
+            throw new Error(`unexpected error log: ${msg}`);
+        },
+        fatal: (msg: string) => {
+            throw new Error(`unexpected fatal log: ${msg}`);
+        },
+    };
+
+    helpers.installPluginEntries(binding, logger);
+
+    const trustedEvent: { senderFrame: { origin: string }; returnValue?: PreloadEntry[] } = {
+        senderFrame: { origin: "app://." },
+        returnValue: undefined,
+    };
+    const preloadListener = fakeElectronMod.__listeners.get(helpers.Channel.PreloadEntries);
+    assert.equal(typeof preloadListener, "function");
+    preloadListener?.(trustedEvent);
+    assert.deepEqual(trustedEvent.returnValue?.map(entry => entry.name), ["ThemeCore", "QQ_OreUI"]);
+
+    const rendererHandler = fakeElectronMod.__handlers.get(helpers.Channel.RendererEntries);
+    assert.equal(typeof rendererHandler, "function");
+    const rendererEntries = await rendererHandler!(trustedEvent);
+    assert.deepEqual(rendererEntries.map(entry => entry.name), [
+        "clovernt-ui",
+        "ChatFolders",
+        "ThemeCore",
+        "QQ_OreUI",
+        "QQ_Telegram",
+        "QQ_WinUI3",
+    ]);
 });

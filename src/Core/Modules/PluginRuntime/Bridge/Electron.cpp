@@ -155,12 +155,9 @@ void ElectronRuntime::rendererEntries(const v8::FunctionCallbackInfo<v8::Value>&
         const auto   array   = v8::Array::New(isolate);
         if (state != nullptr && args.Length() > 0 && isTrustedSender(context, args[0])) {
             std::vector<std::pair<std::string, std::filesystem::path>> entries;
-            {
-                std::lock_guard lock(state->mMutex);
-                for (auto const& [name, record]: state->mRecords) {
-                    if (record && record->rendererPath) {
-                        entries.emplace_back(name, *record->rendererPath);
-                    }
+            for (const auto& unit: state->orderedActiveUnits()) {
+                if (unit.rendererPath) {
+                    entries.emplace_back(unit.key, *unit.rendererPath);
                 }
             }
             std::uint32_t index = 0;
@@ -248,12 +245,9 @@ void ElectronRuntime::onSessionCreated(JsRuntime::State& state, const v8::Local<
     }
 
     std::vector<std::pair<std::string, std::string>> preloads;
-    {
-        std::lock_guard lock(state.mMutex);
-        for (const auto& record: state.mRecords | std::views::values) {
-            if (record && record->preloadPath) {
-                preloads.emplace_back(record->preloadId, record->preloadPath->string());
-            }
+    for (const auto& unit: state.orderedActiveUnits()) {
+        if (unit.preloadPath) {
+            preloads.emplace_back(unit.preloadId, unit.preloadPath->string());
         }
     }
     for (auto const& [id, path]: preloads) {

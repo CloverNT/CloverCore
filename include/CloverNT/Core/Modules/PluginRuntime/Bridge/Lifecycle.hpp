@@ -51,7 +51,9 @@ private:
 
 class PluginLifecycle {
 public:
-    [[nodiscard]] static auto load(JsRuntime::State& state, const Plugin::JsPlugin& plugin) -> Expected<void>;
+    [[nodiscard]] static auto load(JsRuntime::State&       state,
+                                   const Plugin::JsPlugin& plugin,
+                                   std::uint64_t           preservedLoadSeq = 0) -> Expected<void>;
     [[nodiscard]] static auto unload(JsRuntime::State& state, std::string_view name) -> Expected<void>;
     [[nodiscard]] static auto reload(JsRuntime::State& state, std::string_view name) -> Expected<void>;
 

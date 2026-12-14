@@ -4,17 +4,21 @@
 #include <CloverNT/API/Utils/System.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/PluginResolver.hpp>
 
+#include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <exception>
 #include <expected>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <map>
 #include <optional>
 #include <queue>
 #include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -757,6 +761,174 @@ auto sortLoadOrder(ManifestMap const& manifests, NameSet const& selected) -> Exp
                 makeError(ErrorCategory::Plugin, CommonErrorCode::InvalidState, "plugin dependencies contain a cycle"));
     }
     return order;
+}
+
+auto sortJsUnitOrder(const std::span<const JsUnitOrderNode>  units,
+                     const std::span<const Plugin::Manifest> loadedManifests) -> std::vector<std::size_t> {
+    std::vector<std::size_t> result;
+    result.reserve(units.size());
+    if (units.empty()) {
+        return result;
+    }
+    if (units.size() == 1) {
+        result.push_back(0);
+        return result;
+    }
+
+    std::map<std::string, Plugin::Manifest const*, std::less<>>  manifestsByName;
+    std::map<std::string, std::uint64_t, std::less<>>            minLoadSeqByName;
+    std::map<std::string, std::vector<std::size_t>, std::less<>> unitIndicesByName;
+
+    for (auto const& manifest: loadedManifests) {
+        if (!manifest.name.empty()) {
+            manifestsByName.insert_or_assign(manifest.name, &manifest);
+        }
+    }
+    for (std::size_t i = 0; i < units.size(); ++i) {
+        auto const& unit    = units[i];
+        const auto& logical = !unit.name.empty() ? unit.name : unit.key;
+        manifestsByName.try_emplace(logical, &unit.manifest);
+        if (auto [it, inserted] = minLoadSeqByName.try_emplace(logical, unit.loadSeq);
+            !inserted && unit.loadSeq < it->second) {
+            it->second = unit.loadSeq;
+        }
+        unitIndicesByName[logical].push_back(i);
+    }
+
+    for (auto& indices: unitIndicesByName | std::views::values) {
+        std::ranges::sort(indices, [&](const std::size_t a, const std::size_t b) {
+            if (units[a].loadSeq != units[b].loadSeq) {
+                return units[a].loadSeq < units[b].loadSeq;
+            }
+            return units[a].key < units[b].key;
+        });
+    }
+
+    std::map<std::string, NameSet, std::less<>>     edges;
+    std::map<std::string, std::size_t, std::less<>> indegree;
+    for (const auto& name: manifestsByName | std::views::keys) {
+        edges.emplace(name, NameSet{});
+        indegree.emplace(name, 0);
+    }
+
+    const auto addEdge = [&](std::string const& before, std::string const& after) {
+        if (before == after || !manifestsByName.contains(before) || !manifestsByName.contains(after)) {
+            return;
+        }
+        if (edges[before].emplace(after).second) {
+            ++indegree[after];
+        }
+    };
+
+    for (auto const& [name, manifestPtr]: manifestsByName) {
+        auto const& manifest = *manifestPtr;
+        for (const auto& dependency: manifest.dependencies | std::views::keys) {
+            addEdge(dependency, name);
+        }
+        for (auto const& [dependency, version]: manifest.optionalDependencies) {
+            if (const auto depIt = manifestsByName.find(dependency);
+                depIt != manifestsByName.end() && versionMatches(*depIt->second, version)) {
+                addEdge(dependency, name);
+            }
+        }
+        for (auto const& [target, version]: manifest.loadBefore) {
+            if (const auto targetIt = manifestsByName.find(target);
+                targetIt != manifestsByName.end() && versionMatches(*targetIt->second, version)) {
+                addEdge(name, target);
+            }
+        }
+    }
+
+    std::priority_queue<std::string, std::vector<std::string>, std::greater<>> queue;
+    for (auto const& [name, degree]: indegree) {
+        if (degree == 0) {
+            queue.push(name);
+        }
+    }
+
+    std::vector<std::string> logicalOrder;
+    logicalOrder.reserve(manifestsByName.size());
+    NameSet emitted;
+
+    const auto reachesSelf = [&](std::string const& start) -> bool {
+        NameSet                  visited;
+        std::vector<std::string> stack;
+        for (auto const& next: edges[start]) {
+            if (!emitted.contains(next)) {
+                stack.push_back(next);
+            }
+        }
+        while (!stack.empty()) {
+            auto cur = std::move(stack.back());
+            stack.pop_back();
+            if (cur == start) {
+                return true;
+            }
+            if (!visited.insert(cur).second) {
+                continue;
+            }
+            for (auto const& next: edges[cur]) {
+                if (!emitted.contains(next)) {
+                    stack.push_back(next);
+                }
+            }
+        }
+        return false;
+    };
+
+    while (emitted.size() < manifestsByName.size()) {
+        while (!queue.empty()) {
+            auto name = queue.top();
+            queue.pop();
+            if (!emitted.insert(name).second) {
+                continue;
+            }
+            logicalOrder.push_back(name);
+            for (auto const& next: edges[name]) {
+                if (!emitted.contains(next) && indegree[next] > 0 && --indegree[next] == 0) {
+                    queue.push(next);
+                }
+            }
+        }
+        if (emitted.size() >= manifestsByName.size()) {
+            break;
+        }
+
+        const std::string* best    = nullptr;
+        auto               bestSeq = std::numeric_limits<std::uint64_t>::max();
+        for (const auto& name: manifestsByName | std::views::keys) {
+            if (emitted.contains(name) || !reachesSelf(name)) {
+                continue;
+            }
+            const auto seq = minLoadSeqByName.contains(name) ? minLoadSeqByName.at(name)
+                                                             : std::numeric_limits<std::uint64_t>::max();
+            if (best == nullptr || seq < bestSeq || (seq == bestSeq && name < *best)) {
+                best    = &name;
+                bestSeq = seq;
+            }
+        }
+        if (best == nullptr) {
+            for (const auto& name: manifestsByName | std::views::keys) {
+                if (!emitted.contains(name)) {
+                    best = &name;
+                    break;
+                }
+            }
+        }
+        if (best != nullptr) {
+            indegree[*best] = 0;
+            queue.push(*best);
+        }
+    }
+
+    for (auto const& name: logicalOrder) {
+        if (const auto unitIt = unitIndicesByName.find(name); unitIt != unitIndicesByName.end()) {
+            for (const auto idx: unitIt->second) {
+                result.push_back(idx);
+            }
+        }
+    }
+    return result;
 }
 
 } // namespace CloverNT::Core::Modules::Resolver

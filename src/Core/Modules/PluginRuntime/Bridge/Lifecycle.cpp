@@ -1097,7 +1097,9 @@ void PluginLifecycle::onAsyncModuleRejected(const v8::FunctionCallbackInfo<v8::V
     });
 }
 
-auto PluginLifecycle::load(JsRuntime::State& state, const Plugin::JsPlugin& plugin) -> Expected<void> {
+auto PluginLifecycle::load(JsRuntime::State&       state,
+                           const Plugin::JsPlugin& plugin,
+                           const std::uint64_t     preservedLoadSeq) -> Expected<void> {
     v8::Isolate* isolate = state.mIsolate;
     if (isolate == nullptr) {
         return jsError("JS runtime is not attached", CommonErrorCode::Inactive);
@@ -1121,6 +1123,7 @@ auto PluginLifecycle::load(JsRuntime::State& state, const Plugin::JsPlugin& plug
     record->name         = name;
     record->directory    = plugin.directory();
     record->format       = plugin.manifest().format;
+    record->manifest     = plugin.manifest();
     record->epoch        = state.currentReloadEpoch(key);
     record->mainPath     = plugin.mainEntry();
     record->preloadPath  = plugin.preloadEntry();
@@ -1182,6 +1185,7 @@ auto PluginLifecycle::load(JsRuntime::State& state, const Plugin::JsPlugin& plug
                     makeFn(context, &PluginLifecycle::onAsyncModuleRejected, v8::External::New(isolate, errData));
             {
                 std::lock_guard lock(state.mMutex);
+                record->loadSeq = preservedLoadSeq != 0 ? preservedLoadSeq : ++state.mNextLoadSeq;
                 state.mRecords.emplace(key, std::move(record));
             }
             const v8::TryCatch tryCatch(isolate);
@@ -1199,6 +1203,7 @@ auto PluginLifecycle::load(JsRuntime::State& state, const Plugin::JsPlugin& plug
     const JsPluginRecord* savedPtr = record.get();
     {
         std::lock_guard lock(state.mMutex);
+        record->loadSeq = preservedLoadSeq != 0 ? preservedLoadSeq : ++state.mNextLoadSeq;
         state.mRecords.emplace(key, std::move(record));
     }
     state.notifyLifecycleHook("load", *savedPtr);
@@ -1287,7 +1292,8 @@ auto PluginLifecycle::unload(JsRuntime::State& state, const std::string_view nam
 
 auto PluginLifecycle::reload(JsRuntime::State& state, const std::string_view name) -> Expected<void> {
     std::shared_ptr<Plugin::JsPlugin> plugin;
-    bool                              oldTouchesView = false;
+    bool                              oldTouchesView   = false;
+    std::uint64_t                     preservedLoadSeq = 0;
     {
         std::lock_guard lock(state.mMutex);
         for (auto const& queued: state.mQueue) {
@@ -1297,7 +1303,8 @@ auto PluginLifecycle::reload(JsRuntime::State& state, const std::string_view nam
             }
         }
         if (const auto it = state.mRecords.find(name); it != state.mRecords.end() && it->second) {
-            oldTouchesView = it->second->preloadPath.has_value() || it->second->rendererPath.has_value();
+            oldTouchesView   = it->second->preloadPath.has_value() || it->second->rendererPath.has_value();
+            preservedLoadSeq = it->second->loadSeq;
         }
     }
     if (!plugin) {
@@ -1306,7 +1313,7 @@ auto PluginLifecycle::reload(JsRuntime::State& state, const std::string_view nam
     const bool newTouchesView = plugin->preloadEntry().has_value() || plugin->rendererEntry().has_value();
 
     auto unloaded         = unload(state, name);
-    auto loaded           = load(state, *plugin);
+    auto loaded           = load(state, *plugin, preservedLoadSeq);
     bool hasLifecycleHook = false;
     {
         std::lock_guard lock(state.mMutex);

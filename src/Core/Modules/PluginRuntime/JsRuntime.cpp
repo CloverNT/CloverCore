@@ -7,6 +7,7 @@
 #include <CloverNT/Core/Bindings/Registry.hpp>
 #include <CloverNT/Core/Modules/BridgeRuntime.hpp>
 #include <CloverNT/Core/Modules/Manager.hpp>
+#include <CloverNT/Core/Modules/PluginRuntime.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/Binding.hpp>
 #if !defined(CloverNT_HEADLESS_MODE)
     #include <CloverNT/Core/Modules/PluginRuntime/Bridge/Electron.hpp>
@@ -17,6 +18,7 @@
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/ReflectBridge.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/Support.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/JsRuntimeState.hpp>
+#include <CloverNT/Core/Modules/PluginRuntime/PluginResolver.hpp>
 #include <CloverNT/Core/Platform/NodeEnvironment.hpp>
 #include <CloverNT/Core/PluginOwner.hpp>
 #include <CloverNT/Core/Utils/CoreLogger.hpp>
@@ -785,21 +787,19 @@ void JsRuntime::State::requestReloadWindows() {
 }
 
 void JsRuntime::State::detachState() {
-    std::vector<std::string> remainingPlugins;
+    const auto               remainingUnits = orderedActiveUnits();
     std::vector<std::string> loaderIds;
     {
         std::lock_guard lock(mMutex);
-        for (const auto& name: mRecords | std::views::keys) {
-            remainingPlugins.push_back(name);
-        }
         for (const auto& id: mLoaders | std::views::keys) {
             loaderIds.push_back(id);
         }
     }
 
-    for (const auto& name: std::views::reverse(remainingPlugins)) {
-        if (auto unloaded = bridge::PluginLifecycle::unload(*this, name); !unloaded) {
-            logger().warn("Failed to unload JS plugin '{}' during runtime detach: {}", name, unloaded.error().message);
+    for (const auto& unit: std::views::reverse(remainingUnits)) {
+        if (auto unloaded = bridge::PluginLifecycle::unload(*this, unit.key); !unloaded) {
+            logger().warn(
+                    "Failed to unload JS plugin '{}' during runtime detach: {}", unit.key, unloaded.error().message);
         }
     }
     for (const auto& id: loaderIds) {
@@ -961,6 +961,7 @@ void JsRuntime::State::detachState() {
     mLoadingRecord = nullptr;
     mHeadersMuxes.clear();
     mRecords.clear();
+    mNextLoadSeq = 0;
     for (auto& session: mSessions) {
         session.Reset();
     }
@@ -1376,6 +1377,55 @@ auto JsRuntime::State::loadEntryModule(const v8::Local<v8::Context> context,
     } guard{.state = *this, .prev = prevLoading};
 
     return mEsmLoader->loadPluginEntry(context, entryPath, record);
+}
+
+auto JsRuntime::State::orderedActiveUnits() const -> std::vector<ActiveUnitSnapshot> {
+    std::vector<ActiveUnitSnapshot>      raw;
+    std::vector<Resolver::JsUnitOrderNode> nodes;
+    {
+        std::lock_guard lock(mMutex);
+        raw.reserve(mRecords.size());
+        nodes.reserve(mRecords.size());
+        for (const auto& [key, rec]: mRecords) {
+            if (!rec) {
+                continue;
+            }
+            raw.push_back(ActiveUnitSnapshot{
+                    .key          = key,
+                    .name         = rec->name,
+                    .directory    = rec->directory,
+                    .format       = rec->format,
+                    .epoch        = rec->epoch,
+                    .preloadId    = rec->preloadId,
+                    .preloadPath  = rec->preloadPath,
+                    .rendererPath = rec->rendererPath,
+            });
+            nodes.push_back(Resolver::JsUnitOrderNode{
+                    .key      = key,
+                    .name     = rec->name,
+                    .loadSeq  = rec->loadSeq,
+                    .manifest = rec->manifest,
+            });
+        }
+    }
+    if (raw.size() <= 1) {
+        return raw;
+    }
+
+    std::vector<Plugin::Manifest> loadedManifests;
+    if (const auto pr = Manager::getInstance().getModule<PluginRuntime>()) {
+        loadedManifests = pr->loadedPluginManifests();
+    }
+    const auto order = Resolver::sortJsUnitOrder(nodes, loadedManifests);
+
+    std::vector<ActiveUnitSnapshot> sorted;
+    sorted.reserve(order.size());
+    for (const auto idx: order) {
+        if (idx < raw.size()) {
+            sorted.push_back(std::move(raw[idx]));
+        }
+    }
+    return sorted;
 }
 
 v8::Local<v8::Value> JsRuntime::State::buildPluginInfoArray(const v8::Local<v8::Context> context) const {

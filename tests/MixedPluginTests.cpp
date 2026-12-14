@@ -655,6 +655,153 @@ void testDisabledMarkerInResolveLoadSet() {
     CHECK(relog.empty());
 }
 
+void testSortJsUnitOrderTopological() {
+    using namespace CloverNT::Core::Modules;
+    using CloverNT::Plugin::Manifest;
+    using CloverNT::Plugin::Version;
+
+    const auto orderedKeys = [](std::vector<Resolver::JsUnitOrderNode> const& units,
+                                std::vector<Manifest> const&                  loaded = {}) -> std::vector<std::string> {
+        const auto               indices = Resolver::sortJsUnitOrder(units, loaded);
+        std::vector<std::string> keys;
+        keys.reserve(indices.size());
+        for (const auto idx: indices) {
+            keys.push_back(units.at(idx).key);
+        }
+        return keys;
+    };
+
+    const auto v100 = Version::parse("1.0.0").value();
+    const auto v120 = Version::parse("1.2.0").value();
+    const auto v200 = Version::parse("2.0.0").value();
+
+    {
+        Manifest chatFolders;
+        chatFolders.name = "ChatFolders";
+        chatFolders.type = "js";
+
+        Manifest qqOreUi;
+        qqOreUi.name = "QQ_OreUI";
+        qqOreUi.type = "js";
+        qqOreUi.dependencies.emplace("ThemeCore", v100);
+
+        Manifest qqTelegram;
+        qqTelegram.name = "QQ_Telegram";
+        qqTelegram.type = "js";
+        qqTelegram.dependencies.emplace("ThemeCore", v100);
+
+        Manifest qqWinUi3;
+        qqWinUi3.name = "QQ_WinUI3";
+        qqWinUi3.type = "js";
+        qqWinUi3.dependencies.emplace("ThemeCore", v100);
+
+        Manifest themeCore;
+        themeCore.name    = "ThemeCore";
+        themeCore.type    = "js";
+        themeCore.version = v100;
+
+        const std::vector<Resolver::JsUnitOrderNode> units{
+                {.key = "ChatFolders", .name = "ChatFolders", .loadSeq = 1, .manifest = chatFolders},
+                {.key = "QQ_OreUI", .name = "QQ_OreUI", .loadSeq = 3, .manifest = qqOreUi},
+                {.key = "QQ_Telegram", .name = "QQ_Telegram", .loadSeq = 4, .manifest = qqTelegram},
+                {.key = "QQ_WinUI3", .name = "QQ_WinUI3", .loadSeq = 5, .manifest = qqWinUi3},
+                {.key = "ThemeCore", .name = "ThemeCore", .loadSeq = 2, .manifest = themeCore},
+        };
+
+        const auto keys = orderedKeys(units);
+        CHECK((keys == std::vector<std::string>{"ChatFolders", "ThemeCore", "QQ_OreUI", "QQ_Telegram", "QQ_WinUI3"}));
+    }
+
+    {
+        Manifest consumer;
+        consumer.name = "AlphaConsumer";
+        consumer.type = "js";
+        consumer.optionalDependencies.emplace("MidBase", v100);
+        consumer.optionalDependencies.emplace("ZetaMismatch", v200);
+
+        Manifest midBase;
+        midBase.name    = "MidBase";
+        midBase.type    = "js";
+        midBase.version = v120; // satisfies ^1.0.0
+
+        Manifest earlyHook;
+        earlyHook.name = "OmegaEarlyHook";
+        earlyHook.type = "js";
+        earlyHook.loadBefore.emplace("MidBase", v100);
+
+        Manifest zetaMismatch;
+        zetaMismatch.name    = "ZetaMismatch";
+        zetaMismatch.type    = "js";
+        zetaMismatch.version = v100;
+
+        const std::vector<Resolver::JsUnitOrderNode> units{
+                {.key = "AlphaConsumer", .name = "AlphaConsumer", .loadSeq = 1, .manifest = consumer},
+                {.key = "MidBase", .name = "MidBase", .loadSeq = 5, .manifest = midBase},
+                {.key = "OmegaEarlyHook", .name = "OmegaEarlyHook", .loadSeq = 6, .manifest = earlyHook},
+                {.key = "ZetaMismatch", .name = "ZetaMismatch", .loadSeq = 2, .manifest = zetaMismatch},
+        };
+
+        const auto keys = orderedKeys(units);
+        CHECK((keys == std::vector<std::string>{"OmegaEarlyHook", "MidBase", "AlphaConsumer", "ZetaMismatch"}));
+    }
+
+    {
+        Manifest zetaCore;
+        zetaCore.name    = "ZetaCore";
+        zetaCore.type    = "mixed";
+        zetaCore.version = v100;
+
+        Manifest middleNative;
+        middleNative.name    = "MiddleNative";
+        middleNative.type    = "native";
+        middleNative.version = v100;
+        middleNative.dependencies.emplace("ZetaCore", v100);
+
+        Manifest alphaUi;
+        alphaUi.name = "AlphaUi";
+        alphaUi.type = "mixed";
+        alphaUi.dependencies.emplace("MiddleNative", v100);
+
+        const std::vector<Resolver::JsUnitOrderNode> units{
+                {.key = "AlphaUi#a_panel", .name = "AlphaUi", .loadSeq = 4, .manifest = alphaUi},
+                {.key = "AlphaUi#z_boot", .name = "AlphaUi", .loadSeq = 3, .manifest = alphaUi},
+                {.key = "ZetaCore#a_extra", .name = "ZetaCore", .loadSeq = 2, .manifest = zetaCore},
+                {.key = "ZetaCore#z_init", .name = "ZetaCore", .loadSeq = 1, .manifest = zetaCore},
+        };
+        const std::vector<Manifest> loadedManifests{zetaCore, middleNative, alphaUi};
+
+        const auto keys = orderedKeys(units, loadedManifests);
+        CHECK((keys ==
+               std::vector<std::string>{"ZetaCore#z_init", "ZetaCore#a_extra", "AlphaUi#z_boot", "AlphaUi#a_panel"}));
+    }
+
+    {
+        Manifest afterCycle;
+        afterCycle.name = "AfterCycle";
+        afterCycle.type = "js";
+        afterCycle.optionalDependencies.emplace("CycleB", std::nullopt);
+
+        Manifest cycleA;
+        cycleA.name = "CycleA";
+        cycleA.type = "js";
+        cycleA.optionalDependencies.emplace("CycleB", std::nullopt);
+
+        Manifest cycleB;
+        cycleB.name = "CycleB";
+        cycleB.type = "js";
+        cycleB.optionalDependencies.emplace("CycleA", std::nullopt);
+
+        const std::vector<Resolver::JsUnitOrderNode> units{
+                {.key = "AfterCycle", .name = "AfterCycle", .loadSeq = 1, .manifest = afterCycle},
+                {.key = "CycleA", .name = "CycleA", .loadSeq = 2, .manifest = cycleA},
+                {.key = "CycleB", .name = "CycleB", .loadSeq = 3, .manifest = cycleB},
+        };
+
+        const auto keys = orderedKeys(units);
+        CHECK((keys == std::vector<std::string>{"CycleA", "CycleB", "AfterCycle"}));
+    }
+}
+
 } // namespace
 
 int main() {
@@ -667,6 +814,7 @@ int main() {
         testEnvironmentAndStorageFacilities();
         testPluginTouchesView();
         testDisabledMarkerInResolveLoadSet();
+        testSortJsUnitOrderTopological();
 
         std::cout << "[PASS] CloverPluginTests passed all " << gAssertions << " assertions.\n";
         return 0;

@@ -1,6 +1,7 @@
 #pragma once
 #include <CloverNT/API/Events/Subscription.hpp>
 #include <CloverNT/API/Logger.hpp>
+#include <CloverNT/API/Plugin/Manifest.hpp>
 #include <CloverNT/API/Plugin/PluginLoader.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/JsRuntime.hpp>
 
@@ -141,6 +142,18 @@ struct JsRuntime::State {
     [[nodiscard]] auto resolveLogger(const std::string& scope) -> std::shared_ptr<Logger>;
     [[nodiscard]] auto resolveRendererLogger(const std::string& scope) -> std::shared_ptr<Logger>;
 
+    struct ActiveUnitSnapshot {
+        std::string                          key;
+        std::string                          name;
+        std::filesystem::path                directory;
+        std::optional<std::string>           format;
+        std::uint64_t                        epoch{};
+        std::string                          preloadId;
+        std::optional<std::filesystem::path> preloadPath;
+        std::optional<std::filesystem::path> rendererPath;
+    };
+
+    [[nodiscard]] auto orderedActiveUnits() const -> std::vector<ActiveUnitSnapshot>;
     [[nodiscard]] auto buildPluginInfoArray(v8::Local<v8::Context> context) const -> v8::Local<v8::Value>;
     void               tickCallback();
     static void        registerPreloadOn(v8::Local<v8::Context> context,
@@ -228,6 +241,8 @@ struct JsRuntime::State {
         std::string                             name; // logical plugin name, e.g. "Foo"
         std::filesystem::path                   directory;
         std::optional<std::string>              format;
+        Plugin::Manifest                        manifest;
+        std::uint64_t                           loadSeq{0};
         std::uint64_t                           epoch{0};
         std::uint64_t                           asyncLoadToken{0};
         bool                                    loadingAsync{false};
@@ -246,6 +261,7 @@ struct JsRuntime::State {
     std::unique_ptr<bridge::EsmLoader>                                  mEsmLoader;
     JsPluginRecord*                                                     mLoadingRecord{};
     std::map<std::string, std::unique_ptr<JsPluginRecord>, std::less<>> mRecords;
+    std::uint64_t                                                       mNextLoadSeq{0};
     std::unordered_map<std::string, std::uint64_t>                      mReloadEpochs;
     std::vector<std::string>                                            mActiveOwnerStack;
 
