@@ -95,7 +95,7 @@ namespace {
     [[nodiscard]] auto demangleForCanonical(const std::string_view symbol) -> std::string {
 #if defined(CloverNT_SYSTEM_WINDOWS)
         if (!symbol.empty() && symbol.front() == '?') {
-            constexpr DWORD kFlags = UNDNAME_NO_ACCESS_SPECIFIERS | UNDNAME_NO_MEMBER_TYPE | UNDNAME_NO_MS_KEYWORDS |
+            constexpr DWORD kFlags = UNDNAME_NO_ACCESS_SPECIFIERS | UNDNAME_NO_MEMBER_TYPE |
                                      UNDNAME_NO_ALLOCATION_MODEL | UNDNAME_NO_ALLOCATION_LANGUAGE;
             return undecorateMsvc(symbol, kFlags);
         }
