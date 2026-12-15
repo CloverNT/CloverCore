@@ -25,8 +25,7 @@
 
 #if defined(CloverNT_SYSTEM_WINDOWS)
     #include <Windows.h>
-    // dbghelp.h must follow Windows.h.
-    #include <dbghelp.h>
+    #include <llvm/Demangle/Demangle.h>
 #elif defined(CloverNT_SYSTEM_LINUX)
     #include <cxxabi.h>
     #include <dlfcn.h>
@@ -75,28 +74,24 @@ namespace {
     }
 
 #if defined(CloverNT_SYSTEM_WINDOWS)
-    std::mutex gDbgHelpMutex;
-
-    [[nodiscard]] auto undecorateMsvc(const std::string_view symbol, const DWORD flags) -> std::string {
+    [[nodiscard]] auto undecorateMsvc(const std::string_view symbol, const llvm::MSDemangleFlags flags) -> std::string {
         if (symbol.empty() || symbol.front() != '?') {
             return std::string(symbol);
         }
-        const std::string      input(symbol);
-        std::array<char, 4096> buffer{};
-        std::lock_guard        lock(gDbgHelpMutex);
-        const DWORD len = UnDecorateSymbolName(input.c_str(), buffer.data(), static_cast<DWORD>(buffer.size()), flags);
-        if (len == 0) {
-            return input;
+        if (char* decoded = llvm::microsoftDemangle(symbol, nullptr, nullptr, flags); decoded != nullptr) {
+            std::string out(decoded);
+            std::free(decoded);
+            return out;
         }
-        return std::string(buffer.data(), len);
+        return std::string(symbol);
     }
 #endif
 
     [[nodiscard]] auto demangleForCanonical(const std::string_view symbol) -> std::string {
 #if defined(CloverNT_SYSTEM_WINDOWS)
         if (!symbol.empty() && symbol.front() == '?') {
-            constexpr DWORD kFlags = UNDNAME_NO_ACCESS_SPECIFIERS | UNDNAME_NO_MEMBER_TYPE |
-                                     UNDNAME_NO_ALLOCATION_MODEL | UNDNAME_NO_ALLOCATION_LANGUAGE;
+            constexpr auto kFlags =
+                    static_cast<llvm::MSDemangleFlags>(llvm::MSDF_NoAccessSpecifier | llvm::MSDF_NoMemberType);
             return undecorateMsvc(symbol, kFlags);
         }
 #elif defined(CloverNT_SYSTEM_LINUX)
@@ -991,7 +986,8 @@ auto resolve(const std::string_view symbol) -> void* {
 auto demangle(const std::string_view symbol) -> std::string {
 #if defined(CloverNT_SYSTEM_WINDOWS)
     if (!symbol.empty() && symbol.front() == '?') {
-        constexpr DWORD kReadableFlags = UNDNAME_NO_MS_KEYWORDS | UNDNAME_NO_ACCESS_SPECIFIERS;
+        constexpr auto kReadableFlags =
+                static_cast<llvm::MSDemangleFlags>(llvm::MSDF_NoAccessSpecifier | llvm::MSDF_NoCallingConvention);
         return Core::Shim::undecorateMsvc(symbol, kReadableFlags);
     }
 #elif defined(CloverNT_SYSTEM_LINUX)

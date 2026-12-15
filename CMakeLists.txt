@@ -148,6 +148,28 @@ FetchContent_MakeAvailable(libhat nlohmann_json Mortis Alka)
 target_compile_definitions(Alka PUBLIC ALKA_CONTEXT_EMBEDDER_SLOT=30 ALKA_HAS_CPPGC=0)
 
 if (WIN32)
+    find_package(Git REQUIRED)
+    FetchContent_Declare(
+            LLVMDemangle
+            DOWNLOAD_COMMAND ${CMAKE_COMMAND} -E rm -rf <SOURCE_DIR>
+            COMMAND ${GIT_EXECUTABLE} clone --depth 1 --filter=blob:none --sparse --branch llvmorg-22.1.8
+            https://github.com/llvm/llvm-project.git <SOURCE_DIR>
+            COMMAND ${GIT_EXECUTABLE} -C <SOURCE_DIR> sparse-checkout set llvm/include/llvm/Demangle llvm/lib/Demangle
+    )
+    FetchContent_MakeAvailable(LLVMDemangle)
+    file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/_llvm_demangle/llvm/Config/llvm-config.h" CONTENT "")
+    add_library(LLVMDemangle STATIC
+            "${llvmdemangle_SOURCE_DIR}/llvm/lib/Demangle/ItaniumDemangle.cpp"
+            "${llvmdemangle_SOURCE_DIR}/llvm/lib/Demangle/MicrosoftDemangle.cpp"
+            "${llvmdemangle_SOURCE_DIR}/llvm/lib/Demangle/MicrosoftDemangleNodes.cpp"
+    )
+    target_include_directories(LLVMDemangle SYSTEM PUBLIC
+            "${llvmdemangle_SOURCE_DIR}/llvm/include"
+            "${CMAKE_BINARY_DIR}/_llvm_demangle"
+    )
+endif ()
+
+if (WIN32)
     add_compile_definitions(WIN32_LEAN_AND_MEAN NOMINMAX)
 endif ()
 
@@ -306,7 +328,8 @@ target_compile_definitions(CloverCore
 target_link_libraries(CloverCore PRIVATE
         libhat Mortis nlohmann_json::nlohmann_json ${CLOVER_NODE_TARGET} Alka::Alka CloverNT::Runtime)
 if (WIN32)
-    target_link_libraries(CloverCore PRIVATE dbghelp winhttp)
+    target_link_libraries(CloverCore PRIVATE LLVMDemangle dbghelp winhttp delayimp)
+    target_link_options(CloverCore PRIVATE "/DELAYLOAD:dbghelp.dll")
 else ()
     target_link_libraries(CloverCore PRIVATE dl)
 endif ()
@@ -390,7 +413,7 @@ if (CLOVERNT_BUILD_TESTS)
     )
     target_link_libraries(CloverTestBase PUBLIC nlohmann_json::nlohmann_json)
     if (WIN32)
-        target_link_libraries(CloverTestBase PUBLIC dbghelp)
+        target_link_libraries(CloverTestBase PUBLIC LLVMDemangle dbghelp)
     else ()
         target_link_libraries(CloverTestBase PUBLIC dl)
     endif ()
