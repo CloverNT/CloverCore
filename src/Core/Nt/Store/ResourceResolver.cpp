@@ -23,6 +23,9 @@
     #include <windows.h>
     #include <winhttp.h>
     #pragma comment(lib, "winhttp.lib")
+#elif defined(__APPLE__)
+    #include <curl/curl.h>
+    #include <mutex>
 #endif
 
 namespace CloverNT::Core::NtEngine {
@@ -168,6 +171,33 @@ namespace {
         std::wstring out(static_cast<std::size_t>(needed), L'\0');
         ::MultiByteToWideChar(CP_UTF8, 0, str.data(), static_cast<int>(str.size()), out.data(), needed);
         return out;
+    }
+#elif defined(__APPLE__)
+    void ensureCurlInitialized() noexcept {
+        static std::once_flag once;
+        std::call_once(once, [] { (void) ::curl_global_init(CURL_GLOBAL_DEFAULT); });
+    }
+
+    auto curlWriteStreamCallback(char* const ptr, const std::size_t size, const std::size_t nmemb, void* const userdata)
+            -> std::size_t {
+        const std::size_t total = size * nmemb;
+        auto* const       ofs   = static_cast<std::ofstream*>(userdata);
+        if (ofs == nullptr || !(*ofs)) {
+            return 0;
+        }
+        ofs->write(ptr, static_cast<std::streamsize>(total));
+        return (*ofs) ? total : 0;
+    }
+
+    auto curlWriteStringCallback(char* const ptr, const std::size_t size, const std::size_t nmemb, void* const userdata)
+            -> std::size_t {
+        const std::size_t total = size * nmemb;
+        auto* const       out   = static_cast<std::string*>(userdata);
+        if (out == nullptr) {
+            return 0;
+        }
+        out->append(ptr, total);
+        return total;
     }
 #endif
 
@@ -408,6 +438,68 @@ auto downloadHttpToFile(const std::string_view url, const std::filesystem::path&
                 ErrorCategory::System, CommonErrorCode::OperationFailed, "HTTP stream truncated or disk error"));
     }
     return destPath;
+#elif defined(__APPLE__)
+    if (!url.starts_with("http://") && !url.starts_with("https://")) {
+        return unexpected(makeError(ErrorCategory::System, CommonErrorCode::InvalidArgument, "invalid HTTP URL"));
+    }
+    ensureCurlInitialized();
+    CURL* const curl = ::curl_easy_init();
+    if (curl == nullptr) {
+        return unexpected(
+                makeError(ErrorCategory::System, CommonErrorCode::OperationFailed, "curl_easy_init failed"));
+    }
+
+    if (destPath.has_parent_path()) {
+        std::error_code ec;
+        std::filesystem::create_directories(destPath.parent_path(), ec);
+    }
+    std::ofstream ofs(destPath, std::ios::binary | std::ios::trunc);
+    if (!ofs) {
+        ::curl_easy_cleanup(curl);
+        return unexpected(
+                makeError(ErrorCategory::Filesystem, CommonErrorCode::OperationFailed, "cannot open output file"));
+    }
+
+    const std::string urlStr{url};
+    ::curl_easy_setopt(curl, CURLOPT_URL, urlStr.c_str());
+    ::curl_easy_setopt(curl, CURLOPT_USERAGENT, "Mozilla/5.0 CloverNT/1.0");
+    ::curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    ::curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 8L);
+    ::curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    ::curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 15000L);
+    ::curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 60000L);
+    ::curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, &curlWriteStreamCallback);
+    ::curl_easy_setopt(curl, CURLOPT_WRITEDATA, &ofs);
+
+    const CURLcode rc         = ::curl_easy_perform(curl);
+    long           statusCode = 0;
+    (void) ::curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &statusCode);
+    ::curl_easy_cleanup(curl);
+
+    ofs.flush();
+    const bool diskOk = static_cast<bool>(ofs);
+    ofs.close();
+
+    if (rc != CURLE_OK) {
+        std::error_code ec;
+        std::filesystem::remove(destPath, ec);
+        return unexpected(makeError(ErrorCategory::System,
+                                    CommonErrorCode::OperationFailed,
+                                    std::format("HTTP request failed: {}", ::curl_easy_strerror(rc))));
+    }
+    if (statusCode < 200 || statusCode >= 300) {
+        std::error_code ec;
+        std::filesystem::remove(destPath, ec);
+        return unexpected(makeError(
+                ErrorCategory::System, CommonErrorCode::OperationFailed, std::format("HTTP status {}", statusCode)));
+    }
+    if (!diskOk) {
+        std::error_code ec;
+        std::filesystem::remove(destPath, ec);
+        return unexpected(makeError(
+                ErrorCategory::Filesystem, CommonErrorCode::OperationFailed, "HTTP stream disk flush failed"));
+    }
+    return destPath;
 #else
     (void) url;
     (void) destPath;
@@ -527,6 +619,66 @@ auto httpRequestUtf8(const std::string_view                                     
     if (netFailed) {
         return unexpected(
                 makeError(ErrorCategory::System, CommonErrorCode::OperationFailed, "HTTP response truncated"));
+    }
+    return out;
+#elif defined(__APPLE__)
+    if (!url.starts_with("http://") && !url.starts_with("https://")) {
+        return unexpected(makeError(ErrorCategory::System, CommonErrorCode::InvalidArgument, "invalid HTTP URL"));
+    }
+    ensureCurlInitialized();
+    CURL* const curl = ::curl_easy_init();
+    if (curl == nullptr) {
+        return unexpected(
+                makeError(ErrorCategory::System, CommonErrorCode::OperationFailed, "curl_easy_init failed"));
+    }
+
+    const auto        envVer    = Host::environment().qqVersion;
+    const std::string ua        = std::format("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) QQ/{}",
+                                              envVer.empty() ? "7.0.6" : envVer);
+    const std::string urlStr{url};
+    const std::string methodStr{method.empty() ? "GET" : method};
+
+    curl_slist* headerList = nullptr;
+    for (const auto& [hk, hv]: headers) {
+        const std::string line = std::format("{}: {}", hk, hv);
+        headerList             = ::curl_slist_append(headerList, line.c_str());
+    }
+
+    std::string out;
+    ::curl_easy_setopt(curl, CURLOPT_URL, urlStr.c_str());
+    ::curl_easy_setopt(curl, CURLOPT_USERAGENT, ua.c_str());
+    ::curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, methodStr.c_str());
+    ::curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    ::curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 8L);
+    ::curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    ::curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 15000L);
+    ::curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 30000L);
+    ::curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, &curlWriteStringCallback);
+    ::curl_easy_setopt(curl, CURLOPT_WRITEDATA, &out);
+    if (headerList != nullptr) {
+        ::curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headerList);
+    }
+    if (!body.empty()) {
+        ::curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body.data());
+        ::curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(body.size()));
+    }
+
+    const CURLcode rc         = ::curl_easy_perform(curl);
+    long           statusCode = 0;
+    (void) ::curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &statusCode);
+    if (headerList != nullptr) {
+        ::curl_slist_free_all(headerList);
+    }
+    ::curl_easy_cleanup(curl);
+
+    if (rc != CURLE_OK) {
+        return unexpected(makeError(ErrorCategory::System,
+                                    CommonErrorCode::OperationFailed,
+                                    std::format("HTTP request failed: {}", ::curl_easy_strerror(rc))));
+    }
+    if (statusCode < 200 || statusCode >= 300) {
+        return unexpected(makeError(
+                ErrorCategory::System, CommonErrorCode::OperationFailed, std::format("HTTP status {}", statusCode)));
     }
     return out;
 #else

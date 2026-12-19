@@ -4,7 +4,7 @@
 
 export type BuiltinManifestType = "native" | "js" | "mixed";
 
-export type ManifestPlatform = "windows" | "linux" | "any";
+export type ManifestPlatform = "windows" | "linux" | "macos" | "any";
 
 /** Runtime environments; `"any"` and `"*"` match every mode. */
 export type ManifestEnvironments = string | string[];

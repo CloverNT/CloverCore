@@ -22,6 +22,17 @@ if (NOT DEFINED LIBNODE_COPY_LINUX_RUNTIME)
             "Also copy libnode.so.<ABI> next to target executables on Linux (in addition to RPATH)." FORCE)
 endif ()
 
+if (APPLE AND CMAKE_OSX_ARCHITECTURES AND (NOT DEFINED LIBNODE_TRIPLET OR "${LIBNODE_TRIPLET}" STREQUAL ""))
+    list(GET CMAKE_OSX_ARCHITECTURES 0 _libnode_osx_arch)
+    if (_libnode_osx_arch MATCHES "[Aa][Rr][Mm]64|aarch64")
+        set(LIBNODE_TRIPLET "darwin-arm64" CACHE STRING
+                "Target libnode prebuild triplet inferred from CMAKE_OSX_ARCHITECTURES." FORCE)
+    else ()
+        set(LIBNODE_TRIPLET "darwin-x64" CACHE STRING
+                "Target libnode prebuild triplet inferred from CMAKE_OSX_ARCHITECTURES." FORCE)
+    endif ()
+endif ()
+
 if (NOT DEFINED LIBNODE_GIT_TAG)
     set(LIBNODE_GIT_TAG "main")
 endif ()

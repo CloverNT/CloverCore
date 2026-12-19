@@ -37,12 +37,22 @@ endif ()
 
 if (WIN32)
     set(CloverNT_SYSTEM_MACRO CloverNT_SYSTEM_WINDOWS)
+elseif (APPLE)
+    set(CloverNT_SYSTEM_MACRO CloverNT_SYSTEM_MACOS)
 else ()
     set(CloverNT_SYSTEM_MACRO CloverNT_SYSTEM_LINUX)
 endif ()
 
 if (MSVC AND CMAKE_GENERATOR_PLATFORM)
     set(_clovernt_arch_raw "${CMAKE_GENERATOR_PLATFORM}")
+elseif (APPLE AND CMAKE_OSX_ARCHITECTURES)
+    list(LENGTH CMAKE_OSX_ARCHITECTURES _clovernt_osx_arch_count)
+    if (_clovernt_osx_arch_count GREATER 1)
+        message(FATAL_ERROR
+                "CloverCore builds one architecture at a time; CMAKE_OSX_ARCHITECTURES='${CMAKE_OSX_ARCHITECTURES}'. "
+                "Configure separate x86_64 and arm64 build dirs and lipo the outputs if a universal binary is needed.")
+    endif ()
+    set(_clovernt_arch_raw "${CMAKE_OSX_ARCHITECTURES}")
 elseif (CMAKE_SYSTEM_PROCESSOR)
     set(_clovernt_arch_raw "${CMAKE_SYSTEM_PROCESSOR}")
 else ()
@@ -68,7 +78,9 @@ endif ()
 
 if (CLOVER_RUNTIME_MODE STREQUAL "desktop")
     set(QQNT_SDK_REPO "CloverNT/qqnt-sdk")
-    set(QQNT_SDK_VERSION "9.9.32-50969")
+    if (NOT DEFINED QQNT_SDK_VERSION)
+        set(QQNT_SDK_VERSION "9.9.38-55723")
+    endif ()
     if (NOT WIN32)
         set(QQNT_SDK_LINK_LIBS OFF)
     endif ()
@@ -88,9 +100,14 @@ if (NOT "${CLOVERLOADER_SDK_DIR}" STREQUAL "")
     endif ()
     add_library(CloverNT_Runtime_Local INTERFACE)
     target_include_directories(CloverNT_Runtime_Local SYSTEM INTERFACE "${_cloverloader_sdk_norm}/include")
-    target_compile_definitions(CloverNT_Runtime_Local INTERFACE ${CloverNT_SYSTEM_MACRO} ${CloverNT_ARCH_MACRO})
+    target_compile_definitions(CloverNT_Runtime_Local INTERFACE
+            ${CloverNT_SYSTEM_MACRO}
+            ${CloverNT_ARCH_MACRO}
+            $<$<NOT:$<PLATFORM_ID:Windows>>:CloverNT_SYSTEM_POSIX>)
     if (WIN32)
         target_link_libraries(CloverNT_Runtime_Local INTERFACE "${_cloverloader_sdk_norm}/lib/CloverLoader.lib")
+    elseif (APPLE AND EXISTS "${_cloverloader_sdk_norm}/lib/libCloverLoader.dylib")
+        target_link_libraries(CloverNT_Runtime_Local INTERFACE "${_cloverloader_sdk_norm}/lib/libCloverLoader.dylib")
     endif ()
     add_library(CloverNT::Runtime ALIAS CloverNT_Runtime_Local)
 else ()
@@ -103,7 +120,10 @@ else ()
     )
     if (NOT WIN32)
         add_library(CloverNT_Runtime_Local INTERFACE)
-        target_compile_definitions(CloverNT_Runtime_Local INTERFACE ${CloverNT_SYSTEM_MACRO} ${CloverNT_ARCH_MACRO})
+        target_compile_definitions(CloverNT_Runtime_Local INTERFACE
+                ${CloverNT_SYSTEM_MACRO}
+                ${CloverNT_ARCH_MACRO}
+                CloverNT_SYSTEM_POSIX)
         add_library(CloverNT::Runtime ALIAS CloverNT_Runtime_Local)
     endif ()
     FetchContent_MakeAvailable(CloverLoaderSDK)
@@ -142,10 +162,22 @@ FetchContent_Declare(
         GIT_REPOSITORY https://github.com/SingerBallad/Alka.git
         GIT_TAG develop
         GIT_SHALLOW TRUE
+        PATCH_COMMAND ${CMAKE_COMMAND} -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchAlka.cmake"
+        UPDATE_DISCONNECTED TRUE
         EXCLUDE_FROM_ALL
 )
 FetchContent_MakeAvailable(libhat nlohmann_json Mortis Alka)
 target_compile_definitions(Alka PUBLIC ALKA_CONTEXT_EMBEDDER_SLOT=30 ALKA_HAS_CPPGC=0)
+if (APPLE)
+    foreach (_dep_tgt IN ITEMS libhat Mortis Alka)
+        if (TARGET ${_dep_tgt})
+            set_target_properties(${_dep_tgt} PROPERTIES
+                    C_VISIBILITY_PRESET hidden
+                    CXX_VISIBILITY_PRESET hidden
+                    VISIBILITY_INLINES_HIDDEN ON)
+        endif ()
+    endforeach ()
+endif ()
 
 if (WIN32)
     find_package(Git REQUIRED)
@@ -189,10 +221,13 @@ set(CLOVER_API_SOURCES
         src/API/Utils/System.cpp
         $<$<PLATFORM_ID:Windows>:src/API/Exception.Windows.cpp>
         $<$<PLATFORM_ID:Linux>:src/API/Exception.Linux.cpp>
+        $<$<PLATFORM_ID:Darwin>:src/API/Exception.Darwin.cpp>
         $<$<PLATFORM_ID:Windows>:src/API/Utils/DynamicLibrary.Windows.cpp>
         $<$<PLATFORM_ID:Linux>:src/API/Utils/DynamicLibrary.Linux.cpp>
+        $<$<PLATFORM_ID:Darwin>:src/API/Utils/DynamicLibrary.Darwin.cpp>
         $<$<PLATFORM_ID:Windows>:src/API/Utils/System.Windows.cpp>
         $<$<PLATFORM_ID:Linux>:src/API/Utils/System.Linux.cpp>
+        $<$<PLATFORM_ID:Darwin>:src/API/Utils/System.Darwin.cpp>
 )
 
 set(CLOVER_SHIM_SOURCES
@@ -200,6 +235,7 @@ set(CLOVER_SHIM_SOURCES
         src/Core/Shim/BuiltinRules.cpp
         $<$<PLATFORM_ID:Windows>:src/Core/Shim/Binder.Windows.cpp>
         $<$<PLATFORM_ID:Linux>:src/Core/Shim/Binder.Linux.cpp>
+        $<$<PLATFORM_ID:Darwin>:src/Core/Shim/Binder.Darwin.cpp>
 )
 
 set(CLOVER_BINDINGS_SOURCES
@@ -285,6 +321,7 @@ set(CLOVER_CORE_COMMON_SOURCES
         src/Core/Platform/PacketBridge.cpp
         $<$<PLATFORM_ID:Windows>:src/Core/Platform/NativeImage.Windows.cpp>
         $<$<PLATFORM_ID:Linux>:src/Core/Platform/NativeImage.Linux.cpp>
+        $<$<PLATFORM_ID:Darwin>:src/Core/Platform/NativeImage.Darwin.cpp>
         src/Core/Plugin/JsPlugin.cpp
         src/Core/Plugin/MixedPlugin.cpp
         src/Core/Plugin/NativePlugin.cpp
@@ -301,6 +338,7 @@ if (CLOVER_RUNTIME_MODE STREQUAL "desktop")
             src/Core/Platform/NodeEnvironmentGate.cpp
             $<$<PLATFORM_ID:Windows>:src/Core/Platform/NodeEnvironmentGate.Windows.cpp>
             $<$<PLATFORM_ID:Linux>:src/Core/Platform/NodeEnvironmentGate.Linux.cpp>
+            $<$<PLATFORM_ID:Darwin>:src/Core/Platform/NodeEnvironmentGate.Darwin.cpp>
     )
 else ()
     set(CLOVER_CORE_MODE_SOURCES
@@ -324,12 +362,15 @@ target_compile_definitions(CloverCore
         $<$<CONFIG:Debug>:CloverNT_DEBUG>
         ${CloverNT_SYSTEM_MACRO}
         ${CloverNT_ARCH_MACRO}
+        $<$<NOT:$<PLATFORM_ID:Windows>>:CloverNT_SYSTEM_POSIX>
 )
 target_link_libraries(CloverCore PRIVATE
         libhat Mortis nlohmann_json::nlohmann_json ${CLOVER_NODE_TARGET} Alka::Alka CloverNT::Runtime)
 if (WIN32)
     target_link_libraries(CloverCore PRIVATE LLVMDemangle dbghelp winhttp delayimp)
     target_link_options(CloverCore PRIVATE "/DELAYLOAD:dbghelp.dll")
+elseif (APPLE)
+    target_link_libraries(CloverCore PRIVATE curl)
 else ()
     target_link_libraries(CloverCore PRIVATE dl)
 endif ()
@@ -337,11 +378,16 @@ if (CLOVER_RUNTIME_MODE STREQUAL "desktop")
     clovernt_target_enable_shim(CloverCore)
 endif ()
 set_target_properties(CloverCore PROPERTIES
-        PREFIX "" # libCloverCore.so -> CloverCore.so
+        PREFIX "" # libCloverCore.so -> CloverCore.so, libCloverCore.dylib -> CloverCore.dylib
         C_VISIBILITY_PRESET hidden
         CXX_VISIBILITY_PRESET hidden
         VISIBILITY_INLINES_HIDDEN ON)
-if (NOT WIN32)
+if (APPLE)
+    set_target_properties(CloverCore PROPERTIES BUILD_RPATH "@loader_path" INSTALL_RPATH "@loader_path")
+    target_link_options(CloverCore PRIVATE
+            "LINKER:-undefined,dynamic_lookup"
+            $<$<NOT:$<CONFIG:Debug>>:LINKER:-dead_strip>)
+elseif (NOT WIN32)
     target_link_options(CloverCore PRIVATE
             "LINKER:--exclude-libs,libc++.a:libc++abi.a:libhat.a:libMortis.a:libAlka.a")
 endif ()
@@ -364,18 +410,43 @@ if (EXISTS "${SDK_DIST_DIR}")
         "${SDK_DIST_DIR}" "${CLOVERCORE_DIST}/framework/sdk")
 endif ()
 ]=])
-add_custom_command(TARGET CloverCore POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${CLOVERCORE_DIST}"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:CloverCore>" "${CLOVERCORE_DIST}/"
-        COMMAND ${CMAKE_COMMAND}
-        "-DCLOVER_RUNTIME_MODE=${CLOVER_RUNTIME_MODE}"
-        "-DFRAMEWORK_DIST_DIR=${CMAKE_CURRENT_SOURCE_DIR}/framework/dist/framework"
-        "-DSDK_DIST_DIR=${CMAKE_CURRENT_SOURCE_DIR}/framework/dist/sdk"
-        "-DCLOVERCORE_DIST=${CLOVERCORE_DIST}"
-        -P "${_clover_stage_script}"
-        VERBATIM)
+if (APPLE)
+    add_custom_command(TARGET CloverCore POST_BUILD
+            COMMAND /usr/bin/codesign --force --sign - --timestamp=none "$<TARGET_FILE:CloverCore>"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${CLOVERCORE_DIST}"
+            COMMAND ${CMAKE_COMMAND} -E rm -f "${CLOVERCORE_DIST}/${CLOVERCORE_MAIN}"
+            COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:CloverCore>" "${CLOVERCORE_DIST}/${CLOVERCORE_MAIN}"
+            COMMAND /usr/bin/codesign --force --sign - --timestamp=none "${CLOVERCORE_DIST}/${CLOVERCORE_MAIN}"
+            COMMAND ${CMAKE_COMMAND}
+            "-DCLOVER_RUNTIME_MODE=${CLOVER_RUNTIME_MODE}"
+            "-DFRAMEWORK_DIST_DIR=${CMAKE_CURRENT_SOURCE_DIR}/framework/dist/framework"
+            "-DSDK_DIST_DIR=${CMAKE_CURRENT_SOURCE_DIR}/framework/dist/sdk"
+            "-DCLOVERCORE_DIST=${CLOVERCORE_DIST}"
+            -P "${_clover_stage_script}"
+            VERBATIM)
+else ()
+    add_custom_command(TARGET CloverCore POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${CLOVERCORE_DIST}"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:CloverCore>" "${CLOVERCORE_DIST}/"
+            COMMAND ${CMAKE_COMMAND}
+            "-DCLOVER_RUNTIME_MODE=${CLOVER_RUNTIME_MODE}"
+            "-DFRAMEWORK_DIST_DIR=${CMAKE_CURRENT_SOURCE_DIR}/framework/dist/framework"
+            "-DSDK_DIST_DIR=${CMAKE_CURRENT_SOURCE_DIR}/framework/dist/sdk"
+            "-DCLOVERCORE_DIST=${CLOVERCORE_DIST}"
+            -P "${_clover_stage_script}"
+            VERBATIM)
+endif ()
 
-option(CLOVERNT_GENERATE_DTS "Generate framework/src/clovernt.gen.d.ts from the Alka bindings at build time" ON)
+set(_clover_default_generate_dts ON)
+if (CMAKE_CROSSCOMPILING)
+    set(_clover_default_generate_dts OFF)
+elseif (APPLE AND CMAKE_OSX_ARCHITECTURES AND CMAKE_HOST_SYSTEM_PROCESSOR)
+    list(GET CMAKE_OSX_ARCHITECTURES 0 _clover_dts_osx_arch)
+    if (NOT "${_clover_dts_osx_arch}" STREQUAL "${CMAKE_HOST_SYSTEM_PROCESSOR}")
+        set(_clover_default_generate_dts OFF)
+    endif ()
+endif ()
+option(CLOVERNT_GENERATE_DTS "Generate framework/src/clovernt.gen.d.ts from the Alka bindings at build time" ${_clover_default_generate_dts})
 if (CLOVERNT_GENERATE_DTS)
     add_executable(CloverDtsGen tools/GenCloverntDts.cpp)
     target_link_libraries(CloverDtsGen PRIVATE Alka::Alka CloverNT::Runtime)
@@ -414,7 +485,7 @@ if (CLOVERNT_BUILD_TESTS)
     target_link_libraries(CloverTestBase PUBLIC nlohmann_json::nlohmann_json)
     if (WIN32)
         target_link_libraries(CloverTestBase PUBLIC LLVMDemangle dbghelp)
-    else ()
+    elseif (NOT APPLE)
         target_link_libraries(CloverTestBase PUBLIC dl)
     endif ()
 
@@ -453,6 +524,8 @@ if (CLOVERNT_BUILD_TESTS)
     )
     if (WIN32)
         target_link_libraries(CloverNtProtocolTests PRIVATE winhttp)
+    elseif (APPLE)
+        target_link_libraries(CloverNtProtocolTests PRIVATE curl)
     endif ()
 
     if (CLOVER_RUNTIME_MODE STREQUAL "desktop")

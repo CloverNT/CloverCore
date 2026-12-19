@@ -1,5 +1,13 @@
 cmake_minimum_required(VERSION 3.20)
 
+if (APPLE)
+    function(target_use_libcxx target)
+    endfunction()
+    macro(use_libcxx_globally)
+    endmacro()
+    return()
+endif ()
+
 function(_libcxx_query_github_release repo version arch abi_ns out_url out_tag)
     if ("${version}" STREQUAL "" OR "${version}" STREQUAL "latest")
         set(_api "https://api.github.com/repos/${repo}/releases/latest")

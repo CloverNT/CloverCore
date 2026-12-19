@@ -95,6 +95,20 @@ jobs:
             label: "Linux ARM64",
             slot: "linux-arm64",
           }
+          - {
+            os: macos,
+            arch: x64,
+            runner: macos-26-intel,
+            label: "macOS x64",
+            slot: "macos-x64",
+          }
+          - {
+            os: macos,
+            arch: arm64,
+            runner: macos-26,
+            label: "macOS ARM64",
+            slot: "macos-arm64",
+          }
     runs-on: ${{ matrix.target.runner }}
     env:
       GH_TOKEN: ${{ github.token }}
@@ -130,6 +144,10 @@ jobs:
           sudo /tmp/llvm.sh ${{ env.LLVM_VERSION }}
           sudo apt-get install -y ninja-build binutils
 
+      - name: Install Ninja (macOS)
+        if: matrix.target.os == 'macos'
+        run: command -v ninja >/dev/null 2>&1 || brew install --quiet ninja
+
       - name: Configure Desktop (Windows)
         if: matrix.target.os == 'windows'
         run: >-
@@ -146,6 +164,16 @@ jobs:
           -D CLOVER_RUNTIME_MODE=desktop
           -D CMAKE_BUILD_TYPE=Release
           -D CMAKE_C_COMPILER=clang-${{ env.LLVM_VERSION }} -D CMAKE_CXX_COMPILER=clang++-${{ env.LLVM_VERSION }}
+          -D CLOVERNT_GENERATE_DTS=OFF
+
+      - name: Configure Desktop (macOS)
+        if: matrix.target.os == 'macos'
+        run: >-
+          cmake -S . -B build-desktop -G Ninja
+          -D CLOVER_RUNTIME_MODE=desktop
+          -D CMAKE_BUILD_TYPE=Release
+          -D CMAKE_C_COMPILER=clang -D CMAKE_CXX_COMPILER=clang++
+          -D CMAKE_OSX_ARCHITECTURES=${{ matrix.target.arch == 'arm64' && 'arm64' || 'x86_64' }}
           -D CLOVERNT_GENERATE_DTS=OFF
 
       - name: Build Desktop
@@ -170,6 +198,16 @@ jobs:
           -D CLOVER_RUNTIME_MODE=headless
           -D CMAKE_BUILD_TYPE=Release
           -D CMAKE_C_COMPILER=clang-${{ env.LLVM_VERSION }} -D CMAKE_CXX_COMPILER=clang++-${{ env.LLVM_VERSION }}
+          -D CLOVERNT_GENERATE_DTS=OFF
+
+      - name: Configure Headless (macOS)
+        if: matrix.target.os == 'macos'
+        run: >-
+          cmake -S . -B build-headless -G Ninja
+          -D CLOVER_RUNTIME_MODE=headless
+          -D CMAKE_BUILD_TYPE=Release
+          -D CMAKE_C_COMPILER=clang -D CMAKE_CXX_COMPILER=clang++
+          -D CMAKE_OSX_ARCHITECTURES=${{ matrix.target.arch == 'arm64' && 'arm64' || 'x86_64' }}
           -D CLOVERNT_GENERATE_DTS=OFF
 
       - name: Build Headless
@@ -212,6 +250,22 @@ jobs:
           cp -r sdk-dist out-desktop/CloverCore/framework/sdk
           cp -r build-headless/dist/CloverCore out-headless/CloverCore
           strip --strip-unneeded out-headless/CloverCore/CloverCore.so || true
+          mkdir -p out-headless/CloverCore/framework
+          cp -r sdk-dist out-headless/CloverCore/framework/sdk
+
+      - name: Stage (macOS)
+        if: matrix.target.os == 'macos'
+        run: |
+          set -euo pipefail
+          mkdir -p out-desktop out-headless
+          cp -r build-desktop/dist/CloverCore out-desktop/CloverCore
+          strip -x out-desktop/CloverCore/CloverCore.dylib || true
+          codesign --force --sign - --timestamp=none out-desktop/CloverCore/CloverCore.dylib
+          cp -r framework-dist out-desktop/CloverCore/framework
+          cp -r sdk-dist out-desktop/CloverCore/framework/sdk
+          cp -r build-headless/dist/CloverCore out-headless/CloverCore
+          strip -x out-headless/CloverCore/CloverCore.dylib || true
+          codesign --force --sign - --timestamp=none out-headless/CloverCore/CloverCore.dylib
           mkdir -p out-headless/CloverCore/framework
           cp -r sdk-dist out-headless/CloverCore/framework/sdk
 

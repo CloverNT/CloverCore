@@ -41,9 +41,15 @@ const ENTRY_FIELDS = {
     renderer: "rendererEntry",
 } as const satisfies Record<StandaloneEntryKind, keyof Manifest>;
 
-const CURRENT_PLATFORM = process.platform === "win32"
-    ? "windows"
-    : process.platform;
+function resolveCurrentPlatform(): string {
+    if (process.platform === "win32")
+        return "windows";
+    if (process.platform === "darwin")
+        return "macos";
+    return process.platform;
+}
+
+const CURRENT_PLATFORM = resolveCurrentPlatform();
 
 function kindOf(type: string): PluginKind {
     if (type === "clover")
@@ -57,6 +63,9 @@ function kindOf(type: string): PluginKind {
 
 function supportsUnitPlatform(platform: unknown): boolean {
     if (typeof platform !== "string" || platform.length === 0 || platform === "any") {
+        return true;
+    }
+    if (CURRENT_PLATFORM === "macos" && (platform === "macos" || platform === "darwin")) {
         return true;
     }
     return platform === CURRENT_PLATFORM;

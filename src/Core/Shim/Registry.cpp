@@ -26,7 +26,7 @@
 #if defined(CloverNT_SYSTEM_WINDOWS)
     #include <Windows.h>
     #include <llvm/Demangle/Demangle.h>
-#elif defined(CloverNT_SYSTEM_LINUX)
+#elif defined(CloverNT_SYSTEM_LINUX) || defined(CloverNT_SYSTEM_MACOS)
     #include <cxxabi.h>
     #include <dlfcn.h>
 #endif
@@ -94,10 +94,11 @@ namespace {
                     static_cast<llvm::MSDemangleFlags>(llvm::MSDF_NoAccessSpecifier | llvm::MSDF_NoMemberType);
             return undecorateMsvc(symbol, kFlags);
         }
-#elif defined(CloverNT_SYSTEM_LINUX)
-        if (symbol.starts_with("_Z")) {
+#elif defined(CloverNT_SYSTEM_LINUX) || defined(CloverNT_SYSTEM_MACOS)
+        const std::string_view candidate = symbol.starts_with("__Z") ? symbol.substr(1) : symbol;
+        if (candidate.starts_with("_Z")) {
             int               status = 0;
-            const std::string input(symbol);
+            const std::string input(candidate);
             if (char* decoded = abi::__cxa_demangle(input.c_str(), nullptr, nullptr, &status); decoded != nullptr) {
                 std::string out(decoded);
                 std::free(decoded);
@@ -592,6 +593,10 @@ namespace {
 #if defined(CloverNT_SYSTEM_WINDOWS)
             indexModuleLocked("QQNT.dll");
             indexModuleLocked(""); // Main executable (QQ.exe -> uv_* exports)
+#elif defined(CloverNT_SYSTEM_MACOS)
+            indexModuleLocked("QQNT");
+            indexModuleLocked("Electron Framework");
+            indexModuleLocked(""); // Main executable (QQ)
 #else
             indexModuleLocked(""); // Main executable (qq -> v8/node/uv exports)
 #endif
@@ -638,6 +643,16 @@ namespace {
                                 .kind          = CloverNT::Shim::ResolutionKind::Direct,
                                 .matchedSymbol = symStr};
                     }
+                }
+            }
+#elif defined(CloverNT_SYSTEM_MACOS)
+            if (symbol.starts_with("_Z") || symbol.starts_with("uv_") || symbol.starts_with("napi_") ||
+                symbol.starts_with("node_")) {
+                const std::string symStr(symbol);
+                if (void* const proc = ::dlsym(RTLD_DEFAULT, symStr.c_str()); proc != nullptr) {
+                    return {.address       = proc,
+                            .kind          = ::CloverNT::Shim::ResolutionKind::Direct,
+                            .matchedSymbol = symStr};
                 }
             }
 #elif defined(CloverNT_SYSTEM_LINUX)
@@ -816,7 +831,8 @@ bool isManagedSymbol(const std::string_view symbol) noexcept {
 
 bool isManagedImportModule(const std::string_view moduleName) noexcept {
     const auto base = baseFileName(moduleName);
-    return iequals(base, "QQNT.dll") || iequals(base, "QQ.exe") || iequals(base, "libnode.so") || iequals(base, "qq");
+    return iequals(base, "QQNT.dll") || iequals(base, "QQ.exe") || iequals(base, "libnode.so") || iequals(base, "qq") ||
+           iequals(base, "QQNT") || iequals(base, "Electron Framework") || iequals(base, "libnode.dylib");
 }
 
 auto findOverloadCandidates(const std::string_view demangledOrCanonical, const std::size_t maxResults)
@@ -990,10 +1006,11 @@ auto demangle(const std::string_view symbol) -> std::string {
                 static_cast<llvm::MSDemangleFlags>(llvm::MSDF_NoAccessSpecifier | llvm::MSDF_NoCallingConvention);
         return Core::Shim::undecorateMsvc(symbol, kReadableFlags);
     }
-#elif defined(CloverNT_SYSTEM_LINUX)
-    if (symbol.starts_with("_Z")) {
+#elif defined(CloverNT_SYSTEM_LINUX) || defined(CloverNT_SYSTEM_MACOS)
+    const std::string_view candidate = symbol.starts_with("__Z") ? symbol.substr(1) : symbol;
+    if (candidate.starts_with("_Z")) {
         int               status = 0;
-        const std::string input(symbol);
+        const std::string input(candidate);
         if (char* decoded = abi::__cxa_demangle(input.c_str(), nullptr, nullptr, &status); decoded != nullptr) {
             std::string out(decoded);
             std::free(decoded);

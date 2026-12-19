@@ -43,10 +43,11 @@
 
 ## 支持的平台
 
-| 操作系统    | x64 (`x86_64`) | ARM64 (`aarch64`) | 产物动态库       |
-|-------------|:--------------:|:-----------------:|------------------|
-| **Windows** |       ✅       |        ✅         | `CloverCore.dll` |
-| **Linux**   |       ✅       |        ✅         | `CloverCore.so`  |
+| 操作系统    | x64 (`x86_64`) | ARM64 (`aarch64`) | 产物动态库         |
+|-------------|:--------------:|:-----------------:|--------------------|
+| **Windows** |       ✅       |        ✅         | `CloverCore.dll`   |
+| **Linux**   |       ✅       |        ✅         | `CloverCore.so`    |
+| **macOS**   |       ✅       |        ✅         | `CloverCore.dylib` |
 
 ## 安装与部署
 
@@ -70,7 +71,7 @@ plugins/
 │   │   ├── clovernt-preload.js
 │   │   └── clovernt-renderer.js
 │   ├── clover.json
-│   └── CloverCore.dll          # Linux 下为 CloverCore.so
+│   └── CloverCore.dll          # Linux 下为 CloverCore.so，macOS 下为 CloverCore.dylib
 └── <其他插件目录>/
 ```
 
@@ -190,6 +191,12 @@ export default definePlugin((ctx) => {
       "platform": "linux"
     },
     {
+      "id": "core-macos",
+      "type": "native",
+      "entry": "bin/ExampleCore.dylib",
+      "platform": "macos"
+    },
+    {
       "id": "ui",
       "type": "js",
       "entry": "dist/main.cjs",
@@ -233,12 +240,12 @@ const stats = await api.callTyped('queryStats', [Wire.i32], StatsSchema, 50);
 ### 环境要求
 
 - **CMake** 4.0+ 与 **Ninja**
-- **LLVM / Clang** 22+（Windows 使用 `clang-cl` 并搭配 MSVC SDK 环境；Linux 使用 `clang-22` / `clang++-22`）
+- **LLVM / Clang** 22+（Windows 使用 `clang-cl` 并搭配 MSVC SDK 环境；Linux 使用 `clang-22` / `clang++-22`；macOS 使用 Xcode Command Line Tools 自带 `clang` / `clang++`）
 - **Node.js** 22+ 与 **npm**（用于构建 `framework/` 与运行前端/SDK 测试）
 
 > [!IMPORTANT]
-> CMake 配置阶段会自动拉取并缓存匹配的预构建 `libc++`（`__Cr` ABI 命名空间）与 `qqnt-sdk`。  
-> 绝对不要手动替换为系统默认标准库，这会导致链接错误。
+> 在 Windows 与 Linux 上，CMake 配置阶段会自动拉取并缓存匹配的预构建 `libc++`（`__Cr` ABI 命名空间）与 `qqnt-sdk`；在 macOS 上则直接使用系统 SDK 的 `libc++` 并自动拉取对应架构的 `qqnt-sdk`。  
+> 请勿在 Windows/Linux 上手动替换为系统默认标准库，否则会导致链接错误。
 
 ### 构建步骤
 
@@ -248,6 +255,8 @@ const stats = await api.callTyped('queryStats', [Wire.i32], StatsSchema, 50);
 cmake -S . -B build -G Ninja -D CMAKE_BUILD_TYPE=Release -D CMAKE_C_COMPILER=clang-cl -D CMAKE_CXX_COMPILER=clang-cl
 # Linux:
 cmake -S . -B build -G Ninja -D CMAKE_BUILD_TYPE=Release -D CMAKE_C_COMPILER=clang-22 -D CMAKE_CXX_COMPILER=clang++-22
+# macOS (Intel 为 x86_64，Apple Silicon 为 arm64):
+cmake -S . -B build -G Ninja -D CMAKE_BUILD_TYPE=Release -D CMAKE_C_COMPILER=clang -D CMAKE_CXX_COMPILER=clang++
 
 # 2. 编译 C++ 核心库、.d.ts 生成器与原生测试套件
 cmake --build build -j 8
@@ -264,7 +273,7 @@ npm --prefix framework test
 
 构建完成后：
 
-- 原生插件目录生成于 `build/dist/CloverCore/`（含 `clover.json` 与 `CloverCore.dll` / `CloverCore.so`）。
+- 原生插件目录生成于 `build/dist/CloverCore/`（含 `clover.json` 与 `CloverCore.dll` / `CloverCore.so` / `CloverCore.dylib`）。
 - 将 `framework/dist/framework/` 复制为 `build/dist/CloverCore/framework/` 即构成完整的部署包；`framework/dist/sdk/` 是 `@clovernt/sdk` 的发布内容，不随发行包分发。
 
 ---

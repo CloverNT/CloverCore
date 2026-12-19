@@ -8,7 +8,7 @@
 // __ImageBase is a linker-provided pseudo-symbol; its name is fixed by the toolchain and cannot be renamed.
 // NOLINTNEXTLINE(bugprone-reserved-identifier,cert-dcl37-c,cert-dcl51-cpp)
 extern "C" char __ImageBase;
-#elif defined(CloverNT_SYSTEM_LINUX)
+#elif defined(CloverNT_SYSTEM_LINUX) || defined(CloverNT_SYSTEM_MACOS)
     #include <dlfcn.h>
 #endif
 
@@ -64,7 +64,7 @@ inline void markProcessTerminating() noexcept {
 [[nodiscard]] inline ModuleHandle GetCurrentModuleHandle() noexcept {
 #ifdef CloverNT_SYSTEM_WINDOWS
     return reinterpret_cast<ModuleHandle>(&__ImageBase);
-#elif defined(CloverNT_SYSTEM_LINUX)
+#elif defined(CloverNT_SYSTEM_LINUX) || defined(CloverNT_SYSTEM_MACOS)
     static int anchor = 0;
     Dl_info    info{};
     return ::dladdr(&anchor, &info) != 0 ? info.dli_fbase : nullptr;
@@ -79,7 +79,7 @@ inline void markProcessTerminating() noexcept {
                               &module) != 0
                    ? module
                    : nullptr;
-#elif defined(CloverNT_SYSTEM_LINUX)
+#elif defined(CloverNT_SYSTEM_LINUX) || defined(CloverNT_SYSTEM_MACOS)
     Dl_info info{};
     return ::dladdr(address, &info) != 0 ? info.dli_fbase : nullptr;
 #endif

@@ -147,7 +147,7 @@ void testCanonicalization() {
           canonicalize("node::LoadEnvironment(node::Environment*, "
                        "std::function<v8::MaybeLocal<v8::Value>(node::StartExecutionCallbackInfo const&)>, "
                        "std::function<void(node::Environment*, v8::Local<v8::Value>, v8::Local<v8::Value>)>)"));
-#elif defined(CloverNT_SYSTEM_LINUX)
+#elif defined(CloverNT_SYSTEM_LINUX) || defined(CloverNT_SYSTEM_MACOS)
     CHECK(canonicalize("_ZN2v86Object38SlowGetAlignedPointerFromInternalFieldEit") ==
           canonicalize("v8::Object::SlowGetAlignedPointerFromInternalField(int, uint16_t)"));
     CHECK(canonicalize("_ZN4node15LoadEnvironmentEPNS_11EnvironmentENSt4__Cr8functionIFN2v810MaybeLocalINS4_5ValueEEERK"

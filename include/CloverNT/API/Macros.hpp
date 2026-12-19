@@ -63,19 +63,39 @@ using ModuleHandle = HMODULE;
         }
 
 
-#elif defined(CloverNT_SYSTEM_LINUX)
+#elif defined(CloverNT_SYSTEM_LINUX) || defined(CloverNT_SYSTEM_MACOS)
     #define CloverNT_EXPORT __attribute__((visibility("default")))
     #define CloverNT_IMPORT
     #include <atomic>
     #include <cstddef>
     #include <cstdlib>
     #include <dlfcn.h>
-    #include <sys/syscall.h>
+    #include <pthread.h>
+    #if defined(CloverNT_SYSTEM_LINUX)
+        #include <sys/syscall.h>
+    #endif
     #include <unistd.h>
 using ModuleHandle = void*;
 
+    #if defined(CloverNT_SYSTEM_MACOS)
+        #define CloverNT_PRELOAD_ENV "DYLD_INSERT_LIBRARIES"
+        #define CloverNT_THREAD_ATEXIT_SYM "__cxa_thread_atexit"
+    #else
+        #define CloverNT_PRELOAD_ENV "LD_PRELOAD"
+        #define CloverNT_THREAD_ATEXIT_SYM "__cxa_thread_atexit_impl"
+    #endif
+
     #if defined(CloverNT_KERNEL_EXPORTS)
-        #define CloverNT_RESTORE_AFTER_INJECT() (void) ::unsetenv("LD_PRELOAD")
+        #if defined(CloverNT_SYSTEM_MACOS)
+            #define CloverNT_RESTORE_AFTER_INJECT()                                                                    \
+                do {                                                                                                   \
+                    (void) ::unsetenv("DYLD_INSERT_LIBRARIES");                                                        \
+                    (void) ::unsetenv("DYLD_FALLBACK_LIBRARY_PATH");                                                   \
+                    (void) ::unsetenv("DYLD_LIBRARY_PATH");                                                            \
+                } while (false)
+        #else
+            #define CloverNT_RESTORE_AFTER_INJECT() (void) ::unsetenv(CloverNT_PRELOAD_ENV)
+        #endif
     #else
         #define CloverNT_RESTORE_AFTER_INJECT() ((void) 0)
     #endif
@@ -90,10 +110,18 @@ namespace CloverNT::Detail {
 
 inline bool isRawPluginLoadScope() noexcept {
     using QueryFn = bool (*)() noexcept;
-    if (void* const sym = dlsym(RTLD_DEFAULT, "__clovernt_is_raw_plugin_load"); sym != nullptr) {
+    if (void* const sym = ::dlsym(RTLD_DEFAULT, "__clovernt_is_raw_plugin_load"); sym != nullptr) {
         return reinterpret_cast<QueryFn>(sym)();
     }
     return false;
+}
+
+inline bool cloverIsOwnerThread([[maybe_unused]] const pid_t owner) noexcept {
+#if defined(CloverNT_SYSTEM_MACOS)
+    return ::pthread_main_np() != 0;
+#else
+    return ::syscall(SYS_gettid) == owner;
+#endif
 }
 
 struct CxaAtExitNode {
@@ -202,9 +230,9 @@ extern "C" __attribute__((visibility("hidden"))) void* __dso_handle; // NOLINT(*
             gCloverOwnerPid  = ::getpid();                                                                             \
             gCloverPinnedDso = CloverNT_ALWAYS_PINNED_DSO || ::CloverNT::Detail::isRawPluginLoadScope();               \
             gCloverDetached.store(false, ::std::memory_order_release);                                                 \
-            if (gCloverPinnedDso && ::syscall(SYS_gettid) == gCloverOwnerPid) {                                        \
+            if (gCloverPinnedDso && ::CloverNT::Detail::cloverIsOwnerThread(gCloverOwnerPid)) {                        \
                 using TlsAtExitFn = int (*)(void (*)(void*), void*, void*);                                            \
-                if (void* const sym = ::dlsym(RTLD_DEFAULT, "__cxa_thread_atexit_impl"); sym != nullptr) {             \
+                if (void* const sym = ::dlsym(RTLD_DEFAULT, CloverNT_THREAD_ATEXIT_SYM); sym != nullptr) {             \
                     (void) reinterpret_cast<TlsAtExitFn>(sym)(&cloverRunProcessExit, nullptr, &__dso_handle);          \
                 }                                                                                                      \
             }                                                                                                          \

@@ -11,6 +11,7 @@ namespace CloverNT::Utils::System {
 enum class Platform {
     Windows,
     Linux,
+    MacOS,
 };
 
 struct TimeWithMs {

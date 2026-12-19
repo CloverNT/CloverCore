@@ -394,6 +394,11 @@ bool supportsPlatform(std::optional<std::string> const& platform) {
     if (!platform || platform->empty() || *platform == "any") {
         return true;
     }
+#if defined(CloverNT_SYSTEM_MACOS)
+    if (*platform == "macos" || *platform == "darwin") {
+        return true;
+    }
+#endif
     return *platform == Utils::System::GetCurrentPlatformName();
 }
 

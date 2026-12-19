@@ -121,9 +121,22 @@ namespace {
                 (dashPos != std::string::npos || buildId.empty()) ? rawVer : std::format("{}-{}", baseVer, buildId);
         meta.appId    = snapOpt ? nonEmptyOr(snapOpt->appId, hostEnv.appId) : hostEnv.appId;
         meta.qua      = snapOpt ? nonEmptyOr(snapOpt->qua, hostEnv.qua) : hostEnv.qua;
-        meta.hostName = snapOpt ? nonEmptyOr(snapOpt->hostName, "DESKTOP-CLOVER") : "DESKTOP-CLOVER";
-        meta.osVer    = snapOpt ? nonEmptyOr(snapOpt->osVersion, "Windows 10.0.22631") : "Windows 10.0.22631";
-        meta.osRel    = snapOpt ? nonEmptyOr(snapOpt->osRelease, "10.0.22631") : "10.0.22631";
+#if defined(CloverNT_SYSTEM_MACOS)
+        constexpr const char*  kDefaultHostName  = "MacBook-Pro.local";
+        constexpr const char*  kDefaultOsVer     = "macOS 15.3.1";
+        constexpr const char*  kDefaultOsRel     = "24.3.0";
+#elif defined(CloverNT_SYSTEM_LINUX)
+        constexpr const char*  kDefaultHostName  = "clover-desktop";
+        constexpr const char*  kDefaultOsVer     = "Linux 6.8.0";
+        constexpr const char*  kDefaultOsRel     = "6.8.0";
+#else
+        constexpr const char*  kDefaultHostName  = "DESKTOP-CLOVER";
+        constexpr const char*  kDefaultOsVer     = "Windows 10.0.22631";
+        constexpr const char*  kDefaultOsRel     = "10.0.22631";
+#endif
+        meta.hostName = snapOpt ? nonEmptyOr(snapOpt->hostName, kDefaultHostName) : kDefaultHostName;
+        meta.osVer    = snapOpt ? nonEmptyOr(snapOpt->osVersion, kDefaultOsVer) : kDefaultOsVer;
+        meta.osRel    = snapOpt ? nonEmptyOr(snapOpt->osRelease, kDefaultOsRel) : kDefaultOsRel;
         meta.cpuName  = snapOpt ? nonEmptyOr(snapOpt->cpuName, "") : "";
 
         const std::string rawGuid = snapOpt ? nonEmptyOr(snapOpt->machineGuid, meta.hostName) : meta.hostName;
@@ -805,9 +818,16 @@ auto NtSessionBridge::startHeadless() -> Expected<void> {
     std::filesystem::create_directories(ntAccounts, ec);
     std::filesystem::create_directories(ntDownload, ec);
 
+#if defined(CloverNT_SYSTEM_MACOS)
+    constexpr std::int32_t kNtPlatformType = 4; // PlatformType.kMACOS = 4
+#elif defined(CloverNT_SYSTEM_LINUX)
+    constexpr std::int32_t kNtPlatformType = 5; // PlatformType.kLINUX = 5
+#else
+    constexpr std::int32_t kNtPlatformType = 3; // PlatformType.kWINDOWS = 3
+#endif
     const auto desktopCfg = v8::Object::New(isolate);
     setPropStr(ctx, desktopCfg, "base_path_prefix", "");
-    setPropInt(ctx, desktopCfg, "platform_type", 3); // PlatformType.kWINDOWS = 3
+    setPropInt(ctx, desktopCfg, "platform_type", kNtPlatformType);
     setPropInt(ctx, desktopCfg, "app_type", 4);      // AppType.kDESKTOP = 4
     setPropStr(ctx, desktopCfg, "app_version", qqVer);
     setPropStr(ctx, desktopCfg, "os_version", osVer);
@@ -827,7 +847,13 @@ auto NtSessionBridge::startHeadless() -> Expected<void> {
     static constexpr auto kGlobalAdapterSrc =
             "(function(clientVer, guid, hostName, osVer, cpuName) {\n"
             "  const deviceInfo = { guid, buildVer: clientVer, localId: 2052, devName: hostName, devType: "
+#if defined(CloverNT_SYSTEM_MACOS)
+            "'Darwin', vendorName: '', osVer, vendorOsName: 'darwin', setMute: false, vendorType: 0 };\n"
+#elif defined(CloverNT_SYSTEM_LINUX)
+            "'Linux', vendorName: '', osVer, vendorOsName: 'linux', setMute: false, vendorType: 0 };\n"
+#else
             "'Windows_NT', vendorName: '', osVer, vendorOsName: 'win32', setMute: false, vendorType: 0 };\n"
+#endif
             "  const codecInfo = { platformChipInfo: cpuName, osVersion: osVer, deviceName: hostName };\n"
             "  const base = {\n"
             "    onLog() {},\n"
@@ -1982,15 +2008,28 @@ void NtSessionBridge::bootstrapHeadlessSession(v8::Isolate*                 isol
     std::filesystem::create_directories(userData, ec);
     std::filesystem::create_directories(dlPath, ec);
 
+#if defined(CloverNT_SYSTEM_MACOS)
+    constexpr const char*  kNtDevType      = "Darwin";
+    constexpr const char*  kNtVendorOsName = "darwin";
+    constexpr std::int32_t kNtPlatformType = 4;
+#elif defined(CloverNT_SYSTEM_LINUX)
+    constexpr const char*  kNtDevType      = "Linux";
+    constexpr const char*  kNtVendorOsName = "linux";
+    constexpr std::int32_t kNtPlatformType = 5;
+#else
+    constexpr const char*  kNtDevType      = "Windows_NT";
+    constexpr const char*  kNtVendorOsName = "win32";
+    constexpr std::int32_t kNtPlatformType = 3;
+#endif
     const auto deviceInfo = v8::Object::New(isolate);
     setPropStr(ctx, deviceInfo, "guid", guid);
     setPropStr(ctx, deviceInfo, "buildVer", qqVer);
     setPropInt(ctx, deviceInfo, "localId", 2052);
     setPropStr(ctx, deviceInfo, "devName", hostNm);
-    setPropStr(ctx, deviceInfo, "devType", "Windows_NT");
+    setPropStr(ctx, deviceInfo, "devType", kNtDevType);
     setPropStr(ctx, deviceInfo, "vendorName", "");
     setPropStr(ctx, deviceInfo, "osVer", osVer);
-    setPropStr(ctx, deviceInfo, "vendorOsName", "win32");
+    setPropStr(ctx, deviceInfo, "vendorOsName", kNtVendorOsName);
     setPropBool(ctx, deviceInfo, "setMute", false);
     setPropInt(ctx, deviceInfo, "vendorType", 0);
 
@@ -2007,7 +2046,7 @@ void NtSessionBridge::bootstrapHeadlessSession(v8::Isolate*                 isol
     setPropStr(ctx, initCfg, "d2", "");
     setPropStr(ctx, initCfg, "d2Key", "");
     setPropStr(ctx, initCfg, "machineId", "");
-    setPropInt(ctx, initCfg, "platform", 3);
+    setPropInt(ctx, initCfg, "platform", kNtPlatformType);
     setPropStr(ctx, initCfg, "platVer", osRel);
     setPropStr(ctx, initCfg, "appid", appId);
     const auto rdelivery = v8::Object::New(isolate);
@@ -2015,7 +2054,7 @@ void NtSessionBridge::bootstrapHeadlessSession(v8::Isolate*                 isol
     setPropInt(ctx, rdelivery, "systemId", 0);
     setPropStr(ctx, rdelivery, "appId", "");
     setPropStr(ctx, rdelivery, "logicEnvironment", "");
-    setPropInt(ctx, rdelivery, "platform", 3);
+    setPropInt(ctx, rdelivery, "platform", kNtPlatformType);
     setPropStr(ctx, rdelivery, "language", "");
     setPropStr(ctx, rdelivery, "sdkVersion", "");
     setPropStr(ctx, rdelivery, "userId", "");

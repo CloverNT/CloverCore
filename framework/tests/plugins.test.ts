@@ -295,9 +295,11 @@ void test("mixed plugins map clovermixed to kind 'mixed' and aggregate active pl
     const root = join(pluginsDir, "HybridDemo");
     fs.mkdirSync(root);
 
-    const currentPlatform = process.platform === "win32"
-        ? "windows"
-        : process.platform;
+    let currentPlatform: string = process.platform;
+    if (process.platform === "win32")
+        currentPlatform = "windows";
+    else if (process.platform === "darwin")
+        currentPlatform = "macos";
     const otherPlatform = currentPlatform === "windows"
         ? "linux"
         : "windows";

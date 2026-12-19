@@ -290,7 +290,12 @@ namespace Detail {
             }
         }
     #endif
-        if (void* const handle = ::dlopen("libCloverLoader.so", RTLD_NOLOAD | RTLD_NOW); handle != nullptr) {
+    #if defined(CloverNT_SYSTEM_MACOS)
+        constexpr const char* kLoaderDsoName = "libCloverLoader.dylib";
+    #else
+        constexpr const char* kLoaderDsoName = "libCloverLoader.so";
+    #endif
+        if (void* const handle = ::dlopen(kLoaderDsoName, RTLD_NOLOAD | RTLD_NOW); handle != nullptr) {
             void* const fn = ::dlsym(handle, name);
             ::dlclose(handle);
             if (fn != nullptr) {
