@@ -33,8 +33,13 @@ if (APPLE AND CMAKE_OSX_ARCHITECTURES AND (NOT DEFINED LIBNODE_TRIPLET OR "${LIB
     endif ()
 endif ()
 
+if (NOT DEFINED LIBNODE_VERSION OR "${LIBNODE_VERSION}" STREQUAL "")
+    set(LIBNODE_VERSION "v26.15.0" CACHE STRING
+            "Prebuilt libnode release version to download from CloverNT/libnode." FORCE)
+endif ()
+
 if (NOT DEFINED LIBNODE_GIT_TAG)
-    set(LIBNODE_GIT_TAG "main")
+    set(LIBNODE_GIT_TAG "v26.15.0")
 endif ()
 
 FetchContent_Declare(
