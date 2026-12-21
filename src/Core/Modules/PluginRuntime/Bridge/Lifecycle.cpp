@@ -9,6 +9,7 @@
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/ModuleResolver.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/ReflectBridge.hpp>
 #include <CloverNT/Core/PluginOwner.hpp>
+#include <CloverNT/Core/Storage/StorageJson.hpp>
 #include <CloverNT/Runtime/Kernel.hpp>
 
 #include <algorithm>
@@ -374,6 +375,11 @@ namespace {
                 (void) d.fn.Get(isolate)->Call(context, context->Global(), 0, nullptr);
             }
             break;
+        case Disposer::Kind::NativeAction:
+            if (d.nativeAction) {
+                d.nativeAction();
+            }
+            break;
         }
     }
 
@@ -698,6 +704,103 @@ void CloverContext::config(const v8::FunctionCallbackInfo<v8::Value>& args) {
     });
 }
 
+void CloverContext::openStorage(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    guardedCallback(args, [&] {
+        const auto* binding = liveBinding(args);
+        if (binding == nullptr) {
+            return;
+        }
+        auto* state = binding->state.load(std::memory_order_acquire);
+        auto* rec   = binding->record.load(std::memory_order_acquire);
+        if (state == nullptr || rec == nullptr) {
+            return;
+        }
+        v8::Isolate* const      isolate = args.GetIsolate();
+        const auto              context = isolate->GetCurrentContext();
+        Storage::StorageOptions options{};
+        if (args.Length() >= 1 && args[0]->IsObject()) {
+            Alka::ConvertCtx cx{isolate, context};
+            const auto       parsed = Alka::fromJs<StorageOpenOptionsDto>(cx, args[0]);
+            if (!parsed) {
+                isolate->ThrowException(v8::Exception::TypeError(v8Str(isolate, parsed.error().mMessage)));
+                return;
+            }
+            if (parsed->backend.has_value()) {
+                options.backend = static_cast<Storage::StorageBackend>(*parsed->backend);
+            }
+            if (parsed->path.has_value() && !parsed->path->empty()) {
+                options.filePath = Storage::Detail::utf8ToPath(*parsed->path);
+            }
+            if (parsed->autoMigrate.has_value()) {
+                options.autoMigrate = *parsed->autoMigrate;
+            }
+        }
+        const auto jsStore = mintStorage(context, *state, rec->name, options);
+        if (!options.filePath.empty() && !jsStore.IsEmpty() && jsStore->IsObject()) {
+            Alka::ConvertCtx cx{isolate, context};
+            if (auto storeApi = Alka::fromJs<PluginStorageApi*>(cx, jsStore); storeApi && *storeApi != nullptr) {
+                auto     weakStore = std::weak_ptr<Storage::PluginStorage>((*storeApi)->underlying());
+                Disposer disposer;
+                disposer.id           = state->mNextDisposerId++;
+                disposer.kind         = Disposer::Kind::NativeAction;
+                disposer.nativeAction = [weakStore]() {
+                    if (const auto locked = weakStore.lock()) {
+                        (void) locked->close();
+                    }
+                };
+                rec->disposers.push_back(std::move(disposer));
+            }
+        }
+        args.GetReturnValue().Set(jsStore);
+    });
+}
+
+void CloverContext::sqlite(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    guardedCallback(args, [&] {
+        const auto* binding = liveBinding(args);
+        if (binding == nullptr) {
+            return;
+        }
+        auto* state = binding->state.load(std::memory_order_acquire);
+        auto* rec   = binding->record.load(std::memory_order_acquire);
+        if (state == nullptr || rec == nullptr) {
+            return;
+        }
+        v8::Isolate* const isolate = args.GetIsolate();
+        const auto         context = isolate->GetCurrentContext();
+        std::string        filename;
+        bool               readOnly = false;
+        if (args.Length() >= 1 && args[0]->IsString()) {
+            filename = toUtf8(isolate, args[0]);
+        }
+        if (args.Length() >= 2 && args[1]->IsBoolean()) {
+            readOnly = args[1]->BooleanValue(isolate);
+        } else if (args.Length() >= 2 && args[1]->IsObject()) {
+            const auto roVal = getProp(context, args[1].As<v8::Object>(), "readOnly");
+            if (!roVal.IsEmpty() && roVal->IsBoolean()) {
+                readOnly = roVal->BooleanValue(isolate);
+            }
+        }
+        const auto jsDb = mintSqlite(context, *state, rec->name, filename, readOnly);
+        if (!filename.empty() && !jsDb.IsEmpty() && jsDb->IsObject()) {
+            Alka::ConvertCtx cx{isolate, context};
+            if (auto dbApi = Alka::fromJs<SqliteDatabaseApi*>(cx, jsDb); dbApi && *dbApi != nullptr) {
+                auto     weakDb = std::weak_ptr((*dbApi)->database());
+                Disposer disposer;
+                disposer.id           = state->mNextDisposerId++;
+                disposer.kind         = Disposer::Kind::NativeAction;
+                disposer.nativeAction = [weakDb]() {
+                    if (const auto locked = weakDb.lock()) {
+                        (void) locked->close();
+                    }
+                };
+                rec->disposers.push_back(std::move(disposer));
+            }
+        }
+        args.GetReturnValue().Set(jsDb);
+    });
+}
+
 void CloverContext::onReady(const v8::FunctionCallbackInfo<v8::Value>& args) {
     guardedCallback(args, [&] {
         const auto* binding = liveBinding(args);
@@ -813,6 +916,8 @@ auto CloverContext::create(JsRuntime::State& state, const v8::Local<v8::Context>
     setProp(context, ctxObj, "setTimeout", makeFn(context, &CloverContext::setTimeout, bext));
     setProp(context, ctxObj, "setInterval", makeFn(context, &CloverContext::setInterval, bext));
     setProp(context, ctxObj, "config", makeFn(context, &CloverContext::config, bext));
+    setProp(context, ctxObj, "openStorage", makeFn(context, &CloverContext::openStorage, bext));
+    setProp(context, ctxObj, "sqlite", makeFn(context, &CloverContext::sqlite, bext));
     setProp(context, ctxObj, "onReady", makeFn(context, &CloverContext::onReady, bext));
     setProp(context, ctxObj, "onUnload", makeFn(context, &CloverContext::onUnload, bext));
     const auto& ownerKey = record.key.empty() ? record.name : record.key;
@@ -863,7 +968,7 @@ void CloverContext::runDisposers(JsRuntime::State&            state,
                                  std::vector<std::string>&    errors) {
     v8::Isolate* isolate = v8::Isolate::GetCurrent();
     for (auto disposers = std::exchange(record.disposers, {}); auto& d: std::views::reverse(disposers)) {
-        if (gShuttingDown && d.kind != Disposer::Kind::CallFn) {
+        if (gShuttingDown && d.kind != Disposer::Kind::CallFn && d.kind != Disposer::Kind::NativeAction) {
             continue;
         }
         const v8::TryCatch tryCatch(isolate);

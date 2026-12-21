@@ -1,6 +1,7 @@
 #include <CloverNT/API/HostEnv.hpp>
 #include <CloverNT/API/Plugin/JsPlugin.hpp>
 #include <CloverNT/API/Plugin/MixedPlugin.hpp>
+#include <CloverNT/API/Storage/PluginStorage.hpp>
 #include <CloverNT/API/Utils/System.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/PluginResolver.hpp>
 
@@ -96,6 +97,21 @@ namespace {
         const auto val = json.at("format").get<std::string>();
         if (val != "esm" && val != "cjs") {
             return manifestError(std::string(prefix) + "format must be 'esm' or 'cjs'");
+        }
+        out = val;
+        return {};
+    }
+
+    Expected<void> readOptionalStorage(nlohmann::json const& json, std::optional<std::string>& out) {
+        if (!json.contains("storage") || json.at("storage").is_null()) {
+            return {};
+        }
+        if (!json.at("storage").is_string()) {
+            return manifestError("storage must be a string");
+        }
+        const auto val = json.at("storage").get<std::string>();
+        if (val != "sqlite" && val != "json") {
+            return manifestError("storage must be 'sqlite' or 'json'");
         }
         out = val;
         return {};
@@ -561,6 +577,9 @@ auto loadParsedManifest(std::filesystem::path const& directory) -> Expected<Pars
             }
         }
     }
+    if (auto result = readOptionalStorage(json, manifest.storage); !result) {
+        return unexpected(result.error());
+    }
     if (auto result = readOptionalString(json, "platform", manifest.platform); !result) {
         return unexpected(result.error());
     }
@@ -614,6 +633,9 @@ auto loadParsedManifest(std::filesystem::path const& directory) -> Expected<Pars
     if (manifest.name != directory.filename().string()) {
         return manifestError("plugin name must match directory name");
     }
+
+    Storage::PluginStorage::setManifestDefaultBackend(
+            manifest.name, manifest.storage ? Storage::parseStorageBackend(*manifest.storage) : std::nullopt);
 
     return parsed;
 }

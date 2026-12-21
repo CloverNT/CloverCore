@@ -10,6 +10,7 @@
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/Binding.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/Bridge/ReflectBridge.hpp>
 #include <CloverNT/Core/PluginOwner.hpp>
+#include <CloverNT/Core/Storage/StorageJson.hpp>
 #include <CloverNT/Runtime/Kernel.hpp>
 #include <CloverNT/Runtime/Nt.h>
 
@@ -1130,6 +1131,7 @@ auto Clovernt::create(JsRuntime::State& state, const v8::Local<v8::Context> cont
     setProp(context, clover, "ipc", makeHeadlessIpcStub(context));
     setProp(context, clover, "windows", makeHeadlessWindowsStub(context));
     setProp(context, clover, "storage", makeFn(context, &Clovernt::storage, ext));
+    setProp(context, clover, "sqlite", makeFn(context, &Clovernt::sqlite, ext));
     setProp(context, clover, "config", makeFn(context, &Clovernt::config, ext));
     setProp(context, clover, "loadPlugin", makeFn(context, &Clovernt::load, ext));
     setProp(context, clover, "unloadPlugin", makeFn(context, &Clovernt::unload, ext));
@@ -1184,14 +1186,69 @@ void Clovernt::storage(const v8::FunctionCallbackInfo<v8::Value>& args) {
         if (state == nullptr) {
             return;
         }
-        v8::Isolate* const isolate = args.GetIsolate();
-        std::string        pluginName;
+        v8::Isolate* const   isolate = args.GetIsolate();
+        const auto           context = isolate->GetCurrentContext();
+        std::string          pluginName;
+        v8::Local<v8::Value> optionsVal;
+
         if (args.Length() >= 1 && args[0]->IsString() && args[0].As<v8::String>()->Length() > 0) {
             pluginName = toUtf8(isolate, args[0]);
+            if (args.Length() >= 2 && args[1]->IsObject()) {
+                optionsVal = args[1];
+            }
         } else {
             pluginName = std::string(Plugin::Detail::logicalNameOf(state->resolveCallerOwner(isolate)));
+            if (args.Length() >= 1 && args[0]->IsObject()) {
+                optionsVal = args[0];
+            }
         }
-        args.GetReturnValue().Set(mintStorage(isolate->GetCurrentContext(), *state, pluginName));
+
+        Storage::StorageOptions options{};
+        if (!optionsVal.IsEmpty()) {
+            Alka::ConvertCtx cx{isolate, context};
+            const auto       parsed = Alka::fromJs<StorageOpenOptionsDto>(cx, optionsVal);
+            if (!parsed) {
+                isolate->ThrowException(v8::Exception::TypeError(v8Str(isolate, parsed.error().mMessage)));
+                return;
+            }
+            if (parsed->backend.has_value()) {
+                options.backend = static_cast<Storage::StorageBackend>(*parsed->backend);
+            }
+            if (parsed->path.has_value() && !parsed->path->empty()) {
+                options.filePath = Storage::Detail::utf8ToPath(*parsed->path);
+            }
+            if (parsed->autoMigrate.has_value()) {
+                options.autoMigrate = *parsed->autoMigrate;
+            }
+        }
+
+        args.GetReturnValue().Set(mintStorage(context, *state, pluginName, options));
+    });
+}
+
+void Clovernt::sqlite(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    guardedCallback(args, [&] {
+        auto* state = stateOf(args);
+        if (state == nullptr) {
+            return;
+        }
+        v8::Isolate* const isolate    = args.GetIsolate();
+        const auto         context    = isolate->GetCurrentContext();
+        const auto         pluginName = std::string(Plugin::Detail::logicalNameOf(state->resolveCallerOwner(isolate)));
+        std::string        filename;
+        bool               readOnly = false;
+        if (args.Length() >= 1 && args[0]->IsString()) {
+            filename = toUtf8(isolate, args[0]);
+        }
+        if (args.Length() >= 2 && args[1]->IsBoolean()) {
+            readOnly = args[1]->BooleanValue(isolate);
+        } else if (args.Length() >= 2 && args[1]->IsObject()) {
+            if (const auto roVal = getProp(context, args[1].As<v8::Object>(), "readOnly");
+                !roVal.IsEmpty() && roVal->IsBoolean()) {
+                readOnly = roVal->BooleanValue(isolate);
+            }
+        }
+        args.GetReturnValue().Set(mintSqlite(context, *state, pluginName, filename, readOnly));
     });
 }
 

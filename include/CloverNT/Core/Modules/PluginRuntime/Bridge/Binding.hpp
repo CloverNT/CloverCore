@@ -135,6 +135,7 @@ public:
 
 private:
     static void storage(const v8::FunctionCallbackInfo<v8::Value>& args);
+    static void sqlite(const v8::FunctionCallbackInfo<v8::Value>& args);
     static void config(const v8::FunctionCallbackInfo<v8::Value>& args);
     static void load(const v8::FunctionCallbackInfo<v8::Value>& args);
     static void unload(const v8::FunctionCallbackInfo<v8::Value>& args);

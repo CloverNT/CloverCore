@@ -5,10 +5,10 @@ import type {
     NtClientApi,
     PacketApi,
     PluginListing,
-    PluginStorage,
+    StorageOpenOptions,
 } from "../clovernt.gen";
 import type { CloverEvents } from "./events";
-import type { TypedPluginConfig } from "./plugin";
+import type { SqliteOpenOptions, TypedPluginConfig, TypedPluginStorage, TypedSqliteDatabase } from "./plugin";
 import type {
     CloverChatApi,
     CloverDomApi,
@@ -48,7 +48,12 @@ export interface MainCloverApi {
 
     log: (scope: string) => CloverLogger;
 
-    storage: (pluginName?: string) => PluginStorage;
+    storage: {
+        (options?: StorageOpenOptions): TypedPluginStorage;
+        (pluginName: string, options?: StorageOpenOptions): TypedPluginStorage;
+    };
+
+    sqlite: (filename?: string, options?: boolean | SqliteOpenOptions) => TypedSqliteDatabase;
 
     config: {
         <T extends Record<string, unknown> = Record<string, unknown>>(defaults?: T): TypedPluginConfig<T>;

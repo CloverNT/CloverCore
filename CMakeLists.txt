@@ -132,6 +132,56 @@ else ()
     endif ()
 endif ()
 
+set(SQLITE3_SOURCE_DIR "" CACHE PATH "Optional path to a local SQLite amalgamation directory containing sqlite3.c and sqlite3.h")
+if (NOT "${SQLITE3_SOURCE_DIR}" STREQUAL "")
+    file(TO_CMAKE_PATH "${SQLITE3_SOURCE_DIR}" _sqlite3_src_dir)
+    if (NOT EXISTS "${_sqlite3_src_dir}/sqlite3.c" OR NOT EXISTS "${_sqlite3_src_dir}/sqlite3.h")
+        message(FATAL_ERROR "SQLITE3_SOURCE_DIR='${_sqlite3_src_dir}' does not contain sqlite3.c and sqlite3.h")
+    endif ()
+else ()
+    FetchContent_Declare(
+            sqlite3_amalgamation
+            URL https://www.sqlite.org/2025/sqlite-amalgamation-3490100.zip
+            URL_HASH SHA256=6cebd1d8403fc58c30e93939b246f3e6e58d0765a5cd50546f16c00fd805d2c3
+            DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+            EXCLUDE_FROM_ALL
+    )
+    FetchContent_MakeAvailable(sqlite3_amalgamation)
+    set(_sqlite3_src_dir "${sqlite3_amalgamation_SOURCE_DIR}")
+endif ()
+
+add_library(clover_sqlite3 STATIC "${_sqlite3_src_dir}/sqlite3.c")
+target_include_directories(clover_sqlite3 SYSTEM PUBLIC "${_sqlite3_src_dir}")
+set_target_properties(clover_sqlite3 PROPERTIES
+        POSITION_INDEPENDENT_CODE ON
+        C_VISIBILITY_PRESET hidden
+        CXX_VISIBILITY_PRESET hidden
+        VISIBILITY_INLINES_HIDDEN ON)
+target_compile_definitions(clover_sqlite3 PRIVATE
+        SQLITE_THREADSAFE=1
+        SQLITE_ENABLE_FTS5
+        SQLITE_ENABLE_JSON1
+        SQLITE_ENABLE_MATH_FUNCTIONS
+        SQLITE_ENABLE_STAT4
+        SQLITE_DEFAULT_MEMSTATUS=0
+        SQLITE_DEFAULT_WAL_SYNCHRONOUS=1
+        SQLITE_LIKE_DOESNT_MATCH_BLOBS
+        SQLITE_MAX_EXPR_DEPTH=0
+        SQLITE_OMIT_DEPRECATED
+        SQLITE_OMIT_LOAD_EXTENSION
+        SQLITE_OMIT_SHARED_CACHE
+        SQLITE_USE_ALLOCA)
+if (WIN32)
+    target_compile_definitions(clover_sqlite3 PRIVATE "SQLITE_API=")
+else ()
+    target_compile_definitions(clover_sqlite3 PRIVATE "SQLITE_API=__attribute__((visibility(\"hidden\")))")
+endif ()
+if (CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+    target_compile_options(clover_sqlite3 PRIVATE /w -Wno-unused-command-line-argument)
+else ()
+    target_compile_options(clover_sqlite3 PRIVATE -w)
+endif ()
+
 FetchContent_Declare(
         libhat
         GIT_REPOSITORY https://github.com/BasedInc/libhat.git
@@ -215,8 +265,14 @@ set(CLOVER_API_SOURCES
         src/API/Nt/MessageBuilder.cpp
         src/API/Nt/ServicesCore.cpp
         src/API/Nt/ServicesExtended.cpp
+        src/API/Storage/Collection.cpp
+        src/API/Storage/DocumentEngine.cpp
+        src/API/Storage/JsonStorageBackend.cpp
         src/API/Storage/PluginConfig.cpp
         src/API/Storage/PluginStorage.cpp
+        src/API/Storage/SqliteDatabase.cpp
+        src/API/Storage/SqliteStorageBackend.cpp
+        src/API/Storage/StorageMigrator.cpp
         src/API/Utils/DynamicLibrary.cpp
         src/API/Utils/System.cpp
         $<$<PLATFORM_ID:Windows>:src/API/Exception.Windows.cpp>
@@ -365,7 +421,7 @@ target_compile_definitions(CloverCore
         $<$<NOT:$<PLATFORM_ID:Windows>>:CloverNT_SYSTEM_POSIX>
 )
 target_link_libraries(CloverCore PRIVATE
-        libhat Mortis nlohmann_json::nlohmann_json ${CLOVER_NODE_TARGET} Alka::Alka CloverNT::Runtime)
+        libhat Mortis nlohmann_json::nlohmann_json clover_sqlite3 ${CLOVER_NODE_TARGET} Alka::Alka CloverNT::Runtime)
 if (WIN32)
     target_link_libraries(CloverCore PRIVATE LLVMDemangle dbghelp winhttp delayimp)
     target_link_options(CloverCore PRIVATE "/DELAYLOAD:dbghelp.dll")
@@ -389,7 +445,7 @@ if (APPLE)
             $<$<NOT:$<CONFIG:Debug>>:LINKER:-dead_strip>)
 elseif (NOT WIN32)
     target_link_options(CloverCore PRIVATE
-            "LINKER:--exclude-libs,libc++.a:libc++abi.a:libhat.a:libMortis.a:libAlka.a")
+            "LINKER:--exclude-libs,libc++.a:libc++abi.a:libhat.a:libMortis.a:libAlka.a:libclover_sqlite3.a")
 endif ()
 
 set(CLOVERCORE_MAIN "CloverCore${CMAKE_SHARED_LIBRARY_SUFFIX}")
@@ -482,7 +538,7 @@ if (CLOVERNT_BUILD_TESTS)
     target_include_directories(CloverTestBase SYSTEM PUBLIC
             $<TARGET_PROPERTY:CloverNT::Runtime,INTERFACE_INCLUDE_DIRECTORIES>
     )
-    target_link_libraries(CloverTestBase PUBLIC nlohmann_json::nlohmann_json)
+    target_link_libraries(CloverTestBase PUBLIC nlohmann_json::nlohmann_json clover_sqlite3)
     if (WIN32)
         target_link_libraries(CloverTestBase PUBLIC LLVMDemangle dbghelp)
     elseif (NOT APPLE)
@@ -511,6 +567,10 @@ if (CLOVERNT_BUILD_TESTS)
             src/Core/Plugin/MixedPlugin.cpp
             src/Core/Plugin/NativePlugin.cpp
             src/Core/Plugin/PluginBase.cpp
+    )
+
+    clover_add_core_test(CloverStorageTests
+            tests/StorageTests.cpp
     )
 
     clover_add_core_test(CloverEsmResolverTests

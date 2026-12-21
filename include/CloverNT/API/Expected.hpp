@@ -23,6 +23,7 @@ enum class ErrorCategory : std::uint8_t {
     Logger,
     Json,
     Bridge,
+    Storage,
 };
 
 enum class CommonErrorCode : std::int32_t {

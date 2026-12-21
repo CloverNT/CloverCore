@@ -169,6 +169,8 @@ void test("published SDK resolves in a downstream plugin without exposing framew
     assert.equal(typeof builtinEvents.on, "function");
     assert.equal(typeof builtinBridge.handle, "function");
     assert.equal(typeof builtinStorage.config, "function");
+    assert.equal(typeof builtinStorage.storage, "function");
+    assert.equal(typeof builtinStorage.sqlite, "function");
     assert.equal(typeof builtinPreload.bridge, "object");
     assert.equal(typeof builtinPreload.log, "function");
     assert.equal(typeof builtinPreload.invoke, "function");
@@ -202,12 +204,12 @@ void test("published SDK resolves in a downstream plugin without exposing framew
         "import {msg as virtMsg, auth as virtAuth, friend as virtFriend, user as virtUser, isReady as virtReady} from \"clover:nt\";",
         "import {on as virtOn, EventPriority as VirtPrio} from \"clover:events\";",
         "import {handle as virtHandle} from \"clover:bridge\";",
-        "import {config as virtConfig, storage as virtStore} from \"clover:storage\";",
+        "import {config as virtConfig, sqlite as virtSqlite, storage as virtStore} from \"clover:storage\";",
         "import {cloverntPreload as corePreload} from \"clover:core\";",
         "import {bridge as preloadBridge, definePreloadPlugin as virtDefPreload, invoke as preloadInvoke, log as preloadLog, on as preloadOn, send as preloadSend} from \"clover:preload\";",
         "import {page as virtPage, dom as virtDom, webpack as virtWebpack, stores as virtStores, vue as virtVue, chat as virtChat, ui as virtUi, defineRendererPlugin as virtDefRenderer} from \"clover:renderer\";",
-        "import {cloverntPreload, cloverntRenderer, definePreloadPlugin, defineRendererPlugin, type Cleanup, type CloverFontSettings, type CloverPanelHandle, type CloverPluginInfo, type CloverPreloadContext, type CloverRendererContext, type CloverRuntimeInfo, type PreloadCloverApi} from \"@clovernt/sdk\";",
-        "void subpathNt; void SubpathBuilder; void subpathSeg; void virtMsg; void virtAuth; void virtFriend; void virtUser; void virtReady; void virtOn; void VirtPrio; void virtHandle; void virtConfig; void virtStore; void corePreload; void preloadBridge; void virtDefPreload; void preloadInvoke; void preloadLog; void preloadOn; void preloadSend; void virtPage; void virtDom; void virtWebpack; void virtStores; void virtVue; void virtChat; void virtUi; void virtDefRenderer; void cloverntPreload;",
+        "import {cloverntPreload, cloverntRenderer, definePreloadPlugin, defineRendererPlugin, type Cleanup, type CloverFontSettings, type CloverPanelHandle, type CloverPluginInfo, type CloverPreloadContext, type CloverRendererContext, type CloverRuntimeInfo, type ManifestStorageBackend, type PreloadCloverApi, type StorageBackendType, type TypedPluginStorage, type TypedSqliteDatabase, type TypedStorageCollection} from \"@clovernt/sdk\";",
+        "void subpathNt; void SubpathBuilder; void subpathSeg; void virtMsg; void virtAuth; void virtFriend; void virtUser; void virtReady; void virtOn; void VirtPrio; void virtHandle; void virtConfig; void virtSqlite; void virtStore; void corePreload; void preloadBridge; void virtDefPreload; void preloadInvoke; void preloadLog; void preloadOn; void preloadSend; void virtPage; void virtDom; void virtWebpack; void virtStores; void virtVue; void virtChat; void virtUi; void virtDefRenderer; void cloverntPreload;",
         "definePreloadPlugin((ctx: CloverPreloadContext) => {",
         "    const apiCheck: PreloadCloverApi = ctx; void apiCheck;",
         "    const pluginName: string = ctx.name; ctx.logger.info(pluginName);",
@@ -248,6 +250,25 @@ void test("published SDK resolves in a downstream plugin without exposing framew
         "    const offWin: Cleanup = ctx.windows.onBeforeCreate(opts => { opts.width = 900; if (opts.webPreferences) opts.webPreferences.backgroundThrottling = false; }); offWin();",
         "    ctx.events.on(\"clovernt:vas-profile-change\", (ev) => { void ev.vasInfo.pendantId; });",
         "    ctx.storage.set(\"counter\", 1);",
+        "    const countVal: number = ctx.storage.get(\"counter\", 0); const maybeCount: number | undefined = ctx.storage.get<number>(\"counter\"); void countVal; void maybeCount;",
+        "    const backendKind: StorageBackendType = ctx.storage.backend; const manifestBackend: ManifestStorageBackend = backendKind; void manifestBackend;",
+        "    interface TodoDoc { title: string; points: number; tags?: string[] }",
+        "    const todos: TypedStorageCollection<TodoDoc> = ctx.storage.collection<TodoDoc>(\"todos\");",
+        "    const todoId: string = todos.insert({ title: \"Write tests\", points: 5, tags: [\"sdk\"] });",
+        "    const oneTodo = todos.findOne({ points: { $gte: 3 }, \"meta.active\": true }); void oneTodo?._id; void oneTodo?.title;",
+        "    const manyTodos = todos.find({ $or: [{ title: { $contains: \"Write\" } }, { points: 5 }] }, { sort: { points: \"desc\" }, limit: 10, offset: 0 }); void manyTodos;",
+        "    todos.updateById(todoId, { $inc: { points: 1 }, $push: { tags: \"sqlite\" }, $set: { title: \"Done\" } });",
+        "    todos.ensureIndex(\"points\", { unique: false });",
+        "    // @ts-expect-error TypedStorageCollection rejects unknown top-level filter field.",
+        "    todos.find({ unknownField: 123 });",
+        "    // @ts-expect-error TypedStorageCollection $inc only accepts numeric fields of T.",
+        "    todos.updateById(todoId, { $inc: { title: 1 } });",
+        "    const txCount: number = ctx.storage.transaction(() => todos.count(), \"immediate\"); void txCount;",
+        "    const rawDb: TypedSqliteDatabase | null = ctx.storage.sqlite();",
+        "    const row = rawDb?.queryOne<{ cnt: number }>(\"SELECT COUNT(*) AS cnt FROM kv WHERE k = ?\", [\"counter\"]); void row?.cnt;",
+        "    const altStore: TypedPluginStorage = ctx.openStorage({ backend: \"json\", autoMigrate: false }); void altStore;",
+        "    const customDb: TypedSqliteDatabase = ctx.sqlite(\"analytics.db\", { readOnly: false }); customDb.run(\"INSERT INTO t VALUES (:x)\", { x: 1 });",
+        "    void clovernt.storage({ backend: \"sqlite\" }); void clovernt.storage(\"OtherPlugin\", { backend: \"json\" }); void clovernt.sqlite();",
         "    const cfg = ctx.config({ prefix: \"!\", enabled: true });",
         "    const prefix: string = cfg.get(\"prefix\"); cfg.set(\"enabled\", false); void prefix;",
         "    ctx.onReady((readyEv) => { void readyEv?.uin; });",

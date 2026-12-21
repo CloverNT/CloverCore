@@ -545,6 +545,28 @@ void testEnvironmentAndStorageFacilities() {
                                 "BadNativeFormat",
                                 R"({"name":"BadNativeFormat","type":"native","format":"esm","entry":"core.dll"})");
     CHECK(!Resolver::loadParsedManifest(badNativeFormatDir).has_value());
+
+    const auto sqliteManifestDir =
+            writePluginManifest(temp.path,
+                                "SqliteStoragePlugin",
+                                R"({"name":"SqliteStoragePlugin","type":"js","storage":"sqlite","entry":"main.js"})");
+    const auto sqliteManifestParsed = Resolver::loadParsedManifest(sqliteManifestDir);
+    CHECK(sqliteManifestParsed.has_value());
+    CHECK(sqliteManifestParsed->manifest.storage == std::optional<std::string>{"sqlite"});
+
+    const auto jsonManifestDir =
+            writePluginManifest(temp.path,
+                                "JsonStoragePlugin",
+                                R"({"name":"JsonStoragePlugin","type":"native","storage":"json","entry":"core.dll"})");
+    const auto jsonManifestParsed = Resolver::loadParsedManifest(jsonManifestDir);
+    CHECK(jsonManifestParsed.has_value());
+    CHECK(jsonManifestParsed->manifest.storage == std::optional<std::string>{"json"});
+
+    const auto badStorageManifestDir =
+            writePluginManifest(temp.path,
+                                "BadStoragePlugin",
+                                R"({"name":"BadStoragePlugin","type":"js","storage":"xml","entry":"main.js"})");
+    CHECK(!Resolver::loadParsedManifest(badStorageManifestDir).has_value());
 }
 
 void testPluginTouchesView() {

@@ -221,7 +221,7 @@ struct JsRuntime::State {
     std::uint64_t                                      mNextDisposerId{1};
 
     struct Disposer {
-        enum class Kind { RemoveListener, RemoveHandler, RemoveHeadersReceived, ClearTimer, CallFn };
+        enum class Kind { RemoveListener, RemoveHandler, RemoveHeadersReceived, ClearTimer, CallFn, NativeAction };
         std::uint64_t            id{};
         Kind                     kind{};
         v8::Global<v8::Object>   target;   // app / ipcMain / session.webRequest
@@ -232,6 +232,7 @@ struct JsRuntime::State {
         std::uint64_t            headersHandlerId{};
         bool                     interval{};
         v8::Global<v8::Function> fn; // CallFn (onUnload / returned dispose)
+        std::function<void()>    nativeAction;
     };
     struct JsPluginRecord {
         JsPluginRecord();

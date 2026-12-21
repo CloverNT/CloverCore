@@ -18,5 +18,8 @@
 #include <CloverNT/API/Plugin/PluginManager.hpp>
 #include <CloverNT/API/Plugin/RegisterHelper.hpp>
 #include <CloverNT/API/Reflect/Reflect.hpp>
+#include <CloverNT/API/Storage/Collection.hpp>
 #include <CloverNT/API/Storage/PluginConfig.hpp>
 #include <CloverNT/API/Storage/PluginStorage.hpp>
+#include <CloverNT/API/Storage/SqliteDatabase.hpp>
+#include <CloverNT/API/Storage/StorageTypes.hpp>

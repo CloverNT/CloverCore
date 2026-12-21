@@ -2,6 +2,7 @@
 #include <CloverNT/Core/Bindings/Registry.hpp>
 #include <CloverNT/Core/Modules/PluginRuntime/JsRuntimeState.hpp>
 #include <CloverNT/Core/PluginOwner.hpp>
+#include <CloverNT/Core/Storage/StorageJson.hpp>
 
 #include <Alka/Alka.hpp>
 
@@ -16,15 +17,17 @@ namespace CloverNT::Core::Modules::bridge {
 namespace {
 
     struct StateBindings {
-        std::unique_ptr<PluginManagerApi>                                  pluginManager;
-        std::unique_ptr<PacketApi>                                         packet;
-        std::unique_ptr<NtClientApi>                                       ntClient;
-        std::unordered_map<std::string, std::unique_ptr<JsLogger>>         loggers;
-        std::unordered_map<std::string, std::unique_ptr<EventsApi>>        events;
-        std::unordered_map<std::string, std::unique_ptr<BridgeApi>>        bridges;
-        std::unordered_map<std::string, std::unique_ptr<BridgePeerApi>>    bridgePeers;
-        std::unordered_map<std::string, std::unique_ptr<PluginStorageApi>> storages;
-        std::unordered_map<std::string, std::unique_ptr<PluginConfigApi>>  configs;
+        std::unique_ptr<PluginManagerApi>                                   pluginManager;
+        std::unique_ptr<PacketApi>                                          packet;
+        std::unique_ptr<NtClientApi>                                        ntClient;
+        std::unordered_map<std::string, std::unique_ptr<JsLogger>>          loggers;
+        std::unordered_map<std::string, std::unique_ptr<EventsApi>>         events;
+        std::unordered_map<std::string, std::unique_ptr<BridgeApi>>         bridges;
+        std::unordered_map<std::string, std::unique_ptr<BridgePeerApi>>     bridgePeers;
+        std::unordered_map<std::string, std::unique_ptr<PluginStorageApi>>  storages;
+        std::unordered_map<std::string, std::unique_ptr<PluginStorageApi>>  customStorages;
+        std::unordered_map<std::string, std::unique_ptr<SqliteDatabaseApi>> sqliteDatabases;
+        std::unordered_map<std::string, std::unique_ptr<PluginConfigApi>>   configs;
     };
 
     struct ImmortalRegistry {
@@ -91,6 +94,8 @@ void ensureAlkaClasses(v8::Isolate* isolate) {
                         BridgePeerApi,
                         BridgeApi,
                         PacketApi,
+                        StorageCollectionApi,
+                        SqliteDatabaseApi,
                         PluginStorageApi,
                         PluginConfigApi,
                         JsEventControl,
@@ -164,12 +169,125 @@ auto mintBridge(const v8::Local<v8::Context> context, JsRuntime::State& state, c
     });
 }
 
-auto mintStorage(const v8::Local<v8::Context> context, JsRuntime::State& state, const std::string& pluginName)
-        -> v8::Local<v8::Value> {
+auto mintStorage(const v8::Local<v8::Context>   context,
+                 JsRuntime::State&              state,
+                 const std::string&             pluginName,
+                 const Storage::StorageOptions& options) -> v8::Local<v8::Value> {
     const std::string logical{Plugin::Detail::logicalNameOf(pluginName)};
-    return mintKeyed(&StateBindings::storages, context, state, logical, [&] {
-        return std::make_unique<PluginStorageApi>(Storage::PluginStorage::forPlugin(logical));
+    if (options.filePath.empty()) {
+        auto opened = Storage::PluginStorage::open(logical, options);
+        if (!opened) {
+            throw Alka::JsException(opened.error().message);
+        }
+        return mintKeyed(&StateBindings::storages, context, state, logical, [&] {
+            return std::make_unique<PluginStorageApi>(std::move(*opened));
+        });
+    }
+
+    Storage::StorageOptions resolvedOpts = options;
+    if (!resolvedOpts.filePath.is_absolute()) {
+        resolvedOpts.filePath = Host::pluginDataDirectory(logical) / resolvedOpts.filePath;
+    }
+    std::error_code ec;
+    const auto      normPath = std::filesystem::weakly_canonical(resolvedOpts.filePath, ec);
+    if (!ec && !normPath.empty()) {
+        resolvedOpts.filePath = normPath;
+    } else {
+        resolvedOpts.filePath = resolvedOpts.filePath.lexically_normal();
+    }
+    const std::string cacheKey =
+            logical + '\0' + Storage::Detail::pathToUtf8(resolvedOpts.filePath) + '\0' +
+            (resolvedOpts.backend.has_value() ? std::string(Storage::storageBackendName(*resolvedOpts.backend))
+                                              : std::string{"auto"});
+    return mintKeyed(&StateBindings::customStorages, context, state, cacheKey, [&] {
+        auto opened = Storage::PluginStorage::open(logical, resolvedOpts);
+        if (!opened) {
+            throw Alka::JsException(opened.error().message);
+        }
+        return std::make_unique<PluginStorageApi>(std::move(*opened));
     });
+}
+
+auto mintSqlite(const v8::Local<v8::Context> context,
+                JsRuntime::State&            state,
+                const std::string&           pluginName,
+                const std::string&           filename,
+                const bool                   readOnly) -> v8::Local<v8::Value> {
+    const std::string logical{Plugin::Detail::logicalNameOf(pluginName)};
+    if (filename.empty() && !readOnly) {
+        auto store = Storage::PluginStorage::forPlugin(logical);
+        if (store && store->backend() == Storage::StorageBackend::Sqlite) {
+            auto db = store->sqlite();
+            if (!db) {
+                throw Alka::JsException(db.error().message);
+            }
+            const std::string  key = logical + "\0default\0" + Storage::Detail::pathToUtf8((*db)->filePath());
+            SqliteDatabaseApi* api;
+            {
+                auto& [mutex, instances] = registry();
+                const std::lock_guard lock(mutex);
+                auto&                 slot = instances[&state].sqliteDatabases;
+                auto                  it   = slot.find(key);
+                if (it == slot.end()) {
+                    it = slot.emplace(key, std::make_unique<SqliteDatabaseApi>(std::move(*db))).first;
+                } else {
+                    it->second->setDatabase(std::move(*db));
+                }
+                api = it->second.get();
+            }
+            return toJsValue(context, api);
+        }
+    }
+
+    std::filesystem::path targetPath;
+    if (filename == ":memory:") {
+        auto opened = Storage::SqliteDatabase::open(Storage::Detail::utf8ToPath(":memory:"), readOnly);
+        if (!opened) {
+            throw Alka::JsException(opened.error().message);
+        }
+        static std::atomic<std::uint64_t> sMemSeq{0};
+        const std::string                 memKey = logical + "\0:memory:\0" + std::to_string(++sMemSeq);
+        return mintKeyed(&StateBindings::sqliteDatabases, context, state, memKey, [&] {
+            return std::make_unique<SqliteDatabaseApi>(std::move(*opened));
+        });
+    }
+
+    if (filename.empty()) {
+        targetPath = Host::pluginDataDirectory(logical) / "storage.db";
+    } else {
+        const auto relOrAbs = Storage::Detail::utf8ToPath(filename);
+        targetPath          = relOrAbs.is_absolute() ? relOrAbs : (Host::pluginDataDirectory(logical) / relOrAbs);
+    }
+    std::error_code ec;
+    if (const auto norm = std::filesystem::weakly_canonical(targetPath, ec); !ec && !norm.empty()) {
+        targetPath = norm;
+    } else {
+        targetPath = targetPath.lexically_normal();
+    }
+
+    const std::string cacheKey =
+            Storage::Detail::pathToUtf8(targetPath) + (readOnly ? std::string{"\0ro", 3} : std::string{"\0rw", 3});
+
+    SqliteDatabaseApi* api;
+    {
+        auto& [mutex, instances] = registry();
+        const std::lock_guard lock(mutex);
+        auto&                 slot = instances[&state].sqliteDatabases;
+        auto                  it   = slot.find(cacheKey);
+        if (it == slot.end() || !it->second->isOpen()) {
+            auto opened = Storage::SqliteDatabase::open(targetPath, readOnly);
+            if (!opened) {
+                throw Alka::JsException(opened.error().message);
+            }
+            if (it == slot.end()) {
+                it = slot.emplace(cacheKey, std::make_unique<SqliteDatabaseApi>(std::move(*opened))).first;
+            } else {
+                it->second->setDatabase(std::move(*opened));
+            }
+        }
+        api = it->second.get();
+    }
+    return toJsValue(context, api);
 }
 
 auto mintConfig(const v8::Local<v8::Context>               context,

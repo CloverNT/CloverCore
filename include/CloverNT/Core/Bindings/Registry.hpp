@@ -23,8 +23,15 @@ void ensureAlkaClasses(v8::Isolate* isolate);
         -> v8::Local<v8::Value>;
 [[nodiscard]] auto mintPacket(v8::Local<v8::Context> context, JsRuntime::State& state) -> v8::Local<v8::Value>;
 [[nodiscard]] auto mintNtClient(v8::Local<v8::Context> context, JsRuntime::State& state) -> v8::Local<v8::Value>;
-[[nodiscard]] auto mintStorage(v8::Local<v8::Context> context, JsRuntime::State& state, const std::string& pluginName)
-        -> v8::Local<v8::Value>;
+[[nodiscard]] auto mintStorage(v8::Local<v8::Context>         context,
+                               JsRuntime::State&              state,
+                               const std::string&             pluginName,
+                               const Storage::StorageOptions& options = {}) -> v8::Local<v8::Value>;
+[[nodiscard]] auto mintSqlite(v8::Local<v8::Context> context,
+                              JsRuntime::State&      state,
+                              const std::string&     pluginName,
+                              const std::string&     filename = {},
+                              bool                   readOnly = false) -> v8::Local<v8::Value>;
 [[nodiscard]] auto mintConfig(v8::Local<v8::Context>                     context,
                               JsRuntime::State&                          state,
                               const std::string&                         pluginName,
@@ -59,6 +66,15 @@ struct Alka::Bind<CloverNT::Core::Modules::bridge::CloverntModule> : Module<"clo
                           Alka::type<CloverNT::Core::Modules::bridge::BridgePeerApi>,
                           Alka::type<CloverNT::Core::Modules::bridge::BridgeApi>,
                           Alka::type<CloverNT::Core::Modules::bridge::PacketApi>,
+                          Alka::type<CloverNT::Core::Modules::bridge::StorageOpenOptionsDto>,
+                          Alka::type<CloverNT::Core::Modules::bridge::StorageSortFieldDto>,
+                          Alka::type<CloverNT::Core::Modules::bridge::StorageFindOptionsDto>,
+                          Alka::type<CloverNT::Core::Modules::bridge::StorageIndexOptionsDto>,
+                          Alka::type<CloverNT::Core::Modules::bridge::StorageIndexInfoDto>,
+                          Alka::type<CloverNT::Core::Modules::bridge::StorageUpdateResultDto>,
+                          Alka::type<CloverNT::Core::Modules::bridge::SqliteRunResultDto>,
+                          Alka::type<CloverNT::Core::Modules::bridge::StorageCollectionApi>,
+                          Alka::type<CloverNT::Core::Modules::bridge::SqliteDatabaseApi>,
                           Alka::type<CloverNT::Core::Modules::bridge::PluginStorageApi>,
                           Alka::type<CloverNT::Core::Modules::bridge::PluginConfigApi>,
                           Alka::type<CloverNT::Core::Modules::bridge::JsEventControl>,

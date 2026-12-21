@@ -44,6 +44,8 @@ private:
     static void setTimeout(const v8::FunctionCallbackInfo<v8::Value>& args);
     static void setInterval(const v8::FunctionCallbackInfo<v8::Value>& args);
     static void config(const v8::FunctionCallbackInfo<v8::Value>& args);
+    static void openStorage(const v8::FunctionCallbackInfo<v8::Value>& args);
+    static void sqlite(const v8::FunctionCallbackInfo<v8::Value>& args);
     static void onReady(const v8::FunctionCallbackInfo<v8::Value>& args);
     static void onUnload(const v8::FunctionCallbackInfo<v8::Value>& args);
     static void registerDisposer(const v8::FunctionCallbackInfo<v8::Value>& args);
@@ -51,9 +53,8 @@ private:
 
 class PluginLifecycle {
 public:
-    [[nodiscard]] static auto load(JsRuntime::State&       state,
-                                   const Plugin::JsPlugin& plugin,
-                                   std::uint64_t           preservedLoadSeq = 0) -> Expected<void>;
+    [[nodiscard]] static auto
+    load(JsRuntime::State& state, const Plugin::JsPlugin& plugin, std::uint64_t preservedLoadSeq = 0) -> Expected<void>;
     [[nodiscard]] static auto unload(JsRuntime::State& state, std::string_view name) -> Expected<void>;
     [[nodiscard]] static auto reload(JsRuntime::State& state, std::string_view name) -> Expected<void>;
 

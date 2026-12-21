@@ -65,6 +65,9 @@ namespace Plugin {
                 -> std::filesystem::path; // Host::pluginConfigDirectory(name()) -> <root>/config/<name>
         [[nodiscard]] auto env() const -> Host::EnvironmentInfo;
         [[nodiscard]] auto storage() const -> Storage::PluginStorage&;
+        [[nodiscard]] auto storage(Storage::StorageBackend backend) const -> Storage::PluginStorage&;
+        [[nodiscard]] auto sqlite(std::string_view filename = {}) const
+                -> Expected<std::shared_ptr<Storage::SqliteDatabase>>;
         template <class NtClientT = Nt::NtClient>
         [[nodiscard]] auto nt() const noexcept -> NtClientT& {
             return Nt::client();

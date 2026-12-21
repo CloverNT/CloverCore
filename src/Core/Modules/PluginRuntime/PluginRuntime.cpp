@@ -8,6 +8,7 @@
 #include <CloverNT/API/Plugin/NativePlugin.hpp>
 #include <CloverNT/API/Plugin/PluginLoader.hpp>
 #include <CloverNT/API/Plugin/PluginManager.hpp>
+#include <CloverNT/API/Storage/PluginStorage.hpp>
 #if !defined(CloverNT_HEADLESS_MODE)
     #include <CloverNT/API/Shim/Shim.hpp>
 #endif
@@ -619,8 +620,7 @@ auto PluginRuntime::loadedPluginManifests() const -> std::vector<Plugin::Manifes
         if (!plugin) {
             continue;
         }
-        if (const auto st = plugin->state();
-            st == Plugin::PluginState::Loaded || st == Plugin::PluginState::Loading) {
+        if (const auto st = plugin->state(); st == Plugin::PluginState::Loaded || st == Plugin::PluginState::Loading) {
             result.push_back(plugin->manifest());
         }
     }
@@ -1893,6 +1893,7 @@ auto PluginRuntime::teardownMixedPlugin(std::shared_ptr<Plugin::MixedPlugin> con
         std::erase(mLoadOrder, name);
         mixed->setState(errors.empty() ? Plugin::PluginState::Unloaded : Plugin::PluginState::Failed);
     }
+    (void) Storage::PluginStorage::closeForPlugin(name);
 
     if (!errors.empty()) {
         return unexpected(makeError(ErrorCategory::Plugin,
@@ -1922,6 +1923,7 @@ auto PluginRuntime::teardownPlugin(std::shared_ptr<Plugin::Plugin> const& plugin
         mLoadedPlugins.erase(name);
         std::erase(mLoadOrder, name);
     }
+    (void) Storage::PluginStorage::closeForPlugin(name);
 
     if (!result) {
         return result;
@@ -1972,13 +1974,13 @@ auto PluginRuntime::unloadPlugin(const std::string_view name) -> Expected<void> 
             return unexpected(result.error());
         }
         std::vector<std::string> errors;
-        if (auto clearedBridge = CloverNT::Bridge::Bridge::clearPlugin(pluginName); !clearedBridge) {
+        if (auto clearedBridge = Bridge::Bridge::clearPlugin(pluginName); !clearedBridge) {
             appendError(errors, pluginName + " failed to clear plugin bridge: " + clearedBridge.error().message);
         }
         if (auto clearedEvents = CloverNT::Event::EventBus::clearPlugin(pluginName); !clearedEvents) {
             appendError(errors, pluginName + " failed to clear plugin events: " + clearedEvents.error().message);
         }
-        if (auto idleBridge = CloverNT::Bridge::Bridge::waitPluginIdle(pluginName); !idleBridge) {
+        if (auto idleBridge = Bridge::Bridge::waitPluginIdle(pluginName); !idleBridge) {
             appendError(errors,
                         pluginName + " failed to wait for plugin bridge callbacks: " + idleBridge.error().message);
         }
@@ -1991,6 +1993,7 @@ auto PluginRuntime::unloadPlugin(const std::string_view name) -> Expected<void> 
             std::erase(mLoadOrder, pluginName);
             external->setState(errors.empty() ? Plugin::PluginState::Unloaded : Plugin::PluginState::Failed);
         }
+        (void) Storage::PluginStorage::closeForPlugin(pluginName);
         if (!errors.empty()) {
             return unexpected(makeError(ErrorCategory::Plugin,
                                         CommonErrorCode::OperationFailed,
@@ -2594,8 +2597,8 @@ auto PluginRuntime::loadPlugin(std::string_view name) -> Expected<void> {
     if (manifest.type == "mixed") {
         bool touchesView = false;
         auto loaded      = loadMixedPlugin(manifest, std::move(subPlugins), pluginDirectory, false, &touchesView);
-        if (loaded && !Host::isHeadless() && touchesView && Platform::NodeEnvironment::isRunnable() &&
-            mJs->isReady() && !mJs->hasLifecycleHook()) {
+        if (loaded && !Host::isHeadless() && touchesView && Platform::NodeEnvironment::isRunnable() && mJs->isReady() &&
+            !mJs->hasLifecycleHook()) {
             mJs->reloadWindows();
         }
         return loaded;
@@ -2837,6 +2840,8 @@ auto PluginRuntime::clearState() -> Expected<void> {
         mHasFailedUnload         = false;
         mInitialized             = false;
     }
+    Storage::PluginStorage::closeAll();
+    Storage::PluginStorage::clearManifestDefaultBackends();
     return unloadResult;
 }
 

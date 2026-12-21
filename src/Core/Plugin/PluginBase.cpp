@@ -60,4 +60,12 @@ Storage::PluginStorage& PluginBase::storage() const {
     return self().storage();
 }
 
+Storage::PluginStorage& PluginBase::storage(const Storage::StorageBackend backend) const {
+    return self().storage(backend);
+}
+
+Expected<std::shared_ptr<Storage::SqliteDatabase>> PluginBase::sqlite(const std::string_view filename) const {
+    return self().sqlite(filename);
+}
+
 } // namespace CloverNT::Plugin

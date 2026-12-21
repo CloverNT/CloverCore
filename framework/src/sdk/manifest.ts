@@ -12,6 +12,9 @@ export type ManifestEnvironments = string | string[];
 /** Module format for JavaScript entries, overriding automatic detection. */
 export type ManifestModuleFormat = "esm" | "cjs";
 
+/** Default persistent storage backend for `PluginStorage` (defaults to `"sqlite"`). */
+export type ManifestStorageBackend = "sqlite" | "json";
+
 /**
  * Maps a plugin name to its version requirement.
  *
@@ -35,6 +38,8 @@ export interface BaseManifest {
     environments?: ManifestEnvironments;
     /** Passive plugins are skipped during startup and must be loaded explicitly. */
     passive?: boolean;
+    /** Default storage backend for `PluginStorage` (`"sqlite"` by default). */
+    storage?: ManifestStorageBackend;
     /** Extension data readable through `manifest().extraInfo`; values must be strings. */
     extraInfo?: Record<string, string>;
     dependencies?: ManifestDependencyMap;

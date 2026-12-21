@@ -1,6 +1,7 @@
 #include <CloverNT/API/Logger.hpp>
 #include <CloverNT/API/Plugin/NativePlugin.hpp>
 #include <CloverNT/Core/PluginOwner.hpp>
+#include <CloverNT/Core/Storage/StorageJson.hpp>
 
 #include <filesystem>
 #include <utility>
@@ -38,6 +39,19 @@ auto NativePlugin::env() const -> Host::EnvironmentInfo {
 
 auto NativePlugin::storage() const -> Storage::PluginStorage& {
     return *Storage::PluginStorage::forPlugin(name());
+}
+
+auto NativePlugin::storage(const Storage::StorageBackend backend) const -> Storage::PluginStorage& {
+    return *Storage::PluginStorage::forPlugin(name(), backend);
+}
+
+auto NativePlugin::sqlite(const std::string_view filename) const -> Expected<std::shared_ptr<Storage::SqliteDatabase>> {
+    if (filename.empty()) {
+        return storage().sqlite();
+    }
+    const auto relOrAbs = Storage::Detail::utf8ToPath(filename);
+    const auto resolved = relOrAbs.is_absolute() ? relOrAbs : (Host::pluginDataDirectory(name()) / relOrAbs);
+    return Storage::SqliteDatabase::open(resolved);
 }
 
 } // namespace CloverNT::Plugin
