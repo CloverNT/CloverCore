@@ -5,17 +5,8 @@ elseif (NOT APPLE)
     list(APPEND _test_sys_libs dl)
 endif ()
 
-set(_test_http_libs "")
-if (WIN32)
-    list(APPEND _test_http_libs winhttp)
-elseif (APPLE)
-    list(APPEND _test_http_libs curl)
-elseif (CURL_FOUND)
-    list(APPEND _test_http_libs CURL::libcurl)
-endif ()
-
 set(_base_test_modules CloverFoundation CloverUtils CloverStorage CloverEvent)
-set(_base_test_deps nlohmann_json::nlohmann_json CloverNT::Sqlite3 CloverNT::Runtime ${_test_sys_libs} ${_test_http_libs})
+set(_base_test_deps nlohmann_json::nlohmann_json CloverNT::Sqlite3 CloverNT::Runtime ${_test_sys_libs} ${CLOVER_HTTP_SYS_LIBS})
 
 clover_add_test(CloverEventTests
         SOURCES EventAndReflectTests.cpp

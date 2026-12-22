@@ -12,7 +12,9 @@ endif ()
 
 option(CLOVERNT_GENERATE_DTS "Generate clovernt.gen.d.ts from Alka bindings into the build tree" ${_clover_default_generate_dts})
 set(CLOVERNT_DTS_SYNC_PATH "${PROJECT_SOURCE_DIR}/framework/packages/protocol/src/clovernt.gen.d.ts"
-        CACHE FILEPATH "Source-tree path updated by the explicit CloverSyncDts target")
+        CACHE FILEPATH "Protocol source-tree path updated by the explicit CloverSyncDts target")
+set(CLOVERNT_SDK_DTS_SYNC_PATH "${PROJECT_SOURCE_DIR}/framework/packages/sdk/src/clovernt.gen.d.ts"
+        CACHE FILEPATH "SDK source-tree path updated by the explicit CloverSyncDts target")
 
 if (CLOVERNT_GENERATE_DTS)
     add_executable(CloverDtsGen "${PROJECT_SOURCE_DIR}/tools/GenCloverntDts.cpp")
@@ -38,7 +40,8 @@ if (CLOVERNT_GENERATE_DTS)
 
     add_custom_target(CloverSyncDts
             COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_clovernt_dts_generated}" "${CLOVERNT_DTS_SYNC_PATH}"
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_clovernt_dts_generated}" "${CLOVERNT_SDK_DTS_SYNC_PATH}"
             DEPENDS CloverDts
-            COMMENT "Syncing generated clovernt.gen.d.ts to ${CLOVERNT_DTS_SYNC_PATH}"
+            COMMENT "Syncing generated clovernt.gen.d.ts to ${CLOVERNT_DTS_SYNC_PATH} and ${CLOVERNT_SDK_DTS_SYNC_PATH}"
             VERBATIM)
 endif ()

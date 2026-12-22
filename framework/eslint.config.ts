@@ -266,7 +266,7 @@ export default antfu({
     ignores: [
         "dist/**",
         "packages/protocol/src/clovernt.gen.d.ts",
-        "packages/sdk/clovernt.gen.d.ts",
+        "packages/sdk/src/clovernt.gen.d.ts",
     ],
 }, {
     files: ["**/*.{js,jsx,ts,tsx,cjs,mjs,cts,mts}"],

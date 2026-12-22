@@ -224,7 +224,7 @@ namespace {
             Reflect::BridgeValue val{nullptr};
             switch (colType) {
             case SQLITE_INTEGER:
-                val = Reflect::BridgeValue{(sqlite3_column_int64(stmt, col))};
+                val = Reflect::BridgeValue{static_cast<std::int64_t>(sqlite3_column_int64(stmt, col))};
                 break;
             case SQLITE_FLOAT:
                 val = Reflect::BridgeValue{sqlite3_column_double(stmt, col)};
@@ -524,7 +524,7 @@ auto SqliteDatabase::run(const std::string_view sql, const SqlParams& params) ->
     }
     return SqlRunResult{
             .changes         = sqlite3_changes64(mImpl->db),
-            .lastInsertRowid = sqlite3_last_insert_rowid(mImpl->db),
+            .lastInsertRowid = static_cast<std::int64_t>(sqlite3_last_insert_rowid(mImpl->db)),
     };
 }
 
@@ -563,7 +563,7 @@ auto SqlRowView::columnInt64(const int index) const noexcept -> std::int64_t {
     if (mStmt == nullptr || index < 0) {
         return 0;
     }
-    return sqlite3_column_int64(static_cast<sqlite3_stmt*>(mStmt), index);
+    return static_cast<std::int64_t>(sqlite3_column_int64(static_cast<sqlite3_stmt*>(mStmt), index));
 }
 
 auto SqlRowView::columnDouble(const int index) const noexcept -> double {

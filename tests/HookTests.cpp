@@ -5,10 +5,25 @@
 #include <CloverNT/Core/Subsystems/EventRuntime.hpp>
 #include <CloverNT/Core/Subsystems/HookRuntime.hpp>
 #include <CloverNT/Core/Subsystems/SubsystemManager.hpp>
+#include <CloverNT/Runtime/Kernel.h>
 
 #include <array>
 #include <cstdint>
 #include <memory>
+
+#if !defined(CloverNT_SYSTEM_WINDOWS)
+extern "C" {
+__attribute__((weak)) CloverHook CloverHookInline(CloverAddress, void*, std::int32_t, void**) {
+    return 0;
+}
+__attribute__((weak)) CloverHook CloverHookImport(const char*, const char*, const char*, void*, std::int32_t, void**) {
+    return 0;
+}
+__attribute__((weak)) CloverBool CloverHookRemove(CloverHook) {
+    return 0;
+}
+}
+#endif
 
 namespace CloverNT::Plugin {
 auto PluginManager::currentPlugin() -> std::shared_ptr<Plugin> {

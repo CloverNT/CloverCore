@@ -5,21 +5,6 @@ elseif (NOT APPLE)
     list(APPEND _clover_platform_sys_libs dl)
 endif ()
 
-set(_clover_http_sys_libs "")
-set(_clover_http_defs "")
-if (WIN32)
-    list(APPEND _clover_http_sys_libs winhttp)
-elseif (APPLE)
-    list(APPEND _clover_http_sys_libs curl)
-    list(APPEND _clover_http_defs CloverNT_HAS_CURL=1)
-else ()
-    find_package(CURL QUIET)
-    if (CURL_FOUND)
-        list(APPEND _clover_http_sys_libs CURL::libcurl)
-        list(APPEND _clover_http_defs CloverNT_HAS_CURL=1)
-    endif ()
-endif ()
-
 clover_add_module(CloverFoundation
         SOURCES
         API/Buffer.cpp
@@ -57,10 +42,10 @@ clover_add_module(CloverUtils
         PUBLIC_DEPS
         CloverFoundation
         PRIVATE_DEPS
-        ${_clover_http_sys_libs}
+        ${CLOVER_HTTP_SYS_LIBS}
 )
-if (_clover_http_defs)
-    target_compile_definitions(CloverUtils PRIVATE ${_clover_http_defs})
+if (CLOVER_HTTP_DEFS)
+    target_compile_definitions(CloverUtils PRIVATE ${CLOVER_HTTP_DEFS})
 endif ()
 
 clover_add_module(CloverStorage
@@ -357,7 +342,7 @@ target_link_libraries(CloverCore
         Alka::Alka
         CloverNT::Runtime
         ${_clover_platform_sys_libs}
-        ${_clover_http_sys_libs}
+        ${CLOVER_HTTP_SYS_LIBS}
 )
 
 if (WIN32)

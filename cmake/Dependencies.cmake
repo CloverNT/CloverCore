@@ -1,27 +1,18 @@
 include_guard(GLOBAL)
 include(FetchContent)
 
-set(SQLITE3_SOURCE_DIR "" CACHE PATH "Optional path to a local SQLite amalgamation directory containing sqlite3.c and sqlite3.h")
-if (NOT "${SQLITE3_SOURCE_DIR}" STREQUAL "")
-    file(TO_CMAKE_PATH "${SQLITE3_SOURCE_DIR}" _sqlite3_src_dir)
-    if (NOT EXISTS "${_sqlite3_src_dir}/sqlite3.c" OR NOT EXISTS "${_sqlite3_src_dir}/sqlite3.h")
-        message(FATAL_ERROR "SQLITE3_SOURCE_DIR='${_sqlite3_src_dir}' does not contain sqlite3.c and sqlite3.h")
-    endif ()
-else ()
-    FetchContent_Declare(
-            sqlite3_amalgamation
-            URL https://www.sqlite.org/2025/sqlite-amalgamation-3490100.zip
-            URL_HASH SHA256=6cebd1d8403fc58c30e93939b246f3e6e58d0765a5cd50546f16c00fd805d2c3
-            DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-            EXCLUDE_FROM_ALL
-    )
-    FetchContent_MakeAvailable(sqlite3_amalgamation)
-    set(_sqlite3_src_dir "${sqlite3_amalgamation_SOURCE_DIR}")
-endif ()
+FetchContent_Declare(
+        sqlite3_amalgamation
+        URL https://www.sqlite.org/2025/sqlite-amalgamation-3490100.zip
+        URL_HASH SHA256=6cebd1d8403fc58c30e93939b246f3e6e58d0765a5cd50546f16c00fd805d2c3
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        EXCLUDE_FROM_ALL
+)
+FetchContent_MakeAvailable(sqlite3_amalgamation)
 
-add_library(clover_sqlite3 STATIC "${_sqlite3_src_dir}/sqlite3.c")
+add_library(clover_sqlite3 STATIC "${sqlite3_amalgamation_SOURCE_DIR}/sqlite3.c")
 add_library(CloverNT::Sqlite3 ALIAS clover_sqlite3)
-target_include_directories(clover_sqlite3 SYSTEM PUBLIC "${_sqlite3_src_dir}")
+target_include_directories(clover_sqlite3 SYSTEM PUBLIC "${sqlite3_amalgamation_SOURCE_DIR}")
 clover_configure_target_visibility(clover_sqlite3)
 target_compile_definitions(clover_sqlite3 PRIVATE
         SQLITE_THREADSAFE=1
@@ -80,28 +71,15 @@ set(ALKA_BUILD_ENGINE OFF CACHE BOOL "" FORCE)
 set(ALKA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(ALKA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(ALKA_INSTALL OFF CACHE BOOL "" FORCE)
+set(ALKA_GIT_TAG "ae3f3e60f15f519bda0a5c39e9839dc9e7001322" CACHE STRING "Pinned Alka git commit")
+FetchContent_Declare(
+        Alka
+        GIT_REPOSITORY https://github.com/SingerBallad/Alka.git
+        GIT_TAG ${ALKA_GIT_TAG}
+        EXCLUDE_FROM_ALL
+)
 
-set(_alka_default_local "")
-if (EXISTS "${PROJECT_SOURCE_DIR}/../Alka/CMakeLists.txt")
-    file(TO_CMAKE_PATH "${PROJECT_SOURCE_DIR}/../Alka" _alka_default_local)
-endif ()
-set(ALKA_SOURCE_DIR "${_alka_default_local}" CACHE PATH "Optional local path to Alka repository")
-
-FetchContent_MakeAvailable(libhat nlohmann_json Mortis)
-
-if (NOT "${ALKA_SOURCE_DIR}" STREQUAL "" AND EXISTS "${ALKA_SOURCE_DIR}/CMakeLists.txt")
-    message(STATUS "CloverCore: using local Alka workspace at ${ALKA_SOURCE_DIR}")
-    add_subdirectory("${ALKA_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/_deps/alka-local" EXCLUDE_FROM_ALL)
-else ()
-    set(ALKA_GIT_TAG "ae3f3e60f15f519bda0a5c39e9839dc9e7001322" CACHE STRING "Pinned Alka git commit")
-    FetchContent_Declare(
-            Alka
-            GIT_REPOSITORY https://github.com/SingerBallad/Alka.git
-            GIT_TAG ${ALKA_GIT_TAG}
-            EXCLUDE_FROM_ALL
-    )
-    FetchContent_MakeAvailable(Alka)
-endif ()
+FetchContent_MakeAvailable(libhat nlohmann_json Mortis Alka)
 
 target_compile_definitions(Alka PUBLIC ALKA_CONTEXT_EMBEDDER_SLOT=30 ALKA_HAS_CPPGC=0)
 
@@ -134,4 +112,19 @@ if (WIN32)
     )
     target_use_libcxx(LLVMDemangle)
     clover_configure_target_visibility(LLVMDemangle)
+endif ()
+
+set(CLOVER_HTTP_SYS_LIBS "")
+set(CLOVER_HTTP_DEFS "")
+if (WIN32)
+    list(APPEND CLOVER_HTTP_SYS_LIBS winhttp)
+elseif (APPLE)
+    list(APPEND CLOVER_HTTP_SYS_LIBS curl)
+    list(APPEND CLOVER_HTTP_DEFS CloverNT_HAS_CURL=1)
+else ()
+    find_package(CURL QUIET)
+    if (CURL_FOUND)
+        list(APPEND CLOVER_HTTP_SYS_LIBS CURL::libcurl)
+        list(APPEND CLOVER_HTTP_DEFS CloverNT_HAS_CURL=1)
+    endif ()
 endif ()

@@ -59,7 +59,7 @@ namespace {
         bool           hasLoad  = false;
         for (int i = 0; i < info->dlpi_phnum; ++i) {
             if (info->dlpi_phdr[i].p_type == PT_LOAD) {
-                loadBase = info->dlpi_addr + info->dlpi_phdr[i].p_vaddr & ~(info->dlpi_phdr[i].p_align - 1);
+                loadBase = (info->dlpi_addr + info->dlpi_phdr[i].p_vaddr) & ~(info->dlpi_phdr[i].p_align - 1);
                 hasLoad  = true;
                 break;
             }
