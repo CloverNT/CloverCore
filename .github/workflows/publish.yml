@@ -107,7 +107,7 @@ jobs:
   publish-sdk:
     name: Publish SDK to npm
     needs: [ci, release]
-    if: always() && needs.ci.result == 'success' && needs.release.result == 'success'
+    if: always() && needs.ci.result == 'success' && (needs.release.result == 'success' || needs.release.result == 'skipped')
     runs-on: ubuntu-latest
     # Must match the environment of the package's Trusted Publisher on npmjs.com.
     environment:

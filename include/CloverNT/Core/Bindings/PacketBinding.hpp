@@ -1,17 +1,18 @@
 #pragma once
-#include <CloverNT/API/Nt/Packet.hpp>
+
 #include <CloverNT/Core/Bindings/Common.hpp>
+#include <CloverNT/Nt/Packet.hpp>
 
 #include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
 
-namespace CloverNT::Core::Modules::bridge {
+namespace CloverNT::Core::Bindings {
 
 class PacketApi : public Alka::Trackable {
 public:
-    explicit PacketApi(JsRuntime::State* state) noexcept : mState(state) {}
+    explicit PacketApi(JsHost::JsRuntimeState* state) noexcept : mState(state) {}
 
     [[nodiscard]] bool ready() const;
     [[nodiscard]] bool guardAvailable() const;
@@ -30,15 +31,14 @@ public:
     [[nodiscard]] auto receiveSeq(double seq, double timeoutMs) const -> std::optional<Nt::Packet>;
 
 private:
-    [[maybe_unused]] JsRuntime::State* mState;
+    [[maybe_unused]] JsHost::JsRuntimeState* mState;
 };
 
-} // namespace CloverNT::Core::Modules::bridge
+} // namespace CloverNT::Core::Bindings
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::PacketApi>
-    : Class<CloverNT::Core::Modules::bridge::PacketApi, "PacketApi"> {
-    using P                       = CloverNT::Core::Modules::bridge::PacketApi;
+struct Alka::Bind<CloverNT::Core::Bindings::PacketApi> : Class<CloverNT::Core::Bindings::PacketApi, "PacketApi"> {
+    using P                       = CloverNT::Core::Bindings::PacketApi;
     static constexpr auto doc     = "QQNT's network packet access.";
     static constexpr auto members = Alka::members(Alka::method<&P::ready>(),
                                                   Alka::method<&P::guardAvailable>(),

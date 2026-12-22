@@ -3,14 +3,14 @@
 #include <CloverNT/API/Logger.hpp>
 #include <CloverNT/API/Macros.hpp>
 #include <CloverNT/API/Utils/System.hpp>
+#include <CloverNT/Runtime/Kernel.h>
 #include <CloverNT/Core/Bootstrap.hpp>
-#include <CloverNT/Core/Modules/Manager.hpp>
-#include <CloverNT/Core/Modules/PluginRuntime.hpp>
-#include <CloverNT/Core/Modules/PluginRuntime/Bridge/Lifecycle.hpp>
+#include <CloverNT/Core/JsHost/Lifecycle.hpp>
 #include <CloverNT/Core/Platform/NodeEnvironment.hpp>
+#include <CloverNT/Core/Plugin/PluginRuntime.hpp>
+#include <CloverNT/Core/Subsystems/SubsystemManager.hpp>
 #include <CloverNT/Core/Utils/CoreLogger.hpp>
 #include <CloverNT/Core/Utils/System.hpp>
-#include <CloverNT/Runtime/Kernel.h>
 
 #include <cstdint>
 #include <exception>
@@ -18,10 +18,10 @@
 #include <mutex>
 #include <string>
 
-namespace CloverNT::Core::NtEngine {
-[[nodiscard]] auto startHeadlessSession() -> Expected<void>;
-void               stopHeadlessSession() noexcept;
-} // namespace CloverNT::Core::NtEngine
+namespace CloverNT::Core::Nt {
+[[nodiscard]] auto StartHeadlessSession() -> Expected<void>;
+void               StopHeadlessSession() noexcept;
+} // namespace CloverNT::Core::Nt
 
 namespace CloverNT::Core::Headless {
 namespace {
@@ -30,16 +30,16 @@ namespace {
     bool       gCoreInitialized = false;
     bool       gNodeAttached    = false;
 
-    auto logger() -> Logger& {
-        return coreLogger();
+    auto GetLogger() -> Logger& {
+        return CoreLogger();
     }
 
-    auto initializeImpl() -> Expected<void> {
+    auto InitializeImpl() -> Expected<void> {
         std::lock_guard lock(gBootMutex);
         if (gCoreInitialized) {
             return {};
         }
-        if (auto res = Bootstrap::initializeCoreRuntime(); !res) {
+        if (auto res = Bootstrap::InitializeCoreRuntime(); !res) {
             return res;
         }
         gCoreInitialized = true;
@@ -57,19 +57,19 @@ namespace {
 
 CLOVERCORE_HEADLESS_EXPORT std::int32_t CloverNT_KERNEL_CALL CloverCoreInitialize(void) {
     try {
-        if (const auto res = CloverNT::Core::Headless::initializeImpl(); !res) {
-            CloverNT::Core::Headless::logger().fatal("CloverCoreInitialize failed: {}", res.error().message);
+        if (const auto res = CloverNT::Core::Headless::InitializeImpl(); !res) {
+            CloverNT::Core::Headless::GetLogger().fatal("CloverCoreInitialize failed: {}", res.error().message);
             return 0;
         }
         return 1;
     } catch (const CloverNT::Exception& ex) {
-        CloverNT::Core::Headless::logger().fatal("CloverCoreInitialize faulted: {}", ex.describe());
+        CloverNT::Core::Headless::GetLogger().fatal("CloverCoreInitialize faulted: {}", ex.describe());
         return 0;
     } catch (const std::exception& ex) {
-        CloverNT::Core::Headless::logger().fatal("CloverCoreInitialize faulted: {}", ex.what());
+        CloverNT::Core::Headless::GetLogger().fatal("CloverCoreInitialize faulted: {}", ex.what());
         return 0;
     } catch (...) {
-        CloverNT::Core::Headless::logger().fatal("CloverCoreInitialize faulted with unknown exception");
+        CloverNT::Core::Headless::GetLogger().fatal("CloverCoreInitialize faulted with unknown exception");
         return 0;
     }
 }
@@ -98,7 +98,7 @@ CLOVERCORE_HEADLESS_EXPORT std::int32_t CloverNT_KERNEL_CALL CloverCoreAttachNod
         std::filesystem::path coreDir = (coreDirUtf8 != nullptr && coreDirUtf8[0] != '\0')
                                                 ? std::filesystem::path{std::string{coreDirUtf8}}
                                                 : CloverNT::Utils::System::GetModuleDirectory(
-                                                          CloverNT::Core::Utils::System::GetCurrentModuleHandle());
+                                                          CloverNT::Utils::System::GetCurrentModuleHandle());
 
         const CloverNT::Core::Platform::EnvironmentContext envCtx{
                 .env     = env,
@@ -108,9 +108,9 @@ CLOVERCORE_HEADLESS_EXPORT std::int32_t CloverNT_KERNEL_CALL CloverCoreAttachNod
                 .coreDir = std::move(coreDir),
         };
 
-        if (const auto enabled = CloverNT::Core::Bootstrap::attachNodeEnvironment(envCtx); !enabled) {
-            CloverNT::Core::Headless::logger().error("Failed to enable CloverCore modules: {}",
-                                                     enabled.error().message);
+        if (const auto enabled = CloverNT::Core::Bootstrap::AttachNodeEnvironment(envCtx); !enabled) {
+            CloverNT::Core::Headless::GetLogger().error("Failed to enable CloverCore subsystems: {}",
+                                                        enabled.error().message);
             return 0;
         }
 
@@ -120,31 +120,32 @@ CLOVERCORE_HEADLESS_EXPORT std::int32_t CloverNT_KERNEL_CALL CloverCoreAttachNod
         }
         return 1;
     } catch (const std::exception& ex) {
-        CloverNT::Core::Headless::logger().error("CloverCoreAttachNode faulted: {}", ex.what());
+        CloverNT::Core::Headless::GetLogger().error("CloverCoreAttachNode faulted: {}", ex.what());
         return 0;
     } catch (...) {
-        CloverNT::Core::Headless::logger().error("CloverCoreAttachNode faulted with unknown exception");
+        CloverNT::Core::Headless::GetLogger().error("CloverCoreAttachNode faulted with unknown exception");
         return 0;
     }
 }
 
 CLOVERCORE_HEADLESS_EXPORT std::int32_t CloverNT_KERNEL_CALL CloverCoreStartHeadless(void) {
     try {
-        CloverNT::Host::setPhase("loading-plugins");
-        if (auto pr = CloverNT::Core::Modules::Manager::getInstance()
-                              .getModule<CloverNT::Core::Modules::PluginRuntime>()) {
+        CloverNT::Host::SetPhase("loading-plugins");
+        if (auto pr = CloverNT::Core::Subsystems::SubsystemManager::getInstance()
+                              .getSubsystem<CloverNT::Core::Plugin::PluginRuntime>()) {
             pr->driveQueuedJsPlugins();
         }
-        if (const auto started = CloverNT::Core::NtEngine::startHeadlessSession(); !started) {
-            CloverNT::Core::Headless::logger().error("Headless NT session startup failed: {}", started.error().message);
+        if (const auto started = CloverNT::Core::Nt::StartHeadlessSession(); !started) {
+            CloverNT::Core::Headless::GetLogger().error("Headless NT session startup failed: {}",
+                                                        started.error().message);
             return 0;
         }
         return 1;
     } catch (const std::exception& ex) {
-        CloverNT::Core::Headless::logger().error("CloverCoreStartHeadless faulted: {}", ex.what());
+        CloverNT::Core::Headless::GetLogger().error("CloverCoreStartHeadless faulted: {}", ex.what());
         return 0;
     } catch (...) {
-        CloverNT::Core::Headless::logger().error("CloverCoreStartHeadless faulted with unknown exception");
+        CloverNT::Core::Headless::GetLogger().error("CloverCoreStartHeadless faulted with unknown exception");
         return 0;
     }
 }
@@ -159,23 +160,23 @@ CLOVERCORE_HEADLESS_EXPORT void CloverNT_KERNEL_CALL CloverCoreDetachNode(void) 
             CloverNT::Core::Headless::gNodeAttached = false;
         }
 
-        CloverNT::Core::NtEngine::stopHeadlessSession();
-        CloverNT::Core::Bootstrap::stopNodeBridge();
-        CloverNT::Core::Modules::bridge::CloverContext::setShuttingDown(true);
+        CloverNT::Core::Nt::StopHeadlessSession();
+        CloverNT::Core::Bootstrap::StopNodeBridge();
+        CloverNT::Core::JsHost::CloverContext::setShuttingDown(true);
 
-        if (const auto pr = CloverNT::Core::Modules::Manager::getInstance()
-                                    .getModule<CloverNT::Core::Modules::PluginRuntime>()) {
+        if (const auto pr = CloverNT::Core::Subsystems::SubsystemManager::getInstance()
+                                    .getSubsystem<CloverNT::Core::Plugin::PluginRuntime>()) {
             (void) pr->unloadForProcessExit();
             pr->detachJsEnvironment();
         }
 
-        CloverNT::Core::Modules::bridge::CloverContext::setShuttingDown(false);
+        CloverNT::Core::JsHost::CloverContext::setShuttingDown(false);
         CloverNT::Core::Platform::NodeEnvironment::clear();
         CloverNT::Logger::flushAll();
     } catch (const std::exception& ex) {
-        CloverNT::Core::Headless::logger().error("CloverCoreDetachNode faulted: {}", ex.what());
+        CloverNT::Core::Headless::GetLogger().error("CloverCoreDetachNode faulted: {}", ex.what());
     } catch (...) {
-        CloverNT::Core::Headless::logger().error("CloverCoreDetachNode faulted with unknown exception");
+        CloverNT::Core::Headless::GetLogger().error("CloverCoreDetachNode faulted with unknown exception");
     }
 }
 
@@ -189,6 +190,6 @@ CLOVERCORE_HEADLESS_EXPORT void CloverNT_KERNEL_CALL CloverCoreShutdown(void) {
             }
             CloverNT::Core::Headless::gCoreInitialized = false;
         }
-        (void) CloverNT::Core::Bootstrap::shutdownCoreRuntime();
+        (void) CloverNT::Core::Bootstrap::ShutdownCoreRuntime();
     } catch (...) {}
 }

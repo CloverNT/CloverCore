@@ -1,12 +1,14 @@
+#include "TestHarness.hpp"
+
 #include <CloverNT/API/Bridge.hpp>
 #include <CloverNT/API/Events/Event.hpp>
 #include <CloverNT/API/Logger.hpp>
 #include <CloverNT/API/Plugin/PluginManager.hpp>
 #include <CloverNT/API/Reflect/Reflect.hpp>
-#include <CloverNT/Core/Modules/BridgeRuntime.hpp>
-#include <CloverNT/Core/Modules/EventRuntime.hpp>
-#include <CloverNT/Core/Modules/Manager.hpp>
-#include <CloverNT/Core/PluginOwner.hpp>
+#include <CloverNT/Core/Plugin/PluginOwner.hpp>
+#include <CloverNT/Core/Subsystems/BridgeRuntime.hpp>
+#include <CloverNT/Core/Subsystems/EventRuntime.hpp>
+#include <CloverNT/Core/Subsystems/SubsystemManager.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -43,18 +45,6 @@ auto PluginManager::currentPlugin() -> std::shared_ptr<Plugin> {
 } // namespace CloverNT::Plugin
 
 namespace {
-
-int gAssertions = 0;
-
-void checkImpl(const bool cond, const char* expr, const char* file, const int line) {
-    ++gAssertions;
-    if (!cond) {
-        std::cerr << "[FAIL] " << file << ":" << line << " assertion failed: " << expr << "\n";
-        throw std::runtime_error(std::string("Assertion failed: ") + expr);
-    }
-}
-
-#define CHECK(expr) checkImpl(static_cast<bool>(expr), #expr, __FILE__, __LINE__)
 
 struct WireSubPoint {
     std::int32_t x{};
@@ -109,15 +99,15 @@ private:
 template <>
 struct CloverNT::Reflect::Class<SharedCounterService> {
     static constexpr bool isReflected = true;
-    static constexpr auto members     = Reflect::members(Reflect::method<&SharedCounterService::add>(),
-                                                         Reflect::method<&SharedCounterService::current>());
+    static constexpr auto members =
+            Members(Reflect::Method<&SharedCounterService::add>(), Reflect::Method<&SharedCounterService::current>());
 };
 
 namespace {
 
 using namespace CloverNT;
 
-void testZeroCopyBuffersAndHotUnloadSafety() {
+void TestZeroCopyBuffersAndHotUnloadSafety() {
     auto hostBuf = Reflect::ByteBuffer::allocate(256);
     CHECK(hostBuf.valid());
     CHECK(hostBuf.size() == 256);
@@ -152,11 +142,11 @@ void testZeroCopyBuffersAndHotUnloadSafety() {
         (*fSpan)[i] = static_cast<float>(i) * 1.5f;
     }
 
-    auto bridged = Reflect::toBridge(f32);
+    auto bridged = Reflect::ToBridge(f32);
     CHECK(bridged.has_value());
     CHECK(std::holds_alternative<Reflect::BridgeTypedBytes>(bridged->data));
 
-    auto unbridged = Reflect::fromBridge<Reflect::TypedBuffer<float>>(*bridged);
+    auto unbridged = Reflect::FromBridge<Reflect::TypedBuffer<float>>(*bridged);
     CHECK(unbridged.has_value());
     CHECK(unbridged->data() == rawPtr);
     CHECK(std::fabs(unbridged->span()[4] - 6.0f) < 1e-6f);
@@ -191,11 +181,11 @@ void testZeroCopyBuffersAndHotUnloadSafety() {
     CHECK(extBuf.alive());
     CHECK(extBuf.u8Span()[0] == 0xAB);
 
-    Reflect::Detail::revokePluginBufferBlocks("HotPlugin#ui");
+    Reflect::Detail::RevokePluginBufferBlocks("HotPlugin#ui");
     CHECK(extBuf.alive());
     CHECK(deleterCalls.load() == 0);
 
-    Reflect::Detail::revokePluginBufferBlocks("HotPlugin#native");
+    Reflect::Detail::RevokePluginBufferBlocks("HotPlugin#native");
     CHECK(!extBuf.alive());
     CHECK(extBuf.empty());
     CHECK(detachHookCalls.load() == 1);
@@ -205,12 +195,12 @@ void testZeroCopyBuffersAndHotUnloadSafety() {
     CHECK(detachedWrite.error().code == static_cast<std::int32_t>(Reflect::BridgeErrorCode::BufferDetached));
 }
 
-void testCloverWireCodecAndCrossLanguageHash() {
-    const auto& sig = Reflect::wireCanonicalSignatureOf<WireCrossLangSample>();
+void TestCloverWireCodecAndCrossLanguageHash() {
+    const auto& sig = Reflect::WireCanonicalSignatureOf<WireCrossLangSample>();
     CHECK(sig == "struct{seq:u32;tag:str;note:opt<str>;weights:vec<f32>;}");
 
-    const auto hash = Reflect::wireSchemaHashOf<WireCrossLangSample>();
-    CHECK(hash == Reflect::fnv1a64("struct{seq:u32;tag:str;note:opt<str>;weights:vec<f32>;}"));
+    const auto hash = Reflect::WireSchemaHashOf<WireCrossLangSample>();
+    CHECK(hash == Reflect::Fnv1a64("struct{seq:u32;tag:str;note:opt<str>;weights:vec<f32>;}"));
     CHECK(hash != 0ULL);
 
     WireCrossLangSample sample{
@@ -219,11 +209,11 @@ void testCloverWireCodecAndCrossLanguageHash() {
             .note    = std::nullopt,
             .weights = {0.25f, 0.5f, 0.75f},
     };
-    auto sampleFrame = Reflect::encodeWire(sample);
+    auto sampleFrame = Reflect::EncodeWire(sample);
     CHECK(sampleFrame.has_value());
     CHECK(sampleFrame->size() > Reflect::kWireHeaderBytes);
 
-    auto sampleDecoded = Reflect::decodeWire<WireCrossLangSample>(sampleFrame->span());
+    auto sampleDecoded = Reflect::DecodeWire<WireCrossLangSample>(sampleFrame->span());
     CHECK(sampleDecoded.has_value());
     CHECK(sampleDecoded->seq == 42u);
     CHECK(sampleDecoded->tag == "clover-wire");
@@ -249,10 +239,10 @@ void testCloverWireCodecAndCrossLanguageHash() {
             .payload  = std::string{"variant-text"},
     };
 
-    auto encoded = Reflect::encodeWire(pkt);
+    auto encoded = Reflect::EncodeWire(pkt);
     CHECK(encoded.has_value());
 
-    auto decoded = Reflect::decodeWire<WireComplexPacket>(encoded->span());
+    auto decoded = Reflect::DecodeWire<WireComplexPacket>(encoded->span());
     CHECK(decoded.has_value());
     CHECK(decoded->id == -9876543210LL);
     CHECK(decoded->active);
@@ -270,19 +260,19 @@ void testCloverWireCodecAndCrossLanguageHash() {
     CHECK(std::holds_alternative<std::string>(decoded->payload));
     CHECK(std::get<std::string>(decoded->payload) == "variant-text");
 
-    auto wrongDecode = Reflect::decodeWire<WireSubPoint>(encoded->span());
+    auto wrongDecode = Reflect::DecodeWire<WireSubPoint>(encoded->span());
     CHECK(!wrongDecode.has_value());
     CHECK(wrongDecode.error().code == static_cast<std::int32_t>(Reflect::BridgeErrorCode::SchemaMismatch));
 
     const auto errFrame =
-            Reflect::encodeWireError(Reflect::bridgeError(Reflect::BridgeErrorCode::InvalidArgument, "bad input"));
-    auto errDecode = Reflect::decodeWire<WireSubPoint>(errFrame.span());
+            Reflect::EncodeWireError(Reflect::BridgeError(Reflect::BridgeErrorCode::InvalidArgument, "bad input"));
+    auto errDecode = Reflect::DecodeWire<WireSubPoint>(errFrame.span());
     CHECK(!errDecode.has_value());
     CHECK(errDecode.error().code == static_cast<std::int32_t>(Reflect::BridgeErrorCode::InvalidArgument));
     CHECK(errDecode.error().message.find("bad input") != std::string::npos);
 }
 
-void testMixedPluginNamespaceVisibilityAndPeer() {
+void TestMixedPluginNamespaceVisibilityAndPeer() {
     auto counterSvc = std::make_shared<SharedCounterService>(10);
 
     std::vector<Bridge::ScopedHandle> handles;
@@ -351,7 +341,7 @@ void testMixedPluginNamespaceVisibilityAndPeer() {
         CHECK(pubRes.has_value() && *pubRes == "pong:outsider");
     }
 
-    auto runtime = Core::Modules::Manager::getInstance().getModule<Core::Modules::BridgeRuntime>();
+    auto runtime = Core::Subsystems::SubsystemManager::getInstance().getSubsystem<Core::Subsystems::BridgeRuntime>();
     CHECK(static_cast<bool>(runtime));
     {
         std::vector<Reflect::BridgeValue> emptyArgs;
@@ -382,7 +372,7 @@ void testMixedPluginNamespaceVisibilityAndPeer() {
     }
 }
 
-void testWorkerPoolAsyncAndAutomaticWireRpc() {
+void TestWorkerPoolAsyncAndAutomaticWireRpc() {
     const auto  mainThreadId = std::this_thread::get_id();
     std::atomic ranOffMainThread{false};
 
@@ -390,7 +380,6 @@ void testWorkerPoolAsyncAndAutomaticWireRpc() {
     {
         const Reflect::ScopedOwnerPlugin owner{"ComputePlugin#native"};
 
-        // Sync C++ handler scheduled onto WorkerPool + exposed to Renderer
         auto heavyId = Bridge::Bridge::handle(
                 "heavySum",
                 [&](const WireCrossLangSample& req) -> WireCrossLangSample {
@@ -415,11 +404,10 @@ void testWorkerPoolAsyncAndAutomaticWireRpc() {
         CHECK(heavyId.has_value());
         handles.push_back(std::move(*heavyId));
 
-        // Async coroutine/promise C++ handler automatically supporting BOTH structured call AND binary CloverWire!
         auto asyncId = Bridge::Bridge::handle(
                 "asyncMultiply",
                 [](const std::int32_t a, const std::int32_t b) -> Reflect::Async<std::int32_t> {
-                    auto [asyncVal, resolver] = Reflect::makeAsync<std::int32_t>();
+                    auto [asyncVal, resolver] = Reflect::MakeAsync<std::int32_t>();
                     std::thread([resolver = std::move(resolver), a, b]() mutable { resolver.resolve(a * b); }).detach();
                     return std::move(asyncVal);
                 },
@@ -428,7 +416,6 @@ void testWorkerPoolAsyncAndAutomaticWireRpc() {
         handles.push_back(std::move(*asyncId));
     }
 
-    // 1. Test WorkerPool off-thread execution via callAsync + CloverWire Renderer pass-through
     {
         const Reflect::ScopedOwnerPlugin caller{"ComputePlugin#ui"};
         WireCrossLangSample              req{
@@ -445,30 +432,29 @@ void testWorkerPoolAsyncAndAutomaticWireRpc() {
         CHECK(res->note.has_value() && *res->note == "ok");
         CHECK(res->weights.size() == 1 && std::fabs(res->weights[0] - 10.0f) < 1e-6f);
 
-        // Encode args as CloverWire frame and invoke via Renderer binary gateway (0-unpack in Main JS!)
-        auto reqFrame = Reflect::encodeWireArgs(req);
+        auto reqFrame = Reflect::EncodeWireArgs(req);
         CHECK(reqFrame.has_value());
 
-        auto runtime = Core::Modules::Manager::getInstance().getModule<Core::Modules::BridgeRuntime>();
+        auto runtime =
+                Core::Subsystems::SubsystemManager::getInstance().getSubsystem<Core::Subsystems::BridgeRuntime>();
         CHECK(static_cast<bool>(runtime));
         const auto                u8 = reqFrame->u8Span();
         std::vector<std::uint8_t> frameVec{u8.begin(), u8.end()};
         auto respBv = runtime->invokeWireFromRenderer("ComputePlugin", "heavySum", std::move(frameVec))->wait();
         CHECK(respBv.has_value());
-        auto respBuf = Reflect::fromBridge<Reflect::ByteBuffer>(*respBv);
+        auto respBuf = Reflect::FromBridge<Reflect::ByteBuffer>(*respBv);
         CHECK(respBuf.has_value());
 
-        auto wireOut = Reflect::decodeWire<WireCrossLangSample>(respBuf->span());
+        auto wireOut = Reflect::DecodeWire<WireCrossLangSample>(respBuf->span());
         CHECK(wireOut.has_value());
         CHECK(wireOut->seq == 101u);
         CHECK(std::fabs(wireOut->weights[0] - 10.0f) < 1e-6f);
 
-        // Also test CloverWire binary RPC against an Async<int32_t> handler!
-        auto mulArgs = Reflect::encodeWireArgs(std::int32_t{6}, std::int32_t{7});
+        auto mulArgs = Reflect::EncodeWireArgs(std::int32_t{6}, std::int32_t{7});
         CHECK(mulArgs.has_value());
         auto mulWire = Bridge::Bridge::callWireAsync("asyncMultiply", mulArgs->u8Span()).get();
         CHECK(mulWire.has_value());
-        auto mulDecoded = Reflect::decodeWire<std::int32_t>(mulWire->span());
+        auto mulDecoded = Reflect::DecodeWire<std::int32_t>(mulWire->span());
         CHECK(mulDecoded.has_value() && *mulDecoded == 42);
     }
 
@@ -476,8 +462,8 @@ void testWorkerPoolAsyncAndAutomaticWireRpc() {
     CHECK(Bridge::Bridge::waitPluginIdle("ComputePlugin").has_value());
 }
 
-void testBoundedStreamsCoalescingAndSharedMemory() {
-    auto runtime = Core::Modules::Manager::getInstance().getModule<Core::Modules::BridgeRuntime>();
+void TestBoundedStreamsCoalescingAndSharedMemory() {
+    auto runtime = Core::Subsystems::SubsystemManager::getInstance().getSubsystem<Core::Subsystems::BridgeRuntime>();
     CHECK(static_cast<bool>(runtime));
 
     std::mutex                        rxMutex;
@@ -485,7 +471,7 @@ void testBoundedStreamsCoalescingAndSharedMemory() {
     std::vector<Reflect::BridgeValue> rendererReceived;
 
     struct CleanupGuard {
-        Core::Modules::BridgeRuntime* rt{};
+        Core::Subsystems::BridgeRuntime* rt{};
         ~CleanupGuard() {
             if (rt != nullptr) {
                 rt->clearRendererStreamSink();
@@ -640,30 +626,187 @@ void testBoundedStreamsCoalescingAndSharedMemory() {
     }
 }
 
+void TestJsThreadPolicySchemaSafetyAndRingWrapAround() {
+    auto runtime = Core::Subsystems::SubsystemManager::getInstance().getSubsystem<Core::Subsystems::BridgeRuntime>();
+    CHECK(static_cast<bool>(runtime));
+
+    std::atomic jsThreadExecCount{0};
+    struct CleanupGuard {
+        Core::Subsystems::BridgeRuntime* rt{};
+        ~CleanupGuard() {
+            if (rt != nullptr) {
+                rt->clearJsThreadDispatcher();
+            }
+            (void) Bridge::Bridge::clearPlugin("PolicyPlugin");
+            (void) Bridge::Bridge::waitPluginIdle("PolicyPlugin");
+        }
+    } cleanup{&*runtime};
+
+    std::atomic inSimulatedJsThread{false};
+    runtime->setJsThreadDispatcher(
+            [&](const std::function<void()>& task) {
+                ++jsThreadExecCount;
+                inSimulatedJsThread.store(true, std::memory_order_release);
+                if (task) {
+                    task();
+                }
+                inSimulatedJsThread.store(false, std::memory_order_release);
+                return true;
+            },
+            [&]() noexcept { return inSimulatedJsThread.load(std::memory_order_acquire); });
+
+    {
+        const Reflect::ScopedOwnerPlugin owner{"PolicyPlugin#ui"};
+        auto                             h = Bridge::Bridge::handle(
+                "jsOnlyAdd",
+                [&](const std::int32_t a, const std::int32_t b) -> std::int32_t {
+                    CHECK(inSimulatedJsThread.load(std::memory_order_acquire));
+                    return a + b;
+                },
+                Bridge::HandleOptions{
+                        .visibility = Bridge::Visibility::Public,
+                        .exposure   = Bridge::Exposure::Renderer,
+                        .execution  = Bridge::ExecutionPolicy::JsThread,
+                });
+        CHECK(h.has_value());
+
+        // Value-returned schema survives unregistration without UAF.
+        bool       needsSnapshot = true;
+        const auto schemaCopy =
+                runtime->lookupRpcSchema("PolicyPlugin#ui", "PolicyPlugin", "jsOnlyAdd", &needsSnapshot);
+        CHECK(schemaCopy.has_value());
+        CHECK(schemaCopy->paramTypes.size() == 2);
+        CHECK(!needsSnapshot);
+
+        auto reqFrame = Reflect::EncodeWireArgs(std::int32_t{10}, std::int32_t{25});
+        CHECK(reqFrame.has_value());
+        const auto syncWireRes = Bridge::Bridge::callWire("jsOnlyAdd", reqFrame->u8Span());
+        CHECK(!syncWireRes.has_value());
+        CHECK(syncWireRes.error().code ==
+              static_cast<std::int32_t>(Reflect::BridgeErrorCode::CrossThreadSyncCallForbidden));
+
+        const int  beforeWireAsync = jsThreadExecCount.load();
+        const auto asyncWireRes    = Bridge::Bridge::callWireAsync("jsOnlyAdd", reqFrame->u8Span()).get();
+        CHECK(asyncWireRes.has_value());
+        CHECK(jsThreadExecCount.load() == beforeWireAsync + 1);
+        const auto decodedSum = Reflect::DecodeWire<std::int32_t>(asyncWireRes->span());
+        CHECK(decodedSum.has_value() && *decodedSum == 35);
+
+        const int   beforeRenderer = jsThreadExecCount.load();
+        std::vector rendererArgs{Reflect::BridgeValue{std::int64_t{4}}, Reflect::BridgeValue{std::int64_t{8}}};
+        const auto  rendRes = runtime->invokeFromRenderer("PolicyPlugin", "jsOnlyAdd", rendererArgs)->wait();
+        CHECK(rendRes.has_value());
+        CHECK(jsThreadExecCount.load() == beforeRenderer + 1);
+        CHECK(std::get<std::int64_t>(rendRes->data) == 12);
+
+        const int                 beforeWireRenderer = jsThreadExecCount.load();
+        const auto                u8                 = reqFrame->u8Span();
+        std::vector<std::uint8_t> frameCopy{u8.begin(), u8.end()};
+        const auto                rendWireRes =
+                runtime->invokeWireFromRenderer("PolicyPlugin", "jsOnlyAdd", std::move(frameCopy))->wait();
+        CHECK(rendWireRes.has_value());
+        CHECK(jsThreadExecCount.load() == beforeWireRenderer + 1);
+
+        h->reset();
+        CHECK(schemaCopy->paramTypes.size() == 2);
+    }
+
+    {
+        const Reflect::ScopedOwnerPlugin owner{"PolicyPlugin#core"};
+
+        auto dropOld = Bridge::Bridge::createStream<int>("ringDropOldest",
+                                                         Bridge::StreamOptions{
+                                                                 .capacity     = 3,
+                                                                 .maxBatchSize = 2,
+                                                                 .overflow     = Bridge::OverflowPolicy::DropOldest,
+                                                         });
+        CHECK(dropOld.has_value());
+        for (int v = 1; v <= 7; ++v) {
+            CHECK(dropOld->push(v).has_value());
+        }
+        CHECK(dropOld->pending() == 3);
+        CHECK(dropOld->droppedCount() == 4);
+
+        std::mutex              m;
+        std::condition_variable cv;
+        std::vector<int>        received;
+        auto subOld = Bridge::Bridge::subscribe<int>("ringDropOldest", [&](const std::span<const int> batch) {
+            std::scoped_lock lock(m);
+            received.insert(received.end(), batch.begin(), batch.end());
+            cv.notify_all();
+        });
+        CHECK(subOld.has_value());
+        {
+            std::unique_lock lock(m);
+            CHECK(cv.wait_for(lock, std::chrono::seconds(3), [&] { return received.size() == 3; }));
+        }
+        CHECK(received == (std::vector<int>{5, 6, 7}));
+        subOld->reset();
+
+        auto dropNew = Bridge::Bridge::createStream<int>("ringDropNewest",
+                                                         Bridge::StreamOptions{
+                                                                 .capacity     = 3,
+                                                                 .maxBatchSize = 3,
+                                                                 .overflow     = Bridge::OverflowPolicy::DropNewest,
+                                                         });
+        CHECK(dropNew.has_value());
+        for (int v = 10; v <= 15; ++v) {
+            CHECK(dropNew->push(v).has_value());
+        }
+        CHECK(dropNew->pending() == 3);
+        CHECK(dropNew->droppedCount() == 3);
+
+        received.clear();
+        auto subNew = Bridge::Bridge::subscribe<int>("ringDropNewest", [&](const std::span<const int> batch) {
+            std::scoped_lock lock(m);
+            received.insert(received.end(), batch.begin(), batch.end());
+            cv.notify_all();
+        });
+        CHECK(subNew.has_value());
+        {
+            std::unique_lock lock(m);
+            CHECK(cv.wait_for(lock, std::chrono::seconds(3), [&] { return received.size() == 3; }));
+        }
+        CHECK(received == (std::vector<int>{10, 11, 12}));
+        subNew->reset();
+    }
+}
+
 } // namespace
 
 int main() {
-    auto& mgr = Core::Modules::Manager::getInstance();
-    try {
+    auto& mgr = Core::Subsystems::SubsystemManager::getInstance();
+    struct Guard {
+        Core::Subsystems::SubsystemManager& m;
+        bool                                active{false};
+        ~Guard() {
+            if (active) {
+                (void) m.destroy();
+            }
+        }
+    } guard{mgr};
+
+    return Test::RunSuite("CloverBridgeTests", [&] {
         const auto init = mgr.initialize();
         CHECK(init.has_value());
-        CHECK(mgr.registerModule<Core::Modules::EventRuntime>("EventRuntime", "Test EventRuntime").has_value());
-        CHECK(mgr.registerModule<Core::Modules::BridgeRuntime>("BridgeRuntime", "Test BridgeRuntime").has_value());
+        guard.active = true;
+        CHECK(mgr.registerSubsystem<Core::Subsystems::EventRuntime>("EventRuntime", "Test EventRuntime").has_value());
+        CHECK(mgr.registerSubsystem<Core::Subsystems::BridgeRuntime>(
+                         "BridgeRuntime",
+                         "Test BridgeRuntime",
+                         Core::Subsystems::SubsystemDeps<Core::Subsystems::EventRuntime>())
+                      .has_value());
         CHECK(mgr.loadAll().has_value());
         CHECK(mgr.enableAll().has_value());
 
-        testZeroCopyBuffersAndHotUnloadSafety();
-        testCloverWireCodecAndCrossLanguageHash();
-        testMixedPluginNamespaceVisibilityAndPeer();
-        testWorkerPoolAsyncAndAutomaticWireRpc();
-        testBoundedStreamsCoalescingAndSharedMemory();
+        TestZeroCopyBuffersAndHotUnloadSafety();
+        TestCloverWireCodecAndCrossLanguageHash();
+        TestMixedPluginNamespaceVisibilityAndPeer();
+        TestWorkerPoolAsyncAndAutomaticWireRpc();
+        TestBoundedStreamsCoalescingAndSharedMemory();
+        TestJsThreadPolicySchemaSafetyAndRingWrapAround();
 
+        guard.active = false;
         CHECK(mgr.destroy().has_value());
-        std::cout << "[PASS] CloverBridgeTests passed all " << gAssertions << " assertions.\n";
-        return 0;
-    } catch (const std::exception& ex) {
-        std::cerr << "[FATAL] " << ex.what() << "\n";
-        (void) mgr.destroy();
-        return 1;
-    }
+    });
 }

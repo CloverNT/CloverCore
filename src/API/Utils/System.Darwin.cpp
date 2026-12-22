@@ -1,5 +1,6 @@
 #include <CloverNT/API/Utils/System.hpp>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -16,11 +17,29 @@
 #include <time.h>
 #include <unistd.h>
 
+namespace CloverNT::Utils::System::Detail {
+
+namespace {
+    std::atomic<bool> gProcessTerminating{false};
+} // namespace
+
+void InitializeProcessShutdownProbe() noexcept {}
+
+void MarkProcessTerminating() noexcept {
+    gProcessTerminating.store(true, std::memory_order_release);
+}
+
+bool IsProcessShuttingDown() noexcept {
+    return gProcessTerminating.load(std::memory_order_acquire);
+}
+
+} // namespace CloverNT::Utils::System::Detail
+
 namespace CloverNT::Utils::System {
 
 namespace {
 
-    [[nodiscard]] auto toAbsolutePath(const char* const rawPath) -> std::filesystem::path {
+    [[nodiscard]] auto ToAbsolutePath(const char* const rawPath) -> std::filesystem::path {
         if (rawPath == nullptr || rawPath[0] == '\0') {
             return {};
         }
@@ -42,7 +61,7 @@ auto GetCurrentPlatformName() noexcept -> std::string_view {
 auto GetCurrentTimeWithMs() noexcept -> TimeWithMs {
     timespec    now{};
     std::time_t seconds      = 0;
-    auto        milliseconds = 0;
+    int         milliseconds = 0;
 
     if (clock_gettime(CLOCK_REALTIME, &now) == 0) {
         seconds      = now.tv_sec;
@@ -62,6 +81,20 @@ auto GetCurrentTimeWithMs() noexcept -> TimeWithMs {
             .second      = static_cast<std::uint16_t>(localTime.tm_sec),
             .millisecond = static_cast<std::uint16_t>(milliseconds),
     };
+}
+
+auto GetCurrentModuleHandle() noexcept -> ModuleHandle {
+    static int anchor = 0;
+    Dl_info    info{};
+    return ::dladdr(&anchor, &info) != 0 ? info.dli_fbase : nullptr;
+}
+
+auto GetModuleHandleOf(const void* address) noexcept -> ModuleHandle {
+    if (address == nullptr) {
+        return nullptr;
+    }
+    Dl_info info{};
+    return ::dladdr(address, &info) != 0 ? info.dli_fbase : nullptr;
 }
 
 auto GetModuleFilePath(const ModuleHandle module) -> std::filesystem::path {
@@ -84,13 +117,13 @@ auto GetModuleFilePath(const ModuleHandle module) -> std::filesystem::path {
     const std::uint32_t count = ::_dyld_image_count();
     for (std::uint32_t i = 0; i < count; ++i) {
         if (::_dyld_get_image_header(i) == module) {
-            return toAbsolutePath(::_dyld_get_image_name(i));
+            return ToAbsolutePath(::_dyld_get_image_name(i));
         }
     }
 
     Dl_info info{};
     if (::dladdr(module, &info) != 0 && info.dli_fname != nullptr) {
-        return toAbsolutePath(info.dli_fname);
+        return ToAbsolutePath(info.dli_fname);
     }
 
     for (std::uint32_t idx = count; idx > 0; --idx) {
@@ -105,7 +138,7 @@ auto GetModuleFilePath(const ModuleHandle module) -> std::filesystem::path {
         (void) ::dlclose(probe);
         if ((reinterpret_cast<std::uintptr_t>(probe) & ~std::uintptr_t{1}) ==
             (reinterpret_cast<std::uintptr_t>(module) & ~std::uintptr_t{1})) {
-            return toAbsolutePath(name);
+            return ToAbsolutePath(name);
         }
     }
     return {};
@@ -121,7 +154,7 @@ auto GetModuleDirectory(const ModuleHandle module) -> std::filesystem::path {
     Dl_info info{};
     if (const auto* address = module != nullptr ? module : reinterpret_cast<void*>(&GetModuleDirectory);
         ::dladdr(address, &info) != 0 && info.dli_fname != nullptr) {
-        if (const auto abs = toAbsolutePath(info.dli_fname); !abs.empty()) {
+        if (const auto abs = ToAbsolutePath(info.dli_fname); !abs.empty()) {
             return abs.parent_path();
         }
     }

@@ -1,11 +1,13 @@
 #include <CloverNT/API/HostEnv.hpp>
-#include <CloverNT/Core/Nt/Protocol/KernelPacketFallback.hpp>
 #include <CloverNT/Core/Nt/Protocol/MediaInspector.hpp>
-#include <CloverNT/Core/Nt/Services/NtEngineServiceBackend.hpp>
+#include <CloverNT/Core/Nt/Protocol/OidbClient.hpp>
+#include <CloverNT/Core/Nt/Services/ServiceCommon.hpp>
 #include <CloverNT/Core/Nt/Session/NtEventRouter.hpp>
 #include <CloverNT/Core/Nt/Session/NtKernelDispatcher.hpp>
 #include <CloverNT/Core/Nt/Store/NtStore.hpp>
 #include <CloverNT/Core/Nt/Store/ResourceResolver.hpp>
+#include <CloverNT/Nt/Services/GroupService.hpp>
+#include <CloverNT/Nt/Services/NtClient.hpp>
 
 #include <nlohmann/json.hpp>
 
@@ -18,41 +20,44 @@
 #include <stdexcept>
 #include <utility>
 
-namespace CloverNT::Core::NtEngine {
+namespace CloverNT::Nt {
+
+using namespace Core::Nt;
 
 namespace {
 
     [[nodiscard]] bool
-    isDeletedMemberObj(v8::Isolate* isolate, const v8::Local<v8::Context> ctx, const v8::Local<v8::Object> o) {
-        return toBool(isolate, getProp(ctx, o, "isDelete"), false);
+    IsDeletedMemberObj(v8::Isolate* isolate, const v8::Local<v8::Context> ctx, const v8::Local<v8::Object> o) {
+        return ToBool(isolate, GetProperty(ctx, o, "isDelete"), false);
     }
 
-    [[nodiscard]] auto parseGroupMemberObj(v8::Isolate*                 isolate,
+    [[nodiscard]] auto ParseGroupMemberObj(v8::Isolate*                 isolate,
                                            const v8::Local<v8::Context> ctx,
                                            const std::int64_t           groupId,
-                                           const v8::Local<v8::Object>  o) -> Nt::GroupMemberInfo {
-        Nt::GroupMemberInfo m{};
+                                           const v8::Local<v8::Object>  o) -> GroupMemberInfo {
+        GroupMemberInfo m{};
         m.groupId                = groupId;
-        m.uid                    = toUtf8(isolate, getProp(ctx, o, "uid"));
-        m.uin                    = toInt64(ctx, getProp(ctx, o, "uin"));
-        m.nickname               = toUtf8(isolate, getProp(ctx, o, "nick"));
-        m.card                   = toUtf8(isolate, getProp(ctx, o, "cardName"));
-        const int roleNum        = toInt32(ctx, getProp(ctx, o, "role"));
+        m.uid                    = ToUtf8(isolate, GetProperty(ctx, o, "uid"));
+        m.uin                    = ToInt64(ctx, GetProperty(ctx, o, "uin"));
+        m.nickname               = ToUtf8(isolate, GetProperty(ctx, o, "nick"));
+        m.card                   = ToUtf8(isolate, GetProperty(ctx, o, "cardName"));
+        const int roleNum        = ToInt32(ctx, GetProperty(ctx, o, "role"));
         m.role                   = roleNum == 4 ? "owner" : roleNum == 3 ? "admin" : "member";
-        m.specialTitle           = toUtf8(isolate, getProp(ctx, o, "memberSpecialTitle"));
-        m.specialTitleExpireTime = toInt64(ctx, getProp(ctx, o, "specialTitleExpireTime"));
-        m.joinTime               = toInt64(ctx, getProp(ctx, o, "joinTime"));
-        m.lastSpeakTime          = toInt64(ctx, getProp(ctx, o, "lastSpeakTime"));
-        m.shutUpTimestamp        = toInt64(ctx, getProp(ctx, o, "shutUpTime"));
-        m.level      = toInt32(ctx, getProp(ctx, o, "memberRealLevel"), toInt32(ctx, getProp(ctx, o, "memberLevel")));
-        m.unfriendly = (toInt32(ctx, getProp(ctx, o, "creditLevel"), 0) == 1);
+        m.specialTitle           = ToUtf8(isolate, GetProperty(ctx, o, "memberSpecialTitle"));
+        m.specialTitleExpireTime = ToInt64(ctx, GetProperty(ctx, o, "specialTitleExpireTime"));
+        m.joinTime               = ToInt64(ctx, GetProperty(ctx, o, "joinTime"));
+        m.lastSpeakTime          = ToInt64(ctx, GetProperty(ctx, o, "lastSpeakTime"));
+        m.shutUpTimestamp        = ToInt64(ctx, GetProperty(ctx, o, "shutUpTime"));
+        m.level =
+                ToInt32(ctx, GetProperty(ctx, o, "memberRealLevel"), ToInt32(ctx, GetProperty(ctx, o, "memberLevel")));
+        m.unfriendly = (ToInt32(ctx, GetProperty(ctx, o, "creditLevel"), 0) == 1);
         if (m.uin == 0 && !m.uid.empty()) {
-            m.uin = resolveUinFromKernelSync(isolate, ctx, m.uid);
+            m.uin = ResolveUinFromKernelSync(isolate, ctx, m.uid);
         } else if (m.uin > 0 && !m.uid.empty()) {
             NtStore::instance().recordUidUin(m.uid, m.uin);
         }
         if (m.uin > 0) {
-            m.avatarUrl = formatUserAvatarUrl(m.uin);
+            m.avatarUrl = FormatUserAvatarUrl(m.uin);
         }
         if (!m.uid.empty()) {
             (void) NtStore::instance().upsertGroupMemberSnapshot(groupId, m);
@@ -60,10 +65,10 @@ namespace {
         return m;
     }
 
-    void enrichMembersFromCachedProfilesSync(v8::Isolate*                      isolate,
-                                             const v8::Local<v8::Context>      ctx,
-                                             const std::int64_t                groupId,
-                                             std::vector<Nt::GroupMemberInfo>& out) {
+    void EnrichMembersFromCachedProfilesSync(v8::Isolate*                  isolate,
+                                             const v8::Local<v8::Context>  ctx,
+                                             const std::int64_t            groupId,
+                                             std::vector<GroupMemberInfo>& out) {
         if (out.empty()) {
             return;
         }
@@ -79,10 +84,10 @@ namespace {
             if (const auto profSvc = NtSessionBridge::instance().getService(isolate, ctx, "getProfileService");
                 !profSvc.IsEmpty()) {
                 v8::Local<v8::Value> pArgs[2] = {
-                        v8Str(isolate, "CloverCore"),
-                        makeV8StringArray(isolate, ctx, allUids),
+                        V8Str(isolate, "CloverCore"),
+                        MakeV8StringArray(isolate, ctx, allUids),
                 };
-                if (auto pm = callMethod(ctx, profSvc, "getCoreAndBaseInfo", pArgs); pm && !pm->IsEmpty()) {
+                if (auto pm = CallMethod(ctx, profSvc, "getCoreAndBaseInfo", pArgs); pm && !pm->IsEmpty()) {
                     profileMap = *pm;
                 }
             }
@@ -103,17 +108,17 @@ namespace {
         for (auto& m: out) {
             m.groupId = groupId;
             if (!profileMap.IsEmpty() && !m.uid.empty()) {
-                if (const auto pv = lookupV8MapOrObject(isolate, ctx, profileMap, m.uid);
+                if (const auto pv = LookupV8MapOrObject(isolate, ctx, profileMap, m.uid);
                     !pv.IsEmpty() && pv->IsObject()) {
                     const auto pObj = pv.As<v8::Object>();
-                    if (const auto baseVal = getProp(ctx, pObj, "baseInfo");
+                    if (const auto baseVal = GetProperty(ctx, pObj, "baseInfo");
                         !baseVal.IsEmpty() && baseVal->IsObject()) {
                         const auto base = baseVal.As<v8::Object>();
                         if (m.sex == 0) {
-                            m.sex = toInt32(ctx, getProp(ctx, base, "sex"), 0);
+                            m.sex = ToInt32(ctx, GetProperty(ctx, base, "sex"), 0);
                         }
                         if (m.age == 0) {
-                            m.age = toInt32(ctx, getProp(ctx, base, "age"), 0);
+                            m.age = ToInt32(ctx, GetProperty(ctx, base, "age"), 0);
                         }
                     }
                 }
@@ -123,94 +128,93 @@ namespace {
         }
     }
 
-    [[nodiscard]] auto extractMembersFromResult(v8::Isolate*                 isolate,
+    [[nodiscard]] auto ExtractMembersFromResult(v8::Isolate*                 isolate,
                                                 const v8::Local<v8::Context> ctx,
                                                 const std::int64_t           groupId,
                                                 const v8::Local<v8::Value>   v,
-                                                bool* outSawDeleted = nullptr) -> std::vector<Nt::GroupMemberInfo> {
-        std::vector<Nt::GroupMemberInfo> out;
+                                                bool* outSawDeleted = nullptr) -> std::vector<GroupMemberInfo> {
+        std::vector<GroupMemberInfo> out;
         if (!v->IsObject()) {
             return out;
         }
-        const auto resObj = getProp(ctx, v.As<v8::Object>(), "result");
+        const auto resObj = GetProperty(ctx, v.As<v8::Object>(), "result");
         if (resObj.IsEmpty() || !resObj->IsObject()) {
             return out;
         }
-        const auto infos = getProp(ctx, resObj.As<v8::Object>(), "infos");
-        forEachV8MapOrObject(isolate, ctx, infos, [&](const std::string&, const v8::Local<v8::Value> val) {
+        const auto infos = GetProperty(ctx, resObj.As<v8::Object>(), "infos");
+        ForEachV8MapOrObject(isolate, ctx, infos, [&](const std::string&, const v8::Local<v8::Value> val) {
             if (!val->IsObject()) {
                 return;
             }
             const auto valObj = val.As<v8::Object>();
-            if (isDeletedMemberObj(isolate, ctx, valObj)) {
+            if (IsDeletedMemberObj(isolate, ctx, valObj)) {
                 if (outSawDeleted != nullptr) {
                     *outSawDeleted = true;
                 }
                 return;
             }
-            out.push_back(parseGroupMemberObj(isolate, ctx, groupId, valObj));
+            out.push_back(ParseGroupMemberObj(isolate, ctx, groupId, valObj));
         });
-        enrichMembersFromCachedProfilesSync(isolate, ctx, groupId, out);
+        EnrichMembersFromCachedProfilesSync(isolate, ctx, groupId, out);
         return out;
     }
 
-    [[nodiscard]] auto requireGroupMemberUid(NtEngineServiceBackend& backend,
-                                             const std::int64_t      groupId,
-                                             const std::int64_t      userUin) -> Async::Future<std::string> {
+    [[nodiscard]] auto RequireGroupMemberUid(const std::int64_t groupId, const std::int64_t userUin)
+            -> Async::Future<std::string> {
         if (groupId <= 0 || userUin <= 0) {
-            co_return unexpected(
-                    makeError(ErrorCategory::Plugin, CommonErrorCode::InvalidArgument, "Invalid groupId or userUin"));
+            co_return Unexpected(
+                    MakeError(ErrorCategory::Plugin, CommonErrorCode::InvalidArgument, "Invalid groupId or userUin"));
         }
-        if (auto uid = co_await backend.resolveUid(userUin); uid && !uid->empty()) {
+        if (auto uid = co_await Client().user().resolveUid(userUin); uid && !uid->empty()) {
             co_return std::move(*uid);
         }
-        if (auto mem = co_await backend.getGroupMemberInfo(groupId, userUin, true);
+        if (auto mem = co_await Client().group().getMemberInfo(groupId, userUin, true);
             mem && *mem && !(*mem)->uid.empty()) {
             co_return std::move((*mem)->uid);
         }
-        co_return unexpected(makeError(ErrorCategory::General,
+        co_return Unexpected(MakeError(ErrorCategory::General,
                                        CommonErrorCode::NotFound,
                                        std::format("Member {} UID not found in group {}", userUin, groupId)));
     }
 
 } // namespace
 
-auto NtEngineServiceBackend::getGroupList(const bool forceRefresh) -> Async::Future<std::vector<Nt::GroupInfo>> {
+auto GroupService::getList(const bool forceRefresh) const -> Async::Future<std::vector<GroupInfo>> {
     if (!forceRefresh) {
         if (const auto cached = NtStore::instance().listGroups(); !cached.empty()) {
-            return Async::Future<std::vector<Nt::GroupInfo>>::resolved(cached);
+            return Async::Future<std::vector<GroupInfo>>::resolved(cached);
         }
     }
-    return NtSessionBridge::instance().runAsync<std::vector<Nt::GroupInfo>>(
-            [forceRefresh](v8::Isolate*                                      iso,
-                           const v8::Local<v8::Context>                      ctx,
-                           const Async::Promise<std::vector<Nt::GroupInfo>>& p) {
+    return NtSessionBridge::instance().runAsync<std::vector<GroupInfo>>(
+            [forceRefresh](v8::Isolate*                                  iso,
+                           const v8::Local<v8::Context>                  ctx,
+                           const Async::Promise<std::vector<GroupInfo>>& p) {
                 const auto grpSvc = NtSessionBridge::instance().getService(iso, ctx, "getGroupService");
                 if (grpSvc.IsEmpty()) {
-                    p.reject(makeError(
+                    p.reject(MakeError(
                             ErrorCategory::Plugin, CommonErrorCode::InvalidState, "GroupService unavailable"));
                     return;
                 }
                 auto                 waitFut = NtEventRouter::instance().awaitGroupListUpdate(iso, ctx, 5000);
                 v8::Local<v8::Value> args[1] = {v8::Boolean::New(iso, forceRefresh)};
-                const auto           res     = callMethod(ctx, grpSvc, "getGroupList", args);
+                const auto           res     = CallMethod(ctx, grpSvc, "getGroupList", args);
                 if (!res) {
                     NtEventRouter::instance().cancelGroupListUpdate(res.error());
                     p.reject(res.error());
                     return;
                 }
-                attachV8PromiseContinuation(
+                AttachV8PromiseContinuation(
                         iso,
                         ctx,
                         *res,
                         [iso, waitFut = std::move(waitFut), p](const v8::Local<v8::Context> c,
                                                                const v8::Local<v8::Value>   v) mutable {
-                            if (auto ok = checkNtCallResult(iso, c, v, "getGroupList"); !ok) {
+                            if (auto ok = CheckNtCallResult(iso, c, v, "getGroupList"); !ok) {
                                 NtEventRouter::instance().cancelGroupListUpdate(ok.error());
                                 p.reject(ok.error());
                                 return;
                             }
-                            waitFut.then([p](Expected<std::vector<Nt::GroupInfo>> evRes) mutable {
+                            waitFut.then([p](Expected<std::vector<GroupInfo>> evRes) mutable {
                                 if (evRes) {
                                     p.resolve(std::move(*evRes));
                                 } else {
@@ -220,15 +224,15 @@ auto NtEngineServiceBackend::getGroupList(const bool forceRefresh) -> Async::Fut
                         },
                         [p](const std::string& errStr) mutable {
                             const auto err =
-                                    makeError(ErrorCategory::General, CommonErrorCode::OperationFailed, errStr);
+                                    MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, errStr);
                             NtEventRouter::instance().cancelGroupListUpdate(err);
                             p.reject(err);
                         });
             });
 }
 
-auto NtEngineServiceBackend::getGroupInfo(const std::int64_t groupId, const bool forceRefresh)
-        -> Async::Future<std::optional<Nt::GroupInfo>> {
+auto GroupService::getInfo(const std::int64_t groupId, const bool forceRefresh) const
+        -> Async::Future<std::optional<GroupInfo>> {
     if (groupId <= 0) {
         co_return std::nullopt;
     }
@@ -239,26 +243,26 @@ auto NtEngineServiceBackend::getGroupInfo(const std::int64_t groupId, const bool
     }
 
     const auto grpCode          = std::to_string(groupId);
-    auto       queryBatchCached = [&]() -> Async::Future<std::optional<Nt::GroupInfo>> {
-        return callKernel<std::optional<Nt::GroupInfo>>(
+    auto       queryBatchCached = [&]() -> Async::Future<std::optional<GroupInfo>> {
+        return CallKernel<std::optional<GroupInfo>>(
                 "GroupService",
                 "batchQueryCachedGroupDetailInfo",
                 [grpCode](v8::Isolate* iso, const v8::Local<v8::Context> ctx, std::vector<v8::Local<v8::Value>>& args) {
                     const std::array codes = {grpCode};
                     const auto       req   = v8::Object::New(iso);
-                    setProp(ctx, req, "groupCodes", makeV8StringArray(iso, ctx, codes));
+                    SetProperty(ctx, req, "groupCodes", MakeV8StringArray(iso, ctx, codes));
                     args.emplace_back(req);
                 },
                 [](v8::Isolate*                 iso,
                    const v8::Local<v8::Context> c,
-                   const v8::Local<v8::Value>   bv) -> std::optional<Nt::GroupInfo> {
+                   const v8::Local<v8::Value>   bv) -> std::optional<GroupInfo> {
                     if (bv->IsObject()) {
-                        if (const auto items = getProp(c, bv.As<v8::Object>(), "items");
+                        if (const auto items = GetProperty(c, bv.As<v8::Object>(), "items");
                             items->IsArray() && items.As<v8::Array>()->Length() > 0) {
                             v8::Local<v8::Value> first;
                             if (items.As<v8::Array>()->Get(c, 0).ToLocal(&first) && first->IsObject()) {
                                 bool hasRole = false;
-                                if (auto parsed = parseGroupObject(iso, c, first.As<v8::Object>(), &hasRole);
+                                if (auto parsed = ParseGroupObject(iso, c, first.As<v8::Object>(), &hasRole);
                                     parsed.groupId > 0) {
                                     NtStore::instance().upsertGroup(parsed, hasRole);
                                     return NtStore::instance().getGroup(parsed.groupId).value_or(std::move(parsed));
@@ -276,37 +280,37 @@ auto NtEngineServiceBackend::getGroupInfo(const std::int64_t groupId, const bool
         }
     }
 
-    auto liveRes = co_await NtSessionBridge::instance().runAsync<std::optional<Nt::GroupInfo>>(
-            [groupId, grpCode](v8::Isolate*                                        iso,
-                               const v8::Local<v8::Context>                        ctx,
-                               const Async::Promise<std::optional<Nt::GroupInfo>>& p) {
+    auto liveRes = co_await NtSessionBridge::instance().runAsync<std::optional<GroupInfo>>(
+            [groupId, grpCode](v8::Isolate*                                    iso,
+                               const v8::Local<v8::Context>                    ctx,
+                               const Async::Promise<std::optional<GroupInfo>>& p) {
                 const auto grpSvc = NtSessionBridge::instance().getService(iso, ctx, "getGroupService");
                 if (grpSvc.IsEmpty()) {
-                    p.reject(makeError(
+                    p.reject(MakeError(
                             ErrorCategory::Plugin, CommonErrorCode::InvalidState, "GroupService unavailable"));
                     return;
                 }
                 auto waitFut = NtEventRouter::instance().awaitGroupDetailChange(iso, ctx, groupId, 3000);
-                v8::Local<v8::Value> args[2] = {v8Str(iso, grpCode),
+                v8::Local<v8::Value> args[2] = {V8Str(iso, grpCode),
                                                 v8::Integer::New(iso, 2 /* GroupInfoSource.kDataCard */)};
-                const auto           res     = callMethod(ctx, grpSvc, "getGroupDetailInfo", args);
+                const auto           res     = CallMethod(ctx, grpSvc, "getGroupDetailInfo", args);
                 if (!res) {
                     NtEventRouter::instance().cancelGroupDetailChange(groupId, res.error());
                     p.reject(res.error());
                     return;
                 }
-                attachV8PromiseContinuation(
+                AttachV8PromiseContinuation(
                         iso,
                         ctx,
                         *res,
                         [iso, groupId, waitFut = std::move(waitFut), p](const v8::Local<v8::Context> c,
                                                                         const v8::Local<v8::Value>   v) mutable {
-                            if (auto ok = checkNtCallResult(iso, c, v, "getGroupDetailInfo"); !ok) {
+                            if (auto ok = CheckNtCallResult(iso, c, v, "getGroupDetailInfo"); !ok) {
                                 NtEventRouter::instance().cancelGroupDetailChange(groupId, ok.error());
                                 p.reject(ok.error());
                                 return;
                             }
-                            waitFut.then([p](Expected<Nt::GroupInfo> evRes) mutable {
+                            waitFut.then([p](Expected<GroupInfo> evRes) mutable {
                                 if (evRes) {
                                     p.resolve(std::optional{std::move(*evRes)});
                                 } else {
@@ -316,66 +320,64 @@ auto NtEngineServiceBackend::getGroupInfo(const std::int64_t groupId, const bool
                         },
                         [groupId, p](const std::string& errStr) mutable {
                             const auto err =
-                                    makeError(ErrorCategory::General, CommonErrorCode::OperationFailed, errStr);
+                                    MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, errStr);
                             NtEventRouter::instance().cancelGroupDetailChange(groupId, err);
                             p.reject(err);
                         });
             });
     if (!liveRes) {
-        co_return unexpected(liveRes.error());
+        co_return Unexpected(liveRes.error());
     }
     if (*liveRes) {
         co_return std::move(*liveRes);
     }
     auto afterBatch = co_await queryBatchCached();
     if (!afterBatch) {
-        co_return unexpected(afterBatch.error());
+        co_return Unexpected(afterBatch.error());
     }
     co_return std::move(*afterBatch);
 }
 
-auto NtEngineServiceBackend::getGroupMemberList(const std::int64_t groupId, const bool forceRefresh)
-        -> Async::Future<std::vector<Nt::GroupMemberInfo>> {
-    return callKernel<std::vector<Nt::GroupMemberInfo>>(
+auto GroupService::getMemberList(const std::int64_t groupId, const bool forceRefresh) const
+        -> Async::Future<std::vector<GroupMemberInfo>> {
+    return CallKernel<std::vector<GroupMemberInfo>>(
             "GroupService",
             "getAllMemberList",
             [groupId, forceRefresh](v8::Isolate* iso, v8::Local<v8::Context>, std::vector<v8::Local<v8::Value>>& args) {
-                args.emplace_back(v8Str(iso, std::to_string(groupId)));
+                args.emplace_back(V8Str(iso, std::to_string(groupId)));
                 args.emplace_back(v8::Boolean::New(iso, forceRefresh));
             },
             [groupId](v8::Isolate* iso, const v8::Local<v8::Context> c, const v8::Local<v8::Value> v) {
-                return extractMembersFromResult(iso, c, groupId, v);
+                return ExtractMembersFromResult(iso, c, groupId, v);
             });
 }
 
-auto NtEngineServiceBackend::getGroupMemberInfo(const std::int64_t groupId,
-                                                const std::int64_t userUin,
-                                                const bool         forceRefresh)
-        -> Async::Future<std::optional<Nt::GroupMemberInfo>> {
+auto GroupService::getMemberInfo(const std::int64_t groupId, const std::int64_t userUin, const bool forceRefresh) const
+        -> Async::Future<std::optional<GroupMemberInfo>> {
     if (groupId <= 0 || userUin <= 0) {
         co_return std::nullopt;
     }
-    if (auto uid = co_await resolveUid(userUin); uid && !uid->empty()) {
+    if (auto uid = co_await Client().user().resolveUid(userUin); uid && !uid->empty()) {
         struct SingleLookup {
-            std::optional<Nt::GroupMemberInfo> member;
-            bool                               sawDeleted{false};
+            std::optional<GroupMemberInfo> member;
+            bool                           sawDeleted{false};
         };
-        auto singleRes = co_await callKernel<SingleLookup>(
+        auto singleRes = co_await CallKernel<SingleLookup>(
                 "GroupService",
                 "getMemberInfoForMqq",
                 [groupId, targetUid = *uid, forceRefresh](
                         v8::Isolate* iso, const v8::Local<v8::Context> ctx, std::vector<v8::Local<v8::Value>>& args) {
                     const std::array uids = {targetUid};
-                    args.emplace_back(v8Str(iso, std::to_string(groupId)));
-                    args.emplace_back(makeV8StringArray(iso, ctx, uids));
+                    args.emplace_back(V8Str(iso, std::to_string(groupId)));
+                    args.emplace_back(MakeV8StringArray(iso, ctx, uids));
                     args.emplace_back(v8::Boolean::New(iso, forceRefresh));
                 },
                 [groupId, userUin](v8::Isolate* iso, const v8::Local<v8::Context> c, const v8::Local<v8::Value> v) {
                     SingleLookup res{};
-                    if (auto list = extractMembersFromResult(iso, c, groupId, v, &res.sawDeleted); !list.empty()) {
+                    if (auto list = ExtractMembersFromResult(iso, c, groupId, v, &res.sawDeleted); !list.empty()) {
                         if (list[0].uin == 0) {
                             list[0].uin       = userUin;
-                            list[0].avatarUrl = formatUserAvatarUrl(userUin);
+                            list[0].avatarUrl = FormatUserAvatarUrl(userUin);
                         }
                         res.member = std::move(list[0]);
                     }
@@ -391,9 +393,9 @@ auto NtEngineServiceBackend::getGroupMemberInfo(const std::int64_t groupId,
         }
     }
 
-    auto list = co_await getGroupMemberList(groupId, forceRefresh);
+    auto list = co_await getMemberList(groupId, forceRefresh);
     if (!list) {
-        co_return unexpected(list.error());
+        co_return Unexpected(list.error());
     }
     for (auto& m: *list) {
         if (m.uin == userUin) {
@@ -403,14 +405,14 @@ auto NtEngineServiceBackend::getGroupMemberInfo(const std::int64_t groupId,
     co_return std::nullopt;
 }
 
-auto NtEngineServiceBackend::searchGroupMembers(const std::int64_t groupId, const std::string keyword)
-        -> Async::Future<std::vector<Nt::GroupMemberInfo>> {
+auto GroupService::searchMembers(const std::int64_t groupId, std::string keyword) const
+        -> Async::Future<std::vector<GroupMemberInfo>> {
     if (groupId <= 0) {
-        co_return unexpected(makeError(ErrorCategory::Plugin, CommonErrorCode::InvalidArgument, "Invalid groupId"));
+        co_return Unexpected(MakeError(ErrorCategory::Plugin, CommonErrorCode::InvalidArgument, "Invalid groupId"));
     }
-    auto all = co_await getGroupMemberList(groupId, false);
+    auto all = co_await getMemberList(groupId, false);
     if (!all) {
-        co_return unexpected(all.error());
+        co_return Unexpected(all.error());
     }
     if (keyword.empty()) {
         co_return std::move(*all);
@@ -429,7 +431,7 @@ auto NtEngineServiceBackend::searchGroupMembers(const std::int64_t groupId, cons
         return !field.empty() && toLowerAscii(field).find(needle) != std::string::npos;
     };
 
-    std::vector<Nt::GroupMemberInfo> filtered;
+    std::vector<GroupMemberInfo> filtered;
     for (auto& m: *all) {
         const auto uinStr = m.uin > 0 ? std::to_string(m.uin) : std::string{};
         if (matchField(m.nickname) || matchField(m.card) || matchField(m.specialTitle) || matchField(uinStr) ||
@@ -440,17 +442,17 @@ auto NtEngineServiceBackend::searchGroupMembers(const std::int64_t groupId, cons
     co_return filtered;
 }
 
-auto NtEngineServiceBackend::getGroupShutUpMemberList(const std::int64_t groupId)
-        -> Async::Future<std::vector<Nt::GroupMemberInfo>> {
+auto GroupService::getShutUpMemberList(const std::int64_t groupId) const
+        -> Async::Future<std::vector<GroupMemberInfo>> {
     if (groupId <= 0) {
-        co_return unexpected(makeError(ErrorCategory::Plugin, CommonErrorCode::InvalidArgument, "Invalid groupId"));
+        co_return Unexpected(MakeError(ErrorCategory::Plugin, CommonErrorCode::InvalidArgument, "Invalid groupId"));
     }
-    auto all = co_await getGroupMemberList(groupId, true);
+    auto all = co_await getMemberList(groupId, true);
     if (!all) {
-        co_return unexpected(all.error());
+        co_return Unexpected(all.error());
     }
-    const auto                       now = nowUnixSeconds();
-    std::vector<Nt::GroupMemberInfo> muted;
+    const auto                   now = NowUnixSeconds();
+    std::vector<GroupMemberInfo> muted;
     for (auto& m: *all) {
         if (m.shutUpTimestamp > now) {
             muted.push_back(std::move(m));
@@ -459,54 +461,53 @@ auto NtEngineServiceBackend::getGroupShutUpMemberList(const std::int64_t groupId
     co_return muted;
 }
 
-auto NtEngineServiceBackend::getGroupRemainAtAllCount(const std::int64_t groupId)
-        -> Async::Future<Nt::GroupAtAllRemainInfo> {
-    return callKernel<Nt::GroupAtAllRemainInfo>(
+auto GroupService::getRemainAtAllCount(const std::int64_t groupId) const -> Async::Future<GroupAtAllRemainInfo> {
+    return CallKernel<GroupAtAllRemainInfo>(
             "GroupService",
             "getGroupRemainAtTimes",
             [groupId](v8::Isolate* iso, v8::Local<v8::Context>, std::vector<v8::Local<v8::Value>>& args) {
-                args.emplace_back(v8Str(iso, std::to_string(groupId)));
+                args.emplace_back(V8Str(iso, std::to_string(groupId)));
             },
             [](v8::Isolate* iso, const v8::Local<v8::Context> ctx, const v8::Local<v8::Value> val) {
-                Nt::GroupAtAllRemainInfo info{};
+                GroupAtAllRemainInfo info{};
                 if (!val->IsObject()) {
                     return info;
                 }
-                const auto atVal = getProp(ctx, val.As<v8::Object>(), "atInfo");
+                const auto atVal = GetProperty(ctx, val.As<v8::Object>(), "atInfo");
                 if (atVal.IsEmpty() || !atVal->IsObject()) {
                     return info;
                 }
                 const auto atObj              = atVal.As<v8::Object>();
-                info.canAtAll                 = toBool(iso, getProp(ctx, atObj, "canAtAll"), false);
-                info.remainAtAllCountForUin   = toInt32(ctx, getProp(ctx, atObj, "RemainAtAllCountForUin"), 0);
-                info.remainAtAllCountForGroup = toInt32(ctx, getProp(ctx, atObj, "RemainAtAllCountForGroup"), 0);
+                info.canAtAll                 = ToBool(iso, GetProperty(ctx, atObj, "canAtAll"), false);
+                info.remainAtAllCountForUin   = ToInt32(ctx, GetProperty(ctx, atObj, "RemainAtAllCountForUin"), 0);
+                info.remainAtAllCountForGroup = ToInt32(ctx, GetProperty(ctx, atObj, "RemainAtAllCountForGroup"), 0);
                 return info;
             });
 }
 
-auto NtEngineServiceBackend::kickGroupMember(const std::int64_t groupId,
-                                             const std::int64_t userUin,
-                                             const bool         rejectAddAgain,
-                                             std::string        reason) -> Async::Future<void> {
-    auto uid = co_await requireGroupMemberUid(*this, groupId, userUin);
+auto GroupService::kickMember(const std::int64_t groupId,
+                              const std::int64_t userUin,
+                              const bool         rejectAddAgain,
+                              std::string        reason) const -> Async::Future<> {
+    auto uid = co_await RequireGroupMemberUid(groupId, userUin);
     if (!uid) {
-        throw std::runtime_error(uid.error().message);
+        co_return Unexpected(uid.error());
     }
-    auto r = co_await callKernel<int>(
+    auto r = co_await CallKernel<int>(
             "GroupService",
             "kickMember",
             [groupId, targetUid = *uid, rejectAddAgain, reason = std::move(reason)](
                     v8::Isolate* iso, const v8::Local<v8::Context> ctx, std::vector<v8::Local<v8::Value>>& args) {
                 const std::array uids = {targetUid};
-                args.emplace_back(v8Str(iso, std::to_string(groupId)));
-                args.emplace_back(makeV8StringArray(iso, ctx, uids));
+                args.emplace_back(V8Str(iso, std::to_string(groupId)));
+                args.emplace_back(MakeV8StringArray(iso, ctx, uids));
                 args.emplace_back(v8::Boolean::New(iso, rejectAddAgain));
-                args.emplace_back(v8Str(iso, reason));
+                args.emplace_back(V8Str(iso, reason));
             },
             [targetUid = *uid](
                     v8::Isolate* iso, const v8::Local<v8::Context> c, const v8::Local<v8::Value> v) -> Expected<int> {
                 if (v->IsObject()) {
-                    if (const auto rlVal = getProp(c, v.As<v8::Object>(), "resultList"); rlVal->IsArray()) {
+                    if (const auto rlVal = GetProperty(c, v.As<v8::Object>(), "resultList"); rlVal->IsArray()) {
                         const auto arr = rlVal.As<v8::Array>();
                         for (std::uint32_t i = 0; i < arr->Length(); ++i) {
                             v8::Local<v8::Value> item;
@@ -514,10 +515,10 @@ auto NtEngineServiceBackend::kickGroupMember(const std::int64_t groupId,
                                 continue;
                             }
                             const auto io      = item.As<v8::Object>();
-                            const auto itemUid = toUtf8(iso, getProp(c, io, "uid"));
-                            if (const auto itemRes = toInt32(c, getProp(c, io, "result"), 0);
+                            const auto itemUid = ToUtf8(iso, GetProperty(c, io, "uid"));
+                            if (const auto itemRes = ToInt32(c, GetProperty(c, io, "result"), 0);
                                 (itemUid.empty() || itemUid == targetUid) && itemRes != 0) {
-                                return unexpected(makeError(
+                                return Unexpected(MakeError(
                                         ErrorCategory::General,
                                         CommonErrorCode::OperationFailed,
                                         std::format("kickMember failed for {}: result={}", targetUid, itemRes)));
@@ -528,238 +529,235 @@ auto NtEngineServiceBackend::kickGroupMember(const std::int64_t groupId,
                 return 0;
             });
     if (!r) {
-        throw std::runtime_error(r.error().message);
+        co_return Unexpected(r.error());
     }
+    co_return {};
 }
 
-auto NtEngineServiceBackend::muteGroupMember(const std::int64_t groupId,
-                                             const std::int64_t userUin,
-                                             const std::int32_t durationSeconds) -> Async::Future<void> {
-    auto uid = co_await requireGroupMemberUid(*this, groupId, userUin);
+auto GroupService::muteMember(const std::int64_t groupId,
+                              const std::int64_t userUin,
+                              const std::int32_t durationSeconds) const -> Async::Future<> {
+    auto uid = co_await RequireGroupMemberUid(groupId, userUin);
     if (!uid) {
-        throw std::runtime_error(uid.error().message);
+        co_return Unexpected(uid.error());
     }
-    if (auto r = co_await callKernelVoid(
+    if (auto r = co_await CallKernelVoid(
                 "GroupService",
                 "setMemberShutUp",
                 [groupId, targetUid = *uid, durationSeconds](
                         v8::Isolate* iso, const v8::Local<v8::Context> ctx, std::vector<v8::Local<v8::Value>>& args) {
                     const auto memItem = v8::Object::New(iso);
-                    setPropStr(ctx, memItem, "uid", targetUid);
-                    setPropInt(ctx, memItem, "timeStamp", durationSeconds > 0 ? durationSeconds : 0);
+                    SetPropertyStr(ctx, memItem, "uid", targetUid);
+                    SetPropertyInt(ctx, memItem, "timeStamp", durationSeconds > 0 ? durationSeconds : 0);
                     const auto memList = v8::Array::New(iso, 1);
                     (void) memList->Set(ctx, 0, memItem);
-                    args.emplace_back(v8Str(iso, std::to_string(groupId)));
+                    args.emplace_back(V8Str(iso, std::to_string(groupId)));
                     args.emplace_back(memList);
                 });
         !r) {
-        throw std::runtime_error(r.error().message);
+        co_return Unexpected(r.error());
     }
+    co_return {};
 }
 
-auto NtEngineServiceBackend::muteGroupAll(const std::int64_t groupId, const bool enable) -> Async::Future<void> {
-    return callKernelVoid(
+auto GroupService::muteAll(const std::int64_t groupId, const bool enable) const -> Async::Future<> {
+    return CallKernelVoid(
             "GroupService",
             "setGroupShutUp",
             [groupId, enable](v8::Isolate* iso, v8::Local<v8::Context>, std::vector<v8::Local<v8::Value>>& args) {
-                args.emplace_back(v8Str(iso, std::to_string(groupId)));
+                args.emplace_back(V8Str(iso, std::to_string(groupId)));
                 args.emplace_back(v8::Boolean::New(iso, enable));
             });
 }
 
-auto NtEngineServiceBackend::setGroupAdmin(const std::int64_t groupId, const std::int64_t userUin, const bool enable)
-        -> Async::Future<void> {
-    auto uid = co_await requireGroupMemberUid(*this, groupId, userUin);
+auto GroupService::setAdmin(const std::int64_t groupId, const std::int64_t userUin, const bool enable) const
+        -> Async::Future<> {
+    auto uid = co_await RequireGroupMemberUid(groupId, userUin);
     if (!uid) {
-        throw std::runtime_error(uid.error().message);
+        co_return Unexpected(uid.error());
     }
-    if (auto r = co_await callKernelVoid("GroupService",
+    if (auto r = co_await CallKernelVoid("GroupService",
                                          "modifyMemberRole",
                                          [groupId, targetUid = *uid, enable](v8::Isolate* iso,
                                                                              v8::Local<v8::Context>,
                                                                              std::vector<v8::Local<v8::Value>>& args) {
-                                             args.emplace_back(v8Str(iso, std::to_string(groupId)));
-                                             args.emplace_back(v8Str(iso, targetUid));
+                                             args.emplace_back(V8Str(iso, std::to_string(groupId)));
+                                             args.emplace_back(V8Str(iso, targetUid));
                                              args.emplace_back(v8::Integer::New(iso, enable ? 3 : 2));
                                          });
         !r) {
-        throw std::runtime_error(r.error().message);
+        co_return Unexpected(r.error());
     }
+    co_return {};
 }
 
-auto NtEngineServiceBackend::transferGroup(const std::int64_t groupId, const std::int64_t targetUin)
-        -> Async::Future<void> {
-    auto newOwnerUid = co_await requireGroupMemberUid(*this, groupId, targetUin);
+auto GroupService::transferGroup(const std::int64_t groupId, const std::int64_t targetUin) const -> Async::Future<> {
+    auto newOwnerUid = co_await RequireGroupMemberUid(groupId, targetUin);
     if (!newOwnerUid) {
-        throw std::runtime_error(newOwnerUid.error().message);
+        co_return Unexpected(newOwnerUid.error());
     }
     std::string oldOwnerUid = NtStore::instance().getSelfAccount().uid;
     if (oldOwnerUid.empty()) {
-        if (auto selfRes = co_await getSelfInfo(); selfRes && !selfRes->uid.empty()) {
+        if (auto selfRes = co_await Client().auth().getSelfInfo(); selfRes && !selfRes->uid.empty()) {
             oldOwnerUid = std::move(selfRes->uid);
         }
     }
     if (oldOwnerUid.empty()) {
-        if (auto grp = co_await getGroupInfo(groupId, false); grp && *grp && !(*grp)->ownerUid.empty()) {
+        if (auto grp = co_await getInfo(groupId, false); grp && *grp && !(*grp)->ownerUid.empty()) {
             oldOwnerUid = std::move((*grp)->ownerUid);
         }
     }
     if (oldOwnerUid.empty()) {
-        throw std::runtime_error("current owner uid unavailable");
+        co_return Unexpected(ErrorCategory::Nt, CommonErrorCode::InvalidState, "current owner uid unavailable");
     }
-    if (auto r = co_await callKernelVoid(
+    if (auto r = co_await CallKernelVoid(
                 "GroupService",
                 "transferGroup",
                 [groupId, oldUid = std::move(oldOwnerUid), newUid = *newOwnerUid](
                         v8::Isolate* iso, v8::Local<v8::Context>, std::vector<v8::Local<v8::Value>>& args) {
-                    args.emplace_back(v8Str(iso, std::to_string(groupId)));
-                    args.emplace_back(v8Str(iso, oldUid));
-                    args.emplace_back(v8Str(iso, newUid));
+                    args.emplace_back(V8Str(iso, std::to_string(groupId)));
+                    args.emplace_back(V8Str(iso, oldUid));
+                    args.emplace_back(V8Str(iso, newUid));
                 });
         !r) {
-        throw std::runtime_error(r.error().message);
+        co_return Unexpected(r.error());
     }
+    co_return {};
 }
 
-auto NtEngineServiceBackend::setGroupCard(const std::int64_t groupId, const std::int64_t userUin, std::string card)
-        -> Async::Future<void> {
-    auto uid = co_await requireGroupMemberUid(*this, groupId, userUin);
+auto GroupService::setCard(const std::int64_t groupId, const std::int64_t userUin, std::string card) const
+        -> Async::Future<> {
+    auto uid = co_await RequireGroupMemberUid(groupId, userUin);
     if (!uid) {
-        throw std::runtime_error(uid.error().message);
+        co_return Unexpected(uid.error());
     }
-    if (auto r = co_await callKernelVoid(
+    if (auto r = co_await CallKernelVoid(
                 "GroupService",
                 "modifyMemberCardName",
                 [groupId, targetUid = *uid, card = std::move(card)](
                         v8::Isolate* iso, v8::Local<v8::Context>, std::vector<v8::Local<v8::Value>>& args) {
-                    args.emplace_back(v8Str(iso, std::to_string(groupId)));
-                    args.emplace_back(v8Str(iso, targetUid));
-                    args.emplace_back(v8Str(iso, card));
+                    args.emplace_back(V8Str(iso, std::to_string(groupId)));
+                    args.emplace_back(V8Str(iso, targetUid));
+                    args.emplace_back(V8Str(iso, card));
                 });
         !r) {
-        throw std::runtime_error(r.error().message);
+        co_return Unexpected(r.error());
     }
+    co_return {};
 }
 
-auto NtEngineServiceBackend::setGroupSpecialTitle(const std::int64_t groupId,
-                                                  const std::int64_t userUin,
-                                                  std::string        specialTitle,
-                                                  const std::int64_t durationSeconds) -> Async::Future<void> {
-    auto uid = co_await requireGroupMemberUid(*this, groupId, userUin);
+auto GroupService::setSpecialTitle(const std::int64_t groupId,
+                                   const std::int64_t userUin,
+                                   std::string        specialTitle,
+                                   const std::int64_t durationSeconds) const -> Async::Future<> {
+    auto uid = co_await RequireGroupMemberUid(groupId, userUin);
     if (!uid) {
-        throw std::runtime_error(uid.error().message);
+        co_return Unexpected(uid.error());
     }
-    if (auto r = co_await PacketFallback::setGroupSpecialTitle0x8fc_2(
-                groupId, *uid, std::move(specialTitle), durationSeconds);
-        !r) {
-        throw std::runtime_error(r.error().message);
-    }
+    co_return co_await Protocol::SetGroupSpecialTitle0x8fc_2(groupId, *uid, std::move(specialTitle), durationSeconds);
 }
 
-auto NtEngineServiceBackend::setGroupIdentityTitleInfo(const std::int64_t groupId,
-                                                       const std::int64_t userUin,
-                                                       const std::int32_t titleId,
-                                                       const std::string  titleText) -> Async::Future<void> {
-    (void) titleText;
+auto GroupService::setIdentityTitleInfo(const std::int64_t groupId,
+                                        const std::int64_t userUin,
+                                        const std::int32_t titleId) const -> Async::Future<> {
     if (groupId <= 0) {
-        return Async::Future<void>::rejected(
-                makeError(ErrorCategory::Plugin, CommonErrorCode::InvalidArgument, "Invalid groupId"));
+        return Async::Future<>::rejected(
+                MakeError(ErrorCategory::Plugin, CommonErrorCode::InvalidArgument, "Invalid groupId"));
     }
     if (const auto self = NtStore::instance().getSelfAccount(); userUin > 0 && self.uin > 0 && userUin != self.uin) {
-        return Async::Future<void>::rejected(
-                makeError(ErrorCategory::Plugin,
+        return Async::Future<>::rejected(
+                MakeError(ErrorCategory::Plugin,
                           CommonErrorCode::InvalidArgument,
                           "setIdentityTitleInfo only applies to self; use setGroupSpecialTitle for other members"));
     }
-    return callKernelVoid("GroupService",
+    return CallKernelVoid("GroupService",
                           "setIdentityTitleInfo",
                           [groupId, titleId](v8::Isolate*                       iso,
                                              const v8::Local<v8::Context>       ctx,
                                              std::vector<v8::Local<v8::Value>>& args) {
                               const auto req = v8::Object::New(iso);
-                              setPropStr(ctx, req, "groupId", std::to_string(groupId));
-                              setPropInt(ctx, req, "titleId", titleId);
+                              SetPropertyStr(ctx, req, "groupId", std::to_string(groupId));
+                              SetPropertyInt(ctx, req, "titleId", titleId);
                               args.emplace_back(req);
                           });
 }
 
-auto NtEngineServiceBackend::setGroupName(const std::int64_t groupId, std::string groupName) -> Async::Future<void> {
+auto GroupService::setName(const std::int64_t groupId, std::string groupName) const -> Async::Future<> {
     const bool isConf = NtStore::instance().isGroupConf(groupId);
-    return callKernelVoid("GroupService",
+    return CallKernelVoid("GroupService",
                           "modifyGroupName",
                           [groupId, name = std::move(groupName), isConf](
                                   v8::Isolate* iso, v8::Local<v8::Context>, std::vector<v8::Local<v8::Value>>& args) {
-                              args.emplace_back(v8Str(iso, std::to_string(groupId)));
-                              args.emplace_back(v8Str(iso, name));
+                              args.emplace_back(V8Str(iso, std::to_string(groupId)));
+                              args.emplace_back(V8Str(iso, name));
                               args.emplace_back(v8::Boolean::New(iso, isConf));
                           });
 }
 
-auto NtEngineServiceBackend::setGroupRemark(const std::int64_t groupId, std::string remark) -> Async::Future<void> {
-    return callKernelVoid("GroupService",
+auto GroupService::setRemark(const std::int64_t groupId, std::string remark) const -> Async::Future<> {
+    return CallKernelVoid("GroupService",
                           "modifyGroupRemark",
                           [groupId, remark = std::move(remark)](
                                   v8::Isolate* iso, v8::Local<v8::Context>, std::vector<v8::Local<v8::Value>>& args) {
-                              args.emplace_back(v8Str(iso, std::to_string(groupId)));
-                              args.emplace_back(v8Str(iso, remark));
+                              args.emplace_back(V8Str(iso, std::to_string(groupId)));
+                              args.emplace_back(V8Str(iso, remark));
                           });
 }
 
-auto NtEngineServiceBackend::setGroupMsgMask(const std::int64_t groupId, const std::int32_t maskType)
-        -> Async::Future<void> {
-    return callKernelVoid(
+auto GroupService::setMsgMask(const std::int64_t groupId, const std::int32_t maskType) const -> Async::Future<> {
+    return CallKernelVoid(
             "GroupService",
             "setGroupMsgMask",
             [groupId, maskType](v8::Isolate* iso, v8::Local<v8::Context>, std::vector<v8::Local<v8::Value>>& args) {
-                args.emplace_back(v8Str(iso, std::to_string(groupId)));
+                args.emplace_back(V8Str(iso, std::to_string(groupId)));
                 args.emplace_back(v8::Integer::New(iso, maskType));
             });
 }
 
-auto NtEngineServiceBackend::setGroupTop(const std::int64_t groupId, const bool isTop) -> Async::Future<void> {
-    return callKernelVoid(
+auto GroupService::setTop(const std::int64_t groupId, const bool isTop) const -> Async::Future<> {
+    return CallKernelVoid(
             "GroupService",
             "setTop",
             [groupId, isTop](v8::Isolate* iso, v8::Local<v8::Context>, std::vector<v8::Local<v8::Value>>& args) {
-                args.emplace_back(v8Str(iso, std::to_string(groupId)));
+                args.emplace_back(V8Str(iso, std::to_string(groupId)));
                 args.emplace_back(v8::Boolean::New(iso, isTop));
             });
 }
 
-auto NtEngineServiceBackend::setGroupAvatar(const std::int64_t groupId, std::string imageFile) -> Async::Future<void> {
-    auto resolved = resolveMediaResource(imageFile, "jpg");
+auto GroupService::setAvatar(const std::int64_t groupId, std::string imageFile) const -> Async::Future<> {
+    auto resolved = co_await ResolveMediaResourceAsync(std::move(imageFile), "jpg");
     if (!resolved) {
         throw std::runtime_error(resolved.error().message);
     }
-    const auto localPath = pathToUtf8(resolved->localPath);
-    if (auto res = co_await callKernelVoid("GroupService",
+    const auto localPath = PathToUtf8(resolved->localPath);
+    if (auto res = co_await CallKernelVoid("GroupService",
                                            "setHeader",
                                            [groupId, localPath](v8::Isolate* iso,
                                                                 v8::Local<v8::Context>,
                                                                 std::vector<v8::Local<v8::Value>>& args) {
-                                               args.emplace_back(v8Str(iso, std::to_string(groupId)));
-                                               args.emplace_back(v8Str(iso, localPath));
+                                               args.emplace_back(V8Str(iso, std::to_string(groupId)));
+                                               args.emplace_back(V8Str(iso, localPath));
                                            });
         !res) {
         throw std::runtime_error(res.error().message);
     }
-    co_return;
+    co_return {};
 }
 
-auto NtEngineServiceBackend::quitGroup(const std::int64_t groupId) -> Async::Future<void> {
-    return callKernelVoid("GroupService",
+auto GroupService::quit(const std::int64_t groupId) const -> Async::Future<> {
+    return CallKernelVoid("GroupService",
                           "quitGroup",
                           [groupId](v8::Isolate* iso, v8::Local<v8::Context>, std::vector<v8::Local<v8::Value>>& args) {
-                              args.emplace_back(v8Str(iso, std::to_string(groupId)));
+                              args.emplace_back(V8Str(iso, std::to_string(groupId)));
                           });
 }
 
-auto NtEngineServiceBackend::dismissGroup(const std::int64_t groupId) -> Async::Future<void> {
-    return callKernelVoid("GroupService",
+auto GroupService::dismiss(const std::int64_t groupId) const -> Async::Future<> {
+    return CallKernelVoid("GroupService",
                           "destroyGroup",
                           [groupId](v8::Isolate* iso, v8::Local<v8::Context>, std::vector<v8::Local<v8::Value>>& args) {
-                              args.emplace_back(v8Str(iso, std::to_string(groupId)));
+                              args.emplace_back(V8Str(iso, std::to_string(groupId)));
                           });
 }
 
-} // namespace CloverNT::Core::NtEngine
+} // namespace CloverNT::Nt

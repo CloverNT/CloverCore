@@ -31,7 +31,7 @@ namespace LogProtocol {
     inline constexpr std::string_view DefaultTitle = "QQNT";
     inline constexpr std::string_view ColorReset   = "\033[0m";
 
-    [[nodiscard]] constexpr auto levelColor(const LogLevel level) -> std::string_view {
+    [[nodiscard]] constexpr auto LevelColor(const LogLevel level) -> std::string_view {
         switch (level) {
         case LogLevel::Debug:
             return "\033[36m";
@@ -47,7 +47,7 @@ namespace LogProtocol {
         return ColorReset;
     }
 
-    [[nodiscard]] constexpr auto levelName(const LogLevel level) -> std::string_view {
+    [[nodiscard]] constexpr auto LevelName(const LogLevel level) -> std::string_view {
         switch (level) {
         case LogLevel::Debug:
             return "DBG";
@@ -63,12 +63,11 @@ namespace LogProtocol {
         return "UNK";
     }
 
-    [[nodiscard]] inline auto formatTimestamp(const Utils::System::TimeWithMs time) -> std::string {
+    [[nodiscard]] inline auto FormatTimestamp(const Utils::System::TimeWithMs time) -> std::string {
         return std::format("{:02}:{:02}:{:02}.{:03}", time.hour, time.minute, time.second, time.millisecond);
     }
 
-    // <SOH><level><title><STX><text>
-    [[nodiscard]] inline auto encode(const LogLevel level, const std::string_view title, const std::string_view text)
+    [[nodiscard]] inline auto Encode(const LogLevel level, const std::string_view title, const std::string_view text)
             -> std::string {
         std::string line;
         line.reserve(title.size() + text.size() + 3);
@@ -81,13 +80,13 @@ namespace LogProtocol {
     }
 
     struct Decoded {
-        bool             tagged{}; // false for raw output without our marker (e.g. QQ's own stdout)
+        bool             tagged{};
         LogLevel         level{LogLevel::Info};
-        std::string_view title; // empty when the line carries no title
+        std::string_view title;
         std::string_view text;
     };
 
-    [[nodiscard]] inline auto decode(const std::string_view line) -> Decoded {
+    [[nodiscard]] inline auto Decode(const std::string_view line) -> Decoded {
         if (line.size() >= 2 && line.front() == TitleStart) {
             if (const auto end = line.find(TitleEnd, 2); end != std::string_view::npos) {
                 const int  digit = line[1] - '0';
@@ -101,25 +100,38 @@ namespace LogProtocol {
         return Decoded{false, LogLevel::Info, std::string_view{}, line};
     }
 
-    [[nodiscard]] inline auto render(const Utils::System::TimeWithMs time,
+    [[nodiscard]] inline auto Render(const Utils::System::TimeWithMs time,
                                      const LogLevel                  level,
                                      const std::string_view          title,
-                                     const std::string_view          text) -> std::string {
-        return std::format(
-                "[{} {}] [{}] {}", formatTimestamp(time), levelName(level), title.empty() ? DefaultTitle : title, text);
+                                     const std::string_view          text,
+                                     const std::string_view          fallbackTitle = DefaultTitle) -> std::string {
+        const auto effectiveTitle = title.empty() ? fallbackTitle : title;
+        if (effectiveTitle.empty()) {
+            return std::format("[{} {}] {}", FormatTimestamp(time), LevelName(level), text);
+        }
+        return std::format("[{} {}] [{}] {}", FormatTimestamp(time), LevelName(level), effectiveTitle, text);
     }
 
-    // Only the [time LEVEL] header is colored by level; the [title] and message are left at the terminal's default.
-    [[nodiscard]] inline auto renderColored(const Utils::System::TimeWithMs time,
+    [[nodiscard]] inline auto RenderColored(const Utils::System::TimeWithMs time,
                                             const LogLevel                  level,
                                             const std::string_view          title,
-                                            const std::string_view          text) -> std::string {
+                                            const std::string_view          text,
+                                            const std::string_view          fallbackTitle = DefaultTitle) -> std::string {
+        const auto effectiveTitle = title.empty() ? fallbackTitle : title;
+        if (effectiveTitle.empty()) {
+            return std::format("{}[{} {}]{} {}",
+                               LevelColor(level),
+                               FormatTimestamp(time),
+                               LevelName(level),
+                               ColorReset,
+                               text);
+        }
         return std::format("{}[{} {}]{} [{}] {}",
-                           levelColor(level),
-                           formatTimestamp(time),
-                           levelName(level),
+                           LevelColor(level),
+                           FormatTimestamp(time),
+                           LevelName(level),
                            ColorReset,
-                           title.empty() ? DefaultTitle : title,
+                           effectiveTitle,
                            text);
     }
 

@@ -1,14 +1,14 @@
 #include <CloverNT/Core/Nt/Session/NtEventRouterInternal.hpp>
 
-namespace CloverNT::Core::NtEngine::RouterDetail {
+namespace CloverNT::Core::Nt::RouterDetail {
 
 namespace {
 
-    void inspectGrayTipAndFileElements(v8::Isolate*             isolate,
-                                       v8::Local<v8::Context>   ctx,
-                                       v8::Local<v8::Object>    rawMsg,
-                                       const Nt::MessageRecord& hydrated) {
-        const auto elemsVal = getProp(ctx, rawMsg, "elements");
+    void inspectGrayTipAndFileElements(v8::Isolate*                       isolate,
+                                       v8::Local<v8::Context>             ctx,
+                                       v8::Local<v8::Object>              rawMsg,
+                                       const CloverNT::Nt::MessageRecord& hydrated) {
+        const auto elemsVal = GetProperty(ctx, rawMsg, "elements");
         if (!elemsVal->IsArray()) {
             return;
         }
@@ -20,87 +20,85 @@ namespace {
             }
             const auto el = v.As<v8::Object>();
 
-            if (const int elemType = toInt32(ctx, getProp(ctx, el, "elementType"), 0); elemType == 3) { // FileElement
+            if (const int elemType = ToInt32(ctx, GetProperty(ctx, el, "elementType"), 0);
+                elemType == 3) { // FileElement
                 if (const auto self = NtStore::instance().getSelfAccount();
                     self.uin > 0 && hydrated.senderUin == self.uin) {
                     continue;
                 }
-                if (const auto fVal = getProp(ctx, el, "fileElement"); fVal->IsObject()) {
+                if (const auto fVal = GetProperty(ctx, el, "fileElement"); fVal->IsObject()) {
                     const auto fObj     = fVal.As<v8::Object>();
-                    const auto fileUuid = toUtf8(isolate, getProp(ctx, fObj, "fileUuid"));
-                    if (!markFileUploadSeen(hydrated.chatType, hydrated.peerUid, hydrated.msgId, fileUuid)) {
+                    const auto fileUuid = ToUtf8(isolate, GetProperty(ctx, fObj, "fileUuid"));
+                    if (!MarkFileUploadSeen(hydrated.chatType, hydrated.peerUid, hydrated.msgId, fileUuid)) {
                         continue;
                     }
                     if (hydrated.chatType == 2) {
-                        (void) emitNtEvent<CloverNT::Event::Events::GroupFileUpload>(
-                                CloverNT::Event::GroupFileUploadEvent{
-                                        .groupId   = hydrated.groupId,
-                                        .userUin   = hydrated.senderUin,
-                                        .fileId    = fileUuid,
-                                        .fileName  = toUtf8(isolate, getProp(ctx, fObj, "fileName")),
-                                        .fileSize  = toInt64(ctx, getProp(ctx, fObj, "fileSize")),
-                                        .busId     = toInt32(ctx, getProp(ctx, fObj, "fileBizId"), 102),
-                                        .timestamp = hydrated.timestamp,
-                                });
+                        (void) EmitNtEvent<Event::Events::GroupFileUpload>(Event::GroupFileUploadEvent{
+                                .groupId   = hydrated.groupId,
+                                .userUin   = hydrated.senderUin,
+                                .fileId    = fileUuid,
+                                .fileName  = ToUtf8(isolate, GetProperty(ctx, fObj, "fileName")),
+                                .fileSize  = ToInt64(ctx, GetProperty(ctx, fObj, "fileSize")),
+                                .busId     = ToInt32(ctx, GetProperty(ctx, fObj, "fileBizId"), 102),
+                                .timestamp = hydrated.timestamp,
+                        });
                     } else if (hydrated.chatType == 1) {
-                        (void) emitNtEvent<CloverNT::Event::Events::FriendFileUpload>(
-                                CloverNT::Event::FriendFileUploadEvent{
-                                        .userUin   = hydrated.senderUin,
-                                        .fileId    = fileUuid,
-                                        .fileName  = toUtf8(isolate, getProp(ctx, fObj, "fileName")),
-                                        .fileSize  = toInt64(ctx, getProp(ctx, fObj, "fileSize")),
-                                        .fileHash  = toUtf8(isolate, getProp(ctx, fObj, "fileMd5")),
-                                        .timestamp = hydrated.timestamp,
-                                });
+                        (void) EmitNtEvent<Event::Events::FriendFileUpload>(Event::FriendFileUploadEvent{
+                                .userUin   = hydrated.senderUin,
+                                .fileId    = fileUuid,
+                                .fileName  = ToUtf8(isolate, GetProperty(ctx, fObj, "fileName")),
+                                .fileSize  = ToInt64(ctx, GetProperty(ctx, fObj, "fileSize")),
+                                .fileHash  = ToUtf8(isolate, GetProperty(ctx, fObj, "fileMd5")),
+                                .timestamp = hydrated.timestamp,
+                        });
                     }
                 }
             } else if (elemType == 8) { // GrayTipElement
-                const auto gVal = getProp(ctx, el, "grayTipElement");
+                const auto gVal = GetProperty(ctx, el, "grayTipElement");
                 if (!gVal->IsObject())
                     continue;
                 const auto gObj = gVal.As<v8::Object>();
 
-                if (const int subType = toInt32(ctx, getProp(ctx, gObj, "subElementType"), 0);
+                if (const int subType = ToInt32(ctx, GetProperty(ctx, gObj, "subElementType"), 0);
                     subType == 1) { // revokeElement
-                    if (const auto revVal = getProp(ctx, gObj, "revokeElement");
+                    if (const auto revVal = GetProperty(ctx, gObj, "revokeElement");
                         revVal->IsObject() &&
-                        markRecallSeen(hydrated.chatType, hydrated.peerUid, hydrated.msgSeq, hydrated.msgId)) {
+                        MarkRecallSeen(hydrated.chatType, hydrated.peerUid, hydrated.msgSeq, hydrated.msgId)) {
                         const auto revObj  = revVal.As<v8::Object>();
-                        const auto opUid   = toUtf8(isolate, getProp(ctx, revObj, "operatorUid"));
-                        const auto origUid = toUtf8(isolate, getProp(ctx, revObj, "origMsgSenderUid"));
-                        const auto wording = toUtf8(isolate, getProp(ctx, revObj, "wording"));
-                        (void) emitNtEvent<CloverNT::Event::Events::MessageRecalled>(
-                                CloverNT::Event::MessageRecalledEvent{
-                                        .messageId   = hydrated.messageId,
-                                        .msgId       = hydrated.msgId,
-                                        .msgSeq      = hydrated.msgSeq,
-                                        .chatType    = hydrated.chatType,
-                                        .peerUid     = hydrated.peerUid,
-                                        .groupId     = hydrated.groupId,
-                                        .senderUin   = resolveUinFromKernelSync(isolate, ctx, origUid),
-                                        .senderUid   = origUid,
-                                        .operatorUin = resolveUinFromKernelSync(isolate, ctx, opUid),
-                                        .operatorUid = opUid,
-                                        .timestamp   = hydrated.timestamp,
-                                        .wording     = wording,
-                                });
+                        const auto opUid   = ToUtf8(isolate, GetProperty(ctx, revObj, "operatorUid"));
+                        const auto origUid = ToUtf8(isolate, GetProperty(ctx, revObj, "origMsgSenderUid"));
+                        const auto wording = ToUtf8(isolate, GetProperty(ctx, revObj, "wording"));
+                        (void) EmitNtEvent<Event::Events::MessageRecalled>(Event::MessageRecalledEvent{
+                                .messageId   = hydrated.messageId,
+                                .msgId       = hydrated.msgId,
+                                .msgSeq      = hydrated.msgSeq,
+                                .chatType    = hydrated.chatType,
+                                .peerUid     = hydrated.peerUid,
+                                .groupId     = hydrated.groupId,
+                                .senderUin   = ResolveUinFromKernelSync(isolate, ctx, origUid),
+                                .senderUid   = origUid,
+                                .operatorUin = ResolveUinFromKernelSync(isolate, ctx, opUid),
+                                .operatorUid = opUid,
+                                .timestamp   = hydrated.timestamp,
+                                .wording     = wording,
+                        });
                     }
                 } else if (subType == 4 && hydrated.chatType == 2) { // groupElement (GroupGrayElementType)
-                    if (const auto grpVal = getProp(ctx, gObj, "groupElement"); grpVal->IsObject()) {
+                    if (const auto grpVal = GetProperty(ctx, gObj, "groupElement"); grpVal->IsObject()) {
                         const auto grpObj = grpVal.As<v8::Object>();
-                        const int  gType  = toInt32(ctx, getProp(ctx, grpObj, "type"), 0);
-                        const auto memUid = toUtf8(isolate, getProp(ctx, grpObj, "memberUid"));
-                        const auto admUid = toUtf8(isolate, getProp(ctx, grpObj, "adminUid"));
+                        const int  gType  = ToInt32(ctx, GetProperty(ctx, grpObj, "type"), 0);
+                        const auto memUid = ToUtf8(isolate, GetProperty(ctx, grpObj, "memberUid"));
+                        const auto admUid = ToUtf8(isolate, GetProperty(ctx, grpObj, "adminUid"));
                         if (gType == 1) { // kMemberAdd
                             std::string addedUid = memUid;
                             std::string opUid    = admUid;
                             std::string incSub   = "approve";
-                            if (const auto maVal = getProp(ctx, grpObj, "memberAdd"); maVal->IsObject()) {
+                            if (const auto maVal = GetProperty(ctx, grpObj, "memberAdd"); maVal->IsObject()) {
                                 const auto maObj       = maVal.As<v8::Object>();
-                                const int  showType    = toInt32(ctx, getProp(ctx, maObj, "showType"), 0);
+                                const int  showType    = ToInt32(ctx, GetProperty(ctx, maObj, "showType"), 0);
                                 auto       readUserUid = [&](const std::string_view key) -> std::string {
-                                    if (const auto u = getProp(ctx, maObj, key); u->IsObject()) {
-                                        return toUtf8(isolate, getProp(ctx, u.As<v8::Object>(), "uid"));
+                                    if (const auto u = GetProperty(ctx, maObj, key); u->IsObject()) {
+                                        return ToUtf8(isolate, GetProperty(ctx, u.As<v8::Object>(), "uid"));
                                     }
                                     return {};
                                 };
@@ -109,13 +107,13 @@ namespace {
                                 } else if (showType == 1) {
                                     addedUid = NtStore::instance().getSelfAccount().uid;
                                 } else if (showType == 2) {
-                                    if (const auto sub = getProp(ctx, maObj, "otherAddByOtherQRCode");
+                                    if (const auto sub = GetProperty(ctx, maObj, "otherAddByOtherQRCode");
                                         sub->IsObject()) {
                                         const auto sObj = sub.As<v8::Object>();
-                                        if (const auto inv = getProp(ctx, sObj, "inviter"); inv->IsObject())
-                                            opUid = toUtf8(isolate, getProp(ctx, inv.As<v8::Object>(), "uid"));
-                                        if (const auto ivd = getProp(ctx, sObj, "invited"); ivd->IsObject())
-                                            addedUid = toUtf8(isolate, getProp(ctx, ivd.As<v8::Object>(), "uid"));
+                                        if (const auto inv = GetProperty(ctx, sObj, "inviter"); inv->IsObject())
+                                            opUid = ToUtf8(isolate, GetProperty(ctx, inv.As<v8::Object>(), "uid"));
+                                        if (const auto ivd = GetProperty(ctx, sObj, "invited"); ivd->IsObject())
+                                            addedUid = ToUtf8(isolate, GetProperty(ctx, ivd.As<v8::Object>(), "uid"));
                                     }
                                     incSub = "invite";
                                 } else if (showType == 3) {
@@ -127,12 +125,12 @@ namespace {
                                     opUid    = readUserUid(showType == 4 ? "youAddByOtherQRCode" : "otherInviteYou");
                                     incSub   = "invite";
                                 } else if (showType == 5) {
-                                    if (const auto sub = getProp(ctx, maObj, "otherInviteOther"); sub->IsObject()) {
+                                    if (const auto sub = GetProperty(ctx, maObj, "otherInviteOther"); sub->IsObject()) {
                                         const auto sObj = sub.As<v8::Object>();
-                                        if (const auto inv = getProp(ctx, sObj, "inviter"); inv->IsObject())
-                                            opUid = toUtf8(isolate, getProp(ctx, inv.As<v8::Object>(), "uid"));
-                                        if (const auto ivd = getProp(ctx, sObj, "invited"); ivd->IsObject())
-                                            addedUid = toUtf8(isolate, getProp(ctx, ivd.As<v8::Object>(), "uid"));
+                                        if (const auto inv = GetProperty(ctx, sObj, "inviter"); inv->IsObject())
+                                            opUid = ToUtf8(isolate, GetProperty(ctx, inv.As<v8::Object>(), "uid"));
+                                        if (const auto ivd = GetProperty(ctx, sObj, "invited"); ivd->IsObject())
+                                            addedUid = ToUtf8(isolate, GetProperty(ctx, ivd.As<v8::Object>(), "uid"));
                                     }
                                     incSub = "invite";
                                 } else if (showType == 7) {
@@ -142,104 +140,99 @@ namespace {
                                 }
                             }
                             if (!addedUid.empty()) {
-                                (void) emitNtEvent<CloverNT::Event::Events::GroupMemberIncrease>(
-                                        CloverNT::Event::GroupMemberIncreaseEvent{
-                                                .groupId     = hydrated.groupId,
-                                                .userUin     = resolveUinFromKernelSync(isolate, ctx, addedUid),
-                                                .userUid     = addedUid,
-                                                .operatorUin = resolveUinFromKernelSync(isolate, ctx, opUid),
-                                                .operatorUid = opUid,
-                                                .subType     = std::move(incSub),
-                                                .timestamp   = hydrated.timestamp,
-                                        });
+                                (void) EmitNtEvent<Event::Events::GroupMemberIncrease>(Event::GroupMemberIncreaseEvent{
+                                        .groupId     = hydrated.groupId,
+                                        .userUin     = ResolveUinFromKernelSync(isolate, ctx, addedUid),
+                                        .userUid     = addedUid,
+                                        .operatorUin = ResolveUinFromKernelSync(isolate, ctx, opUid),
+                                        .operatorUid = opUid,
+                                        .subType     = std::move(incSub),
+                                        .timestamp   = hydrated.timestamp,
+                                });
                             }
                         } else if (gType == 2 || gType == 9 || gType == 10) { // kDisbanded / kBeRecycled
-                            (void) emitNtEvent<CloverNT::Event::Events::GroupDisband>(
-                                    CloverNT::Event::GroupDisbandEvent{
-                                            .groupId     = hydrated.groupId,
-                                            .operatorUin = resolveUinFromKernelSync(isolate, ctx, admUid),
-                                            .timestamp   = hydrated.timestamp,
-                                    });
+                            (void) EmitNtEvent<Event::Events::GroupDisband>(Event::GroupDisbandEvent{
+                                    .groupId     = hydrated.groupId,
+                                    .operatorUin = ResolveUinFromKernelSync(isolate, ctx, admUid),
+                                    .timestamp   = hydrated.timestamp,
+                            });
                         } else if (gType == 3) { // kQuitted (self removed)
                             const auto self   = NtStore::instance().getSelfAccount();
                             const auto tgtUid = !memUid.empty() ? memUid : self.uid;
                             const auto tgtUin = tgtUid == self.uid && self.uin > 0
                                                         ? self.uin
-                                                        : resolveUinFromKernelSync(isolate, ctx, tgtUid);
-                            (void) emitNtEvent<CloverNT::Event::Events::GroupMemberDecrease>(
-                                    CloverNT::Event::GroupMemberDecreaseEvent{
-                                            .groupId     = hydrated.groupId,
-                                            .userUin     = tgtUin,
-                                            .userUid     = tgtUid,
-                                            .operatorUin = resolveUinFromKernelSync(isolate, ctx, admUid),
-                                            .operatorUid = admUid,
-                                            .subType     = tgtUid == self.uid ? "kick_me" : "kick",
-                                            .timestamp   = hydrated.timestamp,
-                                    });
+                                                        : ResolveUinFromKernelSync(isolate, ctx, tgtUid);
+                            (void) EmitNtEvent<Event::Events::GroupMemberDecrease>(Event::GroupMemberDecreaseEvent{
+                                    .groupId     = hydrated.groupId,
+                                    .userUin     = tgtUin,
+                                    .userUid     = tgtUid,
+                                    .operatorUin = ResolveUinFromKernelSync(isolate, ctx, admUid),
+                                    .operatorUid = admUid,
+                                    .subType     = tgtUid == self.uid ? "kick_me" : "kick",
+                                    .timestamp   = hydrated.timestamp,
+                            });
                         } else if (gType == 5) { // kGroupNameModified
-                            const auto newName = toUtf8(isolate, getProp(ctx, grpObj, "groupName"));
+                            const auto newName = ToUtf8(isolate, GetProperty(ctx, grpObj, "groupName"));
                             const auto opUid   = !memUid.empty() ? memUid : admUid;
                             if (!newName.empty()) {
-                                (void) emitNtEvent<CloverNT::Event::Events::GroupNameChange>(
-                                        CloverNT::Event::GroupNameChangeEvent{
-                                                .groupId     = hydrated.groupId,
-                                                .operatorUin = resolveUinFromKernelSync(isolate, ctx, opUid),
-                                                .newName     = newName,
-                                                .timestamp   = hydrated.timestamp,
-                                        });
+                                (void) EmitNtEvent<Event::Events::GroupNameChange>(Event::GroupNameChangeEvent{
+                                        .groupId     = hydrated.groupId,
+                                        .operatorUin = ResolveUinFromKernelSync(isolate, ctx, opUid),
+                                        .newName     = newName,
+                                        .timestamp   = hydrated.timestamp,
+                                });
                             }
                         } else if (gType == 8) { // kShutUp
-                            if (const auto shutVal = getProp(ctx, grpObj, "shutUp"); shutVal->IsObject()) {
+                            if (const auto shutVal = GetProperty(ctx, grpObj, "shutUp"); shutVal->IsObject()) {
                                 const auto  shutObj  = shutVal.As<v8::Object>();
-                                const auto  duration = toInt64(ctx, getProp(ctx, shutObj, "duration"), 0);
+                                const auto  duration = ToInt64(ctx, GetProperty(ctx, shutObj, "duration"), 0);
                                 std::string sAdmUid  = admUid;
                                 std::string sMemUid;
-                                if (const auto adm = getProp(ctx, shutObj, "admin"); adm->IsObject()) {
-                                    sAdmUid = toUtf8(isolate, getProp(ctx, adm.As<v8::Object>(), "uid"));
+                                if (const auto adm = GetProperty(ctx, shutObj, "admin"); adm->IsObject()) {
+                                    sAdmUid = ToUtf8(isolate, GetProperty(ctx, adm.As<v8::Object>(), "uid"));
                                 }
-                                if (const auto mem = getProp(ctx, shutObj, "member"); mem->IsObject()) {
-                                    sMemUid = toUtf8(isolate, getProp(ctx, mem.As<v8::Object>(), "uid"));
+                                if (const auto mem = GetProperty(ctx, shutObj, "member"); mem->IsObject()) {
+                                    sMemUid = ToUtf8(isolate, GetProperty(ctx, mem.As<v8::Object>(), "uid"));
                                 }
                                 if (!sMemUid.empty()) {
-                                    if (markGroupMuteSeen(hydrated.groupId, sMemUid, duration > 0)) {
-                                        (void) emitNtEvent<CloverNT::Event::Events::GroupMute>(
-                                                CloverNT::Event::GroupMuteEvent{
-                                                        .groupId     = hydrated.groupId,
-                                                        .userUin     = resolveUinFromKernelSync(isolate, ctx, sMemUid),
-                                                        .userUid     = sMemUid,
-                                                        .operatorUin = resolveUinFromKernelSync(isolate, ctx, sAdmUid),
-                                                        .operatorUid = sAdmUid,
-                                                        .durationSeconds = duration > 0 ? duration : 0,
-                                                        .timestamp       = hydrated.timestamp,
-                                                });
+                                    if (MarkGroupMuteSeen(hydrated.groupId, sMemUid, duration > 0)) {
+                                        (void) EmitNtEvent<Event::Events::GroupMute>(Event::GroupMuteEvent{
+                                                .groupId         = hydrated.groupId,
+                                                .userUin         = ResolveUinFromKernelSync(isolate, ctx, sMemUid),
+                                                .userUid         = sMemUid,
+                                                .operatorUin     = ResolveUinFromKernelSync(isolate, ctx, sAdmUid),
+                                                .operatorUid     = sAdmUid,
+                                                .durationSeconds = duration > 0 ? duration : 0,
+                                                .timestamp       = hydrated.timestamp,
+                                        });
                                     }
                                 } else {
-                                    (void) emitNtEvent<CloverNT::Event::Events::GroupWholeMute>(
-                                            CloverNT::Event::GroupWholeMuteEvent{
-                                                    .groupId     = hydrated.groupId,
-                                                    .operatorUin = resolveUinFromKernelSync(isolate, ctx, sAdmUid),
-                                                    .operatorUid = sAdmUid,
-                                                    .enabled     = duration > 0,
-                                                    .timestamp   = hydrated.timestamp,
-                                            });
+                                    (void) EmitNtEvent<Event::Events::GroupWholeMute>(Event::GroupWholeMuteEvent{
+                                            .groupId     = hydrated.groupId,
+                                            .operatorUin = ResolveUinFromKernelSync(isolate, ctx, sAdmUid),
+                                            .operatorUid = sAdmUid,
+                                            .enabled     = duration > 0,
+                                            .timestamp   = hydrated.timestamp,
+                                    });
                                 }
                             }
                         }
                     }
                 } else if (subType == 5) { // buddyElement (type == 1: kNewBuddy)
-                    if (const auto budVal = getProp(ctx, gObj, "buddyElement"); budVal->IsObject()) {
+                    if (const auto budVal = GetProperty(ctx, gObj, "buddyElement"); budVal->IsObject()) {
                         if (const auto bObj = budVal.As<v8::Object>();
-                            toInt32(ctx, getProp(ctx, bObj, "type"), 0) == 1) {
+                            ToInt32(ctx, GetProperty(ctx, bObj, "type"), 0) == 1) {
                             std::string uid  = hydrated.peerUid;
                             std::string nick = hydrated.senderName;
-                            if (const auto elemVal = getProp(ctx, bObj, "elem"); elemVal->IsObject()) {
-                                if (auto bNick = toUtf8(isolate, getProp(ctx, elemVal.As<v8::Object>(), "friendNick"));
+                            if (const auto elemVal = GetProperty(ctx, bObj, "elem"); elemVal->IsObject()) {
+                                if (auto bNick =
+                                            ToUtf8(isolate, GetProperty(ctx, elemVal.As<v8::Object>(), "friendNick"));
                                     !bNick.empty()) {
                                     nick = std::move(bNick);
                                 }
                             }
-                            if (const auto uin = resolveUinFromKernelSync(isolate, ctx, uid); uin > 0 || !uid.empty()) {
-                                (void) emitNtEvent<CloverNT::Event::Events::FriendAdd>(CloverNT::Event::FriendAddEvent{
+                            if (const auto uin = ResolveUinFromKernelSync(isolate, ctx, uid); uin > 0 || !uid.empty()) {
+                                (void) EmitNtEvent<Event::Events::FriendAdd>(Event::FriendAddEvent{
                                         .userUin   = uin,
                                         .userUid   = std::move(uid),
                                         .nickname  = std::move(nick),
@@ -249,11 +242,11 @@ namespace {
                         }
                     }
                 } else if (subType == 7 && hydrated.chatType == 2) { // essenceElement
-                    if (const auto essVal = getProp(ctx, gObj, "essenceElement"); essVal->IsObject()) {
+                    if (const auto essVal = GetProperty(ctx, gObj, "essenceElement"); essVal->IsObject()) {
                         const auto   essObj    = essVal.As<v8::Object>();
-                        const auto   essSeq    = toInt64(ctx, getProp(ctx, essObj, "msgSeq"), 0);
-                        const auto   opUin     = toInt64(ctx, getProp(ctx, essObj, "tinyId"), 0);
-                        const bool   added     = toInt32(ctx, getProp(ctx, essObj, "isSetEssence"), 1) != 0;
+                        const auto   essSeq    = ToInt64(ctx, GetProperty(ctx, essObj, "msgSeq"), 0);
+                        const auto   opUin     = ToInt64(ctx, GetProperty(ctx, essObj, "tinyId"), 0);
+                        const bool   added     = ToInt32(ctx, GetProperty(ctx, essObj, "isSetEssence"), 1) != 0;
                         std::int32_t shortId   = 0;
                         std::int64_t senderUin = 0;
                         if (essSeq > 0) {
@@ -262,22 +255,21 @@ namespace {
                                 senderUin = ref->senderUin;
                             }
                         }
-                        (void) emitNtEvent<CloverNT::Event::Events::GroupEssenceChange>(
-                                CloverNT::Event::GroupEssenceChangeEvent{
-                                        .groupId     = hydrated.groupId,
-                                        .messageId   = shortId,
-                                        .msgSeq      = essSeq,
-                                        .senderUin   = senderUin,
-                                        .operatorUin = opUin,
-                                        .added       = added,
-                                        .timestamp   = hydrated.timestamp,
-                                });
+                        (void) EmitNtEvent<Event::Events::GroupEssenceChange>(Event::GroupEssenceChangeEvent{
+                                .groupId     = hydrated.groupId,
+                                .messageId   = shortId,
+                                .msgSeq      = essSeq,
+                                .senderUin   = senderUin,
+                                .operatorUin = opUin,
+                                .added       = added,
+                                .timestamp   = hydrated.timestamp,
+                        });
                     }
                 } else if (subType == 17) { // jsonGrayTipElement (busiId 1061 = poke, 2401 = essence, 84 = luckyKing)
-                    if (const auto jVal = getProp(ctx, gObj, "jsonGrayTipElement"); jVal->IsObject()) {
+                    if (const auto jVal = GetProperty(ctx, gObj, "jsonGrayTipElement"); jVal->IsObject()) {
                         const auto jObj   = jVal.As<v8::Object>();
-                        const auto busiId = toInt64(ctx, getProp(ctx, jObj, "busiId"));
-                        const auto jStr   = toUtf8(isolate, getProp(ctx, jObj, "jsonStr"));
+                        const auto busiId = ToInt64(ctx, GetProperty(ctx, jObj, "busiId"));
+                        const auto jStr   = ToUtf8(isolate, GetProperty(ctx, jObj, "jsonStr"));
                         const auto parsed = nlohmann::json::parse(jStr, nullptr, false);
                         if (!parsed.is_object() || !parsed.contains("items") || !parsed["items"].is_array()) {
                             continue;
@@ -293,7 +285,7 @@ namespace {
                                 }
                             }
                             const auto uid = it.value("uid", "");
-                            return !uid.empty() ? resolveUinFromKernelSync(isolate, ctx, uid) : 0;
+                            return !uid.empty() ? ResolveUinFromKernelSync(isolate, ctx, uid) : 0;
                         };
 
                         if (busiId == 1061) {
@@ -313,24 +305,22 @@ namespace {
                             }
                             if (uins.size() >= 2) {
                                 if (hydrated.chatType == 2) {
-                                    (void) emitNtEvent<CloverNT::Event::Events::GroupPoke>(
-                                            CloverNT::Event::GroupPokeEvent{
-                                                    .groupId   = hydrated.groupId,
-                                                    .senderUin = uins[0],
-                                                    .targetUin = uins[1],
-                                                    .action    = std::move(action),
-                                                    .suffix    = std::move(suffix),
-                                                    .timestamp = hydrated.timestamp,
-                                            });
+                                    (void) EmitNtEvent<Event::Events::GroupPoke>(Event::GroupPokeEvent{
+                                            .groupId   = hydrated.groupId,
+                                            .senderUin = uins[0],
+                                            .targetUin = uins[1],
+                                            .action    = std::move(action),
+                                            .suffix    = std::move(suffix),
+                                            .timestamp = hydrated.timestamp,
+                                    });
                                 } else {
-                                    (void) emitNtEvent<CloverNT::Event::Events::FriendPoke>(
-                                            CloverNT::Event::FriendPokeEvent{
-                                                    .senderUin = uins[0],
-                                                    .targetUin = uins[1],
-                                                    .action    = std::move(action),
-                                                    .suffix    = std::move(suffix),
-                                                    .timestamp = hydrated.timestamp,
-                                            });
+                                    (void) EmitNtEvent<Event::Events::FriendPoke>(Event::FriendPokeEvent{
+                                            .senderUin = uins[0],
+                                            .targetUin = uins[1],
+                                            .action    = std::move(action),
+                                            .suffix    = std::move(suffix),
+                                            .timestamp = hydrated.timestamp,
+                                    });
                                 }
                             }
                         } else if (busiId == 2401 && hydrated.chatType == 2) { // Group essence gray tip
@@ -364,16 +354,15 @@ namespace {
                                     shortId = ref->messageId;
                                 }
                             }
-                            (void) emitNtEvent<CloverNT::Event::Events::GroupEssenceChange>(
-                                    CloverNT::Event::GroupEssenceChangeEvent{
-                                            .groupId     = hydrated.groupId,
-                                            .messageId   = shortId,
-                                            .msgSeq      = essSeq,
-                                            .senderUin   = uins.size() >= 2 ? uins[1] : 0,
-                                            .operatorUin = !uins.empty() ? uins[0] : 0,
-                                            .added       = added,
-                                            .timestamp   = hydrated.timestamp,
-                                    });
+                            (void) EmitNtEvent<Event::Events::GroupEssenceChange>(Event::GroupEssenceChangeEvent{
+                                    .groupId     = hydrated.groupId,
+                                    .messageId   = shortId,
+                                    .msgSeq      = essSeq,
+                                    .senderUin   = uins.size() >= 2 ? uins[1] : 0,
+                                    .operatorUin = !uins.empty() ? uins[0] : 0,
+                                    .added       = added,
+                                    .timestamp   = hydrated.timestamp,
+                            });
                         } else if (busiId == 84 && hydrated.chatType == 2) { // RedBag LuckyKing gray tip
                             std::vector<std::int64_t> uins;
                             for (const auto& it: parsed["items"]) {
@@ -382,13 +371,12 @@ namespace {
                                 }
                             }
                             if (uins.size() >= 2 && jStr.find("运气王") != std::string::npos) {
-                                (void) emitNtEvent<CloverNT::Event::Events::GroupLuckyKing>(
-                                        CloverNT::Event::GroupLuckyKingEvent{
-                                                .groupId   = hydrated.groupId,
-                                                .senderUin = uins[1],
-                                                .targetUin = uins[0],
-                                                .timestamp = hydrated.timestamp,
-                                        });
+                                (void) EmitNtEvent<Event::Events::GroupLuckyKing>(Event::GroupLuckyKingEvent{
+                                        .groupId   = hydrated.groupId,
+                                        .senderUin = uins[1],
+                                        .targetUin = uins[0],
+                                        .timestamp = hydrated.timestamp,
+                                });
                             }
                         }
                     }
@@ -399,7 +387,7 @@ namespace {
 
 } // namespace
 
-void onMsgArrayReceived(const v8::FunctionCallbackInfo<v8::Value>& info) {
+void OnMsgArrayReceived(const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* const           isolate = info.GetIsolate();
     const v8::HandleScope hs(isolate);
     const auto            ctx = isolate->GetCurrentContext();
@@ -413,7 +401,7 @@ void onMsgArrayReceived(const v8::FunctionCallbackInfo<v8::Value>& info) {
             continue;
         }
         const auto rawMsg   = item.As<v8::Object>();
-        const auto hydrated = Codec::hydrateMessageRecord(isolate, ctx, rawMsg);
+        const auto hydrated = Codec::HydrateMessageRecord(isolate, ctx, rawMsg);
         inspectGrayTipAndFileElements(isolate, ctx, rawMsg, hydrated);
 
         if (hydrated.segments.empty()) {
@@ -421,28 +409,28 @@ void onMsgArrayReceived(const v8::FunctionCallbackInfo<v8::Value>& info) {
         }
 
         NtStore::instance().incrementReceived();
-        auto ev = Codec::toMessageEvent(hydrated);
+        auto ev = Codec::ToMessageEvent(hydrated);
         if (const auto self = NtStore::instance().getSelfAccount(); self.uin > 0 && ev.senderUin == self.uin) {
-            if (markSentMsgSeen(ev.msgId)) {
-                (void) emitNtEvent<CloverNT::Event::Events::MessageSent>(ev);
+            if (MarkSentMsgSeen(ev.msgId)) {
+                (void) EmitNtEvent<Event::Events::MessageSent>(ev);
             }
             continue;
         }
 
-        if (const auto res = emitNtEvent<CloverNT::Event::Events::Message>(ev); res && *res) {
+        if (const auto res = EmitNtEvent<Event::Events::Message>(ev); res && *res) {
             continue;
         }
-        if (ev.chatType == static_cast<std::int32_t>(Nt::ChatType::Group)) {
-            (void) NtEventRouterAccess::publish<CloverNT::Event::Events::GroupMessage>(ev);
-        } else if (ev.chatType == static_cast<std::int32_t>(Nt::ChatType::Temp)) {
-            (void) NtEventRouterAccess::publish<CloverNT::Event::Events::TempMessage>(ev);
+        if (ev.chatType == static_cast<std::int32_t>(CloverNT::Nt::ChatType::Group)) {
+            (void) NtEventRouterAccess::publish<Event::Events::GroupMessage>(ev);
+        } else if (ev.chatType == static_cast<std::int32_t>(CloverNT::Nt::ChatType::Temp)) {
+            (void) NtEventRouterAccess::publish<Event::Events::TempMessage>(ev);
         } else {
-            (void) NtEventRouterAccess::publish<CloverNT::Event::Events::PrivateMessage>(ev);
+            (void) NtEventRouterAccess::publish<Event::Events::PrivateMessage>(ev);
         }
     }
 }
 
-void onOnlineOrOfflineFileMsgCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+void OnOnlineOrOfflineFileMsgCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* const           isolate = info.GetIsolate();
     const v8::HandleScope hs(isolate);
     const auto            ctx = isolate->GetCurrentContext();
@@ -455,45 +443,45 @@ void onOnlineOrOfflineFileMsgCallback(const v8::FunctionCallbackInfo<v8::Value>&
         if (!arr->Get(ctx, i).ToLocal(&item) || !item->IsObject())
             continue;
         const auto rawMsg   = item.As<v8::Object>();
-        const auto hydrated = Codec::hydrateMessageRecord(isolate, ctx, rawMsg);
+        const auto hydrated = Codec::HydrateMessageRecord(isolate, ctx, rawMsg);
         inspectGrayTipAndFileElements(isolate, ctx, rawMsg, hydrated);
     }
 }
 
-void onAddSendMsgReceived(const v8::FunctionCallbackInfo<v8::Value>& info) {
+void OnAddSendMsgReceived(const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* const           isolate = info.GetIsolate();
     const v8::HandleScope hs(isolate);
     const auto            ctx = isolate->GetCurrentContext();
     if (info.Length() < 1 || !info[0]->IsObject()) {
         return;
     }
-    const auto hydrated = Codec::hydrateMessageRecord(isolate, ctx, info[0].As<v8::Object>());
+    const auto hydrated = Codec::HydrateMessageRecord(isolate, ctx, info[0].As<v8::Object>());
     NtEventRouter::instance().fulfillAddedSendMsg(hydrated);
     if (!hydrated.segments.empty()) {
-        const auto ev = Codec::toMessageEvent(hydrated);
-        if (markSentMsgSeen(ev.msgId)) {
+        const auto ev = Codec::ToMessageEvent(hydrated);
+        if (MarkSentMsgSeen(ev.msgId)) {
             NtStore::instance().incrementSent();
-            (void) emitNtEvent<CloverNT::Event::Events::MessageSent>(ev);
+            (void) EmitNtEvent<Event::Events::MessageSent>(ev);
         }
     }
 }
 
-void onMsgRecallCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+void OnMsgRecallCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* const           isolate = info.GetIsolate();
     const v8::HandleScope hs(isolate);
     const auto            ctx = isolate->GetCurrentContext();
     if (info.Length() < 3) {
         return;
     }
-    const auto chatType = toInt32(ctx, info[0], 0);
-    const auto peerUid  = toUtf8(isolate, info[1]);
-    const auto seq      = toInt64(ctx, info[2], 0);
+    const auto chatType = ToInt32(ctx, info[0], 0);
+    const auto peerUid  = ToUtf8(isolate, info[1]);
+    const auto seq      = ToInt64(ctx, info[2], 0);
     if (peerUid.empty() || seq <= 0) {
         return;
     }
     const auto stored = NtStore::instance().lookupMessageBySeq(chatType, peerUid, seq);
     const auto msgId  = stored ? stored->msgId : std::string{};
-    if (!markRecallSeen(chatType, peerUid, seq, msgId)) {
+    if (!MarkRecallSeen(chatType, peerUid, seq, msgId)) {
         return;
     }
     std::int64_t groupId = stored ? stored->groupId : 0;
@@ -504,9 +492,9 @@ void onMsgRecallCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     }
     const auto senderUid = stored ? stored->senderUid : std::string{};
     const auto senderUin = stored          ? stored->senderUin
-                           : chatType == 1 ? resolveUinFromKernelSync(isolate, ctx, peerUid)
+                           : chatType == 1 ? ResolveUinFromKernelSync(isolate, ctx, peerUid)
                                            : 0;
-    (void) emitNtEvent<CloverNT::Event::Events::MessageRecalled>(CloverNT::Event::MessageRecalledEvent{
+    (void) EmitNtEvent<Event::Events::MessageRecalled>(Event::MessageRecalledEvent{
             .messageId   = stored ? stored->messageId : 0,
             .msgId       = msgId,
             .msgSeq      = seq,
@@ -517,12 +505,12 @@ void onMsgRecallCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
             .senderUid   = senderUid,
             .operatorUin = 0,
             .operatorUid = {},
-            .timestamp   = nowUnixSeconds(),
+            .timestamp   = NowUnixSeconds(),
             .wording     = {},
     });
 }
 
-void onInputStatusPushCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+void OnInputStatusPushCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* const           isolate = info.GetIsolate();
     const v8::HandleScope hs(isolate);
     const auto            ctx = isolate->GetCurrentContext();
@@ -530,52 +518,52 @@ void onInputStatusPushCallback(const v8::FunctionCallbackInfo<v8::Value>& info) 
         return;
     }
     const auto obj = info[0].As<v8::Object>();
-    if (const auto eventType = toInt32(ctx, getProp(ctx, obj, "eventType"), 1);
+    if (const auto eventType = ToInt32(ctx, GetProperty(ctx, obj, "eventType"), 1);
         eventType != 1) { // 1 = typing, 2 = stop typing
         return;
     }
-    const auto   fromStr = toUtf8(isolate, getProp(ctx, obj, "fromUin"));
+    const auto   fromStr = ToUtf8(isolate, GetProperty(ctx, obj, "fromUin"));
     std::int64_t uin     = 0;
     std::string  uid;
     if (!fromStr.empty()) {
         if (const auto [ptr, ec] = std::from_chars(fromStr.data(), fromStr.data() + fromStr.size(), uin);
             ec == std::errc{} && ptr == fromStr.data() + fromStr.size() && uin > 0) {
-            uid = resolveUidFromKernelSync(isolate, ctx, uin);
+            uid = ResolveUidFromKernelSync(isolate, ctx, uin);
         } else {
             uid = fromStr;
-            uin = resolveUinFromKernelSync(isolate, ctx, uid);
+            uin = ResolveUinFromKernelSync(isolate, ctx, uid);
         }
     }
-    const auto ts = toInt64(ctx, getProp(ctx, obj, "timestamp"), 0);
+    const auto ts = ToInt64(ctx, GetProperty(ctx, obj, "timestamp"), 0);
     if (uin > 0 || !uid.empty()) {
-        (void) emitNtEvent<CloverNT::Event::Events::FriendTyping>(CloverNT::Event::FriendTypingEvent{
+        (void) EmitNtEvent<Event::Events::FriendTyping>(Event::FriendTypingEvent{
                 .userUin   = uin,
                 .userUid   = std::move(uid),
-                .timestamp = ts > 0 ? ts : nowUnixSeconds(),
+                .timestamp = ts > 0 ? ts : NowUnixSeconds(),
         });
     }
 }
 
-void onKickedOffLineCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+void OnKickedOffLineCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* const           isolate = info.GetIsolate();
     const v8::HandleScope hs(isolate);
     const auto            ctx = isolate->GetCurrentContext();
     NtStore::instance().setOnline(false);
-    CloverNT::Event::KickedOfflineEvent ev{};
+    Event::KickedOfflineEvent ev{};
     if (info.Length() >= 1 && info[0]->IsObject()) {
         const auto obj = info[0].As<v8::Object>();
-        ev.reason      = toInt32(ctx, getProp(ctx, obj, "kickedType"));
-        ev.tipsTitle   = toUtf8(isolate, getProp(ctx, obj, "tipsTitle"));
-        ev.tipsContent = toUtf8(isolate, getProp(ctx, obj, "tipsDesc"));
+        ev.reason      = ToInt32(ctx, GetProperty(ctx, obj, "kickedType"));
+        ev.tipsTitle   = ToUtf8(isolate, GetProperty(ctx, obj, "tipsTitle"));
+        ev.tipsContent = ToUtf8(isolate, GetProperty(ctx, obj, "tipsDesc"));
     }
-    routerLogger().warn(R"(Session terminated by remote host (reason={}, title="{}", detail="{}"))",
+    RouterLogger().warn(R"(Session terminated by remote host (reason={}, title="{}", detail="{}"))",
                         ev.reason,
                         ev.tipsTitle,
                         ev.tipsContent);
-    (void) NtEventRouterAccess::publish<CloverNT::Event::Events::KickedOffline>(ev);
+    (void) NtEventRouterAccess::publish<Event::Events::KickedOffline>(ev);
 }
 
-void onBuddyReqChangeCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+void OnBuddyReqChangeCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* const           isolate = info.GetIsolate();
     const v8::HandleScope hs(isolate);
     const auto            ctx = isolate->GetCurrentContext();
@@ -583,37 +571,37 @@ void onBuddyReqChangeCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
         return;
     }
     const auto data    = info[0].As<v8::Object>();
-    const auto reqsVal = getProp(ctx, data, "buddyReqs");
+    const auto reqsVal = GetProperty(ctx, data, "buddyReqs");
     if (!reqsVal->IsArray()) {
         return;
     }
-    const auto                         reqs = reqsVal.As<v8::Array>();
-    std::vector<Nt::FriendRequestInfo> allReqs;
-    std::vector<Nt::FriendRequestInfo> pendingOut;
-    std::unordered_set<std::string>    pendingFlags;
+    const auto                                   reqs = reqsVal.As<v8::Array>();
+    std::vector<CloverNT::Nt::FriendRequestInfo> allReqs;
+    std::vector<CloverNT::Nt::FriendRequestInfo> pendingOut;
+    std::unordered_set<std::string>              pendingFlags;
     allReqs.reserve(reqs->Length());
     for (std::uint32_t i = 0; i < reqs->Length(); ++i) {
         v8::Local<v8::Value> v;
         if (!reqs->Get(ctx, i).ToLocal(&v) || !v->IsObject())
             continue;
         const auto r         = v.As<v8::Object>();
-        const auto friendUid = toUtf8(isolate, getProp(ctx, r, "friendUid"));
+        const auto friendUid = ToUtf8(isolate, GetProperty(ctx, r, "friendUid"));
         if (friendUid.empty())
             continue;
-        const auto reqTime     = toInt64(ctx, getProp(ctx, r, "reqTime"), 0);
-        const int  reqType     = toInt32(ctx, getProp(ctx, r, "reqType"));
-        const bool isDecided   = toBool(isolate, getProp(ctx, r, "isDecide"), false);
-        const bool isInitiator = toBool(isolate, getProp(ctx, r, "isInitiator"), false);
-        auto       source      = toUtf8(isolate, getProp(ctx, r, "addSource"));
+        const auto reqTime     = ToInt64(ctx, GetProperty(ctx, r, "reqTime"), 0);
+        const int  reqType     = ToInt32(ctx, GetProperty(ctx, r, "reqType"));
+        const bool isDecided   = ToBool(isolate, GetProperty(ctx, r, "isDecide"), false);
+        const bool isInitiator = ToBool(isolate, GetProperty(ctx, r, "isInitiator"), false);
+        auto       source      = ToUtf8(isolate, GetProperty(ctx, r, "addSource"));
         if (source.empty()) {
-            source = toUtf8(isolate, getProp(ctx, r, "nameMore"));
+            source = ToUtf8(isolate, GetProperty(ctx, r, "nameMore"));
         }
-        Nt::FriendRequestInfo req{
+        CloverNT::Nt::FriendRequestInfo req{
                 .flag          = std::format("friend:{}:{}", friendUid, reqTime),
                 .initiatorUid  = friendUid,
-                .initiatorUin  = resolveUinFromKernelSync(isolate, ctx, friendUid),
-                .initiatorName = toUtf8(isolate, getProp(ctx, r, "friendNick")),
-                .comment       = toUtf8(isolate, getProp(ctx, r, "extWords")),
+                .initiatorUin  = ResolveUinFromKernelSync(isolate, ctx, friendUid),
+                .initiatorName = ToUtf8(isolate, GetProperty(ctx, r, "friendNick")),
+                .comment       = ToUtf8(isolate, GetProperty(ctx, r, "extWords")),
                 .source        = std::move(source),
                 .timestamp     = reqTime,
                 .state         = reqType,
@@ -621,8 +609,8 @@ void onBuddyReqChangeCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
         if (!isInitiator && !isDecided && (reqType == 1 || reqType == 9)) {
             pendingFlags.insert(req.flag);
             pendingOut.push_back(req);
-            if (markFriendReqSeen(req.flag)) {
-                (void) emitNtEvent<CloverNT::Event::Events::FriendRequest>(req);
+            if (MarkFriendReqSeen(req.flag)) {
+                (void) EmitNtEvent<Event::Events::FriendRequest>(req);
             }
         }
         allReqs.push_back(std::move(req));
@@ -631,7 +619,7 @@ void onBuddyReqChangeCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     NtEventRouter::instance().fulfillBuddyReqChange(pendingOut);
 }
 
-void onDoubtBuddyReqChangeCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+void OnDoubtBuddyReqChangeCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* const           isolate = info.GetIsolate();
     const v8::HandleScope hs(isolate);
     const auto            ctx = isolate->GetCurrentContext();
@@ -639,14 +627,14 @@ void onDoubtBuddyReqChangeCallback(const v8::FunctionCallbackInfo<v8::Value>& in
         return;
     }
     const auto data   = info[0].As<v8::Object>();
-    const auto reqId  = toUtf8(isolate, getProp(ctx, data, "reqId"));
-    const auto cookie = toUtf8(isolate, getProp(ctx, data, "cookie"));
-    const auto arrVal = getProp(ctx, data, "doubtList");
+    const auto reqId  = ToUtf8(isolate, GetProperty(ctx, data, "reqId"));
+    const auto cookie = ToUtf8(isolate, GetProperty(ctx, data, "cookie"));
+    const auto arrVal = GetProperty(ctx, data, "doubtList");
     if (!arrVal->IsArray()) {
         return;
     }
     const auto                                   arr = arrVal.As<v8::Array>();
-    std::vector<Nt::FriendRequestInfo>           parsed;
+    std::vector<CloverNT::Nt::FriendRequestInfo> parsed;
     std::unordered_map<std::string, std::string> groupCodes;
     parsed.reserve(arr->Length());
     for (std::uint32_t i = 0; i < arr->Length(); ++i) {
@@ -654,24 +642,25 @@ void onDoubtBuddyReqChangeCallback(const v8::FunctionCallbackInfo<v8::Value>& in
         if (!arr->Get(ctx, i).ToLocal(&v) || !v->IsObject())
             continue;
         const auto r   = v.As<v8::Object>();
-        const auto uid = toUtf8(isolate, getProp(ctx, r, "uid"));
+        const auto uid = ToUtf8(isolate, GetProperty(ctx, r, "uid"));
         if (uid.empty())
             continue;
-        const auto reqTime = toInt64(ctx, getProp(ctx, r, "reqTime"), 0);
-        auto       comment = toUtf8(isolate, getProp(ctx, r, "msg"));
+        const auto reqTime = ToInt64(ctx, GetProperty(ctx, r, "reqTime"), 0);
+        auto       comment = ToUtf8(isolate, GetProperty(ctx, r, "msg"));
         if (comment.empty()) {
-            comment = toUtf8(isolate, getProp(ctx, r, "reason"));
+            comment = ToUtf8(isolate, GetProperty(ctx, r, "reason"));
         }
-        if (auto groupCode = toUtf8(isolate, getProp(ctx, r, "groupCode")); !groupCode.empty() && groupCode != "0") {
+        if (auto groupCode = ToUtf8(isolate, GetProperty(ctx, r, "groupCode"));
+            !groupCode.empty() && groupCode != "0") {
             groupCodes[uid] = groupCode;
         }
-        Nt::FriendRequestInfo req{
+        CloverNT::Nt::FriendRequestInfo req{
                 .flag          = std::format("doubt:{}:{}", uid, reqTime),
                 .initiatorUid  = uid,
-                .initiatorUin  = resolveUinFromKernelSync(isolate, ctx, uid),
-                .initiatorName = toUtf8(isolate, getProp(ctx, r, "nick")),
+                .initiatorUin  = ResolveUinFromKernelSync(isolate, ctx, uid),
+                .initiatorName = ToUtf8(isolate, GetProperty(ctx, r, "nick")),
                 .comment       = std::move(comment),
-                .source        = toUtf8(isolate, getProp(ctx, r, "source")),
+                .source        = ToUtf8(isolate, GetProperty(ctx, r, "source")),
                 .timestamp     = reqTime,
                 .state         = 0,
         };
@@ -689,26 +678,26 @@ void onDoubtBuddyReqChangeCallback(const v8::FunctionCallbackInfo<v8::Value>& in
     NtEventRouter::instance().fulfillDoubtBuddyReqChange(reqId, NtStore::instance().listDoubtFriendRequests());
 }
 
-void onBuddyDeletedCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+void OnBuddyDeletedCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* const           isolate = info.GetIsolate();
     const v8::HandleScope hs(isolate);
     const auto            ctx = isolate->GetCurrentContext();
     if (info.Length() < 1) {
         return;
     }
-    const auto uid = toUtf8(isolate, info[0]);
+    const auto uid = ToUtf8(isolate, info[0]);
     if (uid.empty()) {
         return;
     }
-    const auto uin = resolveUinFromKernelSync(isolate, ctx, uid);
-    (void) emitNtEvent<CloverNT::Event::Events::FriendDelete>(CloverNT::Event::FriendDeleteEvent{
+    const auto uin = ResolveUinFromKernelSync(isolate, ctx, uid);
+    (void) EmitNtEvent<Event::Events::FriendDelete>(Event::FriendDeleteEvent{
             .userUin   = uin,
             .userUid   = uid,
-            .timestamp = nowUnixSeconds(),
+            .timestamp = NowUnixSeconds(),
     });
 }
 
-void onMsgInfoListUpdateCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+void OnMsgInfoListUpdateCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* const           isolate = info.GetIsolate();
     const v8::HandleScope hs(isolate);
     const auto            ctx = isolate->GetCurrentContext();
@@ -721,15 +710,15 @@ void onMsgInfoListUpdateCallback(const v8::FunctionCallbackInfo<v8::Value>& info
         if (!arr->Get(ctx, i).ToLocal(&item) || !item->IsObject())
             continue;
         const auto msgObj = item.As<v8::Object>();
-        const auto msgId  = toUtf8(isolate, getProp(ctx, msgObj, "msgId"));
+        const auto msgId  = ToUtf8(isolate, GetProperty(ctx, msgObj, "msgId"));
         if (msgId.empty())
             continue;
 
         // Diff emojiLikesList -> GroupReactionEvent & inspect live revokeElement
-        const auto hydrated = Codec::hydrateMessageRecord(isolate, ctx, msgObj, /*seedEmojiLikes=*/false);
+        const auto hydrated = Codec::HydrateMessageRecord(isolate, ctx, msgObj, /*seedEmojiLikes=*/false);
         inspectGrayTipAndFileElements(isolate, ctx, msgObj, hydrated);
         if (hydrated.chatType == 2) {
-            if (const auto likesVal = getProp(ctx, msgObj, "emojiLikesList"); likesVal->IsArray()) {
+            if (const auto likesVal = GetProperty(ctx, msgObj, "emojiLikesList"); likesVal->IsArray()) {
                 const auto                                                       likesArr = likesVal.As<v8::Array>();
                 std::vector<std::tuple<std::string, std::int32_t, std::int64_t>> currentLikes;
                 currentLikes.reserve(likesArr->Length());
@@ -738,18 +727,18 @@ void onMsgInfoListUpdateCallback(const v8::FunctionCallbackInfo<v8::Value>& info
                     if (!likesArr->Get(ctx, li).ToLocal(&lv) || !lv->IsObject())
                         continue;
                     const auto lo      = lv.As<v8::Object>();
-                    const auto emojiId = toUtf8(isolate, getProp(ctx, lo, "emojiId"));
+                    const auto emojiId = ToUtf8(isolate, GetProperty(ctx, lo, "emojiId"));
                     if (emojiId.empty())
                         continue;
                     currentLikes.emplace_back(emojiId,
-                                              toInt32(ctx, getProp(ctx, lo, "emojiType"), 1),
-                                              toInt64(ctx, getProp(ctx, lo, "likesCnt"), 0));
+                                              ToInt32(ctx, GetProperty(ctx, lo, "emojiType"), 1),
+                                              ToInt64(ctx, GetProperty(ctx, lo, "likesCnt"), 0));
                 }
                 if (const auto diffs = NtStore::instance().updateMessageEmojiLikes(msgId, currentLikes);
                     !diffs.empty()) {
-                    const auto now = nowUnixSeconds();
+                    const auto now = NowUnixSeconds();
                     for (const auto& [emojiId, emojiType, count, added]: diffs) {
-                        (void) emitNtEvent<CloverNT::Event::Events::GroupReaction>(CloverNT::Event::GroupReactionEvent{
+                        (void) EmitNtEvent<Event::Events::GroupReaction>(Event::GroupReactionEvent{
                                 .groupId     = hydrated.groupId,
                                 .messageId   = hydrated.messageId,
                                 .msgId       = msgId,
@@ -767,7 +756,7 @@ void onMsgInfoListUpdateCallback(const v8::FunctionCallbackInfo<v8::Value>& info
             }
         }
 
-        const auto elems = getProp(ctx, msgObj, "elements");
+        const auto elems = GetProperty(ctx, msgObj, "elements");
         if (!elems->IsArray())
             continue;
         const auto elArr = elems.As<v8::Array>();
@@ -775,11 +764,12 @@ void onMsgInfoListUpdateCallback(const v8::FunctionCallbackInfo<v8::Value>& info
             v8::Local<v8::Value> elVal;
             if (!elArr->Get(ctx, j).ToLocal(&elVal) || !elVal->IsObject())
                 continue;
-            if (const auto elObj = elVal.As<v8::Object>(); toInt32(ctx, getProp(ctx, elObj, "elementType")) == 4) {
-                if (const auto ptt = getProp(ctx, elObj, "pttElement"); ptt->IsObject()) {
+            if (const auto elObj = elVal.As<v8::Object>(); ToInt32(ctx, GetProperty(ctx, elObj, "elementType")) == 4) {
+                if (const auto ptt = GetProperty(ctx, elObj, "pttElement"); ptt->IsObject()) {
                     const auto pttObj = ptt.As<v8::Object>();
-                    const int  trSt   = toInt32(ctx, getProp(ctx, pttObj, "translateStatus"), 0);
-                    if (const auto text = toUtf8(isolate, getProp(ctx, pttObj, "text")); trSt == 2 && !text.empty()) {
+                    const int  trSt   = ToInt32(ctx, GetProperty(ctx, pttObj, "translateStatus"), 0);
+                    if (const auto text = ToUtf8(isolate, GetProperty(ctx, pttObj, "text"));
+                        trSt == 2 && !text.empty()) {
                         NtEventRouter::instance().fulfillPttTextTranslation(msgId, text);
                     } else if (trSt == 3) {
                         NtEventRouter::instance().rejectPttTextTranslation(msgId, "PTT translation failed");
@@ -790,7 +780,7 @@ void onMsgInfoListUpdateCallback(const v8::FunctionCallbackInfo<v8::Value>& info
     }
 }
 
-void onRichMediaUploadCompleteCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+void OnRichMediaUploadCompleteCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* const           isolate = info.GetIsolate();
     const v8::HandleScope hs(isolate);
     const auto            ctx = isolate->GetCurrentContext();
@@ -800,16 +790,16 @@ void onRichMediaUploadCompleteCallback(const v8::FunctionCallbackInfo<v8::Value>
     const auto obj = info[0].As<v8::Object>();
 
     UploadedRichMediaResult res{};
-    res.errCode   = toInt32(ctx, getProp(ctx, obj, "fileErrCode"), 0);
-    res.errMsg    = toUtf8(isolate, getProp(ctx, obj, "fileErrMsg"));
-    res.fileId    = toUtf8(isolate, getProp(ctx, obj, "fileId"));
-    res.filePath  = toUtf8(isolate, getProp(ctx, obj, "filePath"));
-    res.totalSize = toInt64(ctx, getProp(ctx, obj, "totalSize"), 0);
-    if (const auto cm = getProp(ctx, obj, "clientMsg"); !cm.IsEmpty()) {
+    res.errCode   = ToInt32(ctx, GetProperty(ctx, obj, "fileErrCode"), 0);
+    res.errMsg    = ToUtf8(isolate, GetProperty(ctx, obj, "fileErrMsg"));
+    res.fileId    = ToUtf8(isolate, GetProperty(ctx, obj, "fileId"));
+    res.filePath  = ToUtf8(isolate, GetProperty(ctx, obj, "filePath"));
+    res.totalSize = ToInt64(ctx, GetProperty(ctx, obj, "totalSize"), 0);
+    if (const auto cm = GetProperty(ctx, obj, "clientMsg"); !cm.IsEmpty()) {
         if (cm->IsArrayBufferView()) {
-            res.clientMsg = extractV8Bytes(cm);
+            res.clientMsg = ExtractV8Bytes(cm);
         } else if (cm->IsString()) {
-            const auto cmStr = toUtf8(isolate, cm);
+            const auto cmStr = ToUtf8(isolate, cm);
             if (!cmStr.empty()) {
                 bool isHex = cmStr.size() % 2 == 0;
                 for (const unsigned char ch: cmStr) {
@@ -819,7 +809,7 @@ void onRichMediaUploadCompleteCallback(const v8::FunctionCallbackInfo<v8::Value>
                     }
                 }
                 if (isHex) {
-                    res.clientMsg = hexToBytes(cmStr);
+                    res.clientMsg = HexToBytes(cmStr);
                 } else {
                     res.clientMsg.assign(reinterpret_cast<const std::uint8_t*>(cmStr.data()),
                                          reinterpret_cast<const std::uint8_t*>(cmStr.data()) + cmStr.size());
@@ -828,17 +818,17 @@ void onRichMediaUploadCompleteCallback(const v8::FunctionCallbackInfo<v8::Value>
         }
     }
     if (res.fileId.empty()) {
-        if (const auto cfi = getProp(ctx, obj, "commonFileInfo"); cfi->IsObject()) {
-            res.fileId = toUtf8(isolate, getProp(ctx, cfi.As<v8::Object>(), "uuid"));
+        if (const auto cfi = GetProperty(ctx, obj, "commonFileInfo"); cfi->IsObject()) {
+            res.fileId = ToUtf8(isolate, GetProperty(ctx, cfi.As<v8::Object>(), "uuid"));
         }
     }
 
     std::vector<std::string> keys;
     for (const char* k: {"fileModelId", "msgElementId", "msgId", "fileId", "filePath"}) {
-        auto s = toUtf8(isolate, getProp(ctx, obj, k));
+        auto s = ToUtf8(isolate, GetProperty(ctx, obj, k));
         if (!s.empty() && s != "0") {
             if (std::string_view{k} == "filePath") {
-                keys.push_back(normalizePathKey(s));
+                keys.push_back(NormalizePathKey(s));
             }
             keys.push_back(std::move(s));
         }
@@ -846,7 +836,7 @@ void onRichMediaUploadCompleteCallback(const v8::FunctionCallbackInfo<v8::Value>
     NtEventRouter::instance().fulfillRichMediaUpload(keys, res);
 }
 
-void onRichMediaDownloadCompleteCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+void OnRichMediaDownloadCompleteCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* const           isolate = info.GetIsolate();
     const v8::HandleScope hs(isolate);
     const auto            ctx = isolate->GetCurrentContext();
@@ -854,15 +844,15 @@ void onRichMediaDownloadCompleteCallback(const v8::FunctionCallbackInfo<v8::Valu
         return;
     }
     const auto obj     = info[0].As<v8::Object>();
-    const auto errCode = toInt64(ctx, getProp(ctx, obj, "fileErrCode"), 0);
-    const auto errMsg  = toUtf8(isolate, getProp(ctx, obj, "fileErrMsg"));
-    const auto msgId   = toUtf8(isolate, getProp(ctx, obj, "msgId"));
-    const auto elemId  = toUtf8(isolate, getProp(ctx, obj, "msgElementId"));
-    const auto fileId  = toUtf8(isolate, getProp(ctx, obj, "fileId"));
-    const auto modelId = toUtf8(isolate, getProp(ctx, obj, "fileModelId"));
-    auto       path    = toUtf8(isolate, getProp(ctx, obj, "filePath"));
+    const auto errCode = ToInt64(ctx, GetProperty(ctx, obj, "fileErrCode"), 0);
+    const auto errMsg  = ToUtf8(isolate, GetProperty(ctx, obj, "fileErrMsg"));
+    const auto msgId   = ToUtf8(isolate, GetProperty(ctx, obj, "msgId"));
+    const auto elemId  = ToUtf8(isolate, GetProperty(ctx, obj, "msgElementId"));
+    const auto fileId  = ToUtf8(isolate, GetProperty(ctx, obj, "fileId"));
+    const auto modelId = ToUtf8(isolate, GetProperty(ctx, obj, "fileModelId"));
+    auto       path    = ToUtf8(isolate, GetProperty(ctx, obj, "filePath"));
     if (path.empty()) {
-        path = toUtf8(isolate, getProp(ctx, obj, "saveAsPath"));
+        path = ToUtf8(isolate, GetProperty(ctx, obj, "saveAsPath"));
     }
 
     std::vector<std::string> keys;
@@ -878,12 +868,12 @@ void onRichMediaDownloadCompleteCallback(const v8::FunctionCallbackInfo<v8::Valu
     if (!modelId.empty() && modelId != "0") {
         keys.push_back(std::format("model:{}", modelId));
     }
-    if (const auto cfi = getProp(ctx, obj, "commonFileInfo"); cfi->IsObject()) {
+    if (const auto cfi = GetProperty(ctx, obj, "commonFileInfo"); cfi->IsObject()) {
         const auto cfiObj = cfi.As<v8::Object>();
-        if (const auto uuid = toUtf8(isolate, getProp(ctx, cfiObj, "uuid")); !uuid.empty() && uuid != fileId) {
+        if (const auto uuid = ToUtf8(isolate, GetProperty(ctx, cfiObj, "uuid")); !uuid.empty() && uuid != fileId) {
             keys.push_back(std::format("file:{}", uuid));
         }
-        if (const auto cModel = toUtf8(isolate, getProp(ctx, cfiObj, "fileModelId"));
+        if (const auto cModel = ToUtf8(isolate, GetProperty(ctx, cfiObj, "fileModelId"));
             !cModel.empty() && cModel != "0" && cModel != modelId) {
             keys.push_back(std::format("model:{}", cModel));
         }
@@ -899,7 +889,7 @@ void onRichMediaDownloadCompleteCallback(const v8::FunctionCallbackInfo<v8::Valu
     NtEventRouter::instance().fulfillRichMediaDownload(keys, std::move(path));
 }
 
-void onEmojiDownloadCompleteCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+void OnEmojiDownloadCompleteCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* const           isolate = info.GetIsolate();
     const v8::HandleScope hs(isolate);
     const auto            ctx = isolate->GetCurrentContext();
@@ -907,11 +897,11 @@ void onEmojiDownloadCompleteCallback(const v8::FunctionCallbackInfo<v8::Value>& 
         return;
     }
     const auto               obj     = info[0].As<v8::Object>();
-    const auto               errCode = toInt32(ctx, getProp(ctx, obj, "result"), 0);
-    const auto               errMsg  = toUtf8(isolate, getProp(ctx, obj, "errMsg"));
+    const auto               errCode = ToInt32(ctx, GetProperty(ctx, obj, "result"), 0);
+    const auto               errMsg  = ToUtf8(isolate, GetProperty(ctx, obj, "errMsg"));
     std::vector<std::string> keys;
     for (const char* k: {"emojiId", "resId", "md5"}) {
-        if (auto s = toUtf8(isolate, getProp(ctx, obj, k)); !s.empty()) {
+        if (auto s = ToUtf8(isolate, GetProperty(ctx, obj, k)); !s.empty()) {
             keys.push_back(std::move(s));
         }
     }
@@ -922,7 +912,7 @@ void onEmojiDownloadCompleteCallback(const v8::FunctionCallbackInfo<v8::Value>& 
         NtEventRouter::instance().rejectEmojiDownload(keys, errCode, errMsg);
         return;
     }
-    NtEventRouter::instance().fulfillEmojiDownload(keys, toUtf8(isolate, getProp(ctx, obj, "path")));
+    NtEventRouter::instance().fulfillEmojiDownload(keys, ToUtf8(isolate, GetProperty(ctx, obj, "path")));
 }
 
-} // namespace CloverNT::Core::NtEngine::RouterDetail
+} // namespace CloverNT::Core::Nt::RouterDetail

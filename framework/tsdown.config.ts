@@ -1,16 +1,19 @@
 import type { UserConfig } from "tsdown";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import process from "node:process";
 import { defineConfig } from "tsdown";
 
 const root = import.meta.dirname;
+const packagesDir = join(root, "packages");
 const frameworkDist = join(root, "dist", "framework");
 const sdkDist = join(root, "dist", "sdk");
 const coreVersionScript = join(root, "..", "cmake", "Version.cmake");
 
-const sdkTypes = join(root, "src", "sdk", "builtins", "ambient.d.ts");
+const protoGenDts = join(packagesDir, "protocol", "src", "clovernt.gen.d.ts");
+const sdkSrcDir = join(packagesDir, "sdk", "src");
+const sdkTypes = join(sdkSrcDir, "builtins", "ambient.d.ts");
 
 /** Importing a stylesheet yields its source text instead of emitting a separate asset. */
 const cssAsText = {
@@ -46,65 +49,63 @@ function sdkManifest() {
         repository: {
             type: "git",
             url: "git+https://github.com/CloverNT/CloverCore.git",
-            directory: "framework",
+            directory: "framework/packages/sdk",
         },
         publishConfig: {
             access: "public",
         },
         sideEffects: [
-            "./sdk/runtime.js",
-            "./sdk/plugin.js",
-            "./sdk/builtins/*.js",
+            "./runtime.js",
+            "./plugin.js",
+            "./builtins/*.js",
         ],
         exports: {
             ".": {
-                types: "./sdk/index.d.ts",
-                import: "./sdk/index.js",
-                default: "./sdk/index.js",
+                types: "./index.d.ts",
+                import: "./index.js",
+                default: "./index.js",
             },
             "./builtins/*": {
-                types: "./sdk/builtins/*.d.ts",
-                import: "./sdk/builtins/*.js",
-                default: "./sdk/builtins/*.js",
+                types: "./builtins/*.d.ts",
+                import: "./builtins/*.js",
+                default: "./builtins/*.js",
             },
             "./events": {
-                types: "./sdk/events.d.ts",
-                import: "./sdk/events.js",
-                default: "./sdk/events.js",
+                types: "./events.d.ts",
+                import: "./events.js",
+                default: "./events.js",
             },
             "./msg": {
-                types: "./sdk/msg.d.ts",
-                import: "./sdk/msg.js",
-                default: "./sdk/msg.js",
+                types: "./msg.d.ts",
+                import: "./msg.js",
+                default: "./msg.js",
             },
             "./nt": {
-                types: "./sdk/nt.d.ts",
-                import: "./sdk/nt.js",
-                default: "./sdk/nt.js",
+                types: "./nt.d.ts",
+                import: "./nt.js",
+                default: "./nt.js",
             },
             "./plugin": {
-                types: "./sdk/plugin.d.ts",
-                import: "./sdk/plugin.js",
-                default: "./sdk/plugin.js",
-            },
-            "./preload": {
-                types: "./sdk/preload.d.ts",
-                import: "./sdk/preload.js",
-                default: "./sdk/preload.js",
+                types: "./plugin.d.ts",
+                import: "./plugin.js",
+                default: "./plugin.js",
             },
             "./runtime": {
-                types: "./sdk/runtime.d.ts",
-                import: "./sdk/runtime.js",
-                default: "./sdk/runtime.js",
+                types: "./runtime.d.ts",
+                import: "./runtime.js",
+                default: "./runtime.js",
             },
         },
-        main: "./sdk/index.js",
-        types: "./sdk/index.d.ts",
+        main: "./index.js",
+        types: "./index.d.ts",
         files: [
             "LICENSE",
             "README.md",
             "clovernt.gen.d.ts",
-            "sdk",
+            "builtins",
+            "shared",
+            "*.js",
+            "*.d.ts",
         ],
         cloverCore: {
             version,
@@ -135,7 +136,7 @@ async function mainWorldBootstrapDefine(): Promise<Record<string, string>> {
     const bundles = await build({
         config: false,
         cwd: root,
-        entry: join(root, "src", "renderer", "runtime", "main-world.ts"),
+        entry: join(packagesDir, "renderer", "src", "runtime", "main-world.ts"),
         format: "iife",
         outExtensions: () => ({ js: ".js" }),
         globalName: "CloverntMainWorld",
@@ -160,7 +161,7 @@ async function mainWorldBootstrapDefine(): Promise<Record<string, string>> {
 function configDebug(name: string): UserConfig {
     return {
         entry: {
-            [name]: join(root, "src", "debug", "headless-entry.ts"),
+            [name]: join(packagesDir, "headless", "src", "headless-entry.ts"),
         },
         outDir: frameworkDist,
         clean: false,
@@ -178,10 +179,28 @@ function configDebug(name: string): UserConfig {
     };
 }
 
+function configElectronHeadless(name: string): UserConfig {
+    return {
+        entry: {
+            [name]: join(packagesDir, "headless", "src", "electron-headless.ts"),
+        },
+        outDir: frameworkDist,
+        clean: false,
+        format: "es",
+        platform: "neutral",
+        target: "es2024",
+        minify: true,
+        dts: false,
+        sourcemap: false,
+        tsconfig: "tsconfig.tsdown.json",
+        outExtensions: () => ({ js: ".js" }),
+    };
+}
+
 function configMain(name: string): UserConfig {
     return {
         entry: {
-            [name]: join(root, "src", "main", "index.ts"),
+            [name]: join(packagesDir, "main", "src", "index.ts"),
         },
         outDir: frameworkDist,
         clean: false,
@@ -205,7 +224,7 @@ function configMain(name: string): UserConfig {
 async function configPreload(name: string): Promise<UserConfig> {
     return {
         entry: {
-            [name]: join(root, "src", "preload", "index.ts"),
+            [name]: join(packagesDir, "preload", "src", "index.ts"),
         },
         outDir: frameworkDist,
         clean: false,
@@ -226,38 +245,28 @@ async function configPreload(name: string): Promise<UserConfig> {
 function configRenderer(name: string): UserConfig {
     return {
         entry: {
-            [name]: join(root, "src", "renderer", "index.ts"),
+            [name]: join(packagesDir, "renderer", "src", "index.ts"),
         },
         outDir: frameworkDist,
         clean: false,
-        format: "iife",
+        format: "es",
         outExtensions: () => ({ js: ".js" }),
-        // The script works in its own scope and publishes `clovernt` itself, so it exports no global binding.
         platform: "browser",
         target: "chrome140",
-        // Rolldown's minifier mangles names the IIFE keeps for itself, so compression and reprinting run without it.
-        minify: { mangle: false, compress: true, codegen: true },
+        minify: true,
         dts: false,
         sourcemap: false,
         plugins: [cssAsText],
-        hooks: {
-            "build:done": () => {
-                const iifeOut = join(frameworkDist, `${name}.iife.js`);
-                if (existsSync(iifeOut)) {
-                    renameSync(iifeOut, join(frameworkDist, `${name}.js`));
-                }
-            },
-        },
     };
 }
 
-/** The published SDK is the unbundled ESM tree under `dist/sdk/sdk` plus declarations and package files. */
+/** The published SDK is the unbundled ESM tree directly under `dist/sdk` plus declarations and package files. */
 function configSdk(): UserConfig {
     return {
-        entry: moduleFiles(join(root, "src", "sdk")),
-        root: join(root, "src"),
+        entry: moduleFiles(sdkSrcDir),
+        root: sdkSrcDir,
         outDir: sdkDist,
-        clean: true,
+        clean: false,
         format: "es",
         platform: "neutral",
         target: "es2024",
@@ -267,6 +276,7 @@ function configSdk(): UserConfig {
         outExtensions: () => ({ js: ".js" }),
         dts: false,
         hooks: {
+            "build:prepare": prepareSdk,
             "build:done": copySdkFiles,
         },
     };
@@ -281,7 +291,7 @@ function configSdkDts(): UserConfig {
     // with the bundle it produces.
     return {
         entry: {
-            "clovernt-dts": join(root, "src", "sdk", "plugin.ts"),
+            "clovernt-dts": join(sdkSrcDir, "plugin.ts"),
         },
         outDir: sdkDist,
         clean: false,
@@ -300,20 +310,25 @@ function configSdkDts(): UserConfig {
 }
 
 /**
- * Runs a plain `tsc` over a copy of the SDK sources so the declarations never see the framework's module graph, and
- * copies the result into the published tree.
+ * Runs a full type-checked `tsc` over an isolated copy of the SDK sources so the declarations are verified
+ * without seeing sibling framework packages, and copies the result into the published tree.
  */
 function emitSdkDts(): void {
     const tmp = join(root, "node_modules", ".sdk-declarations");
-    const out = join(tmp, "out", "sdk");
+    const out = join(tmp, "out");
     rmSync(tmp, { recursive: true, force: true });
     mkdirSync(tmp, { recursive: true });
-    cpSync(join(root, "src", "sdk"), join(tmp, "src", "sdk"), { recursive: true });
-    cpSync(join(root, "src", "clovernt.gen.d.ts"), join(tmp, "src", "clovernt.gen.d.ts"));
+    cpSync(sdkSrcDir, join(tmp, "src"), { recursive: true });
+    cpSync(protoGenDts, join(tmp, "src", "clovernt.gen.d.ts"));
     writeFileSync(join(tmp, "tsconfig.json"), `${JSON.stringify({
         compilerOptions: {
-            // Preprocess-only: nothing is type-checked, so the SDK's peers need not be resolvable here.
-            noCheck: true,
+            target: "ES2024",
+            lib: ["ES2024", "DOM"],
+            module: "ESNext",
+            moduleResolution: "Bundler",
+            types: ["node"],
+            strict: true,
+            skipLibCheck: true,
             // Relative paths: `tsc` would map absolute ones onto the wrong tree below `outDir`.
             outDir: "out",
             rootDir: "src",
@@ -332,10 +347,10 @@ function emitSdkDts(): void {
     if (result.status !== 0) {
         throw new Error(`SDK declaration emit failed:\n${result.stdout}${result.stderr}`);
     }
-    copyDeclarations(out, join(sdkDist, "sdk"));
+    copyDeclarations(out, sdkDist);
     rmSync(tmp, { recursive: true, force: true });
 
-    const index = join(sdkDist, "sdk", "index.d.ts");
+    const index = join(sdkDist, "index.d.ts");
     const text = readFileSync(index, "utf8");
     if (text.includes("./builtins/ambient.d.ts"))
         return;
@@ -359,13 +374,15 @@ function copyDeclarations(from: string, to: string): void {
 
 /**
  * tsdown picks a single config by its `--filter` name, and that name also becomes the entry chunk's file name:
- * `clovernt-main`, `clovernt-preload` and `clovernt-renderer` build the framework, `sdk` and `clovernt-dts` the SDK.
+ * `clovernt-main`, `clovernt-debug`, `electron-headless`, `clovernt-preload` and `clovernt-renderer` build the
+ * framework, `sdk` and `clovernt-dts` build the published SDK.
  */
 export default defineConfig(async inline => {
     const filter = String(inline.filter);
     const builds: Record<string, (() => UserConfig | Promise<UserConfig>) | undefined> = {
         "clovernt-main": () => configMain(filter),
         "clovernt-debug": () => configDebug(filter),
+        "electron-headless": () => configElectronHeadless(filter),
         // eslint-disable-next-line require-await
         "clovernt-preload": async () => configPreload(filter),
         "clovernt-renderer": () => configRenderer(filter),
@@ -418,10 +435,16 @@ function prepareFramework(): void {
     cpSync(join(root, "assets"), join(frameworkDist, "assets"), { recursive: true });
 }
 
+function prepareSdk(): void {
+    rmSync(sdkDist, { recursive: true, force: true });
+    mkdirSync(sdkDist, { recursive: true });
+}
+
 /** Adds the declarations and package files the published SDK ships next to its modules. */
 function copySdkFiles(): void {
-    cpSync(join(root, "src", "clovernt.gen.d.ts"), join(sdkDist, "clovernt.gen.d.ts"));
-    cpSync(sdkTypes, join(sdkDist, "sdk", "builtins", "ambient.d.ts"));
+    cpSync(protoGenDts, join(sdkDist, "clovernt.gen.d.ts"));
+    mkdirSync(join(sdkDist, "builtins"), { recursive: true });
+    cpSync(sdkTypes, join(sdkDist, "builtins", "ambient.d.ts"));
     writeFileSync(join(sdkDist, "package.json"), `${JSON.stringify(sdkManifest(), null, 4)}\n`);
     cpSync(join(root, "..", "LICENSE"), join(sdkDist, "LICENSE"));
     cpSync(join(root, "README.sdk.md"), join(sdkDist, "README.md"));

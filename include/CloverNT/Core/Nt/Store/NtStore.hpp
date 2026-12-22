@@ -1,20 +1,26 @@
 #pragma once
-#include <CloverNT/API/Nt/Types.hpp>
+
+#include <CloverNT/Nt/Types.hpp>
 
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <deque>
+#include <list>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
 
-namespace CloverNT::Core::NtEngine {
+struct sqlite3;
+struct sqlite3_stmt;
+
+namespace CloverNT::Core::Nt {
 
 struct StoredMessageRef {
     std::int32_t messageId{};
@@ -74,6 +80,12 @@ struct SmsLoginChallenge {
 
 class NtStore {
 public:
+    NtStore();
+    ~NtStore() noexcept;
+
+    NtStore(const NtStore&)            = delete;
+    NtStore& operator=(const NtStore&) = delete;
+
     static auto instance() noexcept -> NtStore&;
 
     void reset() noexcept;
@@ -81,9 +93,13 @@ public:
     void               setSelfAccount(std::int64_t uin, std::string uid, std::string nickname, bool online);
     void               setOnline(bool online) noexcept;
     void               setSelfStatus(std::int32_t status) noexcept;
-    [[nodiscard]] auto getSelfAccount() const -> Nt::AccountInfo;
+    [[nodiscard]] auto getSelfAccount() const -> CloverNT::Nt::AccountInfo;
     [[nodiscard]] bool isOnline() const noexcept;
     [[nodiscard]] auto selfStatus() const noexcept -> std::int32_t;
+
+    [[nodiscard]] auto getCachedSkey(std::int64_t uin) const -> std::string;
+    void setCachedSkey(std::int64_t uin, std::string skey, std::chrono::seconds ttl = std::chrono::minutes(10));
+    void clearCachedSkey() noexcept;
 
     void               setSmsLoginChallenge(SmsLoginChallenge challenge);
     [[nodiscard]] auto getSmsLoginChallenge() const -> std::optional<SmsLoginChallenge>;
@@ -121,8 +137,8 @@ public:
             -> std::optional<StoredMediaElement>;
     [[nodiscard]] auto lookupMediaElementsByMsgId(std::string_view msgId) const -> std::vector<StoredMediaElement>;
 
-    void               setLastQrCode(Nt::QrCodeInfo info);
-    [[nodiscard]] auto getLastQrCode() const -> std::optional<Nt::QrCodeInfo>;
+    void               setLastQrCode(CloverNT::Nt::QrCodeInfo info);
+    [[nodiscard]] auto getLastQrCode() const -> std::optional<CloverNT::Nt::QrCodeInfo>;
 
     void               setGuildSelfTinyId(std::string tinyId);
     [[nodiscard]] auto getGuildSelfTinyId() const -> std::string;
@@ -138,24 +154,24 @@ public:
         return mLastMessageTime.load(std::memory_order_relaxed);
     }
 
-    void               upsertGroup(Nt::GroupInfo group, bool hasExplicitRole = true);
+    void               upsertGroup(CloverNT::Nt::GroupInfo group, bool hasExplicitRole = true);
     void               removeGroup(std::int64_t groupId);
     void               clearGroups();
     void               setGroupIsConf(std::int64_t groupId, bool isConf);
     [[nodiscard]] bool isGroupConf(std::int64_t groupId) const;
-    [[nodiscard]] auto getGroup(std::int64_t groupId) const -> std::optional<Nt::GroupInfo>;
-    [[nodiscard]] auto listGroups() const -> std::vector<Nt::GroupInfo>;
+    [[nodiscard]] auto getGroup(std::int64_t groupId) const -> std::optional<CloverNT::Nt::GroupInfo>;
+    [[nodiscard]] auto listGroups() const -> std::vector<CloverNT::Nt::GroupInfo>;
 
     void               recordGroupFileModelId(std::int64_t groupId, std::string_view fileId, std::string_view modelId);
     [[nodiscard]] auto getGroupFileModelId(std::int64_t groupId, std::string_view fileId) const -> std::string;
 
-    [[nodiscard]] auto upsertGroupMemberSnapshot(std::int64_t groupId, Nt::GroupMemberInfo member)
-            -> std::optional<Nt::GroupMemberInfo>;
+    [[nodiscard]] auto upsertGroupMemberSnapshot(std::int64_t groupId, CloverNT::Nt::GroupMemberInfo member)
+            -> std::optional<CloverNT::Nt::GroupMemberInfo>;
     [[nodiscard]] auto getGroupMemberSnapshot(std::int64_t groupId, std::string_view uid) const
-            -> std::optional<Nt::GroupMemberInfo>;
-    [[nodiscard]] auto syncGroupShutUpMembers(std::int64_t                            groupId,
-                                              const std::vector<Nt::GroupMemberInfo>& currentMuted)
-            -> std::vector<Nt::GroupMemberInfo>;
+            -> std::optional<CloverNT::Nt::GroupMemberInfo>;
+    [[nodiscard]] auto syncGroupShutUpMembers(std::int64_t                                      groupId,
+                                              const std::vector<CloverNT::Nt::GroupMemberInfo>& currentMuted)
+            -> std::vector<CloverNT::Nt::GroupMemberInfo>;
 
     void seedMessageEmojiLikes(std::string_view                                                        msgId,
                                const std::vector<std::tuple<std::string, std::int32_t, std::int64_t>>& initialLikes);
@@ -164,28 +180,28 @@ public:
                             const std::vector<std::tuple<std::string, std::int32_t, std::int64_t>>& currentLikes)
             -> std::vector<EmojiLikeDiff>;
 
-    void setGroupAnnouncements(std::int64_t groupId, std::vector<Nt::GroupAnnouncementInfo> announcements);
+    void setGroupAnnouncements(std::int64_t groupId, std::vector<CloverNT::Nt::GroupAnnouncementInfo> announcements);
     [[nodiscard]] auto getGroupAnnouncements(std::int64_t groupId) const
-            -> std::optional<std::vector<Nt::GroupAnnouncementInfo>>;
+            -> std::optional<std::vector<CloverNT::Nt::GroupAnnouncementInfo>>;
 
-    void               upsertFriendRequest(Nt::FriendRequestInfo req, bool isPendingIncoming = true);
-    void               replaceFriendRequests(std::vector<Nt::FriendRequestInfo> allReqs,
-                                             std::unordered_set<std::string>    pendingFlags);
+    void               upsertFriendRequest(CloverNT::Nt::FriendRequestInfo req, bool isPendingIncoming = true);
+    void               replaceFriendRequests(std::vector<CloverNT::Nt::FriendRequestInfo> allReqs,
+                                             std::unordered_set<std::string>              pendingFlags);
     void               removeFriendRequest(std::string_view flag);
-    [[nodiscard]] auto getFriendRequest(std::string_view flag) const -> std::optional<Nt::FriendRequestInfo>;
-    [[nodiscard]] auto listFriendRequests() const -> std::vector<Nt::FriendRequestInfo>;
-    [[nodiscard]] auto listPendingFriendRequests() const -> std::vector<Nt::FriendRequestInfo>;
+    [[nodiscard]] auto getFriendRequest(std::string_view flag) const -> std::optional<CloverNT::Nt::FriendRequestInfo>;
+    [[nodiscard]] auto listFriendRequests() const -> std::vector<CloverNT::Nt::FriendRequestInfo>;
+    [[nodiscard]] auto listPendingFriendRequests() const -> std::vector<CloverNT::Nt::FriendRequestInfo>;
 
-    void               upsertDoubtFriendRequest(Nt::FriendRequestInfo req, std::string_view groupCode = {});
-    void               replaceDoubtFriendRequests(std::vector<Nt::FriendRequestInfo>           reqs,
+    void               upsertDoubtFriendRequest(CloverNT::Nt::FriendRequestInfo req, std::string_view groupCode = {});
+    void               replaceDoubtFriendRequests(std::vector<CloverNT::Nt::FriendRequestInfo> reqs,
                                                   std::unordered_map<std::string, std::string> uidToGroupCode);
     void               removeDoubtFriendRequest(std::string_view flagOrUid);
     [[nodiscard]] auto getDoubtFriendGroupCode(std::string_view uid) const -> std::string;
-    [[nodiscard]] auto listDoubtFriendRequests() const -> std::vector<Nt::FriendRequestInfo>;
+    [[nodiscard]] auto listDoubtFriendRequests() const -> std::vector<CloverNT::Nt::FriendRequestInfo>;
 
-    void               upsertGroupRequest(Nt::GroupRequestInfo req);
-    [[nodiscard]] auto getGroupRequest(std::string_view flag) const -> std::optional<Nt::GroupRequestInfo>;
-    [[nodiscard]] auto listGroupRequests() const -> std::vector<Nt::GroupRequestInfo>;
+    void               upsertGroupRequest(CloverNT::Nt::GroupRequestInfo req);
+    [[nodiscard]] auto getGroupRequest(std::string_view flag) const -> std::optional<CloverNT::Nt::GroupRequestInfo>;
+    [[nodiscard]] auto listGroupRequests() const -> std::vector<CloverNT::Nt::GroupRequestInfo>;
 
     void               setRecentPinnedState(std::int32_t chatType, std::string_view peerUid, bool pinned);
     [[nodiscard]] auto getRecentPinnedState(std::int32_t chatType, std::string_view peerUid) const
@@ -206,57 +222,77 @@ public:
     [[nodiscard]] auto uptimeMs() const noexcept -> std::int64_t;
 
 private:
-    NtStore();
+    static constexpr std::size_t kMaxMessageIndex        = 16384;
+    static constexpr std::size_t kMaxMediaIndex          = 8192;
+    static constexpr std::size_t kMaxIdentityCache       = 65536;
+    static constexpr std::size_t kMaxGroupMemberCaches   = 128;
+    static constexpr std::size_t kMaxAnnouncementCaches  = 256;
+    static constexpr std::size_t kMaxPinnedContactCaches = 2048;
 
-    void ensurePersistedLoadedLocked() const;
-    void appendPersistedRecordLocked(const StoredMessageRef& ref);
+    void ensureMessageDbReadyLocked() const;
+    void closeMessageDbLocked() noexcept;
+    void persistMessageLocked(const StoredMessageRef& ref) const;
+    void insertMessageInMemoryLocked(StoredMessageRef ref) const;
+    void evictOldestMessageLocked() const;
+    void recordIdentityLocked(const std::string& uid, std::int64_t uin);
 
-    static constexpr std::size_t kMaxMessageIndex = 65536;
-    static constexpr std::size_t kMaxMediaIndex   = 16384;
+    mutable std::mutex                                                  mAccountMutex;
+    CloverNT::Nt::AccountInfo                                           mSelf{};
+    std::atomic<bool>                                                   mOnline{false};
+    std::atomic<std::int32_t>                                           mSelfStatus{0};
+    std::optional<CloverNT::Nt::QrCodeInfo>                             mLastQrCode;
+    std::optional<SmsLoginChallenge>                                    mSmsChallenge;
+    std::string                                                         mGuildSelfTinyId;
+    std::int64_t                                                        mCachedSkeyUin{0};
+    std::string                                                         mCachedSkey;
+    std::chrono::steady_clock::time_point                               mCachedSkeyExpiresAt{};
+    std::list<std::int64_t>                                             mIdentityLru;
+    std::unordered_map<std::int64_t, std::list<std::int64_t>::iterator> mIdentityLruPos;
+    std::unordered_map<std::string, std::int64_t>                       mUidToUin;
+    std::unordered_map<std::int64_t, std::string>                       mUinToUid;
 
-    mutable std::mutex                            mMutex;
-    Nt::AccountInfo                               mSelf{};
-    std::atomic<bool>                             mOnline{false};
-    std::atomic<std::int32_t>                     mSelfStatus{0};
-    std::optional<Nt::QrCodeInfo>                 mLastQrCode;
-    std::optional<SmsLoginChallenge>              mSmsChallenge;
-    std::string                                   mGuildSelfTinyId;
-    std::unordered_map<std::string, std::int64_t> mUidToUin;
-    std::unordered_map<std::int64_t, std::string> mUinToUid;
+    mutable std::mutex                                                          mMessageMutex;
+    mutable bool                                                                mDbInitialized{false};
+    mutable sqlite3*                                                            mMsgDb{nullptr};
+    mutable sqlite3_stmt*                                                       mUpsertMsgStmt{nullptr};
+    mutable std::uint64_t                                                       mWritesSincePrune{0};
+    mutable std::list<std::int32_t>                                             mMessageLru;
+    mutable std::unordered_map<std::int32_t, std::list<std::int32_t>::iterator> mMessageLruPos;
+    mutable std::unordered_map<std::int32_t, StoredMessageRef>                  mByShortId;
+    mutable std::unordered_map<std::string, std::int32_t>                       mByRawMsgId;
+    mutable std::unordered_map<std::string, std::int32_t>                       mByCompositeKey;
+    mutable std::unordered_map<std::string, std::int32_t>                       mBySeqKey;
+    std::deque<std::string>                                                     mForwardResIdOrder;
+    std::unordered_map<std::string, StoredForwardRef>                           mByForwardResId;
 
-    mutable bool                                               mPersistedLoaded{false};
-    mutable std::size_t                                        mPersistedLineCount{0};
-    mutable std::deque<std::int32_t>                           mMessageOrder;
-    mutable std::unordered_map<std::int32_t, StoredMessageRef> mByShortId;
-    mutable std::unordered_map<std::string, std::int32_t>      mByRawMsgId;
-    mutable std::unordered_map<std::string, std::int32_t>      mByCompositeKey;
-    mutable std::unordered_map<std::string, std::int32_t>      mBySeqKey;
-    mutable std::deque<std::string>                            mForwardResIdOrder;
-    mutable std::unordered_map<std::string, StoredForwardRef>  mByForwardResId;
-
+    mutable std::mutex                                        mMediaMutex;
     std::deque<std::string>                                   mMediaOrder;
-    std::unordered_map<std::string, StoredMediaElement>       mMediaByPrimaryKey; // msgId:elementId
+    std::unordered_map<std::string, StoredMediaElement>       mMediaByPrimaryKey;
     std::unordered_map<std::string, std::string>              mMediaByUuid;
     std::unordered_map<std::string, std::string>              mMediaByMd5Lower;
     std::unordered_map<std::string, std::string>              mMediaByFileName;
     std::unordered_map<std::string, std::vector<std::string>> mMediaKeysByMsgId;
+    std::deque<std::string>                                   mGroupFileModelIdOrder;
+    std::unordered_map<std::string, std::string>              mGroupFileModelIds;
 
-    std::unordered_map<std::int64_t, Nt::GroupInfo>                                        mGroups;
-    std::unordered_map<std::int64_t, bool>                                                 mGroupIsConf;
-    std::unordered_map<std::string, std::string>                                           mGroupFileModelIds;
-    std::unordered_map<std::int64_t, std::unordered_map<std::string, Nt::GroupMemberInfo>> mGroupMembers;
-    std::unordered_map<std::int64_t, std::unordered_set<std::string>>                      mGroupMutedUids;
-    std::unordered_map<std::int64_t, std::vector<Nt::GroupAnnouncementInfo>>               mGroupAnnouncements;
-    std::deque<std::string>                                                                mEmojiLikesOrder;
+    mutable std::mutex                                                                               mDomainMutex;
+    std::unordered_map<std::int64_t, CloverNT::Nt::GroupInfo>                                        mGroups;
+    std::unordered_map<std::int64_t, bool>                                                           mGroupIsConf;
+    std::list<std::int64_t>                                                                          mGroupMembersLru;
+    std::unordered_map<std::int64_t, std::unordered_map<std::string, CloverNT::Nt::GroupMemberInfo>> mGroupMembers;
+    std::unordered_map<std::int64_t, std::unordered_set<std::string>>                                mGroupMutedUids;
+    std::list<std::int64_t>                                                                          mAnnouncementsLru;
+    std::unordered_map<std::int64_t, std::vector<CloverNT::Nt::GroupAnnouncementInfo>> mGroupAnnouncements;
+    std::deque<std::string>                                                            mEmojiLikesOrder;
     std::unordered_map<std::string, std::unordered_map<std::string, std::pair<std::int32_t, std::int64_t>>>
-            mEmojiLikesByMsgId;
-
-    std::unordered_map<std::string, Nt::FriendRequestInfo> mFriendRequests;
-    std::unordered_set<std::string>                        mPendingFriendFlags;
-    std::unordered_map<std::string, Nt::FriendRequestInfo> mDoubtFriendRequests;
-    std::unordered_map<std::string, std::string>           mDoubtGroupCodes;
-    std::unordered_map<std::string, Nt::GroupRequestInfo>  mGroupRequests;
-    std::unordered_map<std::string, bool>                  mPinnedContacts;
+                                                                     mEmojiLikesByMsgId;
+    std::unordered_map<std::string, CloverNT::Nt::FriendRequestInfo> mFriendRequests;
+    std::unordered_set<std::string>                                  mPendingFriendFlags;
+    std::unordered_map<std::string, CloverNT::Nt::FriendRequestInfo> mDoubtFriendRequests;
+    std::unordered_map<std::string, std::string>                     mDoubtGroupCodes;
+    std::unordered_map<std::string, CloverNT::Nt::GroupRequestInfo>  mGroupRequests;
+    std::deque<std::string>                                          mPinnedContactsOrder;
+    std::unordered_map<std::string, bool>                            mPinnedContacts;
 
     std::atomic<std::int64_t>             mMessagesReceived{0};
     std::atomic<std::int64_t>             mMessagesSent{0};
@@ -264,4 +300,4 @@ private:
     std::chrono::steady_clock::time_point mStartTime;
 };
 
-} // namespace CloverNT::Core::NtEngine
+} // namespace CloverNT::Core::Nt

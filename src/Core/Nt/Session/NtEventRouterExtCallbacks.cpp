@@ -1,17 +1,17 @@
 #include <CloverNT/Core/Nt/Session/NtEventRouterInternal.hpp>
 
-namespace CloverNT::Core::NtEngine::RouterDetail {
+namespace CloverNT::Core::Nt::RouterDetail {
 
 namespace {
 
     void
     upsertAndDiffGroupObject(v8::Isolate* isolate, const v8::Local<v8::Context> ctx, const v8::Local<v8::Object> obj) {
         bool       hasRole = false;
-        const auto grp     = parseGroupObject(isolate, ctx, obj, &hasRole);
+        const auto grp     = ParseGroupObject(isolate, ctx, obj, &hasRole);
         if (grp.groupId <= 0) {
             return;
         }
-        if (const auto status = toInt32(ctx, getProp(ctx, obj, "groupStatus"), 0); status == 1 || status == 2) {
+        if (const auto status = ToInt32(ctx, GetProperty(ctx, obj, "groupStatus"), 0); status == 1 || status == 2) {
             NtStore::instance().removeGroup(grp.groupId);
             return;
         }
@@ -25,9 +25,9 @@ namespace {
         if (!prev) {
             return;
         }
-        const auto now = nowUnixSeconds();
+        const auto now = NowUnixSeconds();
         if (!grp.groupName.empty() && !prev->groupName.empty() && grp.groupName != prev->groupName) {
-            (void) emitNtEvent<CloverNT::Event::Events::GroupNameChange>(CloverNT::Event::GroupNameChangeEvent{
+            (void) EmitNtEvent<CloverNT::Event::Events::GroupNameChange>(CloverNT::Event::GroupNameChangeEvent{
                     .groupId     = grp.groupId,
                     .operatorUin = 0,
                     .newName     = grp.groupName,
@@ -35,7 +35,7 @@ namespace {
             });
         }
         if (grp.wholeMuted != prev->wholeMuted) {
-            (void) emitNtEvent<CloverNT::Event::Events::GroupWholeMute>(CloverNT::Event::GroupWholeMuteEvent{
+            (void) EmitNtEvent<CloverNT::Event::Events::GroupWholeMute>(CloverNT::Event::GroupWholeMuteEvent{
                     .groupId     = grp.groupId,
                     .operatorUin = 0,
                     .operatorUid = {},
@@ -47,31 +47,31 @@ namespace {
 
     void
     inspectRecentContactArray(v8::Isolate* isolate, const v8::Local<v8::Context> ctx, const v8::Local<v8::Array> arr) {
-        const auto now = nowUnixSeconds();
+        const auto now = NowUnixSeconds();
         for (std::uint32_t i = 0; i < arr->Length(); ++i) {
             v8::Local<v8::Value> item;
             if (!arr->Get(ctx, i).ToLocal(&item) || !item->IsObject())
                 continue;
             const auto io       = item.As<v8::Object>();
-            const auto chatType = toInt32(ctx, getProp(ctx, io, "chatType"));
-            const auto peerUid  = toUtf8(isolate, getProp(ctx, io, "peerUid"));
+            const auto chatType = ToInt32(ctx, GetProperty(ctx, io, "chatType"));
+            const auto peerUid  = ToUtf8(isolate, GetProperty(ctx, io, "peerUid"));
             if (peerUid.empty())
                 continue;
-            const bool pinned = toInt32(ctx, getProp(ctx, io, "topFlag")) != 0;
+            const bool pinned = ToInt32(ctx, GetProperty(ctx, io, "topFlag")) != 0;
             const auto prev   = NtStore::instance().getRecentPinnedState(chatType, peerUid);
             NtStore::instance().setRecentPinnedState(chatType, peerUid, pinned);
             if (prev && *prev != pinned) {
-                auto peerUin = toInt64(ctx, getProp(ctx, io, "peerUin"));
+                auto peerUin = ToInt64(ctx, GetProperty(ctx, io, "peerUin"));
                 if (peerUin == 0) {
                     if (chatType == 2) {
                         try {
                             peerUin = std::stoll(peerUid);
                         } catch (...) {}
                     } else {
-                        peerUin = resolveUinFromKernelSync(isolate, ctx, peerUid);
+                        peerUin = ResolveUinFromKernelSync(isolate, ctx, peerUid);
                     }
                 }
-                (void) emitNtEvent<CloverNT::Event::Events::ContactPinChange>(CloverNT::Event::ContactPinChangeEvent{
+                (void) EmitNtEvent<Event::Events::ContactPinChange>(Event::ContactPinChangeEvent{
                         .chatType  = chatType,
                         .peerUid   = peerUid,
                         .peerUin   = peerUin,
@@ -84,7 +84,7 @@ namespace {
 
 } // namespace
 
-void onGroupNotifiesUpdatedCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+void OnGroupNotifiesUpdatedCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* const           isolate = info.GetIsolate();
     const v8::HandleScope hs(isolate);
     const auto            ctx   = isolate->GetCurrentContext();
@@ -104,34 +104,34 @@ void onGroupNotifiesUpdatedCallback(const v8::FunctionCallbackInfo<v8::Value>& i
         if (!notifies->Get(ctx, i).ToLocal(&v) || !v->IsObject())
             continue;
         const auto n      = v.As<v8::Object>();
-        const auto seq    = toUtf8(isolate, getProp(ctx, n, "seq"));
-        const int  type   = toInt32(ctx, getProp(ctx, n, "type"));
-        const int  status = toInt32(ctx, getProp(ctx, n, "status"));
+        const auto seq    = ToUtf8(isolate, GetProperty(ctx, n, "seq"));
+        const int  type   = ToInt32(ctx, GetProperty(ctx, n, "type"));
+        const int  status = ToInt32(ctx, GetProperty(ctx, n, "status"));
 
         std::int64_t groupId = 0;
         std::string  groupName;
-        if (const auto grpVal = getProp(ctx, n, "group"); grpVal->IsObject()) {
+        if (const auto grpVal = GetProperty(ctx, n, "group"); grpVal->IsObject()) {
             const auto grpObj  = grpVal.As<v8::Object>();
-            const auto grpCode = toUtf8(isolate, getProp(ctx, grpObj, "groupCode"));
-            groupName          = toUtf8(isolate, getProp(ctx, grpObj, "groupName"));
+            const auto grpCode = ToUtf8(isolate, GetProperty(ctx, grpObj, "groupCode"));
+            groupName          = ToUtf8(isolate, GetProperty(ctx, grpObj, "groupName"));
             (void) std::from_chars(grpCode.data(), grpCode.data() + grpCode.size(), groupId);
         }
-        if (!markGroupNotifySeen(groupId, seq, type, status)) {
+        if (!MarkGroupNotifySeen(groupId, seq, type, status)) {
             continue;
         }
         std::string u1Uid, u1Nick, u2Uid, u2Nick, actUid;
-        if (const auto u1 = getProp(ctx, n, "user1"); u1->IsObject()) {
-            u1Uid  = toUtf8(isolate, getProp(ctx, u1.As<v8::Object>(), "uid"));
-            u1Nick = toUtf8(isolate, getProp(ctx, u1.As<v8::Object>(), "nickName"));
+        if (const auto u1 = GetProperty(ctx, n, "user1"); u1->IsObject()) {
+            u1Uid  = ToUtf8(isolate, GetProperty(ctx, u1.As<v8::Object>(), "uid"));
+            u1Nick = ToUtf8(isolate, GetProperty(ctx, u1.As<v8::Object>(), "nickName"));
         }
-        if (const auto u2 = getProp(ctx, n, "user2"); u2->IsObject()) {
-            u2Uid  = toUtf8(isolate, getProp(ctx, u2.As<v8::Object>(), "uid"));
-            u2Nick = toUtf8(isolate, getProp(ctx, u2.As<v8::Object>(), "nickName"));
+        if (const auto u2 = GetProperty(ctx, n, "user2"); u2->IsObject()) {
+            u2Uid  = ToUtf8(isolate, GetProperty(ctx, u2.As<v8::Object>(), "uid"));
+            u2Nick = ToUtf8(isolate, GetProperty(ctx, u2.As<v8::Object>(), "nickName"));
         }
-        if (const auto act = getProp(ctx, n, "actionUser"); act->IsObject()) {
-            actUid = toUtf8(isolate, getProp(ctx, act.As<v8::Object>(), "uid"));
+        if (const auto act = GetProperty(ctx, n, "actionUser"); act->IsObject()) {
+            actUid = ToUtf8(isolate, GetProperty(ctx, act.As<v8::Object>(), "uid"));
         }
-        auto ts = toInt64(ctx, getProp(ctx, n, "actionTime"), 0);
+        auto ts = ToInt64(ctx, GetProperty(ctx, n, "actionTime"), 0);
         if (ts <= 0 && !seq.empty()) {
             if (std::int64_t seqVal = 0;
                 std::from_chars(seq.data(), seq.data() + seq.size(), seqVal).ec == std::errc{} && seqVal > 0) {
@@ -142,63 +142,63 @@ void onGroupNotifiesUpdatedCallback(const v8::FunctionCallbackInfo<v8::Value>& i
         }
 
         if (type == 1 || type == 5 || type == 7 || type == 17) {
-            Nt::GroupRequestInfo req{
+            CloverNT::Nt::GroupRequestInfo req{
                     .flag          = std::format("group:{}:{}:{}:{}", groupId, seq, type, doubt ? 1 : 0),
                     .seq           = seq,
                     .groupId       = groupId,
                     .groupName     = groupName,
                     .subType       = type == 7 || type == 17 ? "add" : "invite",
                     .initiatorUid  = u1Uid,
-                    .initiatorUin  = resolveUinFromKernelSync(isolate, ctx, u1Uid),
+                    .initiatorUin  = ResolveUinFromKernelSync(isolate, ctx, u1Uid),
                     .initiatorName = u1Nick,
                     .invitorUid    = u2Uid,
-                    .invitorUin    = resolveUinFromKernelSync(isolate, ctx, u2Uid),
+                    .invitorUin    = ResolveUinFromKernelSync(isolate, ctx, u2Uid),
                     .invitorName   = u2Nick,
-                    .actorUin      = resolveUinFromKernelSync(isolate, ctx, actUid),
-                    .comment       = toUtf8(isolate, getProp(ctx, n, "postscript")),
+                    .actorUin      = ResolveUinFromKernelSync(isolate, ctx, actUid),
+                    .comment       = ToUtf8(isolate, GetProperty(ctx, n, "postscript")),
                     .timestamp     = ts,
                     .state         = status,
             };
             NtStore::instance().upsertGroupRequest(req);
             if (status == 1) {
-                (void) emitNtEvent<CloverNT::Event::Events::GroupRequest>(req);
+                (void) EmitNtEvent<Event::Events::GroupRequest>(req);
             }
         } else if (type == 8 || type == 12 || type == 13) { // SetAdmin / CancelAdminNotify*
             const auto self   = NtStore::instance().getSelfAccount();
             const auto tgtUid = type == 12 && u1Uid.empty() ? self.uid : u1Uid;
             const auto tgtUin =
-                    tgtUid == self.uid && self.uin > 0 ? self.uin : resolveUinFromKernelSync(isolate, ctx, tgtUid);
-            (void) emitNtEvent<CloverNT::Event::Events::GroupAdminChange>(CloverNT::Event::GroupAdminChangeEvent{
+                    tgtUid == self.uid && self.uin > 0 ? self.uin : ResolveUinFromKernelSync(isolate, ctx, tgtUid);
+            (void) EmitNtEvent<Event::Events::GroupAdminChange>(Event::GroupAdminChangeEvent{
                     .groupId   = groupId,
                     .userUin   = tgtUin,
                     .userUid   = tgtUid,
                     .enabled   = type == 8,
-                    .timestamp = ts > 0 ? ts : nowUnixSeconds(),
+                    .timestamp = ts > 0 ? ts : NowUnixSeconds(),
             });
         } else if (type == 9 || type == 10 ||
                    type == 11) { // kickMemberNotifyAdmin / KickMemberNotifyKicked / MemberLeaveNotifyAdmin
             const auto self   = NtStore::instance().getSelfAccount();
             const auto tgtUid = type == 10 && u1Uid.empty() ? self.uid : u1Uid;
             const auto tgtUin =
-                    tgtUid == self.uid && self.uin > 0 ? self.uin : resolveUinFromKernelSync(isolate, ctx, tgtUid);
+                    tgtUid == self.uid && self.uin > 0 ? self.uin : ResolveUinFromKernelSync(isolate, ctx, tgtUid);
             const auto opUid = !actUid.empty() ? actUid : u2Uid;
-            (void) emitNtEvent<CloverNT::Event::Events::GroupMemberDecrease>(CloverNT::Event::GroupMemberDecreaseEvent{
+            (void) EmitNtEvent<Event::Events::GroupMemberDecrease>(Event::GroupMemberDecreaseEvent{
                     .groupId     = groupId,
                     .userUin     = tgtUin,
                     .userUid     = tgtUid,
-                    .operatorUin = type == 11 ? 0 : resolveUinFromKernelSync(isolate, ctx, opUid),
+                    .operatorUin = type == 11 ? 0 : ResolveUinFromKernelSync(isolate, ctx, opUid),
                     .operatorUid = type == 11 ? std::string{} : opUid,
                     .subType     = type == 10  ? "kick_me"
                                    : type == 9 ? "kick"
                                                : "leave",
-                    .timestamp   = ts > 0 ? ts : nowUnixSeconds(),
+                    .timestamp   = ts > 0 ? ts : NowUnixSeconds(),
             });
         } else if (type == 16) { // DestroyGroupNotifyAll
             const auto opUid = !actUid.empty() ? actUid : u1Uid;
-            (void) emitNtEvent<CloverNT::Event::Events::GroupDisband>(CloverNT::Event::GroupDisbandEvent{
+            (void) EmitNtEvent<Event::Events::GroupDisband>(Event::GroupDisbandEvent{
                     .groupId     = groupId,
-                    .operatorUin = resolveUinFromKernelSync(isolate, ctx, opUid),
-                    .timestamp   = ts > 0 ? ts : nowUnixSeconds(),
+                    .operatorUin = ResolveUinFromKernelSync(isolate, ctx, opUid),
+                    .timestamp   = ts > 0 ? ts : NowUnixSeconds(),
             });
         }
     }
@@ -208,58 +208,58 @@ void onGroupNotifiesUpdatedCallback(const v8::FunctionCallbackInfo<v8::Value>& i
                                       const v8::Local<v8::Context> ctx,
                                       const std::int64_t           groupId,
                                       std::string                  fallbackUid,
-                                      const v8::Local<v8::Object>  o) -> std::optional<Nt::GroupMemberInfo> {
-    if (toBool(isolate, getProp(ctx, o, "isDelete"), false)) {
+                                      const v8::Local<v8::Object>  o) -> std::optional<CloverNT::Nt::GroupMemberInfo> {
+    if (ToBool(isolate, GetProperty(ctx, o, "isDelete"), false)) {
         return std::nullopt;
     }
-    Nt::GroupMemberInfo cur{};
+    CloverNT::Nt::GroupMemberInfo cur{};
     cur.groupId = groupId;
-    cur.uid     = toUtf8(isolate, getProp(ctx, o, "uid"));
+    cur.uid     = ToUtf8(isolate, GetProperty(ctx, o, "uid"));
     if (cur.uid.empty()) {
         cur.uid = std::move(fallbackUid);
     }
     if (cur.uid.empty()) {
         return std::nullopt;
     }
-    cur.uin = toInt64(ctx, getProp(ctx, o, "uin"));
+    cur.uin = ToInt64(ctx, GetProperty(ctx, o, "uin"));
     if (cur.uin == 0) {
-        cur.uin = resolveUinFromKernelSync(isolate, ctx, cur.uid);
+        cur.uin = ResolveUinFromKernelSync(isolate, ctx, cur.uid);
     } else {
         NtStore::instance().recordUidUin(cur.uid, cur.uin);
     }
-    cur.nickname               = toUtf8(isolate, getProp(ctx, o, "nick"));
-    cur.card                   = toUtf8(isolate, getProp(ctx, o, "cardName"));
-    const int roleNum          = toInt32(ctx, getProp(ctx, o, "role"));
+    cur.nickname               = ToUtf8(isolate, GetProperty(ctx, o, "nick"));
+    cur.card                   = ToUtf8(isolate, GetProperty(ctx, o, "cardName"));
+    const int roleNum          = ToInt32(ctx, GetProperty(ctx, o, "role"));
     cur.role                   = roleNum == 4 ? "owner" : roleNum == 3 ? "admin" : "member";
-    cur.specialTitle           = toUtf8(isolate, getProp(ctx, o, "memberSpecialTitle"));
-    cur.specialTitleExpireTime = toInt64(ctx, getProp(ctx, o, "specialTitleExpireTime"));
-    cur.joinTime               = toInt64(ctx, getProp(ctx, o, "joinTime"));
-    cur.lastSpeakTime          = toInt64(ctx, getProp(ctx, o, "lastSpeakTime"));
-    cur.shutUpTimestamp        = toInt64(ctx, getProp(ctx, o, "shutUpTime"));
-    cur.level          = toInt32(ctx, getProp(ctx, o, "memberRealLevel"), toInt32(ctx, getProp(ctx, o, "memberLevel")));
-    cur.unfriendly     = toInt32(ctx, getProp(ctx, o, "creditLevel"), 0) == 1;
-    cur.cardChangeable = toBool(isolate, getProp(ctx, o, "userShowFlag"), true);
+    cur.specialTitle           = ToUtf8(isolate, GetProperty(ctx, o, "memberSpecialTitle"));
+    cur.specialTitleExpireTime = ToInt64(ctx, GetProperty(ctx, o, "specialTitleExpireTime"));
+    cur.joinTime               = ToInt64(ctx, GetProperty(ctx, o, "joinTime"));
+    cur.lastSpeakTime          = ToInt64(ctx, GetProperty(ctx, o, "lastSpeakTime"));
+    cur.shutUpTimestamp        = ToInt64(ctx, GetProperty(ctx, o, "shutUpTime"));
+    cur.level = ToInt32(ctx, GetProperty(ctx, o, "memberRealLevel"), ToInt32(ctx, GetProperty(ctx, o, "memberLevel")));
+    cur.unfriendly     = ToInt32(ctx, GetProperty(ctx, o, "creditLevel"), 0) == 1;
+    cur.cardChangeable = ToBool(isolate, GetProperty(ctx, o, "userShowFlag"), true);
     if (cur.uin > 0) {
-        cur.avatarUrl = formatUserAvatarUrl(cur.uin);
+        cur.avatarUrl = FormatUserAvatarUrl(cur.uin);
     }
     return cur;
 }
 
-void onMemberInfoChangeCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+void OnMemberInfoChangeCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* const           isolate = info.GetIsolate();
     const v8::HandleScope hs(isolate);
     const auto            ctx = isolate->GetCurrentContext();
     if (info.Length() < 3) {
         return;
     }
-    const auto   grpStr  = toUtf8(isolate, info[0]);
+    const auto   grpStr  = ToUtf8(isolate, info[0]);
     std::int64_t groupId = 0;
     (void) std::from_chars(grpStr.data(), grpStr.data() + grpStr.size(), groupId);
     if (groupId <= 0) {
         return;
     }
-    const auto now = nowUnixSeconds();
-    forEachV8MapOrObject(isolate, ctx, info[2], [&](std::string mapUid, const v8::Local<v8::Value> val) {
+    const auto now = NowUnixSeconds();
+    ForEachV8MapOrObject(isolate, ctx, info[2], [&](std::string mapUid, const v8::Local<v8::Value> val) {
         if (!val->IsObject())
             return;
         const auto curOpt = parseMemberInfoObj(isolate, ctx, groupId, std::move(mapUid), val.As<v8::Object>());
@@ -272,7 +272,7 @@ void onMemberInfoChangeCallback(const v8::FunctionCallbackInfo<v8::Value>& info)
             return;
         }
         if (prev->card != cur.card) {
-            (void) emitNtEvent<CloverNT::Event::Events::GroupCardChange>(CloverNT::Event::GroupCardChangeEvent{
+            (void) EmitNtEvent<Event::Events::GroupCardChange>(Event::GroupCardChangeEvent{
                     .groupId   = groupId,
                     .userUin   = cur.uin,
                     .oldCard   = prev->card,
@@ -281,7 +281,7 @@ void onMemberInfoChangeCallback(const v8::FunctionCallbackInfo<v8::Value>& info)
             });
         }
         if (prev->specialTitle != cur.specialTitle) {
-            (void) emitNtEvent<CloverNT::Event::Events::GroupTitleChange>(CloverNT::Event::GroupTitleChangeEvent{
+            (void) EmitNtEvent<Event::Events::GroupTitleChange>(Event::GroupTitleChangeEvent{
                     .groupId   = groupId,
                     .userUin   = cur.uin,
                     .title     = cur.specialTitle,
@@ -289,7 +289,7 @@ void onMemberInfoChangeCallback(const v8::FunctionCallbackInfo<v8::Value>& info)
             });
         }
         if (prev->role != cur.role && (prev->role == "admin" || cur.role == "admin")) {
-            (void) emitNtEvent<CloverNT::Event::Events::GroupAdminChange>(CloverNT::Event::GroupAdminChangeEvent{
+            (void) EmitNtEvent<Event::Events::GroupAdminChange>(Event::GroupAdminChangeEvent{
                     .groupId   = groupId,
                     .userUin   = cur.uin,
                     .userUid   = cur.uid,
@@ -299,8 +299,8 @@ void onMemberInfoChangeCallback(const v8::FunctionCallbackInfo<v8::Value>& info)
         }
         if (prev->shutUpTimestamp != cur.shutUpTimestamp) {
             if (const auto dur = cur.shutUpTimestamp > now ? cur.shutUpTimestamp - now : 0;
-                markGroupMuteSeen(groupId, cur.uid, dur > 0)) {
-                (void) emitNtEvent<CloverNT::Event::Events::GroupMute>(CloverNT::Event::GroupMuteEvent{
+                MarkGroupMuteSeen(groupId, cur.uid, dur > 0)) {
+                (void) EmitNtEvent<Event::Events::GroupMute>(Event::GroupMuteEvent{
                         .groupId         = groupId,
                         .userUin         = cur.uin,
                         .userUid         = cur.uid,
@@ -314,21 +314,21 @@ void onMemberInfoChangeCallback(const v8::FunctionCallbackInfo<v8::Value>& info)
     });
 }
 
-void onShutUpMemberListChangedCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+void OnShutUpMemberListChangedCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* const           isolate = info.GetIsolate();
     const v8::HandleScope hs(isolate);
     const auto            ctx = isolate->GetCurrentContext();
     if (info.Length() < 2 || !info[1]->IsArray()) {
         return;
     }
-    const auto   grpStr  = toUtf8(isolate, info[0]);
+    const auto   grpStr  = ToUtf8(isolate, info[0]);
     std::int64_t groupId = 0;
     (void) std::from_chars(grpStr.data(), grpStr.data() + grpStr.size(), groupId);
     if (groupId <= 0)
         return;
-    const auto                       now = nowUnixSeconds();
-    const auto                       arr = info[1].As<v8::Array>();
-    std::vector<Nt::GroupMemberInfo> activeMuted;
+    const auto                                 now = NowUnixSeconds();
+    const auto                                 arr = info[1].As<v8::Array>();
+    std::vector<CloverNT::Nt::GroupMemberInfo> activeMuted;
     activeMuted.reserve(arr->Length());
     for (std::uint32_t i = 0; i < arr->Length(); ++i) {
         v8::Local<v8::Value> elem;
@@ -341,8 +341,8 @@ void onShutUpMemberListChangedCallback(const v8::FunctionCallbackInfo<v8::Value>
         if (const auto prev = NtStore::instance().upsertGroupMemberSnapshot(groupId, mem);
             (!prev || prev->shutUpTimestamp != mem.shutUpTimestamp) && mem.shutUpTimestamp > now) {
             const auto dur = mem.shutUpTimestamp - now;
-            if (markGroupMuteSeen(groupId, mem.uid, true)) {
-                (void) emitNtEvent<CloverNT::Event::Events::GroupMute>(CloverNT::Event::GroupMuteEvent{
+            if (MarkGroupMuteSeen(groupId, mem.uid, true)) {
+                (void) EmitNtEvent<Event::Events::GroupMute>(Event::GroupMuteEvent{
                         .groupId         = groupId,
                         .userUin         = mem.uin,
                         .userUid         = mem.uid,
@@ -359,9 +359,9 @@ void onShutUpMemberListChangedCallback(const v8::FunctionCallbackInfo<v8::Value>
     }
     for (const auto  unmuted = NtStore::instance().syncGroupShutUpMembers(groupId, activeMuted);
          const auto& um: unmuted) {
-        const auto uin = um.uin > 0 ? um.uin : resolveUinFromKernelSync(isolate, ctx, um.uid);
-        if (markGroupMuteSeen(groupId, um.uid, false)) {
-            (void) emitNtEvent<CloverNT::Event::Events::GroupMute>(CloverNT::Event::GroupMuteEvent{
+        const auto uin = um.uin > 0 ? um.uin : ResolveUinFromKernelSync(isolate, ctx, um.uid);
+        if (MarkGroupMuteSeen(groupId, um.uid, false)) {
+            (void) EmitNtEvent<Event::Events::GroupMute>(Event::GroupMuteEvent{
                     .groupId         = groupId,
                     .userUin         = uin,
                     .userUid         = um.uid,
@@ -375,33 +375,33 @@ void onShutUpMemberListChangedCallback(const v8::FunctionCallbackInfo<v8::Value>
     NtEventRouter::instance().fulfillGroupShutUpList(groupId, activeMuted);
 }
 
-void onSearchMemberChangeCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+void OnSearchMemberChangeCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* const           isolate = info.GetIsolate();
     const v8::HandleScope hs(isolate);
     const auto            ctx = isolate->GetCurrentContext();
     std::string           sceneId;
     v8::Local<v8::Value>  infosVal;
     if (info.Length() >= 1 && info[0]->IsString()) {
-        sceneId = toUtf8(isolate, info[0]);
+        sceneId = ToUtf8(isolate, info[0]);
         if (info.Length() >= 3) {
             infosVal = info[2];
         }
     } else if (info.Length() >= 1 && info[0]->IsObject()) {
         const auto o = info[0].As<v8::Object>();
-        sceneId      = toUtf8(isolate, getProp(ctx, o, "sceneId"));
-        infosVal     = getProp(ctx, o, "infos");
+        sceneId      = ToUtf8(isolate, GetProperty(ctx, o, "sceneId"));
+        infosVal     = GetProperty(ctx, o, "infos");
     }
     if (sceneId.empty()) {
         return;
     }
-    std::vector<Nt::GroupMemberInfo> out;
+    std::vector<CloverNT::Nt::GroupMemberInfo> out;
     if (!infosVal.IsEmpty()) {
-        forEachV8MapOrObject(isolate, ctx, infosVal, [&](std::string mapUid, const v8::Local<v8::Value> val) {
+        ForEachV8MapOrObject(isolate, ctx, infosVal, [&](std::string mapUid, const v8::Local<v8::Value> val) {
             if (!val->IsObject())
                 return;
             const auto o = val.As<v8::Object>();
             if (auto memOpt = parseMemberInfoObj(isolate, ctx, 0, std::move(mapUid), o)) {
-                if (const auto base = queryCachedBaseProfileSync(isolate, ctx, memOpt->uid)) {
+                if (const auto base = QueryCachedBaseProfileSync(isolate, ctx, memOpt->uid)) {
                     memOpt->sex = base->sex;
                     memOpt->age = base->age;
                 }
@@ -412,7 +412,7 @@ void onSearchMemberChangeCallback(const v8::FunctionCallbackInfo<v8::Value>& inf
     NtEventRouter::instance().fulfillGroupMemberSearch(sceneId, std::move(out));
 }
 
-void onGroupFileInfoUpdateCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+void OnGroupFileInfoUpdateCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* const           isolate = info.GetIsolate();
     const v8::HandleScope hs(isolate);
     const auto            ctx = isolate->GetCurrentContext();
@@ -420,67 +420,67 @@ void onGroupFileInfoUpdateCallback(const v8::FunctionCallbackInfo<v8::Value>& in
         return;
     }
     const auto updObj = info[0].As<v8::Object>();
-    const auto reqId  = toInt32(ctx, getProp(ctx, updObj, "reqId"), -1);
+    const auto reqId  = ToInt32(ctx, GetProperty(ctx, updObj, "reqId"), -1);
     if (reqId < 0) {
         return;
     }
-    if (const auto retCode = toInt32(ctx, getProp(ctx, updObj, "retCode"), 0); retCode != 0) {
-        auto msg = toUtf8(isolate, getProp(ctx, updObj, "clientWording"));
+    if (const auto retCode = ToInt32(ctx, GetProperty(ctx, updObj, "retCode"), 0); retCode != 0) {
+        auto msg = ToUtf8(isolate, GetProperty(ctx, updObj, "clientWording"));
         if (msg.empty()) {
-            msg = toUtf8(isolate, getProp(ctx, updObj, "retMsg"));
+            msg = ToUtf8(isolate, GetProperty(ctx, updObj, "retMsg"));
         }
         NtEventRouter::instance().rejectGroupFileUpdate(reqId, retCode, msg);
         return;
     }
     GroupFileBatchResult batch;
-    batch.isEnd     = toBool(isolate, getProp(ctx, updObj, "isEnd"), true);
-    batch.nextIndex = toInt32(ctx, getProp(ctx, updObj, "nextIndex"), 0);
-    if (const auto items = getProp(ctx, updObj, "item"); items->IsArray()) {
+    batch.isEnd     = ToBool(isolate, GetProperty(ctx, updObj, "isEnd"), true);
+    batch.nextIndex = ToInt32(ctx, GetProperty(ctx, updObj, "nextIndex"), 0);
+    if (const auto items = GetProperty(ctx, updObj, "item"); items->IsArray()) {
         const auto arr = items.As<v8::Array>();
         for (std::uint32_t i = 0; i < arr->Length(); ++i) {
             v8::Local<v8::Value> elem;
             if (!arr->Get(ctx, i).ToLocal(&elem) || !elem->IsObject())
                 continue;
             const auto o = elem.As<v8::Object>();
-            if (const int type = toInt32(ctx, getProp(ctx, o, "type"), 1); type == 1) {
-                if (const auto fiVal = getProp(ctx, o, "fileInfo"); fiVal->IsObject()) {
+            if (const int type = ToInt32(ctx, GetProperty(ctx, o, "type"), 1); type == 1) {
+                if (const auto fiVal = GetProperty(ctx, o, "fileInfo"); fiVal->IsObject()) {
                     const auto fi     = fiVal.As<v8::Object>();
-                    const auto sha    = getProp(ctx, fi, "sha");
-                    const auto md5    = getProp(ctx, fi, "md5");
-                    auto       fileId = toUtf8(isolate, getProp(ctx, fi, "fileId"));
-                    if (auto modelId = toUtf8(isolate, getProp(ctx, fi, "fileModelId"));
+                    const auto sha    = GetProperty(ctx, fi, "sha");
+                    const auto md5    = GetProperty(ctx, fi, "md5");
+                    auto       fileId = ToUtf8(isolate, GetProperty(ctx, fi, "fileId"));
+                    if (auto modelId = ToUtf8(isolate, GetProperty(ctx, fi, "fileModelId"));
                         !fileId.empty() && !modelId.empty() && modelId != "0") {
                         batch.fileModelIds[fileId] = modelId;
                     }
-                    batch.items.files.push_back(Nt::GroupFileInfo{
+                    batch.items.files.push_back(CloverNT::Nt::GroupFileInfo{
                             .fileId         = std::move(fileId),
-                            .fileName       = toUtf8(isolate, getProp(ctx, fi, "fileName")),
-                            .fileSize       = toInt64(ctx, getProp(ctx, fi, "fileSize")),
-                            .busId          = toInt32(ctx, getProp(ctx, fi, "busId"), 102),
-                            .parentFolderId = toUtf8(isolate, getProp(ctx, fi, "parentFolderId")),
-                            .uploadTime     = toInt64(ctx, getProp(ctx, fi, "uploadTime")),
-                            .deadTime       = toInt64(ctx, getProp(ctx, fi, "deadTime")),
-                            .modifyTime     = toInt64(ctx, getProp(ctx, fi, "modifyTime")),
-                            .downloadTimes  = toInt32(ctx, getProp(ctx, fi, "downloadTimes")),
-                            .uploaderUin    = toInt64(ctx, getProp(ctx, fi, "uploaderUin")),
-                            .uploaderName   = toUtf8(isolate, getProp(ctx, fi, "uploaderName")),
-                            .sha1 = sha->IsArrayBufferView() ? bytesToHex(extractV8Bytes(sha)) : toUtf8(isolate, sha),
-                            .md5  = md5->IsArrayBufferView() ? bytesToHex(extractV8Bytes(md5)) : toUtf8(isolate, md5),
-                            .localPath = toUtf8(isolate, getProp(ctx, fi, "localPath")),
+                            .fileName       = ToUtf8(isolate, GetProperty(ctx, fi, "fileName")),
+                            .fileSize       = ToInt64(ctx, GetProperty(ctx, fi, "fileSize")),
+                            .busId          = ToInt32(ctx, GetProperty(ctx, fi, "busId"), 102),
+                            .parentFolderId = ToUtf8(isolate, GetProperty(ctx, fi, "parentFolderId")),
+                            .uploadTime     = ToInt64(ctx, GetProperty(ctx, fi, "uploadTime")),
+                            .deadTime       = ToInt64(ctx, GetProperty(ctx, fi, "deadTime")),
+                            .modifyTime     = ToInt64(ctx, GetProperty(ctx, fi, "modifyTime")),
+                            .downloadTimes  = ToInt32(ctx, GetProperty(ctx, fi, "downloadTimes")),
+                            .uploaderUin    = ToInt64(ctx, GetProperty(ctx, fi, "uploaderUin")),
+                            .uploaderName   = ToUtf8(isolate, GetProperty(ctx, fi, "uploaderName")),
+                            .sha1 = sha->IsArrayBufferView() ? BytesToHex(ExtractV8Bytes(sha)) : ToUtf8(isolate, sha),
+                            .md5  = md5->IsArrayBufferView() ? BytesToHex(ExtractV8Bytes(md5)) : ToUtf8(isolate, md5),
+                            .localPath = ToUtf8(isolate, GetProperty(ctx, fi, "localPath")),
                     });
                 }
             } else if (type == 2) {
-                if (const auto foVal = getProp(ctx, o, "folderInfo"); foVal->IsObject()) {
+                if (const auto foVal = GetProperty(ctx, o, "folderInfo"); foVal->IsObject()) {
                     const auto fo = foVal.As<v8::Object>();
-                    batch.items.folders.push_back(Nt::GroupFolderInfo{
-                            .folderId       = toUtf8(isolate, getProp(ctx, fo, "folderId")),
-                            .parentFolderId = toUtf8(isolate, getProp(ctx, fo, "parentFolderId")),
-                            .folderName     = toUtf8(isolate, getProp(ctx, fo, "folderName")),
-                            .createTime     = toInt64(ctx, getProp(ctx, fo, "createTime")),
-                            .modifyTime     = toInt64(ctx, getProp(ctx, fo, "modifyTime")),
-                            .creatorUin     = toInt64(ctx, getProp(ctx, fo, "createUin")),
-                            .creatorName    = toUtf8(isolate, getProp(ctx, fo, "creatorName")),
-                            .totalFileCount = toInt32(ctx, getProp(ctx, fo, "totalFileCount")),
+                    batch.items.folders.push_back(CloverNT::Nt::GroupFolderInfo{
+                            .folderId       = ToUtf8(isolate, GetProperty(ctx, fo, "folderId")),
+                            .parentFolderId = ToUtf8(isolate, GetProperty(ctx, fo, "parentFolderId")),
+                            .folderName     = ToUtf8(isolate, GetProperty(ctx, fo, "folderName")),
+                            .createTime     = ToInt64(ctx, GetProperty(ctx, fo, "createTime")),
+                            .modifyTime     = ToInt64(ctx, GetProperty(ctx, fo, "modifyTime")),
+                            .creatorUin     = ToInt64(ctx, GetProperty(ctx, fo, "createUin")),
+                            .creatorName    = ToUtf8(isolate, GetProperty(ctx, fo, "creatorName")),
+                            .totalFileCount = ToInt32(ctx, GetProperty(ctx, fo, "totalFileCount")),
                     });
                 }
             }
@@ -489,17 +489,17 @@ void onGroupFileInfoUpdateCallback(const v8::FunctionCallbackInfo<v8::Value>& in
     NtEventRouter::instance().fulfillGroupFileUpdate(reqId, std::move(batch));
 }
 
-void onSearchGroupFileInfoUpdateCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+void OnSearchGroupFileInfoUpdateCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* const           isolate = info.GetIsolate();
     const v8::HandleScope hs(isolate);
     const auto            ctx = isolate->GetCurrentContext();
     if (info.Length() < 1 || !info[0]->IsObject()) {
         return;
     }
-    const auto                     resObj   = info[0].As<v8::Object>();
-    const auto                     searchId = toInt32(ctx, getProp(ctx, resObj, "reqId"), -1);
-    std::vector<Nt::GroupFileInfo> files;
-    if (const auto items = getProp(ctx, resObj, "item"); items->IsArray()) {
+    const auto                               resObj   = info[0].As<v8::Object>();
+    const auto                               searchId = ToInt32(ctx, GetProperty(ctx, resObj, "reqId"), -1);
+    std::vector<CloverNT::Nt::GroupFileInfo> files;
+    if (const auto items = GetProperty(ctx, resObj, "item"); items->IsArray()) {
         const auto arr = items.As<v8::Array>();
         files.reserve(arr->Length());
         for (std::uint32_t i = 0; i < arr->Length(); ++i) {
@@ -507,38 +507,38 @@ void onSearchGroupFileInfoUpdateCallback(const v8::FunctionCallbackInfo<v8::Valu
             if (!arr->Get(ctx, i).ToLocal(&elem) || !elem->IsObject())
                 continue;
             const auto   fi      = elem.As<v8::Object>();
-            const auto   grpCode = toUtf8(isolate, getProp(ctx, fi, "groupCode"));
-            auto         fileId  = toUtf8(isolate, getProp(ctx, fi, "fileId"));
-            auto         modelId = toUtf8(isolate, getProp(ctx, fi, "fileModelId"));
+            const auto   grpCode = ToUtf8(isolate, GetProperty(ctx, fi, "groupCode"));
+            auto         fileId  = ToUtf8(isolate, GetProperty(ctx, fi, "fileId"));
+            auto         modelId = ToUtf8(isolate, GetProperty(ctx, fi, "fileModelId"));
             std::int64_t gid     = 0;
             (void) std::from_chars(grpCode.data(), grpCode.data() + grpCode.size(), gid);
             if (gid > 0 && !fileId.empty() && !modelId.empty() && modelId != "0") {
                 NtStore::instance().recordGroupFileModelId(gid, fileId, modelId);
             }
-            files.push_back(Nt::GroupFileInfo{
+            files.push_back(CloverNT::Nt::GroupFileInfo{
                     .fileId         = std::move(fileId),
-                    .fileName       = toUtf8(isolate, getProp(ctx, fi, "fileName")),
-                    .fileSize       = toInt64(ctx, getProp(ctx, fi, "fileSize")),
-                    .busId          = toInt32(ctx, getProp(ctx, fi, "busId"), 102),
+                    .fileName       = ToUtf8(isolate, GetProperty(ctx, fi, "fileName")),
+                    .fileSize       = ToInt64(ctx, GetProperty(ctx, fi, "fileSize")),
+                    .busId          = ToInt32(ctx, GetProperty(ctx, fi, "busId"), 102),
                     .parentFolderId = "/",
-                    .uploadTime     = toInt64(ctx, getProp(ctx, fi, "uploadTime")),
-                    .deadTime       = toInt64(ctx, getProp(ctx, fi, "deadTime")),
-                    .modifyTime     = toInt64(ctx, getProp(ctx, fi, "modifyTime")),
-                    .downloadTimes  = toInt32(ctx, getProp(ctx, fi, "downloadTimes")),
-                    .uploaderUin    = toInt64(ctx, getProp(ctx, fi, "uploaderUin")),
-                    .uploaderName   = toUtf8(isolate, getProp(ctx, fi, "uploaderName")),
-                    .localPath      = toUtf8(isolate, getProp(ctx, fi, "localPath")),
+                    .uploadTime     = ToInt64(ctx, GetProperty(ctx, fi, "uploadTime")),
+                    .deadTime       = ToInt64(ctx, GetProperty(ctx, fi, "deadTime")),
+                    .modifyTime     = ToInt64(ctx, GetProperty(ctx, fi, "modifyTime")),
+                    .downloadTimes  = ToInt32(ctx, GetProperty(ctx, fi, "downloadTimes")),
+                    .uploaderUin    = ToInt64(ctx, GetProperty(ctx, fi, "uploaderUin")),
+                    .uploaderName   = ToUtf8(isolate, GetProperty(ctx, fi, "uploaderName")),
+                    .localPath      = ToUtf8(isolate, GetProperty(ctx, fi, "localPath")),
             });
         }
     }
     NtEventRouter::instance().fulfillGroupFileSearch(searchId, std::move(files));
 }
 
-void onGroupListUpdateCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+void OnGroupListUpdateCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* const           isolate = info.GetIsolate();
     const v8::HandleScope hs(isolate);
     const auto            ctx        = isolate->GetCurrentContext();
-    const int             updateType = info.Length() >= 1 && info[0]->IsNumber() ? toInt32(ctx, info[0], -1) : -1;
+    const int             updateType = info.Length() >= 1 && info[0]->IsNumber() ? ToInt32(ctx, info[0], -1) : -1;
     if (updateType == 0) { // GroupListUpdateType.RefreshAll
         NtStore::instance().clearGroups();
     }
@@ -551,7 +551,7 @@ void onGroupListUpdateCallback(const v8::FunctionCallbackInfo<v8::Value>& info) 
             if (arr->Get(ctx, i).ToLocal(&elem) && elem->IsObject()) {
                 const auto gObj = elem.As<v8::Object>();
                 if (updateType == 3) { // GroupListUpdateType.Remove
-                    const auto grpCode = toUtf8(isolate, getProp(ctx, gObj, "groupCode"));
+                    const auto grpCode = ToUtf8(isolate, GetProperty(ctx, gObj, "groupCode"));
                     if (std::int64_t gid = 0;
                         std::from_chars(grpCode.data(), grpCode.data() + grpCode.size(), gid).ec == std::errc{} &&
                         gid > 0) {
@@ -566,24 +566,24 @@ void onGroupListUpdateCallback(const v8::FunctionCallbackInfo<v8::Value>& info) 
     NtEventRouter::instance().fulfillGroupListUpdate(NtStore::instance().listGroups());
 }
 
-void onGroupDetailInfoChangeCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+void OnGroupDetailInfoChangeCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* const           isolate = info.GetIsolate();
     const v8::HandleScope hs(isolate);
     const auto            ctx = isolate->GetCurrentContext();
     if (info.Length() >= 1 && info[0]->IsObject() && !info[0]->IsArray()) {
         upsertAndDiffGroupObject(isolate, ctx, info[0].As<v8::Object>());
     } else if (info.Length() >= 1 && info[0]->IsArray()) {
-        onGroupListUpdateCallback(info);
+        OnGroupListUpdateCallback(info);
     }
 }
 
-void onGetGroupBulletinListResultCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+void OnGetGroupBulletinListResultCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* const           isolate = info.GetIsolate();
     const v8::HandleScope hs(isolate);
     const auto            ctx     = isolate->GetCurrentContext();
     std::int64_t          groupId = 0;
     if (info.Length() >= 1) {
-        groupId = toInt64(ctx, info[0]);
+        groupId = ToInt64(ctx, info[0]);
     }
     v8::Local<v8::Object> resObj;
     for (int a = info.Length() - 1; a >= 0; --a) {
@@ -596,19 +596,19 @@ void onGetGroupBulletinListResultCallback(const v8::FunctionCallbackInfo<v8::Val
         return;
     }
     if (groupId <= 0) {
-        groupId = toInt64(ctx, getProp(ctx, resObj, "groupCode"));
+        groupId = ToInt64(ctx, GetProperty(ctx, resObj, "groupCode"));
     }
-    std::vector<Nt::GroupAnnouncementInfo> out;
-    std::unordered_set<std::string>        seenIds;
+    std::vector<CloverNT::Nt::GroupAnnouncementInfo> out;
+    std::unordered_set<std::string>                  seenIds;
     for (const std::string_view key: {"inst", "feeds"}) {
-        const auto feedsVal = getProp(ctx, resObj, key);
+        const auto feedsVal = GetProperty(ctx, resObj, key);
         if (!feedsVal->IsArray())
             continue;
         const auto arr = feedsVal.As<v8::Array>();
         for (std::uint32_t i = 0; i < arr->Length(); ++i) {
             v8::Local<v8::Value> elem;
             if (arr->Get(ctx, i).ToLocal(&elem) && elem->IsObject()) {
-                if (auto parsed = parseGroupBulletinFeed(isolate, ctx, elem.As<v8::Object>());
+                if (auto parsed = ParseGroupBulletinFeed(isolate, ctx, elem.As<v8::Object>());
                     parsed.noticeId.empty() || seenIds.insert(parsed.noticeId).second) {
                     out.push_back(std::move(parsed));
                 }
@@ -621,7 +621,7 @@ void onGetGroupBulletinListResultCallback(const v8::FunctionCallbackInfo<v8::Val
     }
 }
 
-void onRecentContactListChangedCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+void OnRecentContactListChangedCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* const           isolate = info.GetIsolate();
     const v8::HandleScope hs(isolate);
     const auto            ctx = isolate->GetCurrentContext();
@@ -632,11 +632,11 @@ void onRecentContactListChangedCallback(const v8::FunctionCallbackInfo<v8::Value
                 v8::Local<v8::Value> first;
                 if (outer->Get(ctx, 0).ToLocal(&first) && first->IsObject()) {
                     const auto fo = first.As<v8::Object>();
-                    if (const auto cl = getProp(ctx, fo, "changedList"); cl->IsArray()) {
+                    if (const auto cl = GetProperty(ctx, fo, "changedList"); cl->IsArray()) {
                         for (std::uint32_t j = 0; j < outer->Length(); ++j) {
                             v8::Local<v8::Value> sub;
                             if (outer->Get(ctx, j).ToLocal(&sub) && sub->IsObject()) {
-                                if (const auto subArr = getProp(ctx, sub.As<v8::Object>(), "changedList");
+                                if (const auto subArr = GetProperty(ctx, sub.As<v8::Object>(), "changedList");
                                     subArr->IsArray()) {
                                     inspectRecentContactArray(isolate, ctx, subArr.As<v8::Array>());
                                 }
@@ -648,30 +648,30 @@ void onRecentContactListChangedCallback(const v8::FunctionCallbackInfo<v8::Value
             }
             inspectRecentContactArray(isolate, ctx, outer);
         } else if (info[a]->IsObject()) {
-            if (const auto cl = getProp(ctx, info[a].As<v8::Object>(), "changedList"); cl->IsArray()) {
+            if (const auto cl = GetProperty(ctx, info[a].As<v8::Object>(), "changedList"); cl->IsArray()) {
                 inspectRecentContactArray(isolate, ctx, cl.As<v8::Array>());
             }
         }
     }
 }
 
-void onGuildSelfTinyIdCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+void OnGuildSelfTinyIdCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* const isolate = info.GetIsolate();
     if (info.Length() >= 1) {
-        if (const auto tinyId = toUtf8(isolate, info[0]); !tinyId.empty() && tinyId != "0") {
+        if (const auto tinyId = ToUtf8(isolate, info[0]); !tinyId.empty() && tinyId != "0") {
             NtStore::instance().setGuildSelfTinyId(tinyId);
         }
     }
 }
 
-void onSelfStatusChangedCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+void OnSelfStatusChangedCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* const           isolate = info.GetIsolate();
     const v8::HandleScope hs(isolate);
     const auto            ctx = isolate->GetCurrentContext();
     if (info.Length() < 1 || !info[0]->IsObject()) {
         return;
     }
-    auto       st   = parseUserStatusV8(isolate, ctx, info[0].As<v8::Object>());
+    auto       st   = ParseUserStatusV8(isolate, ctx, info[0].As<v8::Object>());
     const auto self = NtStore::instance().getSelfAccount();
     if (st.uid.empty()) {
         st.uid = self.uid;
@@ -685,22 +685,22 @@ void onSelfStatusChangedCallback(const v8::FunctionCallbackInfo<v8::Value>& info
     NtEventRouter::instance().fulfillSelfStatus(st);
 }
 
-void onStatusUpdateCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+void OnStatusUpdateCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* const           isolate = info.GetIsolate();
     const v8::HandleScope hs(isolate);
     const auto            ctx = isolate->GetCurrentContext();
     if (info.Length() < 1) {
         return;
     }
-    forEachV8MapOrObject(isolate, ctx, info[0], [&](std::string mapUid, const v8::Local<v8::Value> val) {
+    ForEachV8MapOrObject(isolate, ctx, info[0], [&](std::string mapUid, const v8::Local<v8::Value> val) {
         if (!val->IsObject())
             return;
-        auto st = parseUserStatusV8(isolate, ctx, val.As<v8::Object>());
+        auto st = ParseUserStatusV8(isolate, ctx, val.As<v8::Object>());
         if (st.uid.empty()) {
             st.uid = std::move(mapUid);
         }
         if (st.uin <= 0 && !st.uid.empty()) {
-            st.uin = resolveUinFromKernelSync(isolate, ctx, st.uid);
+            st.uin = ResolveUinFromKernelSync(isolate, ctx, st.uid);
         }
         if (!st.uid.empty()) {
             NtEventRouter::instance().fulfillUserStatus(st.uid, st);
@@ -708,23 +708,23 @@ void onStatusUpdateCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     });
 }
 
-void onSearchResultCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+void OnSearchResultCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* const           isolate = info.GetIsolate();
     const v8::HandleScope hs(isolate);
     const auto            ctx = isolate->GetCurrentContext();
     if (info.Length() < 1 || !info[0]->IsObject()) {
         return;
     }
-    const auto                        sr      = info[0].As<v8::Object>();
-    const auto                        context = toUtf8(isolate, getProp(ctx, sr, "context"));
-    std::vector<Nt::SearchUserResult> out;
-    if (const auto rgVal = getProp(ctx, sr, "resultGroup"); rgVal->IsArray()) {
+    const auto                                  sr      = info[0].As<v8::Object>();
+    const auto                                  context = ToUtf8(isolate, GetProperty(ctx, sr, "context"));
+    std::vector<CloverNT::Nt::SearchUserResult> out;
+    if (const auto rgVal = GetProperty(ctx, sr, "resultGroup"); rgVal->IsArray()) {
         const auto rgArr = rgVal.As<v8::Array>();
         for (std::uint32_t g = 0; g < rgArr->Length(); ++g) {
             v8::Local<v8::Value> gv;
             if (!rgArr->Get(ctx, g).ToLocal(&gv) || !gv->IsObject())
                 continue;
-            const auto itemsVal = getProp(ctx, gv.As<v8::Object>(), "resultItem");
+            const auto itemsVal = GetProperty(ctx, gv.As<v8::Object>(), "resultItem");
             if (!itemsVal->IsArray())
                 continue;
             const auto itemsArr = itemsVal.As<v8::Array>();
@@ -732,13 +732,13 @@ void onSearchResultCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
                 v8::Local<v8::Value> iv;
                 if (!itemsArr->Get(ctx, i).ToLocal(&iv) || !iv->IsObject())
                     continue;
-                const auto           io = iv.As<v8::Object>();
-                Nt::SearchUserResult item{};
-                const auto           resId = toUtf8(isolate, getProp(ctx, io, "resultId"));
+                const auto                     io = iv.As<v8::Object>();
+                CloverNT::Nt::SearchUserResult item{};
+                const auto                     resId = ToUtf8(isolate, GetProperty(ctx, io, "resultId"));
                 (void) std::from_chars(resId.data(), resId.data() + resId.size(), item.uin);
-                item.nickname  = toUtf8(isolate, getProp(ctx, io, "name"));
-                item.avatarUrl = toUtf8(isolate, getProp(ctx, io, "picUrl"));
-                if (const auto extStr = toUtf8(isolate, getProp(ctx, io, "extension")); !extStr.empty()) {
+                item.nickname  = ToUtf8(isolate, GetProperty(ctx, io, "name"));
+                item.avatarUrl = ToUtf8(isolate, GetProperty(ctx, io, "picUrl"));
+                if (const auto extStr = ToUtf8(isolate, GetProperty(ctx, io, "extension")); !extStr.empty()) {
                     if (const auto extJson = nlohmann::json::parse(extStr, nullptr, false); extJson.is_object()) {
                         item.uid    = extJson.value("uid", std::string{});
                         item.qid    = extJson.value("qid", std::string{});
@@ -763,7 +763,7 @@ void onSearchResultCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
                     item.avatarUrl.clear();
                 }
                 if (item.avatarUrl.empty() && item.uin > 0) {
-                    item.avatarUrl = formatUserAvatarUrl(item.uin);
+                    item.avatarUrl = FormatUserAvatarUrl(item.uin);
                 }
                 if (item.uin > 0 && !item.uid.empty()) {
                     NtStore::instance().recordUidUin(item.uid, item.uin);
@@ -777,16 +777,16 @@ void onSearchResultCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     NtEventRouter::instance().fulfillStrangerSearch(context, std::move(out));
 }
 
-void onSearchGroupResultCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+void OnSearchGroupResultCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* const           isolate = info.GetIsolate();
     const v8::HandleScope hs(isolate);
     const auto            ctx = isolate->GetCurrentContext();
     if (info.Length() < 1 || !info[0]->IsObject()) {
         return;
     }
-    const auto                         sr = info[0].As<v8::Object>();
-    std::vector<Nt::SearchGroupResult> out;
-    if (const auto arrVal = getProp(ctx, sr, "groupInfos"); arrVal->IsArray()) {
+    const auto                                   sr = info[0].As<v8::Object>();
+    std::vector<CloverNT::Nt::SearchGroupResult> out;
+    if (const auto arrVal = GetProperty(ctx, sr, "groupInfos"); arrVal->IsArray()) {
         const auto arr = arrVal.As<v8::Array>();
         out.reserve(arr->Length());
         for (std::uint32_t i = 0; i < arr->Length(); ++i) {
@@ -794,20 +794,20 @@ void onSearchGroupResultCallback(const v8::FunctionCallbackInfo<v8::Value>& info
             if (!arr->Get(ctx, i).ToLocal(&elem) || !elem->IsObject())
                 continue;
             const auto   item    = elem.As<v8::Object>();
-            const auto   grpCode = toUtf8(isolate, getProp(ctx, item, "groupCode"));
+            const auto   grpCode = ToUtf8(isolate, GetProperty(ctx, item, "groupCode"));
             std::int64_t gid     = 0;
             (void) std::from_chars(grpCode.data(), grpCode.data() + grpCode.size(), gid);
             if (gid <= 0)
                 continue;
-            Nt::SearchGroupResult res{.groupId = gid, .avatarUrl = formatGroupAvatarUrl(gid)};
-            if (const auto sgiVal = getProp(ctx, item, "searchGroupInfo"); sgiVal->IsObject()) {
+            CloverNT::Nt::SearchGroupResult res{.groupId = gid, .avatarUrl = FormatGroupAvatarUrl(gid)};
+            if (const auto sgiVal = GetProperty(ctx, item, "searchGroupInfo"); sgiVal->IsObject()) {
                 const auto sgi     = sgiVal.As<v8::Object>();
-                res.groupName      = toUtf8(isolate, getProp(ctx, sgi, "groupName"));
-                res.memberCount    = toInt32(ctx, getProp(ctx, sgi, "memberNum"));
-                res.maxMemberCount = toInt32(ctx, getProp(ctx, sgi, "maxMemberNum"));
-                res.intro          = toUtf8(isolate, getProp(ctx, sgi, "richFingerMemo"));
+                res.groupName      = ToUtf8(isolate, GetProperty(ctx, sgi, "groupName"));
+                res.memberCount    = ToInt32(ctx, GetProperty(ctx, sgi, "memberNum"));
+                res.maxMemberCount = ToInt32(ctx, GetProperty(ctx, sgi, "maxMemberNum"));
+                res.intro          = ToUtf8(isolate, GetProperty(ctx, sgi, "richFingerMemo"));
                 if (res.intro.empty()) {
-                    res.intro = toUtf8(isolate, getProp(ctx, sgi, "fingerMemo"));
+                    res.intro = ToUtf8(isolate, GetProperty(ctx, sgi, "fingerMemo"));
                 }
             }
             out.push_back(std::move(res));
@@ -816,17 +816,17 @@ void onSearchGroupResultCallback(const v8::FunctionCallbackInfo<v8::Value>& info
     NtEventRouter::instance().fulfillGroupSearch(std::move(out));
 }
 
-void onSearchLocalInfoResultCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+void OnSearchLocalInfoResultCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* const           isolate = info.GetIsolate();
     const v8::HandleScope hs(isolate);
     const auto            ctx = isolate->GetCurrentContext();
     if (info.Length() < 1) {
         return;
     }
-    NtEventRouter::instance().fulfillLocalInfoSearch(v8ToJson(isolate, ctx, info[0]).dump());
+    NtEventRouter::instance().fulfillLocalInfoSearch(V8ToJson(isolate, ctx, info[0]).dump());
 }
 
-void onCreateNewCollectionItemSuccessCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+void OnCreateNewCollectionItemSuccessCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* const           isolate = info.GetIsolate();
     const v8::HandleScope hs(isolate);
     const auto            ctx = isolate->GetCurrentContext();
@@ -835,19 +835,19 @@ void onCreateNewCollectionItemSuccessCallback(const v8::FunctionCallbackInfo<v8:
         if (!info[a]->IsObject())
             continue;
         const auto o = info[a].As<v8::Object>();
-        if (const auto cidInfo = getProp(ctx, o, "cidInfo"); cidInfo->IsObject()) {
-            cid = toUtf8(isolate, getProp(ctx, cidInfo.As<v8::Object>(), "cid"));
+        if (const auto cidInfo = GetProperty(ctx, o, "cidInfo"); cidInfo->IsObject()) {
+            cid = ToUtf8(isolate, GetProperty(ctx, cidInfo.As<v8::Object>(), "cid"));
             if (!cid.empty())
                 break;
         }
-        cid = toUtf8(isolate, getProp(ctx, o, "cid"));
+        cid = ToUtf8(isolate, GetProperty(ctx, o, "cid"));
         if (!cid.empty())
             break;
     }
     NtEventRouter::instance().fulfillCollectionCreated(std::move(cid));
 }
 
-void onNumSettingChangedCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+void OnNumSettingChangedCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* const           isolate = info.GetIsolate();
     const v8::HandleScope hs(isolate);
     const auto            ctx = isolate->GetCurrentContext();
@@ -856,21 +856,21 @@ void onNumSettingChangedCallback(const v8::FunctionCallbackInfo<v8::Value>& info
     }
     auto src = info[0];
     if (src->IsObject() && !src->IsMap()) {
-        if (const auto inner = getProp(ctx, src.As<v8::Object>(), "setting");
+        if (const auto inner = GetProperty(ctx, src.As<v8::Object>(), "setting");
             !inner.IsEmpty() && (inner->IsMap() || inner->IsObject())) {
             src = inner;
         }
     }
     std::unordered_map<std::int32_t, std::int32_t> patch;
-    forEachV8MapOrObject(isolate, ctx, src, [&](const std::string& k, const v8::Local<v8::Value> v) {
+    ForEachV8MapOrObject(isolate, ctx, src, [&](const std::string& k, const v8::Local<v8::Value> v) {
         if (std::int32_t keyNum = 0; std::from_chars(k.data(), k.data() + k.size(), keyNum).ec == std::errc{}) {
-            patch[keyNum] = toInt32(ctx, v, 0);
+            patch[keyNum] = ToInt32(ctx, v, 0);
         }
     });
     NtEventRouter::instance().fulfillNumSettings(patch);
 }
 
-void onProfileSimpleChangedCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+void OnProfileSimpleChangedCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* const           isolate = info.GetIsolate();
     const v8::HandleScope hs(isolate);
     const auto            ctx = isolate->GetCurrentContext();
@@ -879,118 +879,114 @@ void onProfileSimpleChangedCallback(const v8::FunctionCallbackInfo<v8::Value>& i
     }
     auto profilesVal = info[0];
     if (profilesVal->IsObject() && !profilesVal->IsMap()) {
-        if (const auto inner = getProp(ctx, profilesVal.As<v8::Object>(), "profiles");
+        if (const auto inner = GetProperty(ctx, profilesVal.As<v8::Object>(), "profiles");
             !inner.IsEmpty() && (inner->IsMap() || inner->IsObject())) {
             profilesVal = inner;
         }
     }
-    const auto ts = nowUnixSeconds();
-    forEachV8MapOrObject(isolate, ctx, profilesVal, [&](const std::string& uidKey, const v8::Local<v8::Value> v) {
+    const auto ts = NowUnixSeconds();
+    ForEachV8MapOrObject(isolate, ctx, profilesVal, [&](const std::string& uidKey, const v8::Local<v8::Value> v) {
         if (!v->IsObject()) {
             return;
         }
         const auto userObj = v.As<v8::Object>();
-        const auto vasVal  = getProp(ctx, userObj, "vasInfo");
+        const auto vasVal  = GetProperty(ctx, userObj, "vasInfo");
         if (vasVal.IsEmpty() || !vasVal->IsObject()) {
             return;
         }
-        auto parsed = parseUserVasInfoV8(isolate, ctx, vasVal.As<v8::Object>());
+        auto parsed = ParseUserVasInfoV8(isolate, ctx, vasVal.As<v8::Object>());
         if (parsed.uid.empty()) {
-            parsed.uid = toUtf8(isolate, getProp(ctx, userObj, "uid"));
+            parsed.uid = ToUtf8(isolate, GetProperty(ctx, userObj, "uid"));
             if (parsed.uid.empty()) {
                 parsed.uid = uidKey;
             }
         }
         if (parsed.uin <= 0) {
-            parsed.uin = toInt64(ctx, getProp(ctx, userObj, "uin"), 0);
+            parsed.uin = ToInt64(ctx, GetProperty(ctx, userObj, "uin"), 0);
             if (parsed.uin <= 0 && !parsed.uid.empty()) {
                 parsed.uin = NtStore::instance().getUin(parsed.uid);
             }
         } else if (!parsed.uid.empty()) {
             NtStore::instance().recordUidUin(parsed.uid, parsed.uin);
         }
-        (void) NtEventRouterAccess::publish<CloverNT::Event::Events::VasProfileChange>(
-                CloverNT::Event::VasProfileChangedEvent{
-                        .vasInfo   = std::move(parsed),
-                        .timestamp = ts,
-                });
+        (void) NtEventRouterAccess::publish<Event::Events::VasProfileChange>(Event::VasProfileChangedEvent{
+                .vasInfo   = std::move(parsed),
+                .timestamp = ts,
+        });
     });
 }
 
-void onVipDataFlagChangedCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+void OnVipDataFlagChangedCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* const           isolate = info.GetIsolate();
     const v8::HandleScope hs(isolate);
     const auto            ctx = isolate->GetCurrentContext();
     std::int64_t          uin = 0;
     if (info.Length() >= 1) {
         if (info[0]->IsObject()) {
-            uin = toInt64(ctx, getProp(ctx, info[0].As<v8::Object>(), "uin"), 0);
+            uin = ToInt64(ctx, GetProperty(ctx, info[0].As<v8::Object>(), "uin"), 0);
         } else {
-            uin = toInt64(ctx, info[0], 0);
+            uin = ToInt64(ctx, info[0], 0);
         }
     }
-    (void) NtEventRouterAccess::publish<CloverNT::Event::Events::VasVipDataChange>(
-            CloverNT::Event::VasVipDataChangedEvent{
-                    .uin       = uin,
-                    .timestamp = nowUnixSeconds(),
-            });
+    (void) NtEventRouterAccess::publish<Event::Events::VasVipDataChange>(Event::VasVipDataChangedEvent{
+            .uin       = uin,
+            .timestamp = NowUnixSeconds(),
+    });
 }
 
-void onVasMaterialChangedByPushCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+void OnVasMaterialChangedByPushCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* const           isolate = info.GetIsolate();
     const v8::HandleScope hs(isolate);
     const auto            ctx = isolate->GetCurrentContext();
     std::int64_t          bid = 0;
     std::string           scid;
     if (info.Length() >= 2 && (info[0]->IsNumber() || info[0]->IsBigInt()) && info[1]->IsString()) {
-        bid  = toInt64(ctx, info[0], 0);
-        scid = toUtf8(isolate, info[1]);
+        bid  = ToInt64(ctx, info[0], 0);
+        scid = ToUtf8(isolate, info[1]);
     } else if (info.Length() >= 1 && info[0]->IsObject()) {
         const auto o = info[0].As<v8::Object>();
-        bid          = toInt64(ctx, getProp(ctx, o, "bid"), 0);
-        scid         = toUtf8(isolate, getProp(ctx, o, "scid"));
+        bid          = ToInt64(ctx, GetProperty(ctx, o, "bid"), 0);
+        scid         = ToUtf8(isolate, GetProperty(ctx, o, "scid"));
     }
     if (scid.empty() && bid == 0) {
         return;
     }
-    (void) NtEventRouterAccess::publish<CloverNT::Event::Events::VasMaterialPush>(
-            CloverNT::Event::VasMaterialChangedEvent{
-                    .bid       = bid,
-                    .scid      = std::move(scid),
-                    .timestamp = nowUnixSeconds(),
-            });
-}
-
-void onSkinThemeInfoChangeCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
-    auto* const           isolate = info.GetIsolate();
-    const v8::HandleScope hs(isolate);
-    const auto            ctx = isolate->GetCurrentContext();
-    Nt::SkinThemeInfo     theme{};
-    if (info.Length() >= 1 && info[0]->IsObject()) {
-        theme = parseSkinThemeInfoV8(isolate, ctx, info[0].As<v8::Object>());
-    }
-    (void) NtEventRouterAccess::publish<CloverNT::Event::Events::VasThemeChange>(CloverNT::Event::VasThemeChangedEvent{
-            .theme     = std::move(theme),
-            .timestamp = nowUnixSeconds(),
+    (void) NtEventRouterAccess::publish<Event::Events::VasMaterialPush>(Event::VasMaterialChangedEvent{
+            .bid       = bid,
+            .scid      = std::move(scid),
+            .timestamp = NowUnixSeconds(),
     });
 }
 
-void onVasGroupUserQuotasChangedCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
-    auto* const               isolate = info.GetIsolate();
-    const v8::HandleScope     hs(isolate);
-    const auto                ctx = isolate->GetCurrentContext();
-    Nt::GroupUpgradeQuotaInfo quotas{};
+void OnSkinThemeInfoChangeCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+    auto* const                 isolate = info.GetIsolate();
+    const v8::HandleScope       hs(isolate);
+    const auto                  ctx = isolate->GetCurrentContext();
+    CloverNT::Nt::SkinThemeInfo theme{};
     if (info.Length() >= 1 && info[0]->IsObject()) {
-        quotas = parseGroupUpgradeQuotasV8(isolate, ctx, info[0].As<v8::Object>());
+        theme = ParseSkinThemeInfoV8(isolate, ctx, info[0].As<v8::Object>());
     }
-    (void) NtEventRouterAccess::publish<CloverNT::Event::Events::VasGroupQuotaChange>(
-            CloverNT::Event::VasGroupQuotaChangedEvent{
-                    .quotas    = std::move(quotas),
-                    .timestamp = nowUnixSeconds(),
-            });
+    (void) NtEventRouterAccess::publish<Event::Events::VasThemeChange>(Event::VasThemeChangedEvent{
+            .theme     = std::move(theme),
+            .timestamp = NowUnixSeconds(),
+    });
 }
 
-void onGuildUserAvatarPendantsUpdatedCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+void OnVasGroupUserQuotasChangedCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+    auto* const                         isolate = info.GetIsolate();
+    const v8::HandleScope               hs(isolate);
+    const auto                          ctx = isolate->GetCurrentContext();
+    CloverNT::Nt::GroupUpgradeQuotaInfo quotas{};
+    if (info.Length() >= 1 && info[0]->IsObject()) {
+        quotas = ParseGroupUpgradeQuotasV8(isolate, ctx, info[0].As<v8::Object>());
+    }
+    (void) NtEventRouterAccess::publish<Event::Events::VasGroupQuotaChange>(Event::VasGroupQuotaChangedEvent{
+            .quotas    = std::move(quotas),
+            .timestamp = NowUnixSeconds(),
+    });
+}
+
+void OnGuildUserAvatarPendantsUpdatedCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* const           isolate = info.GetIsolate();
     const v8::HandleScope hs(isolate);
     const auto            ctx = isolate->GetCurrentContext();
@@ -999,24 +995,23 @@ void onGuildUserAvatarPendantsUpdatedCallback(const v8::FunctionCallbackInfo<v8:
     }
     auto src = info[0];
     if (src->IsObject() && !src->IsMap()) {
-        if (const auto inner = getProp(ctx, src.As<v8::Object>(), "avatarPendants");
+        if (const auto inner = GetProperty(ctx, src.As<v8::Object>(), "avatarPendants");
             !inner.IsEmpty() && (inner->IsMap() || inner->IsObject())) {
             src = inner;
         }
     }
     std::map<std::string, std::string> urls;
-    forEachV8MapOrObject(isolate, ctx, src, [&](const std::string& k, const v8::Local<v8::Value> v) {
+    ForEachV8MapOrObject(isolate, ctx, src, [&](const std::string& k, const v8::Local<v8::Value> v) {
         if (!k.empty() && v->IsString()) {
-            urls[k] = PacketFallback::buildGuildFullAvatarPendantUrl(toUtf8(isolate, v));
+            urls[k] = Protocol::BuildGuildFullAvatarPendantUrl(ToUtf8(isolate, v));
         }
     });
     if (!urls.empty()) {
-        (void) NtEventRouterAccess::publish<CloverNT::Event::Events::GuildPendantUpdate>(
-                CloverNT::Event::GuildAvatarPendantsUpdatedEvent{
-                        .pendantUrls = std::move(urls),
-                        .timestamp   = nowUnixSeconds(),
-                });
+        (void) NtEventRouterAccess::publish<Event::Events::GuildPendantUpdate>(Event::GuildAvatarPendantsUpdatedEvent{
+                .pendantUrls = std::move(urls),
+                .timestamp   = NowUnixSeconds(),
+        });
     }
 }
 
-} // namespace CloverNT::Core::NtEngine::RouterDetail
+} // namespace CloverNT::Core::Nt::RouterDetail

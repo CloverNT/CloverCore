@@ -1,5 +1,6 @@
+#include <CloverNT/API/Buffer/Buffer.hpp>
+#include <CloverNT/API/Plugin/PluginId.hpp>
 #include <CloverNT/API/Reflect/BridgeValue.hpp>
-#include <CloverNT/API/Reflect/Buffer.hpp>
 
 #include <atomic>
 #include <cstddef>
@@ -16,7 +17,7 @@
 #include <utility>
 #include <vector>
 
-namespace CloverNT::Reflect {
+namespace CloverNT::Buffer {
 
 namespace {
 
@@ -178,15 +179,14 @@ namespace {
             if (pluginName.empty()) {
                 return;
             }
-            const bool                                     matchPrefix = pluginName.find('#') == std::string_view::npos;
+            const bool matchPrefix = pluginName.find(Plugin::Detail::kSubUnitSeparator) == std::string_view::npos;
             std::vector<std::weak_ptr<BufferControlBlock>> doomed;
             {
                 std::lock_guard lock(mMutex);
                 for (auto it = mBlocks.begin(); it != mBlocks.end();) {
                     const std::string_view key      = it->first;
                     const bool             exact    = key == pluginName;
-                    const bool             subMatch = matchPrefix && key.size() > pluginName.size() &&
-                                                      key.starts_with(pluginName) && key[pluginName.size()] == '#';
+                    const bool             subMatch = matchPrefix && Plugin::Detail::LogicalNameOf(key) == pluginName;
                     if (exact || subMatch) {
                         for (auto& w: it->second) {
                             doomed.push_back(std::move(w));
@@ -271,30 +271,30 @@ auto ByteBuffer::wrapExternal(void* data, const std::size_t byteLength, External
         }
         return ByteBuffer{};
     }
-    std::string owner = currentOwnerPluginName();
+    std::string owner = Reflect::CurrentOwnerPluginName();
     auto        block = std::make_shared<ExternalBufferBlock>(data, byteLength, std::move(deleter), readOnly, owner);
-    Detail::registerPluginBufferBlock(owner, block);
+    Detail::RegisterPluginBufferBlock(owner, block);
     return ByteBuffer{std::move(block), 0, byteLength, readOnly};
 }
 
 namespace Detail {
 
-    void setBufferSandboxAllocator(const BufferSandboxAllocFn fn) noexcept {
+    void SetBufferSandboxAllocator(const BufferSandboxAllocFn fn) noexcept {
         gSandboxAllocFn.store(fn, std::memory_order_release);
     }
 
-    void registerPluginBufferBlock(const std::string_view pluginName, std::weak_ptr<BufferControlBlock> block) {
+    void RegisterPluginBufferBlock(const std::string_view pluginName, std::weak_ptr<BufferControlBlock> block) {
         PluginBufferRegistry::instance().registerBlock(pluginName, std::move(block));
     }
 
-    void revokePluginBufferBlocks(const std::string_view pluginName) noexcept {
+    void RevokePluginBufferBlocks(const std::string_view pluginName) noexcept {
         PluginBufferRegistry::instance().revokePlugin(pluginName);
     }
 
-    void revokeAllPluginBufferBlocks() noexcept {
+    void RevokeAllPluginBufferBlocks() noexcept {
         PluginBufferRegistry::instance().revokeAll();
     }
 
 } // namespace Detail
 
-} // namespace CloverNT::Reflect
+} // namespace CloverNT::Buffer

@@ -1,4 +1,5 @@
-#include <CloverNT/Core/Nt/Protocol/KernelPacketFallback.hpp>
+#include <CloverNT/Core/Nt/Protocol/OidbClient.hpp>
+#include <CloverNT/Core/Nt/Protocol/ProtoMessageCodec.hpp>
 #include <CloverNT/Core/Nt/Protocol/ProtoWire.hpp>
 
 #include <nlohmann/json.hpp>
@@ -13,9 +14,9 @@
 #include <unordered_set>
 
 
-namespace CloverNT::Core::NtEngine::PacketFallback {
+namespace CloverNT::Core::Nt::Protocol {
 
-auto encodeSpecialTitle0x8fc_2Body(const std::int64_t     groupId,
+auto EncodeSpecialTitle0x8fc_2Body(const std::int64_t     groupId,
                                    const std::string_view memberUid,
                                    const std::string_view specialTitle,
                                    const std::int64_t     expireSeconds) -> std::vector<std::uint8_t> {
@@ -31,7 +32,7 @@ auto encodeSpecialTitle0x8fc_2Body(const std::int64_t     groupId,
     return std::move(body).finish();
 }
 
-auto encodeGroupSignIn0xeb7_1Body(const std::int64_t     selfUin,
+auto EncodeGroupSignIn0xeb7_1Body(const std::int64_t     selfUin,
                                   const std::int64_t     groupId,
                                   const std::string_view qqVersion) -> std::vector<std::uint8_t> {
     ProtoWriter inner;
@@ -44,7 +45,7 @@ auto encodeGroupSignIn0xeb7_1Body(const std::int64_t     selfUin,
     return std::move(body).finish();
 }
 
-auto encodeLongMsgClientInfo(const bool isWindows, const std::uint32_t opType) -> std::vector<std::uint8_t> {
+auto EncodeLongMsgClientInfo(const bool isWindows, const std::uint32_t opType) -> std::vector<std::uint8_t> {
     ProtoWriter settings;
     settings.writeVarint(1, opType);
     settings.writeVarint(2, 1u);
@@ -54,31 +55,6 @@ auto encodeLongMsgClientInfo(const bool isWindows, const std::uint32_t opType) -
 }
 
 namespace {
-
-    [[nodiscard]] auto decodePrefixedTextPayload(const std::span<const std::uint8_t> data)
-            -> std::optional<std::string> {
-        if (data.empty()) {
-            return std::nullopt;
-        }
-        std::string out;
-        if (data[0] == 0x00u) {
-            out.assign(reinterpret_cast<const char*>(data.data() + 1), data.size() - 1);
-        } else if (data[0] == 0x01u && data.size() > 1) {
-            const auto decomp = zlibDecompress(data.subspan(1));
-            if (!decomp || decomp->empty()) {
-                return std::nullopt;
-            }
-            out.assign(reinterpret_cast<const char*>(decomp->data()), decomp->size());
-        } else if (data[0] == static_cast<std::uint8_t>('{') || data[0] == static_cast<std::uint8_t>('<')) {
-            out.assign(reinterpret_cast<const char*>(data.data()), data.size());
-        } else {
-            return std::nullopt;
-        }
-        while (!out.empty() && out.back() == '\0') {
-            out.pop_back();
-        }
-        return out.empty() ? std::nullopt : std::optional{std::move(out)};
-    }
 
     [[nodiscard]] auto extractXmlAttrValue(const std::string_view xml, const std::string_view attrName) -> std::string {
         std::string needle{attrName};
@@ -153,7 +129,7 @@ namespace {
     [[nodiscard]] auto tryExtractMultimsgLightApp(const std::span<const std::uint8_t> lightAppBytes)
             -> std::optional<EmbeddedMultiForwardExtract> {
         const auto laData  = ProtoReader::findBytes(lightAppBytes, 1);
-        auto       jsonOpt = laData ? decodePrefixedTextPayload(*laData) : std::nullopt;
+        auto       jsonOpt = laData ? DecodePrefixedTextPayload(*laData) : std::nullopt;
         if (!jsonOpt) {
             return std::nullopt;
         }
@@ -215,7 +191,7 @@ namespace {
 
     [[nodiscard]] auto rewriteSingleMsgBodyToDegradedText(const std::span<const std::uint8_t> singleMsgBytes)
             -> std::vector<std::uint8_t> {
-        const auto  degradedBody = encodeDegradedMultiForwardTextMsgBody();
+        const auto  degradedBody = EncodeDegradedMultiForwardTextMsgBody();
         ProtoWriter out;
         bool        wroteBody = false;
         for (const auto& field: ProtoReader::parseAll(singleMsgBytes)) {
@@ -242,7 +218,7 @@ namespace {
         for (const auto& field: ProtoReader::parseAll(msgNewBytes)) {
             if (field.fieldNumber == 1 && field.wireType == WireType::LengthDelimited) {
                 if (const auto bodyOpt = ProtoReader::findBytes(field.bytesValue, 3)) {
-                    if (const auto extracted = extractEmbeddedMultiForwardFromMsgBody(*bodyOpt)) {
+                    if (const auto extracted = ExtractEmbeddedMultiForwardFromMsgBody(*bodyOpt)) {
                         const bool missingLocalTarget =
                                 extracted->fileName.empty() || !itemMap.contains(extracted->fileName);
                         if (degradeAllForwards || missingLocalTarget) {
@@ -260,7 +236,7 @@ namespace {
 
 } // namespace
 
-auto encodeDegradedMultiForwardTextMsgBody(const std::string_view text) -> std::vector<std::uint8_t> {
+auto EncodeDegradedMultiForwardTextMsgBody(const std::string_view text) -> std::vector<std::uint8_t> {
     ProtoWriter textMsg;
     textMsg.writeString(1, text);
     ProtoWriter elem;
@@ -272,7 +248,7 @@ auto encodeDegradedMultiForwardTextMsgBody(const std::string_view text) -> std::
     return std::move(msgBody).finish();
 }
 
-auto extractEmbeddedMultiForwardFromMsgBody(const std::span<const std::uint8_t> rawBody)
+auto ExtractEmbeddedMultiForwardFromMsgBody(const std::span<const std::uint8_t> rawBody)
         -> std::optional<EmbeddedMultiForwardExtract> {
     const auto rtOpt = ProtoReader::findBytes(rawBody, 1);
     if (!rtOpt) {
@@ -295,7 +271,7 @@ auto extractEmbeddedMultiForwardFromMsgBody(const std::span<const std::uint8_t> 
         }
         if (const auto rm = ProtoReader::findBytes(el, 12)) {
             const auto tmplBytes = ProtoReader::findBytes(*rm, 1);
-            auto       xmlOpt    = tmplBytes ? decodePrefixedTextPayload(*tmplBytes) : std::nullopt;
+            auto       xmlOpt    = tmplBytes ? DecodePrefixedTextPayload(*tmplBytes) : std::nullopt;
             if (!xmlOpt || xmlOpt->empty()) {
                 continue;
             }
@@ -323,7 +299,7 @@ auto extractEmbeddedMultiForwardFromMsgBody(const std::span<const std::uint8_t> 
     return std::nullopt;
 }
 
-auto rewriteEmbeddedMultiForwardMsgBody(const EmbeddedMultiForwardExtract& extracted,
+auto RewriteEmbeddedMultiForwardMsgBody(const EmbeddedMultiForwardExtract& extracted,
                                         const std::string_view             remapUniseq) -> std::vector<std::uint8_t> {
     if (remapUniseq.empty()) {
         return {};
@@ -395,7 +371,7 @@ auto rewriteEmbeddedMultiForwardMsgBody(const EmbeddedMultiForwardExtract& extra
     return std::move(msgBody).finish();
 }
 
-auto remapFetchedMultiMsgTransmit(const std::span<const std::uint8_t>     rawTransmit,
+auto RemapFetchedMultiMsgTransmit(const std::span<const std::uint8_t>     rawTransmit,
                                   const std::string_view                  remapUniseq,
                                   std::vector<std::vector<std::uint8_t>>& descendantItems,
                                   const std::size_t                       rootDepth) -> bool {
@@ -435,13 +411,12 @@ auto remapFetchedMultiMsgTransmit(const std::span<const std::uint8_t>     rawTra
         return false;
     }
 
-    // Collect all referenced child item names across the transmitted message graph.
     std::unordered_set<std::string> referencedInGraph;
     for (const auto& [key, msgNewBuf]: itemMap) {
         (void) key;
         for (const auto singleMsg: ProtoReader::findAllBytes(msgNewBuf, 1)) {
             if (const auto bodyOpt = ProtoReader::findBytes(singleMsg, 3)) {
-                if (const auto extracted = extractEmbeddedMultiForwardFromMsgBody(*bodyOpt);
+                if (const auto extracted = ExtractEmbeddedMultiForwardFromMsgBody(*bodyOpt);
                     extracted && !extracted->fileName.empty() && itemMap.contains(extracted->fileName)) {
                     referencedInGraph.insert(extracted->fileName);
                 }
@@ -449,8 +424,6 @@ auto remapFetchedMultiMsgTransmit(const std::span<const std::uint8_t>     rawTra
         }
     }
 
-    // QQNT wrapper.node MultiForwardMgr::BuildMultiMsgTree caps sub-record attachment at 4 levels (depth 0..3).
-    // Walk reachable items from (rootKey, rootDepth) up to depth 3; items at depth >= 4 cannot be opened by QQNT.
     std::unordered_map<std::string, std::size_t>    reachableDepth;
     std::deque<std::pair<std::string, std::size_t>> queue;
     reachableDepth.emplace(rootKey, rootDepth);
@@ -472,7 +445,7 @@ auto remapFetchedMultiMsgTransmit(const std::span<const std::uint8_t>     rawTra
             if (!bodyOpt) {
                 continue;
             }
-            const auto extracted = extractEmbeddedMultiForwardFromMsgBody(*bodyOpt);
+            const auto extracted = ExtractEmbeddedMultiForwardFromMsgBody(*bodyOpt);
             if (!extracted || extracted->fileName.empty()) {
                 continue;
             }
@@ -521,4 +494,4 @@ auto remapFetchedMultiMsgTransmit(const std::span<const std::uint8_t>     rawTra
     return true;
 }
 
-} // namespace CloverNT::Core::NtEngine::PacketFallback
+} // namespace CloverNT::Core::Nt::Protocol

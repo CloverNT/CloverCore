@@ -17,7 +17,7 @@ enum class RuntimeMode : std::uint8_t {
 struct EnvironmentInfo {
     std::string mode;       // "desktop" | "headless"
     bool        hasUI{};    // true in desktop mode
-    std::string platform;   // "windows" | "linux"
+    std::string platform;   // "windows" | "linux" | "macos"
     std::string arch;       // "x64" | "arm64"
     std::string qqVersion;  // extracted runtime QQNT version
     std::string buildId;    // extracted runtime QQNT build identifier
@@ -33,25 +33,26 @@ struct EnvironmentInfo {
     std::string uvVersion;
 };
 
-[[nodiscard]] CloverNT_API auto resolveHostSymbol(const char* name) noexcept -> void*;
-[[nodiscard]] CloverNT_API auto runtimeMode() noexcept -> RuntimeMode;
-[[nodiscard]] CloverNT_API auto runtimeModeName() noexcept -> std::string_view;
-[[nodiscard]] CloverNT_API bool isHeadless() noexcept;
-[[nodiscard]] CloverNT_API bool hasUI() noexcept;
-[[nodiscard]] CloverNT_API auto capabilities() noexcept -> std::uint32_t;
-[[nodiscard]] CloverNT_API bool eventLogEnabled() noexcept;
+CloverNT_API void               RegisterHostModule(ModuleHandle module) noexcept;
+[[nodiscard]] CloverNT_API auto ResolveHostSymbol(const char* name) noexcept -> void*;
+[[nodiscard]] CloverNT_API auto GetRuntimeMode() noexcept -> RuntimeMode;
+[[nodiscard]] CloverNT_API auto GetRuntimeModeName() noexcept -> std::string_view;
+[[nodiscard]] CloverNT_API bool IsHeadless() noexcept;
+[[nodiscard]] CloverNT_API bool HasUI() noexcept;
+[[nodiscard]] CloverNT_API auto GetCapabilities() noexcept -> std::uint32_t;
+[[nodiscard]] CloverNT_API bool IsEventLogEnabled() noexcept;
 
-[[nodiscard]] CloverNT_API auto phase() -> std::string;
-CloverNT_API void               setPhase(std::string_view newPhase) noexcept;
+[[nodiscard]] CloverNT_API auto GetPhase() -> std::string;
+CloverNT_API void               SetPhase(std::string_view newPhase) noexcept;
 
-[[nodiscard]] CloverNT_API auto appId() -> std::string;
-[[nodiscard]] CloverNT_API auto qua() -> std::string;
-[[nodiscard]] CloverNT_API auto configDirectory() -> std::filesystem::path;
-[[nodiscard]] CloverNT_API auto dataDirectory() -> std::filesystem::path;
-[[nodiscard]] CloverNT_API auto logsDirectory() -> std::filesystem::path;
-[[nodiscard]] CloverNT_API auto pluginsDirectory() -> std::filesystem::path;
-[[nodiscard]] CloverNT_API auto pluginConfigDirectory(std::string_view pluginName) -> std::filesystem::path;
-[[nodiscard]] CloverNT_API auto pluginDataDirectory(std::string_view pluginName) -> std::filesystem::path;
-[[nodiscard]] CloverNT_API auto environment(std::string_view coreDirOverride = {}) -> EnvironmentInfo;
+[[nodiscard]] CloverNT_API auto GetAppId() -> std::string;
+[[nodiscard]] CloverNT_API auto GetQua() -> std::string;
+[[nodiscard]] CloverNT_API auto GetConfigDirectory() -> std::filesystem::path;
+[[nodiscard]] CloverNT_API auto GetDataDirectory() -> std::filesystem::path;
+[[nodiscard]] CloverNT_API auto GetLogsDirectory() -> std::filesystem::path;
+[[nodiscard]] CloverNT_API auto GetPluginsDirectory() -> std::filesystem::path;
+[[nodiscard]] CloverNT_API auto GetPluginConfigDirectory(std::string_view pluginName) -> std::filesystem::path;
+[[nodiscard]] CloverNT_API auto GetPluginDataDirectory(std::string_view pluginName) -> std::filesystem::path;
+[[nodiscard]] CloverNT_API auto GetEnvironment(std::string_view coreDirOverride = {}) -> EnvironmentInfo;
 
 } // namespace CloverNT::Host

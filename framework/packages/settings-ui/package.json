@@ -1,0 +1,7 @@
+{
+    "name": "@clovernt/settings-ui",
+    "type": "module",
+    "version": "0.0.0",
+    "private": true,
+    "description": "Settings panel, views, and WebGL2 3D About showcase."
+}

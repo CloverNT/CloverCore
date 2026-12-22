@@ -1,6 +1,7 @@
-#include <CloverNT/Core/Nt/Protocol/KernelPacketFallback.hpp>
 #include <CloverNT/Core/Nt/Protocol/MediaInspector.hpp>
+#include <CloverNT/Core/Nt/Protocol/OidbClient.hpp>
 #include <CloverNT/Core/Nt/Protocol/ProtoWire.hpp>
+#include <CloverNT/Core/Utils/Archive.hpp>
 
 #include <nlohmann/json.hpp>
 
@@ -17,11 +18,11 @@
 #include <unordered_set>
 
 
-namespace CloverNT::Core::NtEngine::PacketFallback {
+namespace CloverNT::Core::Nt::Protocol {
 
 namespace {
 
-    constexpr std::array<std::uint32_t, 21> kVasProfile0xfe1Keys = {
+    constexpr std::array kVasProfile0xfe1Keys = {
             41756u, 41757u, 42240u, 42241u, 42344u, 42354u, 41812u, 27025u, 27235u, 27238u, 40530u,
             27254u, 27201u, 27375u, 42249u, 47192u, 107u,   27225u, 42122u, 27224u, 42121u,
     };
@@ -256,7 +257,7 @@ namespace {
         }
     };
 
-    void decodeVasNumberKey(const std::uint32_t key, const std::uint64_t val, Nt::UserVasInfo& out) noexcept {
+    void decodeVasNumberKey(const std::uint32_t key, const std::uint64_t val, CloverNT::Nt::UserVasInfo& out) noexcept {
         switch (key) {
         case 27025u:
             out.pendantId = static_cast<std::int64_t>(static_cast<std::uint32_t>(val));
@@ -330,7 +331,7 @@ namespace {
         }
     }
 
-    void decodeJceVipInfo27375(const std::span<const std::uint8_t> raw, Nt::UserVasInfo& out) {
+    void decodeJceVipInfo27375(const std::span<const std::uint8_t> raw, CloverNT::Nt::UserVasInfo& out) {
         JceReader r{.data = raw};
         if (!r.eof() && (raw[0] & 0x0Fu) == 10u) {
             std::uint8_t t = 0, y = 0;
@@ -402,7 +403,7 @@ namespace {
         }
     }
 
-    [[nodiscard]] bool decodeJcePrivilegeIconItem(JceReader& r, Nt::VasPrivilegeIconItem& item) {
+    [[nodiscard]] bool decodeJcePrivilegeIconItem(JceReader& r, CloverNT::Nt::VasPrivilegeIconItem& item) {
         while (!r.eof()) {
             std::uint8_t tag  = 0;
             std::uint8_t type = 0;
@@ -445,7 +446,8 @@ namespace {
         return false;
     }
 
-    [[nodiscard]] bool decodeJcePrivilegeIconList(JceReader& r, std::vector<Nt::VasPrivilegeIconItem>& listOut) {
+    [[nodiscard]] bool decodeJcePrivilegeIconList(JceReader&                                       r,
+                                                  std::vector<CloverNT::Nt::VasPrivilegeIconItem>& listOut) {
         std::int64_t cnt = 0;
         if (!r.readNextInt(cnt) || cnt < 0 || static_cast<std::size_t>(cnt) > r.remaining()) {
             return false;
@@ -456,7 +458,7 @@ namespace {
             if (std::uint8_t et = 0; !r.readHeader(et, ey) || ey != 10u) {
                 return false;
             }
-            Nt::VasPrivilegeIconItem item{};
+            CloverNT::Nt::VasPrivilegeIconItem item{};
             if (!decodeJcePrivilegeIconItem(r, item)) {
                 return false;
             }
@@ -465,7 +467,8 @@ namespace {
         return true;
     }
 
-    void decodeJcePrivilegeIconInner(JceReader& r, const bool stopAtStructEnd, Nt::VasPrivilegeIconInfo& out) {
+    void
+    decodeJcePrivilegeIconInner(JceReader& r, const bool stopAtStructEnd, CloverNT::Nt::VasPrivilegeIconInfo& out) {
         while (!r.eof()) {
             std::uint8_t tag  = 0;
             std::uint8_t type = 0;
@@ -494,7 +497,7 @@ namespace {
         }
     }
 
-    void decodeJcePrivilegeIcon107(const std::span<const std::uint8_t> raw, Nt::UserVasInfo& out) {
+    void decodeJcePrivilegeIcon107(const std::span<const std::uint8_t> raw, CloverNT::Nt::UserVasInfo& out) {
         JceReader r{.data = raw};
         while (!r.eof()) {
             std::uint8_t tag  = 0;
@@ -523,8 +526,9 @@ namespace {
         req.writeMessage(3, keysMsg);
     }
 
-    [[nodiscard]] auto decodeGroupQuotaItem(const std::span<const std::uint8_t> raw) -> Nt::GroupUpgradeQuotaItem {
-        return Nt::GroupUpgradeQuotaItem{
+    [[nodiscard]] auto decodeGroupQuotaItem(const std::span<const std::uint8_t> raw)
+            -> CloverNT::Nt::GroupUpgradeQuotaItem {
+        return CloverNT::Nt::GroupUpgradeQuotaItem{
                 .name        = ProtoReader::findString(raw, 1).value_or(""),
                 .desc        = ProtoReader::findString(raw, 2).value_or(""),
                 .btnDesc     = ProtoReader::findString(raw, 3).value_or(""),
@@ -538,7 +542,7 @@ namespace {
 
 } // namespace
 
-auto encodeVasProfile0xfe1ByUinReq(const std::span<const std::int64_t> uins) -> std::vector<std::uint8_t> {
+auto EncodeVasProfile0xfe1ByUinReq(const std::span<const std::int64_t> uins) -> std::vector<std::uint8_t> {
     ProtoWriter req;
     for (const auto uin: uins) {
         if (uin > 0) {
@@ -549,7 +553,7 @@ auto encodeVasProfile0xfe1ByUinReq(const std::span<const std::int64_t> uins) -> 
     return std::move(req).finish();
 }
 
-auto encodeVasProfile0xfe1ByUidReq(const std::span<const std::string> uids) -> std::vector<std::uint8_t> {
+auto EncodeVasProfile0xfe1ByUidReq(const std::span<const std::string> uids) -> std::vector<std::uint8_t> {
     ProtoWriter req;
     for (const auto& uid: uids) {
         if (!uid.empty()) {
@@ -560,10 +564,10 @@ auto encodeVasProfile0xfe1ByUidReq(const std::span<const std::string> uids) -> s
     return std::move(req).finish();
 }
 
-auto decodeVasProfile0xfe1Rsp(const std::span<const std::uint8_t> rawBody) -> std::vector<Nt::UserVasInfo> {
-    std::vector<Nt::UserVasInfo> out;
+auto DecodeVasProfile0xfe1Rsp(const std::span<const std::uint8_t> rawBody) -> std::vector<CloverNT::Nt::UserVasInfo> {
+    std::vector<CloverNT::Nt::UserVasInfo> out;
     for (const auto profBytes: ProtoReader::findAllBytes(rawBody, 1)) {
-        Nt::UserVasInfo info{};
+        CloverNT::Nt::UserVasInfo info{};
         info.uid = ProtoReader::findString(profBytes, 1).value_or("");
         info.uin = static_cast<std::int64_t>(ProtoReader::findVarint(profBytes, 3).value_or(0));
         if (const auto bizMap = ProtoReader::findBytes(profBytes, 2)) {
@@ -592,7 +596,7 @@ auto decodeVasProfile0xfe1Rsp(const std::span<const std::uint8_t> rawBody) -> st
     return out;
 }
 
-auto encodeVipDataSsoGetUserDataReq(const std::span<const std::int64_t> uins, const std::string_view source)
+auto EncodeVipDataSsoGetUserDataReq(const std::span<const std::int64_t> uins, const std::string_view source)
         -> std::vector<std::uint8_t> {
     ProtoWriter req;
     for (const auto uin: uins) {
@@ -606,10 +610,11 @@ auto encodeVipDataSsoGetUserDataReq(const std::span<const std::int64_t> uins, co
     return std::move(req).finish();
 }
 
-auto decodeVipDataSsoGetUserDataRsp(const std::span<const std::uint8_t> rawBody) -> std::vector<Nt::VasVipUserData> {
-    std::vector<Nt::VasVipUserData> out;
+auto DecodeVipDataSsoGetUserDataRsp(const std::span<const std::uint8_t> rawBody)
+        -> std::vector<CloverNT::Nt::VasVipUserData> {
+    std::vector<CloverNT::Nt::VasVipUserData> out;
     for (const auto resBytes: ProtoReader::findAllBytes(rawBody, 1)) {
-        Nt::VasVipUserData item{};
+        CloverNT::Nt::VasVipUserData item{};
         item.uin = static_cast<std::int64_t>(ProtoReader::findVarint(resBytes, 1).value_or(0));
         if (const auto ud = ProtoReader::findBytes(resBytes, 2)) {
             item.vipBitflag = static_cast<std::int64_t>(ProtoReader::findVarint(*ud, 9).value_or(0));
@@ -666,7 +671,7 @@ auto decodeVipDataSsoGetUserDataRsp(const std::span<const std::uint8_t> rawBody)
 
             const auto parseNumberEntries = [&](const std::uint32_t fieldNo) {
                 for (const auto nb: ProtoReader::findAllBytes(*ud, fieldNo)) {
-                    Nt::VasVipNumberItem ni{};
+                    CloverNT::Nt::VasVipNumberItem ni{};
                     ni.numberItemId = static_cast<std::int64_t>(ProtoReader::findVarint(nb, 1).value_or(0));
                     ni.numberIdx    = static_cast<std::int32_t>(ProtoReader::findVarint(nb, 2).value_or(0));
                     if (const auto inner = ProtoReader::findBytes(nb, 3)) {
@@ -702,7 +707,7 @@ auto decodeVipDataSsoGetUserDataRsp(const std::span<const std::uint8_t> rawBody)
     return out;
 }
 
-auto normalizeScUpdateMaterialUrl(const std::string_view rawUrl) -> std::string {
+auto NormalizeScUpdateMaterialUrl(const std::string_view rawUrl) -> std::string {
     std::string_view trimmed = rawUrl;
     while (!trimmed.empty() && std::isspace(static_cast<unsigned char>(trimmed.front()))) {
         trimmed.remove_prefix(1);
@@ -761,16 +766,7 @@ namespace {
         return raw;
     }
 
-    [[nodiscard]] constexpr auto readZipLe16(const std::uint8_t* p) noexcept -> std::uint16_t {
-        return static_cast<std::uint16_t>(p[0] | (static_cast<unsigned>(p[1]) << 8));
-    }
-
-    [[nodiscard]] constexpr auto readZipLe32(const std::uint8_t* p) noexcept -> std::uint32_t {
-        return static_cast<std::uint32_t>(p[0]) | (static_cast<std::uint32_t>(p[1]) << 8) |
-               (static_cast<std::uint32_t>(p[2]) << 16) | (static_cast<std::uint32_t>(p[3]) << 24);
-    }
-
-    [[nodiscard]] auto toLowerAscii(const std::string_view sv) -> std::string {
+    [[nodiscard]] auto ToLowerAscii(const std::string_view sv) -> std::string {
         std::string out;
         out.reserve(sv.size());
         for (const unsigned char ch: sv) {
@@ -779,183 +775,12 @@ namespace {
         return out;
     }
 
-    [[nodiscard]] auto unwrapOuterCompression(std::span<const std::uint8_t> raw, std::vector<std::uint8_t>& scratch)
-            -> std::span<const std::uint8_t> {
-        std::span<const std::uint8_t> cur = raw;
-        for (int depth = 0; depth < 2; ++depth) {
-            if (cur.size() >= 18 && cur[0] == 0x1Fu && cur[1] == 0x8Bu) {
-                if (auto ungz = gzipDecompress(cur); ungz) {
-                    scratch = std::move(*ungz);
-                    cur     = scratch;
-                    continue;
-                }
-                break;
-            }
-            if (cur.size() >= 6 && cur[0] == 0x78u &&
-                (cur[1] == 0x01u || cur[1] == 0x5Eu || cur[1] == 0x9Cu || cur[1] == 0xDAu)) {
-                if (auto unz = zlibDecompress(cur); unz) {
-                    scratch = std::move(*unz);
-                    cur     = scratch;
-                    continue;
-                }
-                break;
-            }
-            break;
-        }
-        return cur;
-    }
-
-    [[nodiscard]] auto parsePkZipEntries(const std::span<const std::uint8_t> raw)
-            -> std::map<std::string, std::vector<std::uint8_t>> {
-        std::map<std::string, std::vector<std::uint8_t>> files;
-        if (raw.size() < 22 || raw[0] != 0x50u || raw[1] != 0x4Bu) {
-            return files;
-        }
-
-        std::size_t       eocdPos   = std::string::npos;
-        const std::size_t minSearch = raw.size() > 65558 ? (raw.size() - 65558) : 0;
-        for (std::size_t i = raw.size() - 22; i >= minSearch; --i) {
-            if (readZipLe32(raw.data() + i) == 0x06054B50u) {
-                eocdPos = i;
-                break;
-            }
-            if (i == minSearch) {
-                break;
-            }
-        }
-        if (eocdPos == std::string::npos) {
-            return files;
-        }
-
-        const auto        totalEntries = readZipLe16(raw.data() + eocdPos + 10);
-        const std::size_t cdSize       = readZipLe32(raw.data() + eocdPos + 12);
-        const std::size_t cdOffset     = readZipLe32(raw.data() + eocdPos + 16);
-        if (cdOffset > raw.size() || cdSize > raw.size() - cdOffset) {
-            return files;
-        }
-
-        std::size_t pos = cdOffset;
-        for (std::uint16_t idx = 0; idx < totalEntries && pos + 46 <= raw.size(); ++idx) {
-            if (readZipLe32(raw.data() + pos) != 0x02014B50u) {
-                break;
-            }
-            const auto        method      = readZipLe16(raw.data() + pos + 10);
-            const std::size_t compSize    = readZipLe32(raw.data() + pos + 20);
-            const std::size_t nameLen     = readZipLe16(raw.data() + pos + 28);
-            const std::size_t extraLen    = readZipLe16(raw.data() + pos + 30);
-            const std::size_t commentLen  = readZipLe16(raw.data() + pos + 32);
-            const std::size_t localOffset = readZipLe32(raw.data() + pos + 42);
-            if (pos + 46 + nameLen + extraLen + commentLen > raw.size()) {
-                break;
-            }
-
-            std::string entryName{reinterpret_cast<const char*>(raw.data() + pos + 46), nameLen};
-            std::ranges::replace(entryName, '\\', '/');
-            while (!entryName.empty() && entryName.front() == '/') {
-                entryName.erase(entryName.begin());
-            }
-            pos += 46 + nameLen + extraLen + commentLen;
-
-            if (entryName.empty() || entryName.back() == '/' || localOffset + 30 > raw.size()) {
-                continue;
-            }
-            if (readZipLe32(raw.data() + localOffset) != 0x04034B50u) {
-                continue;
-            }
-            const std::size_t localNameLen  = readZipLe16(raw.data() + localOffset + 26);
-            const std::size_t localExtraLen = readZipLe16(raw.data() + localOffset + 28);
-            const std::size_t dataStart     = localOffset + 30 + localNameLen + localExtraLen;
-            if (dataStart > raw.size() || compSize > raw.size() - dataStart) {
-                continue;
-            }
-
-            const auto compSpan = raw.subspan(dataStart, compSize);
-            if (method == 0u) {
-                files.emplace(std::move(entryName), std::vector<std::uint8_t>{compSpan.begin(), compSpan.end()});
-            } else if (method == 8u) {
-                if (auto inflated = deflateDecompress(compSpan); inflated) {
-                    files.emplace(std::move(entryName), std::move(*inflated));
-                }
-            }
-        }
-        return files;
-    }
-
-    [[nodiscard]] auto parseTarEntries(const std::span<const std::uint8_t> raw)
-            -> std::map<std::string, std::vector<std::uint8_t>> {
-        std::map<std::string, std::vector<std::uint8_t>> files;
-        if (raw.size() < 512 || (raw.size() % 512) != 0) {
-            return files;
-        }
-        std::size_t pos = 0;
-        while (pos + 512 <= raw.size()) {
-            const auto header  = raw.subspan(pos, 512);
-            bool       allZero = true;
-            for (const auto b: header) {
-                if (b != 0) {
-                    allZero = false;
-                    break;
-                }
-            }
-            if (allZero) {
-                break;
-            }
-
-            std::size_t nameEnd = 0;
-            while (nameEnd < 100 && header[nameEnd] != 0) {
-                ++nameEnd;
-            }
-            std::string entryName{reinterpret_cast<const char*>(header.data()), nameEnd};
-            std::ranges::replace(entryName, '\\', '/');
-            if (entryName.starts_with("./")) {
-                entryName.erase(0, 2);
-            }
-            while (!entryName.empty() && entryName.front() == '/') {
-                entryName.erase(entryName.begin());
-            }
-
-            std::size_t fileSize = 0;
-            bool        sawDigit = false;
-            for (std::size_t i = 124; i < 136; ++i) {
-                const auto ch = header[i];
-                if (ch == 0 || ch == ' ') {
-                    if (sawDigit) {
-                        break;
-                    }
-                    continue;
-                }
-                if (ch < '0' || ch > '7') {
-                    return {};
-                }
-                sawDigit = true;
-                fileSize = (fileSize << 3) + static_cast<std::size_t>(ch - '0');
-            }
-            if (!sawDigit) {
-                return {};
-            }
-
-            const std::size_t dataStart = pos + 512;
-            if (fileSize > raw.size() - dataStart) {
-                break;
-            }
-            const auto typeFlag = header[156];
-            if (!entryName.empty() && (typeFlag == 0 || typeFlag == '0')) {
-                const auto slice = raw.subspan(dataStart, fileSize);
-                files.emplace(std::move(entryName), std::vector<std::uint8_t>{slice.begin(), slice.end()});
-            }
-
-            const std::size_t padded = ((fileSize + 511u) / 512u) * 512u;
-            pos                      = dataStart + padded;
-        }
-        return files;
-    }
-
-    [[nodiscard]] auto findArchiveEntry(const std::map<std::string, std::vector<std::uint8_t>>& entries,
-                                        const std::initializer_list<std::string_view>           wantedLower)
+    [[nodiscard]] auto FindArchiveEntry(const Utils::ArchiveEntryMap&                 entries,
+                                        const std::initializer_list<std::string_view> wantedLower)
             -> const std::vector<std::uint8_t>* {
         for (const auto wanted: wantedLower) {
             for (const auto& [path, bytes]: entries) {
-                const auto lower = toLowerAscii(path);
+                const auto lower = ToLowerAscii(path);
                 const auto slash = lower.find_last_of('/');
                 const auto base  = slash != std::string::npos ? std::string_view{lower}.substr(slash + 1)
                                                               : std::string_view{lower};
@@ -969,12 +794,9 @@ namespace {
 
 } // namespace
 
-auto encodeScUpdateUrlQueryReq(const std::span<const Nt::VasMaterialQueryItem> items,
-                               const std::int64_t                              selfUin,
-                               const std::string_view                          qqVersion,
-                               const std::uint32_t                             compressMode)
-        -> std::vector<std::uint8_t> {
-    (void) qqVersion;
+auto EncodeScUpdateUrlQueryReq(const std::span<const CloverNT::Nt::VasMaterialQueryItem> items,
+                               const std::int64_t                                        selfUin,
+                               const std::uint32_t compressMode) -> std::vector<std::uint8_t> {
     const auto cookie = gScUpdateCookieSeq.fetch_add(1, std::memory_order_relaxed);
 
     ProtoWriter comm;
@@ -1016,9 +838,10 @@ auto encodeScUpdateUrlQueryReq(const std::span<const Nt::VasMaterialQueryItem> i
     return std::move(req).finish();
 }
 
-auto decodeScUpdateUrlQueryRsp(const std::span<const std::uint8_t> rawBody) -> std::vector<Nt::VasMaterialUrlInfo> {
-    std::vector<Nt::VasMaterialUrlInfo> out;
-    const auto                          body = stripOptionalMsfLenPrefix(rawBody);
+auto DecodeScUpdateUrlQueryRsp(const std::span<const std::uint8_t> rawBody)
+        -> std::vector<CloverNT::Nt::VasMaterialUrlInfo> {
+    std::vector<CloverNT::Nt::VasMaterialUrlInfo> out;
+    const auto                                    body = stripOptionalMsfLenPrefix(rawBody);
     if (const auto ret = ProtoReader::findVarint(body, 1); ret && static_cast<std::int64_t>(*ret) != 0) {
         return out;
     }
@@ -1029,10 +852,10 @@ auto decodeScUpdateUrlQueryRsp(const std::span<const std::uint8_t> rawBody) -> s
     for (const auto ub: ProtoReader::findAllBytes(*rsp2, 2)) {
         const auto rawCode = ProtoReader::findVarint(ub, 11).value_or(0);
         const auto rawUrl  = ProtoReader::findString(ub, 8).value_or("");
-        out.push_back(Nt::VasMaterialUrlInfo{
+        out.push_back(CloverNT::Nt::VasMaterialUrlInfo{
                 .bid        = static_cast<std::int64_t>(ProtoReader::findVarint(ub, 1).value_or(0)),
                 .scid       = ProtoReader::findString(ub, 2).value_or(""),
-                .url        = normalizeScUpdateMaterialUrl(rawUrl),
+                .url        = NormalizeScUpdateMaterialUrl(rawUrl),
                 .dstVersion = ProtoReader::findString(ub, 3).value_or(""),
                 .fileSize   = static_cast<std::int64_t>(ProtoReader::findVarint(ub, 9).value_or(0)),
                 .code       = static_cast<std::int32_t>(static_cast<std::uint32_t>(rawCode)),
@@ -1041,15 +864,15 @@ auto decodeScUpdateUrlQueryRsp(const std::span<const std::uint8_t> rawBody) -> s
     return out;
 }
 
-auto extractAvatarPendantImageFromArchive(const std::span<const std::uint8_t> archiveBytes)
+auto ExtractAvatarPendantImageFromArchive(const std::span<const std::uint8_t> archiveBytes)
         -> std::optional<ExtractedPendantImage> {
     if (archiveBytes.size() < 16) {
         return std::nullopt;
     }
     std::vector<std::uint8_t> scratch;
-    const auto                unwrapped = unwrapOuterCompression(archiveBytes, scratch);
+    const auto                unwrapped = Utils::UnwrapOuterCompression(archiveBytes, scratch);
 
-    if (const auto directImg = inspectImage(unwrapped);
+    if (const auto directImg = InspectImage(unwrapped);
         directImg.valid && (directImg.extension == "avif" || directImg.extension == "png")) {
         return ExtractedPendantImage{
                 .extension = directImg.extension,
@@ -1057,66 +880,59 @@ auto extractAvatarPendantImageFromArchive(const std::span<const std::uint8_t> ar
         };
     }
 
-    auto entries = parsePkZipEntries(unwrapped);
-    if (entries.empty()) {
-        entries = parseTarEntries(unwrapped);
-    }
+    const auto entries = Utils::ParseArchiveEntries(unwrapped);
     if (entries.empty()) {
         return std::nullopt;
     }
 
-    if (const auto* avif = findArchiveEntry(entries, {"special-avif-image.avif", "avif-image.avif"});
-        avif != nullptr && inspectImage(*avif).extension == "avif") {
+    if (const auto* avif = FindArchiveEntry(entries, {"special-avif-image.avif", "avif-image.avif"});
+        avif != nullptr && InspectImage(*avif).extension == "avif") {
         return ExtractedPendantImage{.extension = "avif", .data = *avif};
     }
     for (const auto& [name, bytes]: entries) {
-        if (toLowerAscii(name).ends_with(".avif") && inspectImage(bytes).extension == "avif") {
+        if (ToLowerAscii(name).ends_with(".avif") && InspectImage(bytes).extension == "avif") {
             return ExtractedPendantImage{.extension = "avif", .data = bytes};
         }
     }
 
-    if (const auto* png = findArchiveEntry(
-                entries,
-                {"preview_50.png", "aio_50.png", "special_shape_aio_file/1.png", "aio_file/1.png", "1.png"});
-        png != nullptr && inspectImage(*png).extension == "png") {
+    if (const auto* png = FindArchiveEntry(
+                entries, {"preview_50.png", "aio_50.png", "special_shape_aio_file/1.png", "aio_file/1.png", "1.png"});
+        png != nullptr && InspectImage(*png).extension == "png") {
         return ExtractedPendantImage{.extension = "png", .data = *png};
     }
 
-    if (const auto* nestedZip = findArchiveEntry(entries, {"special_shape_aio_file.zip", "aio_file.zip"});
+    if (const auto* nestedZip = FindArchiveEntry(entries, {"special_shape_aio_file.zip", "aio_file.zip"});
         nestedZip != nullptr) {
         std::vector<std::uint8_t> nestedScratch;
-        const auto                nestedRaw     = unwrapOuterCompression(*nestedZip, nestedScratch);
-        auto                      nestedEntries = parsePkZipEntries(nestedRaw);
-        if (nestedEntries.empty()) {
-            nestedEntries = parseTarEntries(nestedRaw);
-        }
-        if (const auto* frame = findArchiveEntry(nestedEntries, {"1.png", "0001.png", "01.png"});
-            frame != nullptr && inspectImage(*frame).extension == "png") {
+        const auto                nestedRaw     = Utils::UnwrapOuterCompression(*nestedZip, nestedScratch);
+        const auto                nestedEntries = Utils::ParseArchiveEntries(nestedRaw);
+        if (const auto* frame = FindArchiveEntry(nestedEntries, {"1.png", "0001.png", "01.png"});
+            frame != nullptr && InspectImage(*frame).extension == "png") {
             return ExtractedPendantImage{.extension = "png", .data = *frame};
         }
         for (const auto& [name, bytes]: nestedEntries) {
-            if (toLowerAscii(name).ends_with(".png") && inspectImage(bytes).extension == "png") {
+            if (ToLowerAscii(name).ends_with(".png") && InspectImage(bytes).extension == "png") {
                 return ExtractedPendantImage{.extension = "png", .data = bytes};
             }
         }
     }
 
     for (const auto& [name, bytes]: entries) {
-        if (toLowerAscii(name).ends_with(".png") && inspectImage(bytes).extension == "png") {
+        if (ToLowerAscii(name).ends_with(".png") && InspectImage(bytes).extension == "png") {
             return ExtractedPendantImage{.extension = "png", .data = bytes};
         }
     }
     return std::nullopt;
 }
 
-auto buildAvatarPendantPreviewUrl(const std::int64_t pendantId) -> std::string {
+auto BuildAvatarPendantPreviewUrl(const std::int64_t pendantId) -> std::string {
     if (pendantId <= 0) {
         return {};
     }
     return std::format("https://gxh.vip.qq.com/qqshow/admindata/comdata/vipFaceAddon_{}/aio_50.png", pendantId);
 }
 
-auto buildNameplateScid(const std::int32_t nameplateId, const bool isAlphabetDiy, const bool preferAvif)
+auto BuildNameplateScid(const std::int32_t nameplateId, const bool isAlphabetDiy, const bool preferAvif)
         -> std::pair<std::int64_t, std::string> {
     if (nameplateId <= 0) {
         return {0, {}};
@@ -1129,7 +945,7 @@ auto buildNameplateScid(const std::int32_t nameplateId, const bool isAlphabetDiy
     return {34, std::format("{}.{}{}", prefix, nameplateId, suffix)};
 }
 
-auto buildGuildFullAvatarPendantUrl(const std::string_view avatarPendant) -> std::string {
+auto BuildGuildFullAvatarPendantUrl(const std::string_view avatarPendant) -> std::string {
     if (avatarPendant.empty()) {
         return {};
     }
@@ -1146,7 +962,7 @@ auto buildGuildFullAvatarPendantUrl(const std::string_view avatarPendant) -> std
     return std::format("https://downv6.qq.com/innovate/guild/avatarPendant/{}", trimmed);
 }
 
-auto encodeZplanAvatar0x114b_0Req(const std::span<const std::string> uids) -> std::vector<std::uint8_t> {
+auto EncodeZplanAvatar0x114b_0Req(const std::span<const std::string> uids) -> std::vector<std::uint8_t> {
     ProtoWriter req;
     for (const auto& uid: uids) {
         if (!uid.empty()) {
@@ -1156,10 +972,11 @@ auto encodeZplanAvatar0x114b_0Req(const std::span<const std::string> uids) -> st
     return std::move(req).finish();
 }
 
-auto decodeZplanAvatar0x114b_0Rsp(const std::span<const std::uint8_t> rawBody) -> std::vector<Nt::ZplanAvatarInfo> {
-    std::vector<Nt::ZplanAvatarInfo> out;
+auto DecodeZplanAvatar0x114b_0Rsp(const std::span<const std::uint8_t> rawBody)
+        -> std::vector<CloverNT::Nt::ZplanAvatarInfo> {
+    std::vector<CloverNT::Nt::ZplanAvatarInfo> out;
     for (const auto eb: ProtoReader::findAllBytes(rawBody, 1)) {
-        out.push_back(Nt::ZplanAvatarInfo{
+        out.push_back(CloverNT::Nt::ZplanAvatarInfo{
                 .uin         = 0,
                 .uid         = ProtoReader::findString(eb, 1).value_or(""),
                 .rawInfoJson = ProtoReader::findString(eb, 2).value_or(""),
@@ -1168,10 +985,8 @@ auto decodeZplanAvatar0x114b_0Rsp(const std::span<const std::uint8_t> rawBody) -
     return out;
 }
 
-auto encodeProfileLikeResource0xd14_1Req(const std::span<const std::string> scids,
-                                         const std::int64_t                 selfUin,
-                                         const std::string_view             qqVersion) -> std::vector<std::uint8_t> {
-    (void) qqVersion;
+auto EncodeProfileLikeResource0xd14_1Req(const std::span<const std::string> scids, const std::int64_t selfUin)
+        -> std::vector<std::uint8_t> {
     const auto cookie = gScUpdateCookieSeq.fetch_add(1, std::memory_order_relaxed);
 
     ProtoWriter comm;
@@ -1209,29 +1024,30 @@ auto encodeProfileLikeResource0xd14_1Req(const std::span<const std::string> scid
     return std::move(req).finish();
 }
 
-auto decodeProfileLikeResource0xd14_1Rsp(const std::span<const std::uint8_t> rawBody)
-        -> std::vector<Nt::ProfileLikeResourceInfo> {
-    std::vector<Nt::ProfileLikeResourceInfo> out;
-    const auto                               body = stripOptionalMsfLenPrefix(rawBody);
-    const auto                               upd  = ProtoReader::findBytes(body, 6);
+auto DecodeProfileLikeResource0xd14_1Rsp(const std::span<const std::uint8_t> rawBody)
+        -> std::vector<CloverNT::Nt::ProfileLikeResourceInfo> {
+    std::vector<CloverNT::Nt::ProfileLikeResourceInfo> out;
+    const auto                                         body = stripOptionalMsfLenPrefix(rawBody);
+    const auto                                         upd  = ProtoReader::findBytes(body, 6);
     if (!upd) {
         return out;
     }
     for (const auto ib: ProtoReader::findAllBytes(*upd, 2)) {
         const auto rawCode = ProtoReader::findVarint(ib, 11).value_or(0);
         const auto rawUrl  = ProtoReader::findString(ib, 8).value_or("");
-        out.push_back(Nt::ProfileLikeResourceInfo{
+        out.push_back(CloverNT::Nt::ProfileLikeResourceInfo{
                 .scid       = ProtoReader::findString(ib, 2).value_or(""),
                 .dstVersion = ProtoReader::findString(ib, 3).value_or(""),
-                .url        = normalizeScUpdateMaterialUrl(rawUrl),
+                .url        = NormalizeScUpdateMaterialUrl(rawUrl),
                 .updateRet  = static_cast<std::int32_t>(static_cast<std::uint32_t>(rawCode)),
         });
     }
     return out;
 }
 
-auto decodeVasGroupQuotas0x96a7_1Rsp(const std::span<const std::uint8_t> rawBody) -> Nt::GroupUpgradeQuotaInfo {
-    Nt::GroupUpgradeQuotaInfo out{};
+auto DecodeVasGroupQuotas0x96a7_1Rsp(const std::span<const std::uint8_t> rawBody)
+        -> CloverNT::Nt::GroupUpgradeQuotaInfo {
+    CloverNT::Nt::GroupUpgradeQuotaInfo out{};
     for (const auto qb: ProtoReader::findAllBytes(rawBody, 1)) {
         out.quotas.push_back(decodeGroupQuotaItem(qb));
     }
@@ -1241,7 +1057,7 @@ auto decodeVasGroupQuotas0x96a7_1Rsp(const std::span<const std::uint8_t> rawBody
     return out;
 }
 
-auto encodeGroupSkinInfo0x88d_0Req(const std::int64_t groupId) -> std::vector<std::uint8_t> {
+auto EncodeGroupSkinInfo0x88d_0Req(const std::int64_t groupId) -> std::vector<std::uint8_t> {
     ProtoWriter filter;
     filter.writeVarint(21, 0u); // group_uin
     filter.writeVarint(30, 0u); // group_aio_skin_timestamp
@@ -1261,9 +1077,9 @@ auto encodeGroupSkinInfo0x88d_0Req(const std::int64_t groupId) -> std::vector<st
     return std::move(req).finish();
 }
 
-auto decodeGroupSkinInfo0x88d_0Rsp(const std::span<const std::uint8_t> rawBody, const std::int64_t fallbackGroupId)
-        -> Nt::GroupSkinInfo {
-    Nt::GroupSkinInfo out{.groupId = fallbackGroupId};
+auto DecodeGroupSkinInfo0x88d_0Rsp(const std::span<const std::uint8_t> rawBody, const std::int64_t fallbackGroupId)
+        -> CloverNT::Nt::GroupSkinInfo {
+    CloverNT::Nt::GroupSkinInfo out{.groupId = fallbackGroupId};
     for (const auto rspGrp: ProtoReader::findAllBytes(rawBody, 1)) {
         if (const auto code = ProtoReader::findVarint(rspGrp, 1); code && *code > 0) {
             out.groupId = static_cast<std::int64_t>(*code);
@@ -1283,15 +1099,15 @@ auto decodeGroupSkinInfo0x88d_0Rsp(const std::span<const std::uint8_t> rawBody, 
     return out;
 }
 
-auto extractMessageVasInfoFromMsgBody(const std::span<const std::uint8_t> rawBody)
-        -> std::optional<Nt::MessageVasInfo> {
+auto ExtractMessageVasInfoFromMsgBody(const std::span<const std::uint8_t> rawBody)
+        -> std::optional<CloverNT::Nt::MessageVasInfo> {
     const auto rtOpt = ProtoReader::findBytes(rawBody, 1);
     if (!rtOpt) {
         return std::nullopt;
     }
-    Nt::MessageVasInfo info{};
-    bool               hasAny  = false;
-    const auto         markInt = [&]<typename T>(T& dst, const std::int64_t val) {
+    CloverNT::Nt::MessageVasInfo info{};
+    bool                         hasAny  = false;
+    const auto                   markInt = [&]<typename T>(T& dst, const std::int64_t val) {
         if (val != 0) {
             dst    = static_cast<std::remove_cvref_t<T>>(val);
             hasAny = true;
@@ -1361,4 +1177,4 @@ auto extractMessageVasInfoFromMsgBody(const std::span<const std::uint8_t> rawBod
     return hasAny ? std::optional{std::move(info)} : std::nullopt;
 }
 
-} // namespace CloverNT::Core::NtEngine::PacketFallback
+} // namespace CloverNT::Core::Nt::Protocol

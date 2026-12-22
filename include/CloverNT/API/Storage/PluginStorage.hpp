@@ -52,6 +52,7 @@ public:
     [[nodiscard]] auto keys() const -> std::vector<std::string>;
 
     [[nodiscard]] auto getRaw(std::string_view key) const -> std::optional<Reflect::BridgeValue>;
+    [[nodiscard]] auto getRawExpected(std::string_view key) const -> Expected<std::optional<Reflect::BridgeValue>>;
     auto               setRaw(std::string_view key, const Reflect::BridgeValue& value) -> Expected<void>;
     [[nodiscard]] bool remove(std::string_view key);
     auto               clear() -> Expected<void>;
@@ -75,37 +76,41 @@ public:
     [[nodiscard]] auto sqlite() -> Expected<std::shared_ptr<SqliteDatabase>>;
 
     template <class T>
-    [[nodiscard]] auto get(const std::string_view key) const -> std::optional<T> {
-        const auto raw = getRaw(key);
+    [[nodiscard]] auto get(const std::string_view key) const -> Expected<std::optional<T>> {
+        auto raw = getRawExpected(key);
         if (!raw) {
-            return std::nullopt;
+            return Unexpected(std::move(raw).error());
         }
-        if (auto parsed = Reflect::fromBridge<T>(*raw); parsed) {
-            return std::move(*parsed);
+        if (!raw->has_value()) {
+            return std::optional<T>{std::nullopt};
         }
-        return std::nullopt;
+        auto parsed = Reflect::FromBridge<T>(**raw);
+        if (!parsed) {
+            return Unexpected(std::move(parsed).error());
+        }
+        return std::optional<T>{std::move(*parsed)};
     }
 
     template <class T>
     [[nodiscard]] auto getOr(const std::string_view key, T fallback) const -> T {
-        if (auto val = get<T>(key); val.has_value()) {
-            return std::move(*val);
+        if (auto val = get<T>(key); val && val->has_value()) {
+            return std::move(**val);
         }
         return fallback;
     }
 
     template <class T>
     auto set(const std::string_view key, const T& value) -> Expected<void> {
-        auto bv = Reflect::toBridge(value);
+        auto bv = Reflect::ToBridge(value);
         if (!bv) {
-            return unexpected(std::move(bv).error());
+            return Unexpected(std::move(bv).error());
         }
         return setRaw(key, *bv);
     }
 
 private:
     struct Impl;
-    std::unique_ptr<Impl> mImpl;
+    std::shared_ptr<Impl> mImpl;
 
     friend class RawCollection;
 };

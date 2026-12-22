@@ -4,9 +4,9 @@
 
 #include <CloverNT/API/Logger.hpp>
 #include <CloverNT/API/Shim/Shim.hpp>
-#include <CloverNT/Core/Shim.hpp>
 #include <CloverNT/Core/Utils/CoreLogger.hpp>
 #include <CloverNT/Core/Utils/System.hpp>
+#include <CloverNT/Core/Shim/Internal.hpp>
 
 #include <Mortis/Process.hpp>
 
@@ -27,11 +27,11 @@ namespace CloverNT::Core::Shim {
 
 namespace {
 
-    auto logger() -> Logger& {
-        return coreLogger();
+    auto GetLogger() -> Logger& {
+        return CoreLogger();
     }
 
-    [[nodiscard]] bool isStrictEnvEnabled() noexcept {
+    [[nodiscard]] bool IsStrictEnvEnabled() noexcept {
         const char* const raw = std::getenv("CLOVERNT_SHIM_STRICT");
         if (raw == nullptr) {
             return false;
@@ -50,7 +50,7 @@ namespace {
         std::optional<ElfDynamicView> found;
     };
 
-    int findByBasePhdrCallback(dl_phdr_info* const info, std::size_t, void* const data) {
+    int FindByBasePhdrCallback(dl_phdr_info* const info, std::size_t, void* const data) {
         auto* ctx = static_cast<PhdrLookupCtx*>(data);
         if (info == nullptr || info->dlpi_phdr == nullptr) {
             return 0;
@@ -80,7 +80,7 @@ namespace {
         return 0;
     }
 
-    [[nodiscard]] auto resolveElfDynamic(ModuleHandle handle) -> std::optional<ElfDynamicView> {
+    [[nodiscard]] auto ResolveElfDynamic(ModuleHandle handle) -> std::optional<ElfDynamicView> {
         if (handle == nullptr) {
             handle = Utils::System::GetCurrentModuleHandle();
         }
@@ -89,7 +89,7 @@ namespace {
         }
 
         PhdrLookupCtx ctx{.targetBase = reinterpret_cast<std::uintptr_t>(handle), .found = std::nullopt};
-        if (dl_iterate_phdr(&findByBasePhdrCallback, &ctx) != 0 && ctx.found.has_value()) {
+        if (dl_iterate_phdr(&FindByBasePhdrCallback, &ctx) != 0 && ctx.found.has_value()) {
             return ctx.found;
         }
 
@@ -103,11 +103,11 @@ namespace {
         return std::nullopt;
     }
 
-    [[nodiscard]] bool writeGotSlot(void** const slot, void* const value) noexcept {
+    [[nodiscard]] bool WriteGotSlot(void** const slot, void* const value) noexcept {
         return Mortis::Process::Write(reinterpret_cast<std::uintptr_t>(slot), value).has_value();
     }
 
-    [[nodiscard]] bool isJumpSlotReloc(const std::uint32_t relocType) noexcept {
+    [[nodiscard]] bool IsJumpSlotReloc(const std::uint32_t relocType) noexcept {
 #if defined(__x86_64__)
         return relocType == R_X86_64_JUMP_SLOT;
 #elif defined(__aarch64__)
@@ -118,7 +118,7 @@ namespace {
 #endif
     }
 
-    [[nodiscard]] bool isSupportedGotReloc(const std::uint32_t relocType) noexcept {
+    [[nodiscard]] bool IsSupportedGotReloc(const std::uint32_t relocType) noexcept {
 #if defined(__x86_64__)
         return relocType == R_X86_64_JUMP_SLOT || relocType == R_X86_64_GLOB_DAT || relocType == R_X86_64_64;
 #elif defined(__aarch64__)
@@ -131,15 +131,15 @@ namespace {
 
 } // namespace
 
-auto bindPlatformModule(const ModuleHandle module, CloverNT::Shim::BindOptions const& options)
+auto BindPlatformModule(const ModuleHandle module, CloverNT::Shim::BindOptions const& options)
         -> Expected<CloverNT::Shim::BindReport> {
-    const auto view = resolveElfDynamic(module);
+    const auto view = ResolveElfDynamic(module);
     if (!view) {
-        return unexpected(
+        return Unexpected(
                 ErrorCategory::DynamicLibrary, CommonErrorCode::ParseFailed, "failed to locate ELF PT_DYNAMIC segment");
     }
 
-    CloverNT::Shim::refreshExports();
+    CloverNT::Shim::RefreshExports();
 
     const ElfW(Sym)* symtab = nullptr;
     const char*    strtab   = nullptr;
@@ -174,7 +174,7 @@ auto bindPlatformModule(const ModuleHandle module, CloverNT::Shim::BindOptions c
     }
 
     if (symtab == nullptr || strtab == nullptr) {
-        return unexpected(
+        return Unexpected(
                 ErrorCategory::DynamicLibrary, CommonErrorCode::ParseFailed, "ELF dynamic symbol/string table missing");
     }
 
@@ -191,7 +191,7 @@ auto bindPlatformModule(const ModuleHandle module, CloverNT::Shim::BindOptions c
         for (std::size_t i = 0; i < count; ++i) {
             const auto relocType = static_cast<std::uint32_t>(ELF64_R_TYPE(entries[i].r_info));
             const auto symIdx    = ELF64_R_SYM(entries[i].r_info);
-            if (symIdx == 0 || !isSupportedGotReloc(relocType)) {
+            if (symIdx == 0 || !IsSupportedGotReloc(relocType)) {
                 continue;
             }
             const auto& sym = symtab[symIdx];
@@ -199,17 +199,17 @@ auto bindPlatformModule(const ModuleHandle module, CloverNT::Shim::BindOptions c
                 continue;
             }
             const std::string_view symName(strtab + sym.st_name);
-            if (!isManagedSymbol(symName)) {
+            if (!IsManagedSymbol(symName)) {
                 continue;
             }
 
             auto** const slot = reinterpret_cast<void**>(view->base + entries[i].r_offset);
-            if (const auto res = CloverNT::Shim::lookup(symName); res) {
+            if (const auto res = CloverNT::Shim::Lookup(symName); res) {
                 const auto desired =
                         reinterpret_cast<void*>(reinterpret_cast<std::uintptr_t>(res.address) + entries[i].r_addend);
                 if (*slot != desired) {
-                    if (!writeGotSlot(slot, desired)) {
-                        return unexpected(ErrorCategory::Memory,
+                    if (!WriteGotSlot(slot, desired)) {
+                        return Unexpected(ErrorCategory::Memory,
                                           CommonErrorCode::OperationFailed,
                                           "failed to update ELF GOT slot for " + std::string(symName));
                     }
@@ -218,20 +218,20 @@ auto bindPlatformModule(const ModuleHandle module, CloverNT::Shim::BindOptions c
                     ++report.directCount;
                 } else {
                     ++report.shimmedCount;
-                    logger().info("CloverNT::Shim [{}]: shimmed {} -> {}",
-                                  label,
-                                  CloverNT::Shim::demangle(symName),
-                                  CloverNT::Shim::demangle(res.matchedSymbol));
+                    GetLogger().info("CloverNT::Shim [{}]: shimmed {} -> {}",
+                                     label,
+                                     CloverNT::Shim::Demangle(symName),
+                                     CloverNT::Shim::Demangle(res.matchedSymbol));
                 }
                 continue;
             }
 
             if (recordedUnresolved.emplace(symName).second) {
-                std::string decoded = CloverNT::Shim::demangle(symName);
-                auto        cands   = findOverloadCandidates(symName);
-                logger().warn("CloverNT::Shim [{}]: unresolved symbol {} ({})", label, decoded, symName);
+                std::string decoded = CloverNT::Shim::Demangle(symName);
+                auto        cands   = FindOverloadCandidates(symName);
+                GetLogger().warn("CloverNT::Shim [{}]: unresolved symbol {} ({})", label, decoded, symName);
                 for (const auto& cand: cands) {
-                    logger().warn("    candidate in runtime: {}", cand);
+                    GetLogger().warn("    candidate in runtime: {}", cand);
                 }
                 report.unresolved.push_back(CloverNT::Shim::UnresolvedEntry{
                         .importModule = "host",
@@ -242,23 +242,23 @@ auto bindPlatformModule(const ModuleHandle module, CloverNT::Shim::BindOptions c
             }
 
             if (const auto symType = ELF64_ST_TYPE(sym.st_info);
-                options.installTripwire && (isJumpSlotReloc(relocType) || symType == STT_FUNC)) {
-                void* const tripwire = allocateTripwire(label, "host", symName);
-                (void) writeGotSlot(slot, tripwire);
+                options.installTripwire && (IsJumpSlotReloc(relocType) || symType == STT_FUNC)) {
+                void* const tripwire = AllocateTripwire(label, "host", symName);
+                (void) WriteGotSlot(slot, tripwire);
             }
         }
         return {};
     };
 
     if (auto r = processTable(jmprel, pltrelsz); !r) {
-        return unexpected(r.error());
+        return Unexpected(r.error());
     }
     if (auto r = processTable(rela, relasz); !r) {
-        return unexpected(r.error());
+        return Unexpected(r.error());
     }
 
-    if ((options.strict || isStrictEnvEnabled()) && !report.ok()) {
-        return unexpected(ErrorCategory::DynamicLibrary,
+    if ((options.strict || IsStrictEnvEnabled()) && !report.ok()) {
+        return Unexpected(ErrorCategory::DynamicLibrary,
                           CommonErrorCode::NotFound,
                           std::string(label) + " has " + std::to_string(report.unresolved.size()) +
                                   " unresolved V8/Node symbol(s) under strict mode");

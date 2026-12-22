@@ -1,6 +1,6 @@
 #include <CloverNT/API/Utils/DynamicLibrary.hpp>
+#include <CloverNT/API/Utils/String.hpp>
 
-#include <cctype>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -18,22 +18,13 @@ namespace CloverNT::Utils {
 
 namespace {
 
-    [[nodiscard]] auto asciiLower(const std::string_view text) -> std::string {
-        std::string out;
-        out.reserve(text.size());
-        for (const char ch: text) {
-            out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
-        }
-        return out;
-    }
-
-    void stripQuarantine(std::filesystem::path const& filePath) noexcept {
+    void StripQuarantine(std::filesystem::path const& filePath) noexcept {
         (void) ::removexattr(filePath.c_str(), "com.apple.quarantine", XATTR_NOFOLLOW);
         (void) ::removexattr(filePath.c_str(), "com.apple.provenance", XATTR_NOFOLLOW);
     }
 
-    bool adhocSignQuiet(std::filesystem::path const& filePath) noexcept {
-        stripQuarantine(filePath);
+    bool AdhocSignQuiet(std::filesystem::path const& filePath) noexcept {
+        StripQuarantine(filePath);
         posix_spawn_file_actions_t actions{};
         if (::posix_spawn_file_actions_init(&actions) != 0) {
             return false;
@@ -65,8 +56,8 @@ namespace {
         return ::waitpid(pid, &status, 0) != -1 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
     }
 
-    void preparePluginDirectory(std::filesystem::path const& mainDylib, const bool adhocSign) noexcept {
-        stripQuarantine(mainDylib);
+    void PreparePluginDirectory(std::filesystem::path const& mainDylib, const bool adhocSign) noexcept {
+        StripQuarantine(mainDylib);
         std::error_code ec;
         const auto      parent = mainDylib.parent_path();
         if (!parent.empty() && std::filesystem::is_directory(parent, ec) && !ec) {
@@ -74,31 +65,32 @@ namespace {
                 if (ec || entry.is_symlink(ec) || !entry.is_regular_file(ec)) {
                     continue;
                 }
-                const auto ext = asciiLower(entry.path().extension().string());
+                const auto ext = AsciiLower(entry.path().extension().string());
                 if (ext == ".dylib" || ext == ".so") {
-                    stripQuarantine(entry.path());
+                    StripQuarantine(entry.path());
                     if (adhocSign && entry.path() != mainDylib) {
-                        (void) adhocSignQuiet(entry.path());
+                        (void) AdhocSignQuiet(entry.path());
                     }
                 }
             }
         }
         if (adhocSign) {
-            (void) adhocSignQuiet(mainDylib);
+            (void) AdhocSignQuiet(mainDylib);
         }
     }
 
-    [[nodiscard]] bool isManagedUnresolvedError(const std::string_view err) noexcept {
-        const auto lower = asciiLower(err);
+    [[nodiscard]] bool IsManagedUnresolvedError(const std::string_view err) noexcept {
+        const auto lower = AsciiLower(err);
         if (!lower.contains("symbol not found") && !lower.contains("undefined symbol")) {
             return false;
         }
-        return err.contains("2v8") || err.contains("4node") || err.contains("5cppgc") || err.contains("12v8_inspector") ||
-               err.contains("_uv_") || err.contains("_napi_") || err.contains("_node_");
+        return err.contains("2v8") || err.contains("4node") || err.contains("5cppgc") ||
+               err.contains("12v8_inspector") || err.contains("_uv_") || err.contains("_napi_") ||
+               err.contains("_node_");
     }
 
-    [[nodiscard]] bool isCodeSignatureError(const std::string_view err) noexcept {
-        const auto lower = asciiLower(err);
+    [[nodiscard]] bool IsCodeSignatureError(const std::string_view err) noexcept {
+        const auto lower = AsciiLower(err);
         return lower.contains("code signature") || lower.contains("not valid for use in process") ||
                lower.contains("mapping process and mapped file");
     }
@@ -109,18 +101,18 @@ auto DynamicLibrary::load(std::filesystem::path const& path, std::filesystem::pa
         -> Expected<void> {
     (void) searchDirectory;
     if (mHandle != nullptr) {
-        return unexpected(
+        return Unexpected(
                 ErrorCategory::DynamicLibrary, CommonErrorCode::AlreadyLoaded, "dynamic library is already loaded");
     }
 
-    preparePluginDirectory(path, false);
+    PreparePluginDirectory(path, false);
     auto* handle = ::dlopen(path.c_str(), RTLD_NOW);
     if (handle == nullptr) {
         const char* firstMsg = ::dlerror();
         std::string err      = firstMsg != nullptr ? std::string(firstMsg) : std::string("dlopen failed");
 
-        if (isCodeSignatureError(err)) {
-            preparePluginDirectory(path, true);
+        if (IsCodeSignatureError(err)) {
+            PreparePluginDirectory(path, true);
             handle = ::dlopen(path.c_str(), RTLD_NOW);
             if (handle != nullptr) {
                 mHandle = handle;
@@ -131,13 +123,13 @@ auto DynamicLibrary::load(std::filesystem::path const& path, std::filesystem::pa
             }
         }
 
-        if (isManagedUnresolvedError(err)) {
+        if (IsManagedUnresolvedError(err)) {
             if (void* const lazyHandle = ::dlopen(path.c_str(), RTLD_LAZY); lazyHandle != nullptr) {
                 mHandle = lazyHandle;
                 return {};
             }
         }
-        return unexpected(ErrorCategory::DynamicLibrary, CommonErrorCode::OperationFailed, err);
+        return Unexpected(ErrorCategory::DynamicLibrary, CommonErrorCode::OperationFailed, err);
     }
     mHandle = handle;
     return {};
@@ -149,9 +141,9 @@ auto DynamicLibrary::close() -> Expected<void> {
     }
     if (::dlclose(mHandle) != 0) {
         if (auto const* message = ::dlerror(); message != nullptr) {
-            return unexpected(ErrorCategory::DynamicLibrary, CommonErrorCode::OperationFailed, message);
+            return Unexpected(ErrorCategory::DynamicLibrary, CommonErrorCode::OperationFailed, message);
         }
-        return unexpected(ErrorCategory::DynamicLibrary, CommonErrorCode::OperationFailed, "dlclose failed");
+        return Unexpected(ErrorCategory::DynamicLibrary, CommonErrorCode::OperationFailed, "dlclose failed");
     }
     mHandle = nullptr;
     return {};
@@ -159,12 +151,12 @@ auto DynamicLibrary::close() -> Expected<void> {
 
 auto DynamicLibrary::getSymbolAddress(const std::string_view name) const -> Expected<void*> {
     if (mHandle == nullptr) {
-        return unexpected(ErrorCategory::DynamicLibrary, CommonErrorCode::NotLoaded, "dynamic library is not loaded");
+        return Unexpected(ErrorCategory::DynamicLibrary, CommonErrorCode::NotLoaded, "dynamic library is not loaded");
     }
     ::dlerror();
     auto* address = ::dlsym(mHandle, std::string(name).c_str());
     if (auto const* message = ::dlerror(); message != nullptr) {
-        return unexpected(ErrorCategory::DynamicLibrary, CommonErrorCode::NotFound, message);
+        return Unexpected(ErrorCategory::DynamicLibrary, CommonErrorCode::NotFound, message);
     }
     return address;
 }

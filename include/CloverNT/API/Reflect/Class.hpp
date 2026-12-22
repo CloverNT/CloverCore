@@ -1,18 +1,64 @@
 #pragma once
+
 #include <CloverNT/API/Expected.hpp>
-#include <CloverNT/API/Reflect/BridgeValue.hpp>
+#include <CloverNT/API/Reflect/Aggregate.hpp>
+#include <CloverNT/API/Reflect/Attribute.hpp>
 #include <CloverNT/API/Reflect/TypeId.hpp>
 
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <span>
 #include <string_view>
 #include <tuple>
 #include <type_traits>
+#include <utility>
 
 namespace CloverNT::Reflect {
+
+struct AnyConstRef {
+    TypeId      typeId{};
+    const void* ptr{};
+
+    [[nodiscard]] constexpr explicit operator bool() const noexcept {
+        return ptr != nullptr && static_cast<bool>(typeId);
+    }
+
+    template <class T>
+    [[nodiscard]] auto as() const noexcept -> const std::remove_cvref_t<T>* {
+        return (ptr != nullptr && typeId == typeIdOf<T>) ? static_cast<const std::remove_cvref_t<T>*>(ptr) : nullptr;
+    }
+};
+
+struct AnyRef {
+    TypeId typeId{};
+    void*  ptr{};
+
+    [[nodiscard]] constexpr explicit operator bool() const noexcept {
+        return ptr != nullptr && static_cast<bool>(typeId);
+    }
+
+    template <class T>
+    [[nodiscard]] auto as() const noexcept -> std::remove_cvref_t<T>* {
+        return (ptr != nullptr && typeId == typeIdOf<T>) ? static_cast<std::remove_cvref_t<T>*>(ptr) : nullptr;
+    }
+
+    // ReSharper disable once CppNonExplicitConversionOperator
+    [[nodiscard]] constexpr operator AnyConstRef() const noexcept {
+        return AnyConstRef{.typeId = typeId, .ptr = ptr};
+    }
+};
+
+template <class T>
+[[nodiscard]] constexpr auto MakeAnyRef(T& ref) noexcept -> AnyRef {
+    static_assert(!std::is_const_v<T>, "use MakeAnyConstRef for const references");
+    return AnyRef{.typeId = typeIdOf<T>, .ptr = std::addressof(ref)};
+}
+
+template <class T>
+[[nodiscard]] constexpr auto MakeAnyConstRef(const T& ref) noexcept -> AnyConstRef {
+    return AnyConstRef{.typeId = typeIdOf<T>, .ptr = std::addressof(ref)};
+}
 
 template <class T>
 struct CallableTraits {
@@ -106,16 +152,13 @@ struct MemberFunctionPointerTraits<R (C::*)(Args...) const noexcept>
     static constexpr bool isMemberFn = true;
 };
 
-struct ReadonlyTag {};
-inline constexpr ReadonlyTag readonly{};
-
 template <class Base>
 struct ExtendsSpec {
     using BaseType = Base;
 };
 
 template <class Base>
-[[nodiscard]] consteval auto extends() noexcept -> ExtendsSpec<Base> {
+[[nodiscard]] consteval auto Extends() noexcept -> ExtendsSpec<Base> {
     return {};
 }
 
@@ -127,28 +170,38 @@ enum class MemberDescKind : std::uint8_t {
     Ctor,
 };
 
-template <FixedString Name, auto FieldPtr, bool Readonly>
+template <FixedString Name, auto FieldPtr, bool Readonly, class... Attrs>
 struct FieldPropDesc {
-    static constexpr auto             kind    = MemberDescKind::Field;
-    static constexpr std::string_view name    = Name.view();
-    static constexpr auto             pointer = FieldPtr;
-    static constexpr bool isReadonly = Readonly || FieldPointerTraits<std::remove_cvref_t<decltype(FieldPtr)>>::isConst;
+    static constexpr auto             kind = MemberDescKind::Field;
+    static constexpr std::string_view name =
+            !Detail::PackRenameOverride<Attrs...>().empty() ? Detail::PackRenameOverride<Attrs...>() : Name.view();
+    static constexpr auto pointer    = FieldPtr;
+    static constexpr bool isReadonly = Readonly || Detail::PackHasReadonly<Attrs...>() ||
+                                       FieldPointerTraits<std::remove_cvref_t<decltype(FieldPtr)>>::isConst;
+    static constexpr bool             isTransient = Detail::PackHasTransient<Attrs...>();
+    static constexpr std::string_view description = Detail::PackDescription<Attrs...>();
 };
 
-template <FixedString Name, auto GetterPtr, auto SetterPtr = nullptr>
+template <FixedString Name, auto GetterPtr, auto SetterPtr = nullptr, class... Attrs>
 struct AccessorPropDesc {
-    static constexpr auto             kind   = MemberDescKind::Accessor;
-    static constexpr std::string_view name   = Name.view();
-    static constexpr auto             getter = GetterPtr;
-    static constexpr auto             setter = SetterPtr;
-    static constexpr bool isReadonly         = std::same_as<std::remove_cvref_t<decltype(SetterPtr)>, std::nullptr_t>;
+    static constexpr auto             kind = MemberDescKind::Accessor;
+    static constexpr std::string_view name =
+            !Detail::PackRenameOverride<Attrs...>().empty() ? Detail::PackRenameOverride<Attrs...>() : Name.view();
+    static constexpr auto getter     = GetterPtr;
+    static constexpr auto setter     = SetterPtr;
+    static constexpr bool isReadonly = std::same_as<std::remove_cvref_t<decltype(SetterPtr)>, std::nullptr_t> ||
+                                       Detail::PackHasReadonly<Attrs...>();
+    static constexpr bool             isTransient = Detail::PackHasTransient<Attrs...>();
+    static constexpr std::string_view description = Detail::PackDescription<Attrs...>();
 };
 
-template <FixedString Name, auto MethodPtr>
+template <FixedString Name, auto MethodPtr, class... Attrs>
 struct MethodDesc {
-    static constexpr auto             kind    = MemberDescKind::Method;
-    static constexpr std::string_view name    = Name.view();
-    static constexpr auto             pointer = MethodPtr;
+    static constexpr auto             kind = MemberDescKind::Method;
+    static constexpr std::string_view name =
+            !Detail::PackRenameOverride<Attrs...>().empty() ? Detail::PackRenameOverride<Attrs...>() : Name.view();
+    static constexpr auto             pointer     = MethodPtr;
+    static constexpr std::string_view description = Detail::PackDescription<Attrs...>();
 };
 
 template <FixedString Name, auto... MethodPtrs>
@@ -164,199 +217,220 @@ struct CtorDesc {
     using ArgsTuple            = std::tuple<Args...>;
 };
 
-template <auto Ptr>
+template <auto Ptr, class... Attrs>
     requires(FieldPointerTraits<std::remove_cvref_t<decltype(Ptr)>>::isFieldPointer)
-[[nodiscard]] consteval auto prop() noexcept {
-    return FieldPropDesc<memberNameOf<Ptr>, Ptr, false>{};
+[[nodiscard]] consteval auto Prop(Attrs...) noexcept {
+    return FieldPropDesc<memberNameOf<Ptr>, Ptr, false, Attrs...>{};
 }
 
-template <auto Ptr>
+template <FixedString Name, auto Ptr, class... Attrs>
     requires(FieldPointerTraits<std::remove_cvref_t<decltype(Ptr)>>::isFieldPointer)
-[[nodiscard]] consteval auto prop(ReadonlyTag) noexcept {
-    return FieldPropDesc<memberNameOf<Ptr>, Ptr, true>{};
+[[nodiscard]] consteval auto Prop(Attrs...) noexcept {
+    return FieldPropDesc<Name, Ptr, false, Attrs...>{};
 }
 
-template <FixedString Name, auto Ptr>
-    requires(FieldPointerTraits<std::remove_cvref_t<decltype(Ptr)>>::isFieldPointer)
-[[nodiscard]] consteval auto prop() noexcept {
-    return FieldPropDesc<Name, Ptr, false>{};
-}
-
-template <FixedString Name, auto Ptr>
-    requires(FieldPointerTraits<std::remove_cvref_t<decltype(Ptr)>>::isFieldPointer)
-[[nodiscard]] consteval auto prop(ReadonlyTag) noexcept {
-    return FieldPropDesc<Name, Ptr, true>{};
-}
-
-template <auto GetterPtr>
+template <auto GetterPtr, class... Attrs>
     requires(MemberFunctionPointerTraits<std::remove_cvref_t<decltype(GetterPtr)>>::isMemberFn)
-[[nodiscard]] consteval auto prop() noexcept {
-    return AccessorPropDesc<memberNameOf<GetterPtr>, GetterPtr>{};
+[[nodiscard]] consteval auto Prop(Attrs...) noexcept {
+    return AccessorPropDesc<memberNameOf<GetterPtr>, GetterPtr, nullptr, Attrs...>{};
 }
 
-template <FixedString Name, auto GetterPtr>
+template <FixedString Name, auto GetterPtr, class... Attrs>
     requires(MemberFunctionPointerTraits<std::remove_cvref_t<decltype(GetterPtr)>>::isMemberFn)
-[[nodiscard]] consteval auto prop() noexcept {
-    return AccessorPropDesc<Name, GetterPtr>{};
+[[nodiscard]] consteval auto Prop(Attrs...) noexcept {
+    return AccessorPropDesc<Name, GetterPtr, nullptr, Attrs...>{};
 }
 
-template <FixedString Name, auto GetterPtr, auto SetterPtr>
+template <FixedString Name, auto GetterPtr, auto SetterPtr, class... Attrs>
     requires(MemberFunctionPointerTraits<std::remove_cvref_t<decltype(GetterPtr)>>::isMemberFn &&
              MemberFunctionPointerTraits<std::remove_cvref_t<decltype(SetterPtr)>>::isMemberFn)
-[[nodiscard]] consteval auto prop() noexcept {
-    return AccessorPropDesc<Name, GetterPtr, SetterPtr>{};
+[[nodiscard]] consteval auto Prop(Attrs...) noexcept {
+    return AccessorPropDesc<Name, GetterPtr, SetterPtr, Attrs...>{};
 }
 
-template <auto MethodPtr>
+template <auto MethodPtr, class... Attrs>
     requires(MemberFunctionPointerTraits<std::remove_cvref_t<decltype(MethodPtr)>>::isMemberFn)
-[[nodiscard]] consteval auto method() noexcept {
-    return MethodDesc<memberNameOf<MethodPtr>, MethodPtr>{};
+[[nodiscard]] consteval auto Method(Attrs...) noexcept {
+    return MethodDesc<memberNameOf<MethodPtr>, MethodPtr, Attrs...>{};
 }
 
-template <FixedString Name, auto MethodPtr>
+template <FixedString Name, auto MethodPtr, class... Attrs>
     requires(MemberFunctionPointerTraits<std::remove_cvref_t<decltype(MethodPtr)>>::isMemberFn)
-[[nodiscard]] consteval auto method() noexcept {
-    return MethodDesc<Name, MethodPtr>{};
+[[nodiscard]] consteval auto Method(Attrs...) noexcept {
+    return MethodDesc<Name, MethodPtr, Attrs...>{};
 }
 
 template <FixedString Name, auto... MethodPtrs>
     requires(sizeof...(MethodPtrs) >= 2 &&
              (MemberFunctionPointerTraits<std::remove_cvref_t<decltype(MethodPtrs)>>::isMemberFn && ...))
-[[nodiscard]] consteval auto overload() noexcept {
+[[nodiscard]] consteval auto Overload() noexcept {
     return OverloadDesc<Name, MethodPtrs...>{};
 }
 
 template <class... Args>
-[[nodiscard]] consteval auto ctor() noexcept {
+[[nodiscard]] consteval auto Ctor() noexcept {
     return CtorDesc<Args...>{};
 }
 
 template <class... Descs>
-[[nodiscard]] consteval auto members(Descs... descs) noexcept {
+[[nodiscard]] consteval auto Members(Descs... descs) noexcept {
     return std::tuple<Descs...>{descs...};
 }
 
-struct PropertyDescriptor {
-    using GetterFn = auto (*)(const void* self, BorrowLease* activeLease) -> Expected<BridgeValue>;
-    using SetterFn = auto (*)(void* self, const BridgeValue& value) -> Expected<void>;
+namespace Detail {
 
-    std::string_view  name;
-    const TypeSchema* schema{};
-    bool              readonly{false};
-    GetterFn          get{};
-    SetterFn          set{};
-};
+    template <class T>
+    struct ReflectedBaseOf {
+        using Type = void;
+    };
 
-enum class FastScalarKind : std::uint8_t {
-    None = 0,
-    Void,
-    Bool,
-    Int32,
-    Uint32,
-    Float64,
-};
+    template <class T>
+        requires requires { typename Class<T>::Base; }
+    struct ReflectedBaseOf<T> {
+        using Type = Class<T>::Base;
+    };
 
-union FastScalarSlot {
-    bool          b;
-    std::int32_t  i32;
-    std::uint32_t u32;
-    double        f64{};
-};
+    template <class T>
+        requires(!requires { typename Class<T>::Base; } &&
+                 requires { typename decltype(Class<T>::base)::BaseType; })
+    struct ReflectedBaseOf<T> {
+        using Type = decltype(Class<T>::base)::BaseType;
+    };
 
-struct FastMethodDescriptor {
-    using FastInvokeFn = auto (*)(void* self, bool isConstReceiver, const FastScalarSlot* args)
-            -> Expected<FastScalarSlot>;
-
-    FastScalarKind                returnKind{FastScalarKind::None};
-    std::uint8_t                  arity{0};
-    std::array<FastScalarKind, 4> paramKinds{};
-    FastInvokeFn                  invoke{};
-};
-
-struct MethodDescriptor {
-    using InvokeFn = auto (*)(void*                        self,
-                              bool                         isConstReceiver,
-                              std::span<const BridgeValue> args,
-                              BorrowLease*                 activeLease) -> Expected<BridgeValue>;
-
-    std::string_view      name;
-    bool                  isConst{false};
-    std::size_t           minArity{};
-    std::size_t           maxArity{};
-    const CallableSchema* signature{};
-    InvokeFn              invoke{};
-    FastMethodDescriptor  fast{};
-};
-
-struct CtorDescriptor {
-    using ConstructFn = auto (*)(std::span<const BridgeValue> args) -> Expected<std::shared_ptr<RevocableObjectCell>>;
-
-    std::size_t                        minArity{};
-    std::size_t                        maxArity{};
-    std::span<const TypeSchema* const> paramTypes{};
-    ConstructFn                        construct{};
-};
-
-struct BaseCastEntry {
-    using UpcastFn = auto (*)(void* derivedPtr) noexcept -> void*;
-
-    TypeId   baseTypeId{};
-    UpcastFn upcast{};
-};
-
-struct ClassDescriptor {
-    std::string_view                    name;
-    TypeId                              typeId{};
-    const ClassDescriptor*              base{};
-    std::span<const BaseCastEntry>      baseChain{};
-    std::span<const PropertyDescriptor> properties{};
-    std::span<const MethodDescriptor>   methods{};
-    std::span<const CtorDescriptor>     ctors{};
-
-    [[nodiscard]] auto castTo(void* instancePtr, const TypeId targetType) const noexcept -> void* {
-        if (instancePtr == nullptr) {
-            return nullptr;
+    template <class Current, class Obj, class Visitor>
+    constexpr void ForEachClassFieldHierarchy(Obj&& obj, Visitor&& visitor) {
+        using Base = ReflectedBaseOf<Current>::Type;
+        if constexpr (!std::is_void_v<Base> && ReflectedClassType<Base>) {
+            ForEachClassFieldHierarchy<Base>(obj, visitor);
         }
-        if (typeId == targetType) {
-            return instancePtr;
+        if constexpr (requires { Class<Current>::members; }) {
+            std::apply(
+                    [&](const auto&... descs) {
+                        (
+                                [&]<class D0>(const D0&) {
+                                    using D = std::remove_cvref_t<D0>;
+                                    if constexpr (D::kind == MemberDescKind::Field) {
+                                        if constexpr (!D::isTransient) {
+                                            visitor(D::name, obj.*(D::pointer));
+                                        }
+                                    }
+                                }(descs),
+                                ...);
+                    },
+                    Class<Current>::members);
         }
-        for (const auto& [baseTypeId, upcast]: baseChain) {
-            if (baseTypeId == targetType) {
-                return upcast(instancePtr);
-            }
-        }
-        return nullptr;
     }
 
-    [[nodiscard]] auto findProperty(const std::string_view propName) const noexcept -> const PropertyDescriptor* {
-        for (const auto& prop: properties) {
-            if (prop.name == propName) {
-                return &prop;
-            }
+    template <class Current, class Visitor>
+    constexpr void ForEachClassPropertyDescHierarchy(Visitor&& visitor) {
+        using Base = ReflectedBaseOf<Current>::Type;
+        if constexpr (!std::is_void_v<Base> && ReflectedClassType<Base>) {
+            ForEachClassPropertyDescHierarchy<Base>(visitor);
         }
-        return base != nullptr ? base->findProperty(propName) : nullptr;
+        if constexpr (requires { Class<Current>::members; }) {
+            std::apply(
+                    [&](const auto&... descs) {
+                        (
+                                [&]<class D0>(const D0& d) {
+                                    using D = std::remove_cvref_t<D0>;
+                                    if constexpr (D::kind == MemberDescKind::Field ||
+                                                  D::kind == MemberDescKind::Accessor) {
+                                        visitor(d);
+                                    }
+                                }(descs),
+                                ...);
+                    },
+                    Class<Current>::members);
+        }
     }
 
-    [[nodiscard]] auto findMethod(const std::string_view methodName) const noexcept -> const MethodDescriptor* {
-        for (const auto& m: methods) {
-            if (m.name == methodName) {
-                return &m;
-            }
+    template <class Current, class Visitor>
+    constexpr void ForEachClassMethodDescHierarchy(Visitor&& visitor) {
+        using Base = ReflectedBaseOf<Current>::Type;
+        if constexpr (!std::is_void_v<Base> && ReflectedClassType<Base>) {
+            ForEachClassMethodDescHierarchy<Base>(visitor);
         }
-        return base != nullptr ? base->findMethod(methodName) : nullptr;
+        if constexpr (requires { Class<Current>::members; }) {
+            std::apply(
+                    [&](const auto&... descs) {
+                        (
+                                [&]<class D0>(const D0& d) {
+                                    using D = std::remove_cvref_t<D0>;
+                                    if constexpr (D::kind == MemberDescKind::Method ||
+                                                  D::kind == MemberDescKind::Overload) {
+                                        visitor(d);
+                                    }
+                                }(descs),
+                                ...);
+                    },
+                    Class<Current>::members);
+        }
     }
-};
 
-struct InterfaceMemberRequirement {
-    std::string_view name;
-    bool             isMethod{false};
-    bool             readonly{false};
-};
+    template <class Current, class Obj, class Visitor>
+    constexpr void VisitClassPropertiesHierarchy(Obj&& obj, Visitor&& visitor) {
+        using Base = ReflectedBaseOf<Current>::Type;
+        if constexpr (!std::is_void_v<Base> && ReflectedClassType<Base>) {
+            VisitClassPropertiesHierarchy<Base>(obj, visitor);
+        }
+        if constexpr (requires { Class<Current>::members; }) {
+            std::apply(
+                    [&](const auto&... descs) {
+                        (
+                                [&]<class D0>(const D0&) {
+                                    using D = std::remove_cvref_t<D0>;
+                                    if constexpr (D::kind == MemberDescKind::Field) {
+                                        if constexpr (!D::isTransient) {
+                                            visitor(D::name, obj.*(D::pointer));
+                                        }
+                                    } else if constexpr (D::kind == MemberDescKind::Accessor) {
+                                        if constexpr (!D::isTransient) {
+                                            if constexpr (requires { (obj.*(D::getter))(); }) {
+                                                visitor(D::name, (obj.*(D::getter))());
+                                            }
+                                        }
+                                    }
+                                }(descs),
+                                ...);
+                    },
+                    Class<Current>::members);
+        }
+    }
 
-struct InterfaceDescriptor {
-    std::string_view                            name;
-    TypeId                                      typeId{};
-    std::span<const InterfaceMemberRequirement> requirements{};
-};
+} // namespace Detail
+
+template <class T, class Visitor>
+    requires(ReflectedAggregate<T> || ReflectedClassType<T>)
+constexpr void ForEachField(T&& obj, Visitor&& visitor) {
+    if constexpr (ReflectedAggregate<T>) {
+        ForEachAggregateField(std::forward<T>(obj), std::forward<Visitor>(visitor));
+    } else {
+        Detail::ForEachClassFieldHierarchy<std::remove_cvref_t<T>>(std::forward<T>(obj),
+                                                                   std::forward<Visitor>(visitor));
+    }
+}
+
+template <class T, class Visitor>
+    requires ReflectedClassType<T>
+constexpr void ForEachPropertyDesc(Visitor&& visitor) {
+    Detail::ForEachClassPropertyDescHierarchy<std::remove_cvref_t<T>>(std::forward<Visitor>(visitor));
+}
+
+template <class T, class Visitor>
+    requires ReflectedClassType<T>
+constexpr void ForEachMethodDesc(Visitor&& visitor) {
+    Detail::ForEachClassMethodDescHierarchy<std::remove_cvref_t<T>>(std::forward<Visitor>(visitor));
+}
+
+template <class T, class Visitor>
+    requires(ReflectedAggregate<T> || ReflectedClassType<T>)
+constexpr void VisitProperties(T&& obj, Visitor&& visitor) {
+    if constexpr (ReflectedAggregate<T>) {
+        ForEachAggregateField(std::forward<T>(obj), std::forward<Visitor>(visitor));
+    } else {
+        Detail::VisitClassPropertiesHierarchy<std::remove_cvref_t<T>>(std::forward<T>(obj),
+                                                                      std::forward<Visitor>(visitor));
+    }
+}
 
 } // namespace CloverNT::Reflect

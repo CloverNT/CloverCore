@@ -3,7 +3,6 @@
 #include <array>
 #include <atomic>
 #include <bit>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -11,7 +10,6 @@
 #include <mutex>
 #include <optional>
 #include <string_view>
-#include <thread>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -297,7 +295,7 @@ namespace Detail {
     template <typename Detour, typename Sig>
     concept DetourCallable = FunctionSignature<Sig> && IsDetourInvocable<Detour, Sig>;
 
-    template <typename Sig, int MaxSlots = 64>
+    template <typename Sig, int MaxSlots = 256>
     class SlotPool;
 
     template <FunctionSignature Sig>
@@ -327,13 +325,15 @@ namespace Detail {
             return &mOriginal;
         }
 
-        void setSlot(const int slotIndex, FnPtr rawFunction) noexcept {
+        void setSlot(const int slotIndex, FnPtr rawFunction, Memory::Detail::CoreRelayHandle relay = {}) noexcept {
             mSlotIndex   = slotIndex;
-            mRawFunction = rawFunction;
+            mRelay       = relay;
+            mRawFunction = relay ? reinterpret_cast<FnPtr>(relay.entryAddress) : rawFunction;
         }
 
         void releaseSlot() noexcept {
             mSlotIndex = -1;
+            mRelay     = {};
         }
 
         void quiesce() noexcept override;
@@ -343,8 +343,9 @@ namespace Detail {
     private:
         std::shared_ptr<SlotPool<R(Args...)>> mPool{SlotPool<R(Args...)>::sharedInstance()};
         alignas(std::atomic_ref<void*>::required_alignment) mutable void* mOriginal{};
-        FnPtr mRawFunction{};
-        int   mSlotIndex{-1};
+        Memory::Detail::CoreRelayHandle mRelay{};
+        FnPtr                           mRawFunction{};
+        int                             mSlotIndex{-1};
     };
 
     template <typename Sig, typename Detour>
@@ -384,55 +385,54 @@ namespace Detail {
             return *sharedInstance();
         }
 
-        [[nodiscard]] auto allocate(std::shared_ptr<State> const& state) -> std::optional<std::pair<int, FnPtr>> {
-            std::lock_guard lock(mMutex);
+        [[nodiscard]] auto allocate(State* const state) -> std::optional<std::pair<int, FnPtr>> {
+            std::lock_guard lock(mAllocMutex);
             for (int i = 0; i < MaxSlots; ++i) {
                 if (!mOccupied[i] && mInFlight[i].load(std::memory_order_acquire) == 0) {
                     mOccupied[i] = true;
-                    mStates[i]   = state;
+                    mActiveStates[i].store(state, std::memory_order_release);
                     return std::pair{i, kTable[i]};
                 }
             }
             return std::nullopt;
         }
 
-        void release(int index) {
+        void deactivateAndDrain(const int index) noexcept {
             if (index < 0 || index >= MaxSlots) {
                 return;
             }
-
-            std::lock_guard lock(mMutex);
-            mStates[index].reset();
-            mOccupied[index] = false;
+            mActiveStates[index].store(nullptr, std::memory_order_release);
+            const auto entryAddr = reinterpret_cast<Address>(kTable[index]);
+            Memory::Detail::QuiesceHookTrampoline(entryAddr, dispatchSpan(index), mInFlight[index], tlsDepth()[index]);
         }
 
-        void drain(int index) {
+        void release(const int index) noexcept {
             if (index < 0 || index >= MaxSlots) {
                 return;
             }
-            const int ownDepth = tlsDepth()[index];
-            while (mInFlight[index].load(std::memory_order_acquire) > ownDepth) {
-                std::this_thread::yield();
-            }
-            if (ownDepth == 0) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                while (mInFlight[index].load(std::memory_order_acquire) > 0) {
-                    std::this_thread::yield();
-                }
-            }
+            std::lock_guard lock(mAllocMutex);
+            mActiveStates[index].store(nullptr, std::memory_order_release);
+            mOccupied[index] = false;
         }
 
     private:
         SlotPool() = default;
 
-        [[nodiscard]] auto state(int index) -> std::shared_ptr<State> {
-            std::lock_guard lock(mMutex);
-            return mStates[index].lock();
+        [[nodiscard]] static auto tlsDepth() noexcept -> std::array<std::int32_t, MaxSlots>& {
+            thread_local std::array<std::int32_t, MaxSlots> depth{};
+            return depth;
         }
 
-        [[nodiscard]] static auto tlsDepth() noexcept -> std::array<int, MaxSlots>& {
-            thread_local std::array<int, MaxSlots> depth{};
-            return depth;
+        [[nodiscard]] static auto dispatchSpan(const int index) noexcept -> std::size_t {
+            const auto               self    = reinterpret_cast<Address>(kTable[index]);
+            constexpr std::uintptr_t kCap    = 4096;
+            std::uintptr_t           nearest = self + kCap;
+            for (const auto fn: kTable) {
+                if (const auto addr = reinterpret_cast<Address>(fn); addr > self && addr < nearest) {
+                    nearest = addr;
+                }
+            }
+            return nearest - self;
         }
 
         template <int I>
@@ -441,16 +441,16 @@ namespace Detail {
             pool.mInFlight[I].fetch_add(1, std::memory_order_acq_rel);
             ++tlsDepth()[I];
             struct InFlightGuard {
-                std::atomic<int>* counter;
-                int*              localDepth;
+                std::atomic<std::int32_t>* counter;
+                std::int32_t*              localDepth;
                 ~InFlightGuard() {
                     --(*localDepth);
                     counter->fetch_sub(1, std::memory_order_release);
                 }
-            } inFlightGuard{&pool.mInFlight[I], &tlsDepth()[I]};
+            } inFlightGuard{.counter = &pool.mInFlight[I], .localDepth = &tlsDepth()[I]};
 
-            auto state = pool.state(I);
-            if (!state) {
+            State* const state = pool.mActiveStates[I].load(std::memory_order_acquire);
+            if (state == nullptr) {
                 if constexpr (std::is_void_v<R>) {
                     return;
                 } else {
@@ -474,14 +474,18 @@ namespace Detail {
 
         static constexpr auto kTable = makeTable(std::make_integer_sequence<int, MaxSlots>{});
 
-        std::mutex                                 mMutex;
-        std::array<bool, MaxSlots>                 mOccupied{};
-        std::array<std::atomic<int>, MaxSlots>     mInFlight{};
-        std::array<std::weak_ptr<State>, MaxSlots> mStates{};
+        std::mutex                                      mAllocMutex;
+        std::array<bool, MaxSlots>                      mOccupied{};
+        std::array<std::atomic<std::int32_t>, MaxSlots> mInFlight{};
+        std::array<std::atomic<State*>, MaxSlots>       mActiveStates{};
     };
 
     template <typename R, typename... Args>
     HookState<R(Args...)>::~HookState() {
+        if (mRelay) {
+            Memory::Detail::ReleaseCoreRelay(mRelay);
+            mRelay = {};
+        }
         if (mSlotIndex >= 0 && mPool) {
             mPool->release(mSlotIndex);
             mSlotIndex = -1;
@@ -490,14 +494,20 @@ namespace Detail {
 
     template <typename R, typename... Args>
     void HookState<R(Args...)>::quiesce() noexcept {
+        if (mRelay) {
+            void* const orig = std::atomic_ref<void*>(mOriginal).load(std::memory_order_acquire);
+            if (orig != nullptr) {
+                Memory::Detail::RedirectCoreRelay(mRelay, orig);
+            }
+        }
         if (mSlotIndex >= 0 && mPool) {
-            mPool->drain(mSlotIndex);
+            mPool->deactivateAndDrain(mSlotIndex);
         }
     }
 
     template <typename MemFnPtr>
         requires MemberFunctionPointer<MemFnPtr>
-    [[nodiscard]] auto memberFunctionAddress(MemFnPtr fn) -> Address {
+    [[nodiscard]] auto MemberFunctionAddress(MemFnPtr fn) -> Address {
         if constexpr (sizeof(MemFnPtr) == sizeof(void*)) {
             return std::bit_cast<Address>(fn);
         } else if constexpr (sizeof(MemFnPtr) == 2 * sizeof(void*)) {
@@ -519,15 +529,16 @@ namespace Detail {
 
     template <FunctionSignature Sig, typename Detour>
         requires DetourCallable<Detour, Sig>
-    [[nodiscard]] auto makeState(Detour&& detour) -> Expected<std::shared_ptr<HookState<Sig>>> {
+    [[nodiscard]] auto MakeState(Detour&& detour) -> Expected<std::shared_ptr<HookState<Sig>>> {
         auto state      = std::make_shared<CallbackState<Sig, Detour>>(std::forward<Detour>(detour));
-        auto allocation = SlotPool<Sig>::instance().allocate(state);
+        auto allocation = SlotPool<Sig>::instance().allocate(state.get());
         if (!allocation) {
-            return unexpected(makeMemoryError(ErrorCode::NoFreeSlots, "No free hook slots"));
+            return Unexpected(MakeMemoryError(ErrorCode::NoFreeSlots, "No free hook slots"));
         }
 
         auto [slotIndex, rawFunction] = *allocation;
-        state->setSlot(slotIndex, rawFunction);
+        const auto relay              = Memory::Detail::AllocateCoreRelay(reinterpret_cast<void*>(rawFunction));
+        state->setSlot(slotIndex, rawFunction, relay);
         return state;
     }
 
@@ -629,61 +640,61 @@ namespace Inline {
 
     template <Detail::FunctionSignature Sig, typename Detour>
         requires Detail::DetourCallable<Detour, Sig>
-    [[nodiscard]] auto create(const Address target, Detour&& detour, const Options options = {})
+    [[nodiscard]] auto Create(const Address target, Detour&& detour, const Options options = {})
             -> Expected<InlineHandle<Sig>> {
         if (target == 0) {
-            return unexpected(makeMemoryError(ErrorCode::InvalidArgument, "Inline hook target is null"));
+            return Unexpected(MakeMemoryError(ErrorCode::InvalidArgument, "Inline hook target is null"));
         }
 
-        auto state = Detail::makeState<Sig>(std::forward<Detour>(detour));
+        auto state = Detail::MakeState<Sig>(std::forward<Detour>(detour));
         if (!state) {
-            return unexpected(state.error());
+            return Unexpected(state.error());
         }
 
         auto payload = std::static_pointer_cast<Memory::Detail::ResourcePayload>(state.value());
-        auto created = Memory::Detail::createInlineHook(target,
+        auto created = Memory::Detail::CreateInlineHook(target,
                                                         reinterpret_cast<Address>(state.value()->rawFunction()),
                                                         options.priority,
                                                         state.value()->originalSlot(),
                                                         options.owner,
                                                         std::move(payload));
         if (!created) {
-            return unexpected(created.error());
+            return Unexpected(created.error());
         }
 
         return InlineHandle<Sig>(Handle(created.value()), state.value());
     }
 
     template <Detail::FreeFunctionPointer Fn, typename Detour>
-    [[nodiscard]] auto create(Fn fn, Detour&& detour, Options options = {})
+    [[nodiscard]] auto Create(Fn fn, Detour&& detour, Options options = {})
             -> Expected<InlineHandle<Detail::DeducedSignature<Fn>>> {
         using Sig = Detail::DeducedSignature<Fn>;
-        return create<Sig>(reinterpret_cast<Address>(fn), std::forward<Detour>(detour), std::move(options));
+        return Create<Sig>(reinterpret_cast<Address>(fn), std::forward<Detour>(detour), std::move(options));
     }
 
     template <typename Detour>
         requires Detail::AutoDeducibleDetour<Detour>
-    [[nodiscard]] auto create(const Address target, Detour&& detour, Options options = {})
+    [[nodiscard]] auto Create(const Address target, Detour&& detour, Options options = {})
             -> Expected<InlineHandle<Detail::DetourSignature<Detour>>> {
         using Sig = Detail::DetourSignature<Detour>;
-        return create<Sig>(target, std::forward<Detour>(detour), std::move(options));
+        return Create<Sig>(target, std::forward<Detour>(detour), std::move(options));
     }
 
     template <auto MemFn, typename Detour>
         requires Detail::MemberFunctionPointer<decltype(MemFn)>
-    [[nodiscard]] auto createMember(Detour&& detour, Options options = {})
+    [[nodiscard]] auto CreateMember(Detour&& detour, Options options = {})
             -> Expected<InlineHandle<typename Detail::MemberToFreeSig<decltype(MemFn)>::Type>> {
         using Sig   = Detail::MemberToFreeSig<decltype(MemFn)>::Type;
-        auto target = Detail::memberFunctionAddress(MemFn);
-        return create<Sig>(target, std::forward<Detour>(detour), std::move(options));
+        auto target = Detail::MemberFunctionAddress(MemFn);
+        return Create<Sig>(target, std::forward<Detour>(detour), std::move(options));
     }
 
     template <auto MemFn, typename Detour>
         requires Detail::MemberFunctionPointer<decltype(MemFn)>
-    [[nodiscard]] auto createMember(const Address target, Detour&& detour, Options options = {})
+    [[nodiscard]] auto CreateMember(const Address target, Detour&& detour, Options options = {})
             -> Expected<InlineHandle<typename Detail::MemberToFreeSig<decltype(MemFn)>::Type>> {
         using Sig = Detail::MemberToFreeSig<decltype(MemFn)>::Type;
-        return create<Sig>(target, std::forward<Detour>(detour), std::move(options));
+        return Create<Sig>(target, std::forward<Detour>(detour), std::move(options));
     }
 
 } // namespace Inline
@@ -692,22 +703,22 @@ namespace Import {
 
     template <Detail::FunctionSignature Sig, typename Detour>
         requires Detail::DetourCallable<Detour, Sig>
-    [[nodiscard]] auto create(const std::string_view moduleName,
+    [[nodiscard]] auto Create(const std::string_view moduleName,
                               const std::string_view importModule,
                               const std::string_view functionName,
                               Detour&&               detour,
                               const Options          options = {}) -> Expected<ImportHandle<Sig>> {
         if (importModule.empty() || functionName.empty()) {
-            return unexpected(makeMemoryError(ErrorCode::InvalidArgument, "Import module and function are required"));
+            return Unexpected(MakeMemoryError(ErrorCode::InvalidArgument, "Import module and function are required"));
         }
 
-        auto state = Detail::makeState<Sig>(std::forward<Detour>(detour));
+        auto state = Detail::MakeState<Sig>(std::forward<Detour>(detour));
         if (!state) {
-            return unexpected(state.error());
+            return Unexpected(state.error());
         }
 
         auto payload = std::static_pointer_cast<Memory::Detail::ResourcePayload>(state.value());
-        auto created = Memory::Detail::createImportHook(moduleName,
+        auto created = Memory::Detail::CreateImportHook(moduleName,
                                                         importModule,
                                                         functionName,
                                                         reinterpret_cast<Address>(state.value()->rawFunction()),
@@ -716,7 +727,7 @@ namespace Import {
                                                         options.owner,
                                                         std::move(payload));
         if (!created) {
-            return unexpected(created.error());
+            return Unexpected(created.error());
         }
 
         return ImportHandle<Sig>(Handle(created.value()));

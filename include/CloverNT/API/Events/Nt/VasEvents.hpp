@@ -1,6 +1,7 @@
 #pragma once
+
 #include <CloverNT/API/Events/EventTopic.hpp>
-#include <CloverNT/API/Nt/Types/VasTypes.hpp>
+#include <CloverNT/Nt/Types/VasTypes.hpp>
 
 #include <cstdint>
 #include <map>

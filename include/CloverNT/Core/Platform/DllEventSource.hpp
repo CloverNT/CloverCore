@@ -2,7 +2,7 @@
 
 namespace CloverNT::Core::Platform {
 
-void startDllEventSource();
-void stopDllEventSource();
+void StartDllEventSource();
+void StopDllEventSource();
 
 } // namespace CloverNT::Core::Platform

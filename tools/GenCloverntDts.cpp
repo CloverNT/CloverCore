@@ -1,4 +1,5 @@
 #include <CloverNT/API/Events/BuiltInEvents.hpp>
+#include <CloverNT/API/Future.hpp>
 #include <CloverNT/API/Reflect/Reflect.hpp>
 #include <CloverNT/Core/Bindings/Registry.hpp>
 
@@ -87,6 +88,13 @@ struct Alka::TsTypeName<CloverNT::Reflect::Async<T>> {
 };
 
 template <class T>
+struct Alka::TsTypeName<CloverNT::Async::Future<T>> {
+    static auto get(const TsNameRegistry& reg) -> TsType {
+        return {.mText = "Promise<" + Detail::tsNameOf<T>(reg).mText + ">"};
+    }
+};
+
+template <class T>
 struct Alka::TsTypeName<CloverNT::Reflect::Borrowed<T>> {
     static auto get(const TsNameRegistry& reg) -> TsType {
         return Detail::tsNameOf<std::remove_const_t<T>>(reg);
@@ -104,7 +112,7 @@ template <class T>
     requires CloverNT::Reflect::ReflectedClassType<T> && (!Alka::BoundClass<T>) && (!Alka::BoundRecord<T>)
 struct Alka::TsTypeName<T> {
     static auto get(const TsNameRegistry& reg) -> TsType {
-        return {.mText = reg.refer(typeid(T), CloverNT::Reflect::Detail::reflectedClassName<T>())};
+        return {.mText = reg.refer(typeid(T), CloverNT::Reflect::Detail::ReflectedClassName<T>())};
     }
 };
 
@@ -120,59 +128,6 @@ struct Alka::TsTypeName<T> {
 namespace {
 
 using BuiltinTopics = CloverNT::Event::Events::All;
-
-template <Alka::BoundModule Mod>
-[[nodiscard]] auto unwrapAmbientModule(const std::string& dts) -> std::string {
-    const std::string header = std::format("declare module \"{}\" {{", Alka::modulePathOf<Mod>());
-    const auto        open   = dts.find(header);
-    if (open == std::string::npos) {
-        return dts;
-    }
-    const auto braceOpen  = open + header.size() - 1;
-    const auto braceClose = dts.rfind('}');
-    if (braceClose == std::string::npos || braceClose <= braceOpen) {
-        return dts;
-    }
-
-    std::string_view body{dts.data() + braceOpen + 1, braceClose - braceOpen - 1};
-    if (!body.empty() && body.front() == '\n') {
-        body.remove_prefix(1);
-    }
-
-    std::size_t minIndent = (std::numeric_limits<std::size_t>::max)();
-    for (std::size_t pos = 0; pos < body.size();) {
-        const auto       nl   = body.find('\n', pos);
-        std::string_view line = body.substr(pos, nl == std::string_view::npos ? std::string_view::npos : nl - pos);
-        std::size_t      lead = 0;
-        while (lead < line.size() && line[lead] == ' ') {
-            ++lead;
-        }
-        if (lead < line.size() && line[lead] != '\r') {
-            minIndent = (std::min) (minIndent, lead);
-        }
-        if (nl == std::string_view::npos) {
-            break;
-        }
-        pos = nl + 1;
-    }
-    if (minIndent == (std::numeric_limits<std::size_t>::max)()) {
-        minIndent = 0;
-    }
-
-    std::string out = dts.substr(0, open);
-    for (std::size_t pos = 0; pos < body.size();) {
-        const auto       nl    = body.find('\n', pos);
-        std::string_view line  = body.substr(pos, nl == std::string_view::npos ? std::string_view::npos : nl - pos);
-        const auto       strip = (std::min) (minIndent, line.find_first_not_of(' '));
-        out.append(strip == std::string_view::npos ? std::string_view{} : line.substr(strip));
-        out += '\n';
-        if (nl == std::string_view::npos) {
-            break;
-        }
-        pos = nl + 1;
-    }
-    return out;
-}
 
 template <Alka::BoundModule Mod>
 void collectBoundModuleSymbols(Alka::TsNameRegistry& reg) {
@@ -262,7 +217,7 @@ template <class ArgsTuple>
 [[nodiscard]] auto formatReflectedParamList(const Alka::TsNameRegistry& reg) -> std::string {
     constexpr std::size_t kArity = std::tuple_size_v<ArgsTuple>;
     constexpr std::size_t kMinArity =
-            CloverNT::Reflect::Detail::countMinArgs<ArgsTuple>(std::make_index_sequence<kArity>{});
+            CloverNT::Reflect::Detail::CountMinArgs<ArgsTuple>(std::make_index_sequence<kArity>{});
     const Alka::TsNameRegistry::FlipScope flip(reg);
 
     std::string out = "(";
@@ -370,7 +325,7 @@ void ensureReflectedTypesEmitted(Alka::TsNameRegistry&                reg,
         const std::string shortName{CloverNT::Reflect::shortTypeNameOf<Clean>.view()};
         reg.add(typeid(Clean), reg.mCurrentModule, shortName);
 
-        using TieTuple = decltype(CloverNT::Reflect::tieAggregate(std::declval<Clean&>()));
+        using TieTuple = decltype(CloverNT::Reflect::TieAggregate(std::declval<Clean&>()));
         [&]<std::size_t... Is>(std::index_sequence<Is...>) {
             (ensureReflectedTypesEmitted<std::remove_cvref_t<std::tuple_element_t<Is, TieTuple>>>(
                      reg, emitted, extraDecls),
@@ -396,7 +351,7 @@ void ensureReflectedTypesEmitted(Alka::TsNameRegistry&                reg,
         if (reg.find(typeid(Clean)) != nullptr || !emitted.insert(std::type_index(typeid(Clean))).second) {
             return;
         }
-        const std::string className{CloverNT::Reflect::Detail::reflectedClassName<Clean>()};
+        const std::string className{CloverNT::Reflect::Detail::ReflectedClassName<Clean>()};
         reg.add(typeid(Clean), reg.mCurrentModule, className);
 
         using Base = CloverNT::Reflect::Detail::BaseClassOf<Clean>::Type;
@@ -643,7 +598,7 @@ template <class Topic>
 }
 
 [[nodiscard]] auto generateBuiltinEventSpecsDts() -> std::string {
-    using CloverntMod = CloverNT::Core::Modules::bridge::CloverntModule;
+    using CloverntMod = CloverNT::Core::Bindings::CloverntModule;
 
     Alka::TsNameRegistry reg;
     reg.mStyle         = Alka::TsStyle::EsModule;
@@ -680,9 +635,9 @@ int main(const int argc, char** argv) {
         std::println("usage: {} <output.d.ts>", argv[0]);
         return 2;
     }
-    using CloverntMod = CloverNT::Core::Modules::bridge::CloverntModule;
-    const Alka::TsGenOptions options{.mStyle = Alka::TsStyle::EsModule};
-    std::string              dts = unwrapAmbientModule<CloverntMod>(Alka::generateDts<CloverntMod>(options));
+    using CloverntMod = CloverNT::Core::Bindings::CloverntModule;
+    const Alka::TsGenOptions options{.mStyle = Alka::TsStyle::BareModule};
+    std::string              dts = Alka::generateDts<CloverntMod>(options);
     dts += generateBuiltinEventSpecsDts();
 
     std::ofstream out(argv[1], std::ios::binary);

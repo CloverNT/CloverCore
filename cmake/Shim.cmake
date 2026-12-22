@@ -1,7 +1,9 @@
 include_guard(GLOBAL)
 
 if (UNIX AND NOT TARGET CloverWeakenSym)
-    add_executable(CloverWeakenSym "${CMAKE_CURRENT_LIST_DIR}/../tools/WeakenV8Imports.cpp")
+    add_executable(CloverWeakenSym "${PROJECT_SOURCE_DIR}/tools/WeakenV8Imports.cpp")
+    target_include_directories(CloverWeakenSym PRIVATE "${PROJECT_SOURCE_DIR}/include")
+    target_link_libraries(CloverWeakenSym PRIVATE CloverNT::CompileOptions CloverNT::Libcxx)
     if (APPLE AND CMAKE_HOST_SYSTEM_PROCESSOR)
         set_target_properties(CloverWeakenSym PROPERTIES
                 OSX_ARCHITECTURES "${CMAKE_HOST_SYSTEM_PROCESSOR}")

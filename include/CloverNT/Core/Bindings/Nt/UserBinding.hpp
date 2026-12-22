@@ -1,4 +1,5 @@
 #pragma once
+
 #include <CloverNT/Core/Bindings/Nt/CommonBinding.hpp>
 
 #include <cstdint>
@@ -7,7 +8,7 @@
 #include <string>
 #include <vector>
 
-namespace CloverNT::Core::Modules::bridge {
+namespace CloverNT::Core::Bindings {
 
 class NtUserApi : public Alka::Trackable {
 public:
@@ -64,12 +65,11 @@ public:
     [[nodiscard]] auto getGroupAvatarUrl(UinParam groupId, std::optional<std::int32_t> size) const -> std::string;
 };
 
-} // namespace CloverNT::Core::Modules::bridge
+} // namespace CloverNT::Core::Bindings
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::NtUserApi>
-    : Class<CloverNT::Core::Modules::bridge::NtUserApi, "NtUserApi"> {
-    using U                       = CloverNT::Core::Modules::bridge::NtUserApi;
+struct Alka::Bind<CloverNT::Core::Bindings::NtUserApi> : Class<CloverNT::Core::Bindings::NtUserApi, "NtUserApi"> {
+    using U                       = CloverNT::Core::Bindings::NtUserApi;
     static constexpr auto doc     = "QQNT user profile, uid/uin resolution, avatar, and online presence service.";
     static constexpr auto members = Alka::members(Alka::method<&U::getProfile>(arg("userUin"), arg("forceRefresh")),
                                                   Alka::method<&U::getProfileByUid>(arg("uid"), arg("forceRefresh")),
@@ -87,9 +87,9 @@ struct Alka::Bind<CloverNT::Core::Modules::bridge::NtUserApi>
 };
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::NtOnlineStatusApi>
-    : Class<CloverNT::Core::Modules::bridge::NtOnlineStatusApi, "NtOnlineStatusApi"> {
-    using O                   = CloverNT::Core::Modules::bridge::NtOnlineStatusApi;
+struct Alka::Bind<CloverNT::Core::Bindings::NtOnlineStatusApi>
+    : Class<CloverNT::Core::Bindings::NtOnlineStatusApi, "NtOnlineStatusApi"> {
+    using O                   = CloverNT::Core::Bindings::NtOnlineStatusApi;
     static constexpr auto doc = "QQNT self and friend online status & presence like service.";
     static constexpr auto members =
             Alka::members(Alka::method<&O::setStatus>(arg("status")),
@@ -100,9 +100,8 @@ struct Alka::Bind<CloverNT::Core::Modules::bridge::NtOnlineStatusApi>
 };
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::NtAvatarApi>
-    : Class<CloverNT::Core::Modules::bridge::NtAvatarApi, "NtAvatarApi"> {
-    using A                   = CloverNT::Core::Modules::bridge::NtAvatarApi;
+struct Alka::Bind<CloverNT::Core::Bindings::NtAvatarApi> : Class<CloverNT::Core::Bindings::NtAvatarApi, "NtAvatarApi"> {
+    using A                   = CloverNT::Core::Bindings::NtAvatarApi;
     static constexpr auto doc = "QQNT native avatar local cache and download service.";
     static constexpr auto members =
             Alka::members(Alka::method<&A::getUserAvatarPath>(arg("userUin"), arg("size")),

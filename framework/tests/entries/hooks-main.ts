@@ -1,2 +1,2 @@
-export * from "../../src/main/nt-ipc";
-export * from "../../src/main/windows";
+export * from "../../packages/main/src/nt-ipc";
+export * from "../../packages/main/src/windows";

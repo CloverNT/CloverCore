@@ -1,6 +1,7 @@
 #include <CloverNT/API/Logger.hpp>
 #include <CloverNT/API/Shim/Shim.hpp>
-#include <CloverNT/Core/Shim.hpp>
+#include <CloverNT/API/Utils/String.hpp>
+#include <CloverNT/Core/Shim/Internal.hpp>
 #include <CloverNT/Core/Utils/CoreLogger.hpp>
 
 #include <Mortis/Process.hpp>
@@ -19,7 +20,6 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -34,7 +34,7 @@
 namespace CloverNT::Shim {
 
 UnresolvedSymbolException::UnresolvedSymbolException(std::string moduleName, std::string symbol, std::string demangled)
-    : Exception(makeError(ErrorCategory::DynamicLibrary,
+    : Exception(MakeError(ErrorCategory::DynamicLibrary,
                           CommonErrorCode::NotFound,
                           std::format("unresolved symbol in '{}': {}",
                                       moduleName.empty() ? "<module>" : moduleName,
@@ -50,23 +50,11 @@ namespace CloverNT::Core::Shim {
 
 namespace {
 
-    auto logger() -> Logger& {
-        return Core::coreLogger();
+    auto GetLogger() -> Logger& {
+        return Core::CoreLogger();
     }
 
-    [[nodiscard]] bool iequals(const std::string_view a, const std::string_view b) noexcept {
-        if (a.size() != b.size()) {
-            return false;
-        }
-        for (std::size_t i = 0; i < a.size(); ++i) {
-            if (std::tolower(static_cast<unsigned char>(a[i])) != std::tolower(static_cast<unsigned char>(b[i]))) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    [[nodiscard]] auto baseFileName(std::string_view path) noexcept -> std::string_view {
+    [[nodiscard]] auto BaseFileName(std::string_view path) noexcept -> std::string_view {
         if (const auto pos = path.find_last_of("/\\"); pos != std::string_view::npos) {
             path.remove_prefix(pos + 1);
         }
@@ -74,7 +62,7 @@ namespace {
     }
 
 #if defined(CloverNT_SYSTEM_WINDOWS)
-    [[nodiscard]] auto undecorateMsvc(const std::string_view symbol, const llvm::MSDemangleFlags flags) -> std::string {
+    [[nodiscard]] auto UndecorateMsvc(const std::string_view symbol, const llvm::MSDemangleFlags flags) -> std::string {
         if (symbol.empty() || symbol.front() != '?') {
             return std::string(symbol);
         }
@@ -87,12 +75,12 @@ namespace {
     }
 #endif
 
-    [[nodiscard]] auto demangleForCanonical(const std::string_view symbol) -> std::string {
+    [[nodiscard]] auto DemangleForCanonical(const std::string_view symbol) -> std::string {
 #if defined(CloverNT_SYSTEM_WINDOWS)
         if (!symbol.empty() && symbol.front() == '?') {
             constexpr auto kFlags =
                     static_cast<llvm::MSDemangleFlags>(llvm::MSDF_NoAccessSpecifier | llvm::MSDF_NoMemberType);
-            return undecorateMsvc(symbol, kFlags);
+            return UndecorateMsvc(symbol, kFlags);
         }
 #elif defined(CloverNT_SYSTEM_LINUX) || defined(CloverNT_SYSTEM_MACOS)
         const std::string_view candidate = symbol.starts_with("__Z") ? symbol.substr(1) : symbol;
@@ -115,12 +103,12 @@ namespace {
         std::string text;
     };
 
-    [[nodiscard]] bool isIdentChar(const char c) noexcept {
+    [[nodiscard]] bool IsIdentChar(const char c) noexcept {
         const auto uc = static_cast<unsigned char>(c);
         return std::isalnum(uc) != 0 || c == '_' || c == '$';
     }
 
-    [[nodiscard]] auto tokenizeSignature(const std::string_view input) -> std::vector<Token> {
+    [[nodiscard]] auto TokenizeSignature(const std::string_view input) -> std::vector<Token> {
         std::vector<Token> tokens;
         std::size_t        i = 0;
         while (i < input.size()) {
@@ -129,9 +117,9 @@ namespace {
                 ++i;
                 continue;
             }
-            if (isIdentChar(c)) {
+            if (IsIdentChar(c)) {
                 const std::size_t start = i;
-                while (i < input.size() && isIdentChar(input[i])) {
+                while (i < input.size() && IsIdentChar(input[i])) {
                     ++i;
                 }
                 tokens.push_back(Token{Token::Kind::Ident, std::string(input.substr(start, i - start))});
@@ -153,21 +141,21 @@ namespace {
         return tokens;
     }
 
-    [[nodiscard]] bool isNoiseKeyword(const std::string_view word) noexcept {
+    [[nodiscard]] bool IsNoiseKeyword(const std::string_view word) noexcept {
         return word == "class" || word == "struct" || word == "enum" || word == "union" || word == "__ptr64" ||
                word == "__ptr32" || word == "__cdecl" || word == "__fastcall" || word == "__stdcall" ||
                word == "__thiscall" || word == "__vectorcall" || word == "__restrict" || word == "restrict";
     }
 
-    [[nodiscard]] bool isIdent(const Token& tok, const std::string_view expected) noexcept {
+    [[nodiscard]] bool IsIdent(const Token& tok, const std::string_view expected) noexcept {
         return tok.kind == Token::Kind::Ident && tok.text == expected;
     }
 
-    [[nodiscard]] bool isPunct(const Token& tok, const std::string_view expected) noexcept {
+    [[nodiscard]] bool IsPunct(const Token& tok, const std::string_view expected) noexcept {
         return tok.kind == Token::Kind::Punct && tok.text == expected;
     }
 
-    [[nodiscard]] auto stripOuterReturnType(const std::string_view sig) noexcept -> std::string_view {
+    [[nodiscard]] auto StripOuterReturnType(const std::string_view sig) noexcept -> std::string_view {
         int         angleDepth = 0;
         std::size_t openParen  = std::string_view::npos;
         for (std::size_t i = 0; i < sig.size(); ++i) {
@@ -205,7 +193,7 @@ namespace {
                 }
             }
             const std::size_t identEnd = pos;
-            while (pos > 0 && (isIdentChar(sig[pos - 1]) || sig[pos - 1] == '~')) {
+            while (pos > 0 && (IsIdentChar(sig[pos - 1]) || sig[pos - 1] == '~')) {
                 --pos;
             }
             if (pos == identEnd) {
@@ -246,8 +234,8 @@ namespace {
         return sig;
     }
 
-    [[nodiscard]] auto normalizeSignatureString(const std::string_view rawSig) -> std::string {
-        auto rawTokens = tokenizeSignature(stripOuterReturnType(rawSig));
+    [[nodiscard]] auto NormalizeSignatureString(const std::string_view rawSig) -> std::string {
+        auto rawTokens = TokenizeSignature(StripOuterReturnType(rawSig));
         if (rawTokens.empty()) {
             return {};
         }
@@ -255,18 +243,18 @@ namespace {
         std::vector<Token> cleaned;
         cleaned.reserve(rawTokens.size());
         for (std::size_t i = 0; i < rawTokens.size(); ++i) {
-            if (rawTokens[i].kind == Token::Kind::Ident && isNoiseKeyword(rawTokens[i].text)) {
+            if (rawTokens[i].kind == Token::Kind::Ident && IsNoiseKeyword(rawTokens[i].text)) {
                 continue;
             }
-            if (i + 3 < rawTokens.size() && isIdent(rawTokens[i], "std") && isPunct(rawTokens[i + 1], "::") &&
-                (isIdent(rawTokens[i + 2], "__Cr") || isIdent(rawTokens[i + 2], "__1")) &&
-                isPunct(rawTokens[i + 3], "::")) {
+            if (i + 3 < rawTokens.size() && IsIdent(rawTokens[i], "std") && IsPunct(rawTokens[i + 1], "::") &&
+                (IsIdent(rawTokens[i + 2], "__Cr") || IsIdent(rawTokens[i + 2], "__1")) &&
+                IsPunct(rawTokens[i + 3], "::")) {
                 cleaned.push_back(Token{.kind = Token::Kind::Ident, .text = "std"});
                 cleaned.push_back(Token{.kind = Token::Kind::Punct, .text = "::"});
                 i += 3;
                 continue;
             }
-            if (i + 2 < rawTokens.size() && isIdent(rawTokens[i], "std") && isPunct(rawTokens[i + 1], "::") &&
+            if (i + 2 < rawTokens.size() && IsIdent(rawTokens[i], "std") && IsPunct(rawTokens[i + 1], "::") &&
                 rawTokens[i + 2].kind == Token::Kind::Ident &&
                 (rawTokens[i + 2].text == "uint8_t" || rawTokens[i + 2].text == "int8_t" ||
                  rawTokens[i + 2].text == "uint16_t" || rawTokens[i + 2].text == "int16_t" ||
@@ -286,41 +274,41 @@ namespace {
             const auto& cur = cleaned[i];
             if (cur.kind == Token::Kind::Ident) {
                 if (cur.text == "unsigned") {
-                    if (i + 2 < cleaned.size() && isIdent(cleaned[i + 1], "long") && isIdent(cleaned[i + 2], "long")) {
-                        if (i + 3 < cleaned.size() && isIdent(cleaned[i + 3], "int")) {
+                    if (i + 2 < cleaned.size() && IsIdent(cleaned[i + 1], "long") && IsIdent(cleaned[i + 2], "long")) {
+                        if (i + 3 < cleaned.size() && IsIdent(cleaned[i + 3], "int")) {
                             ++i;
                         }
                         typed.push_back(Token{.kind = Token::Kind::Ident, .text = "uint64"});
                         i += 2;
                         continue;
                     }
-                    if (i + 1 < cleaned.size() && isIdent(cleaned[i + 1], "__int64")) {
+                    if (i + 1 < cleaned.size() && IsIdent(cleaned[i + 1], "__int64")) {
                         typed.push_back(Token{.kind = Token::Kind::Ident, .text = "uint64"});
                         ++i;
                         continue;
                     }
-                    if (i + 1 < cleaned.size() && isIdent(cleaned[i + 1], "long")) {
-                        if (i + 2 < cleaned.size() && isIdent(cleaned[i + 2], "int")) {
+                    if (i + 1 < cleaned.size() && IsIdent(cleaned[i + 1], "long")) {
+                        if (i + 2 < cleaned.size() && IsIdent(cleaned[i + 2], "int")) {
                             ++i;
                         }
                         typed.push_back(Token{.kind = Token::Kind::Ident, .text = "uint64"});
                         ++i;
                         continue;
                     }
-                    if (i + 1 < cleaned.size() && isIdent(cleaned[i + 1], "short")) {
-                        if (i + 2 < cleaned.size() && isIdent(cleaned[i + 2], "int")) {
+                    if (i + 1 < cleaned.size() && IsIdent(cleaned[i + 1], "short")) {
+                        if (i + 2 < cleaned.size() && IsIdent(cleaned[i + 2], "int")) {
                             ++i;
                         }
                         typed.push_back(Token{.kind = Token::Kind::Ident, .text = "uint16"});
                         ++i;
                         continue;
                     }
-                    if (i + 1 < cleaned.size() && isIdent(cleaned[i + 1], "int")) {
+                    if (i + 1 < cleaned.size() && IsIdent(cleaned[i + 1], "int")) {
                         typed.push_back(Token{.kind = Token::Kind::Ident, .text = "uint32"});
                         ++i;
                         continue;
                     }
-                    if (i + 1 < cleaned.size() && isIdent(cleaned[i + 1], "char")) {
+                    if (i + 1 < cleaned.size() && IsIdent(cleaned[i + 1], "char")) {
                         typed.push_back(Token{.kind = Token::Kind::Ident, .text = "uint8"});
                         ++i;
                         continue;
@@ -329,68 +317,68 @@ namespace {
                     continue;
                 }
                 if (cur.text == "signed") {
-                    if (i + 2 < cleaned.size() && isIdent(cleaned[i + 1], "long") && isIdent(cleaned[i + 2], "long")) {
-                        if (i + 3 < cleaned.size() && isIdent(cleaned[i + 3], "int")) {
+                    if (i + 2 < cleaned.size() && IsIdent(cleaned[i + 1], "long") && IsIdent(cleaned[i + 2], "long")) {
+                        if (i + 3 < cleaned.size() && IsIdent(cleaned[i + 3], "int")) {
                             ++i;
                         }
                         typed.push_back(Token{.kind = Token::Kind::Ident, .text = "int64"});
                         i += 2;
                         continue;
                     }
-                    if (i + 1 < cleaned.size() && isIdent(cleaned[i + 1], "__int64")) {
+                    if (i + 1 < cleaned.size() && IsIdent(cleaned[i + 1], "__int64")) {
                         typed.push_back(Token{.kind = Token::Kind::Ident, .text = "int64"});
                         ++i;
                         continue;
                     }
-                    if (i + 1 < cleaned.size() && isIdent(cleaned[i + 1], "long")) {
-                        if (i + 2 < cleaned.size() && isIdent(cleaned[i + 2], "int")) {
+                    if (i + 1 < cleaned.size() && IsIdent(cleaned[i + 1], "long")) {
+                        if (i + 2 < cleaned.size() && IsIdent(cleaned[i + 2], "int")) {
                             ++i;
                         }
                         typed.push_back(Token{.kind = Token::Kind::Ident, .text = "int64"});
                         ++i;
                         continue;
                     }
-                    if (i + 1 < cleaned.size() && isIdent(cleaned[i + 1], "short")) {
-                        if (i + 2 < cleaned.size() && isIdent(cleaned[i + 2], "int")) {
+                    if (i + 1 < cleaned.size() && IsIdent(cleaned[i + 1], "short")) {
+                        if (i + 2 < cleaned.size() && IsIdent(cleaned[i + 2], "int")) {
                             ++i;
                         }
                         typed.push_back(Token{.kind = Token::Kind::Ident, .text = "int16"});
                         ++i;
                         continue;
                     }
-                    if (i + 1 < cleaned.size() && isIdent(cleaned[i + 1], "int")) {
+                    if (i + 1 < cleaned.size() && IsIdent(cleaned[i + 1], "int")) {
                         typed.push_back(Token{.kind = Token::Kind::Ident, .text = "int"});
                         ++i;
                         continue;
                     }
-                    if (i + 1 < cleaned.size() && isIdent(cleaned[i + 1], "char")) {
+                    if (i + 1 < cleaned.size() && IsIdent(cleaned[i + 1], "char")) {
                         typed.push_back(Token{.kind = Token::Kind::Ident, .text = "int8"});
                         ++i;
                         continue;
                     }
                 }
                 if (cur.text == "long") {
-                    if (i + 1 < cleaned.size() && isIdent(cleaned[i + 1], "double")) {
+                    if (i + 1 < cleaned.size() && IsIdent(cleaned[i + 1], "double")) {
                         typed.push_back(Token{.kind = Token::Kind::Ident, .text = "long_double"});
                         ++i;
                         continue;
                     }
-                    if (i + 1 < cleaned.size() && isIdent(cleaned[i + 1], "long")) {
-                        if (i + 2 < cleaned.size() && isIdent(cleaned[i + 2], "int")) {
+                    if (i + 1 < cleaned.size() && IsIdent(cleaned[i + 1], "long")) {
+                        if (i + 2 < cleaned.size() && IsIdent(cleaned[i + 2], "int")) {
                             ++i;
                         }
                         typed.push_back(Token{.kind = Token::Kind::Ident, .text = "int64"});
                         ++i;
                         continue;
                     }
-                    if (i + 1 < cleaned.size() && isIdent(cleaned[i + 1], "int")) {
+                    if (i + 1 < cleaned.size() && IsIdent(cleaned[i + 1], "int")) {
                         ++i;
                     }
                     typed.push_back(Token{.kind = Token::Kind::Ident, .text = "int64"});
                     continue;
                 }
                 if (cur.text == "short") {
-                    if (i + 1 < cleaned.size() && isIdent(cleaned[i + 1], "int")) {
+                    if (i + 1 < cleaned.size() && IsIdent(cleaned[i + 1], "int")) {
                         ++i;
                     }
                     typed.push_back(Token{.kind = Token::Kind::Ident, .text = "int16"});
@@ -434,12 +422,12 @@ namespace {
         }
 
         for (std::size_t i = 0; i < typed.size(); ++i) {
-            if (!isIdent(typed[i], "const")) {
+            if (!IsIdent(typed[i], "const")) {
                 continue;
             }
-            const bool atTypeStart = i == 0 || typed[i - 1].kind == Token::Kind::Punct &&
-                                                       (typed[i - 1].text == "(" || typed[i - 1].text == "," ||
-                                                        typed[i - 1].text == "<");
+            const bool atTypeStart =
+                    i == 0 || (typed[i - 1].kind == Token::Kind::Punct &&
+                               (typed[i - 1].text == "(" || typed[i - 1].text == "," || typed[i - 1].text == "<"));
             if (!atTypeStart || i + 1 >= typed.size() || typed[i + 1].kind != Token::Kind::Ident) {
                 continue;
             }
@@ -447,17 +435,17 @@ namespace {
             while (end < typed.size()) {
                 if (typed[end].kind == Token::Kind::Ident) {
                     ++end;
-                    if (end < typed.size() && isPunct(typed[end], "::")) {
+                    if (end < typed.size() && IsPunct(typed[end], "::")) {
                         ++end;
                         continue;
                     }
-                    if (end < typed.size() && isPunct(typed[end], "<")) {
+                    if (end < typed.size() && IsPunct(typed[end], "<")) {
                         int depth = 1;
                         ++end;
                         while (end < typed.size() && depth > 0) {
-                            if (isPunct(typed[end], "<")) {
+                            if (IsPunct(typed[end], "<")) {
                                 ++depth;
-                            } else if (isPunct(typed[end], ">")) {
+                            } else if (IsPunct(typed[end], ">")) {
                                 --depth;
                             }
                             ++end;
@@ -477,8 +465,8 @@ namespace {
         std::vector<Token> finalTokens;
         finalTokens.reserve(typed.size());
         for (std::size_t i = 0; i < typed.size(); ++i) {
-            if (i + 2 < typed.size() && isPunct(typed[i], "(") && isIdent(typed[i + 1], "void") &&
-                isPunct(typed[i + 2], ")")) {
+            if (i + 2 < typed.size() && IsPunct(typed[i], "(") && IsIdent(typed[i + 1], "void") &&
+                IsPunct(typed[i + 2], ")")) {
                 finalTokens.push_back(Token{.kind = Token::Kind::Punct, .text = "("});
                 finalTokens.push_back(Token{.kind = Token::Kind::Punct, .text = ")"});
                 i += 2;
@@ -497,7 +485,7 @@ namespace {
         return out;
     }
 
-    [[nodiscard]] auto extractQualifiedName(const std::string_view canonicalSig) -> std::string_view {
+    [[nodiscard]] auto ExtractQualifiedName(const std::string_view canonicalSig) -> std::string_view {
         int angleDepth = 0;
         for (std::size_t i = 0; i < canonicalSig.size(); ++i) {
             if (canonicalSig[i] == '<') {
@@ -525,26 +513,34 @@ namespace {
         CloverNT::Shim::AdapterBuilder builder{};
     };
 
+    struct IndexedModuleStamp {
+        std::uintptr_t base{};
+        std::size_t    size{};
+
+        bool operator==(const IndexedModuleStamp&) const noexcept = default;
+    };
+
     struct RegistryState {
-        std::recursive_mutex                                              mutex;
-        bool                                                              initialized{};
-        bool                                                              exportsIndexed{};
-        std::unordered_map<std::string, void*>                            rawExports;
-        std::unordered_map<std::string, ExportRecord>                     canonicalExports;
-        std::unordered_map<std::string, std::vector<std::string>>         overloadsByQualName;
-        std::unordered_map<std::string, void*>                            syntheticRaw;
-        std::unordered_map<std::string, ExportRecord>                     syntheticCanonical;
-        std::unordered_map<std::string, std::vector<std::string>>         aliasGroups;
-        std::unordered_map<std::string, std::vector<AdapterEntry>>        adaptersByFrom;
-        std::unordered_map<std::string, CloverNT::Shim::ResolutionResult> adapterCache;
+        std::mutex                                         mutex;
+        std::once_flag                                     builtinRulesOnce;
+        bool                                               exportsIndexed{};
+        Utils::StringMap<IndexedModuleStamp>               indexedModules;
+        Utils::StringMap<void*>                            rawExports;
+        Utils::StringMap<ExportRecord>                     canonicalExports;
+        Utils::StringMap<std::vector<std::string>>         overloadsByQualName;
+        Utils::StringMap<void*>                            syntheticRaw;
+        Utils::StringMap<ExportRecord>                     syntheticCanonical;
+        Utils::StringMap<std::vector<std::string>>         aliasGroups;
+        Utils::StringMap<std::vector<AdapterEntry>>        adaptersByFrom;
+        Utils::StringMap<CloverNT::Shim::ResolutionResult> adapterCache;
 
         void insertExportLocked(const std::string_view rawSym, void* const address, const bool synthetic) {
             if (rawSym.empty() || address == nullptr) {
                 return;
             }
             const std::string raw(rawSym);
-            std::string       readable  = CloverNT::Shim::demangle(rawSym);
-            const std::string canonical = CloverNT::Shim::canonicalize(rawSym);
+            std::string       readable  = CloverNT::Shim::Demangle(rawSym);
+            const std::string canonical = CloverNT::Shim::Canonicalize(rawSym);
 
             if (synthetic) {
                 syntheticRaw[raw] = address;
@@ -560,66 +556,76 @@ namespace {
                 return;
             }
 
-            rawExports.try_emplace(raw, address);
+            rawExports.insert_or_assign(raw, address);
             if (!canonical.empty()) {
-                auto [it, inserted] = canonicalExports.try_emplace(canonical,
-                                                                   ExportRecord{
-                                                                           .address   = address,
-                                                                           .rawSymbol = raw,
-                                                                           .canonical = canonical,
-                                                                           .readable  = readable,
-                                                                   });
+                auto [it, inserted] = canonicalExports.insert_or_assign(canonical,
+                                                                        ExportRecord{
+                                                                                .address   = address,
+                                                                                .rawSymbol = raw,
+                                                                                .canonical = canonical,
+                                                                                .readable  = readable,
+                                                                        });
                 if (inserted) {
-                    if (const auto qual = extractQualifiedName(canonical); !qual.empty()) {
+                    if (const auto qual = ExtractQualifiedName(canonical); !qual.empty()) {
                         overloadsByQualName[std::string(qual)].push_back(readable.empty() ? raw : readable);
                     }
                 }
             }
         }
 
-        void indexModuleLocked(const std::string_view moduleQuery) {
+        bool indexModuleIfChangedLocked(const std::string_view moduleQuery) {
             const auto mod = Mortis::Process::FindModule(moduleQuery);
             if (!mod) {
-                return;
+                return false;
             }
+            const IndexedModuleStamp stamp{.base = mod->base(), .size = mod->size()};
+            const std::string        key = mod->name().empty() ? std::string("<main>") : mod->name();
+            if (const auto it = indexedModules.find(key); it != indexedModules.end() && it->second == stamp) {
+                return false;
+            }
+
+            indexedModules.insert_or_assign(key, stamp);
             for (const auto& [sym, addr]: mod->enumerateExports()) {
-                if (addr != 0 && isManagedSymbol(sym)) {
+                if (addr != 0 && IsManagedSymbol(sym)) {
                     insertExportLocked(sym, reinterpret_cast<void*>(addr), false);
                 }
             }
+            return true;
         }
 
         void refreshHostExportsLocked() {
+            bool changed = false;
 #if defined(CloverNT_SYSTEM_WINDOWS)
-            indexModuleLocked("QQNT.dll");
-            indexModuleLocked(""); // Main executable (QQ.exe -> uv_* exports)
+            changed |= indexModuleIfChangedLocked("QQNT.dll");
+            changed |= indexModuleIfChangedLocked(""); // Main executable (QQ.exe -> uv_* exports)
 #elif defined(CloverNT_SYSTEM_MACOS)
-            indexModuleLocked("QQNT");
-            indexModuleLocked("Electron Framework");
-            indexModuleLocked(""); // Main executable (QQ)
+            changed |= indexModuleIfChangedLocked("QQNT");
+            changed |= indexModuleIfChangedLocked("Electron Framework");
+            changed |= indexModuleIfChangedLocked(""); // Main executable (QQ)
 #else
-            indexModuleLocked(""); // Main executable (qq -> v8/node/uv exports)
+            changed |= indexModuleIfChangedLocked(""); // Main executable (qq -> v8/node/uv exports)
 #endif
             exportsIndexed = true;
-            adapterCache.clear();
+            if (changed) {
+                adapterCache.clear();
+            }
         }
 
         [[nodiscard]] auto findDirectLocked(const std::string_view symbol, const std::string_view canonicalKey) const
                 -> CloverNT::Shim::ResolutionResult {
-            if (const auto it = syntheticRaw.find(std::string(symbol)); it != syntheticRaw.end()) {
+            if (const auto it = syntheticRaw.find(symbol); it != syntheticRaw.end()) {
                 return {.address       = it->second,
                         .kind          = CloverNT::Shim::ResolutionKind::Direct,
                         .matchedSymbol = it->first};
             }
             if (!canonicalKey.empty()) {
-                if (const auto it = syntheticCanonical.find(std::string(canonicalKey));
-                    it != syntheticCanonical.end()) {
+                if (const auto it = syntheticCanonical.find(canonicalKey); it != syntheticCanonical.end()) {
                     return {.address       = it->second.address,
                             .kind          = CloverNT::Shim::ResolutionKind::Direct,
                             .matchedSymbol = it->second.rawSymbol};
                 }
             }
-            if (const auto it = rawExports.find(std::string(symbol)); it != rawExports.end()) {
+            if (const auto it = rawExports.find(symbol); it != rawExports.end()) {
                 return {.address       = it->second,
                         .kind          = CloverNT::Shim::ResolutionKind::Direct,
                         .matchedSymbol = it->first};
@@ -650,9 +656,7 @@ namespace {
                 symbol.starts_with("node_")) {
                 const std::string symStr(symbol);
                 if (void* const proc = ::dlsym(RTLD_DEFAULT, symStr.c_str()); proc != nullptr) {
-                    return {.address       = proc,
-                            .kind          = ::CloverNT::Shim::ResolutionKind::Direct,
-                            .matchedSymbol = symStr};
+                    return {.address = proc, .kind = ::CloverNT::Shim::ResolutionKind::Direct, .matchedSymbol = symStr};
                 }
             }
 #elif defined(CloverNT_SYSTEM_LINUX)
@@ -671,7 +675,7 @@ namespace {
             }
 #endif
             if (!canonicalKey.empty()) {
-                if (const auto it = canonicalExports.find(std::string(canonicalKey)); it != canonicalExports.end()) {
+                if (const auto it = canonicalExports.find(canonicalKey); it != canonicalExports.end()) {
                     return {.address       = it->second.address,
                             .kind          = CloverNT::Shim::ResolutionKind::Direct,
                             .matchedSymbol = it->second.rawSymbol};
@@ -686,7 +690,7 @@ namespace {
             if (symbol.empty() || depth > 4) {
                 return {};
             }
-            const std::string canonicalKey = CloverNT::Shim::canonicalize(symbol);
+            const std::string canonicalKey = CloverNT::Shim::Canonicalize(symbol);
             const std::string visitToken   = canonicalKey.empty() ? std::string(symbol) : canonicalKey;
 
             if (auto direct = findDirectLocked(symbol, canonicalKey); direct) {
@@ -702,12 +706,12 @@ namespace {
                 if (keyCandidate.empty()) {
                     continue;
                 }
-                const auto groupIt = aliasGroups.find(std::string(keyCandidate));
+                const auto groupIt = aliasGroups.find(keyCandidate);
                 if (groupIt == aliasGroups.end()) {
                     continue;
                 }
                 for (const auto& peer: groupIt->second) {
-                    const std::string peerCanonical = CloverNT::Shim::canonicalize(peer);
+                    const std::string peerCanonical = CloverNT::Shim::Canonicalize(peer);
                     if (auto hit = findDirectLocked(peer, peerCanonical); hit) {
                         hit.kind = CloverNT::Shim::ResolutionKind::Alias;
                         return hit;
@@ -723,7 +727,7 @@ namespace {
                 if (keyCandidate.empty()) {
                     continue;
                 }
-                const auto adIt = adaptersByFrom.find(std::string(keyCandidate));
+                const auto adIt = adaptersByFrom.find(keyCandidate);
                 if (adIt == adaptersByFrom.end()) {
                     continue;
                 }
@@ -751,9 +755,9 @@ namespace {
         }
     };
 
-    auto registry() -> RegistryState& {
-        static auto* instance = new RegistryState();
-        return *instance;
+    auto Registry() -> RegistryState& {
+        static RegistryState instance{};
+        return instance;
     }
 
     constexpr int kMaxTripwireSlots = 256;
@@ -765,51 +769,65 @@ namespace {
         std::string demangled;
     };
 
-    std::mutex                                  gTripwireMutex;
-    std::size_t                                 gNextTripwireSlot = 0;
-    std::array<TripwireMeta, kMaxTripwireSlots> gTripwireMeta{};
+    struct TripwireTableState {
+        std::mutex                                  mutex;
+        std::size_t                                 nextSlot{0};
+        std::array<TripwireMeta, kMaxTripwireSlots> meta{};
+        std::atomic<TripwireHandler>                customHandler{nullptr};
+    };
 
-    [[noreturn]] void raiseTripwire(const std::size_t index) {
+    auto TripwireState() -> TripwireTableState& {
+        static TripwireTableState state{};
+        return state;
+    }
+
+    [[noreturn]] void RaiseTripwire(const std::size_t index) {
+        auto&        tw = TripwireState();
         TripwireMeta meta;
         {
-            std::lock_guard lock(gTripwireMutex);
+            std::lock_guard lock(tw.mutex);
             if (index < kMaxTripwireSlots) {
-                meta = gTripwireMeta[index];
+                meta = tw.meta[index];
             }
         }
         if (meta.symbol.empty()) {
             meta.symbol    = "<unknown-symbol>";
             meta.demangled = "<unknown-symbol>";
         }
-        logger().error("CloverNT::Shim tripwire triggered in '{}': unresolved import {} ({})",
-                       meta.moduleLabel.empty() ? "<module>" : meta.moduleLabel,
-                       meta.demangled,
-                       meta.symbol);
-        throw CloverNT::Shim::UnresolvedSymbolException(
-                std::move(meta.moduleLabel), std::move(meta.symbol), std::move(meta.demangled));
+        GetLogger().fatal("CloverNT::Shim tripwire triggered in '{}': unresolved import {} ({}) from '{}'",
+                          meta.moduleLabel.empty() ? "<module>" : meta.moduleLabel,
+                          meta.demangled,
+                          meta.symbol,
+                          meta.importModule.empty() ? "<host>" : meta.importModule);
+        Logger::flushAll();
+
+        if (const auto handler = tw.customHandler.load(std::memory_order_acquire); handler != nullptr) {
+            handler(meta.moduleLabel, meta.importModule, meta.symbol, meta.demangled);
+        }
+        std::abort();
     }
 
     template <std::size_t I>
-    [[noreturn]] void tripwireSlotFn() {
-        raiseTripwire(I);
+    [[noreturn]] void TripwireSlotFn() {
+        RaiseTripwire(I);
     }
 
-    [[noreturn]] void tripwireOverflowFn() {
-        raiseTripwire(kMaxTripwireSlots);
+    [[noreturn]] void TripwireOverflowFn() {
+        RaiseTripwire(kMaxTripwireSlots);
     }
 
     using TripwireFn = void (*)();
 
     template <std::size_t... Is>
-    constexpr auto makeTripwireTable(std::index_sequence<Is...>) noexcept -> std::array<TripwireFn, sizeof...(Is)> {
-        return {&tripwireSlotFn<Is>...};
+    constexpr auto MakeTripwireTable(std::index_sequence<Is...>) noexcept -> std::array<TripwireFn, sizeof...(Is)> {
+        return {&TripwireSlotFn<Is>...};
     }
 
-    constexpr auto kTripwireTable = makeTripwireTable(std::make_index_sequence<kMaxTripwireSlots>{});
+    constexpr auto kTripwireTable = MakeTripwireTable(std::make_index_sequence<kMaxTripwireSlots>{});
 
 } // namespace
 
-bool isManagedSymbol(const std::string_view symbol) noexcept {
+bool IsManagedSymbol(const std::string_view symbol) noexcept {
     if (symbol.empty()) {
         return false;
     }
@@ -829,23 +847,25 @@ bool isManagedSymbol(const std::string_view symbol) noexcept {
            symbol.starts_with("v8_inspector::");
 }
 
-bool isManagedImportModule(const std::string_view moduleName) noexcept {
-    const auto base = baseFileName(moduleName);
-    return iequals(base, "QQNT.dll") || iequals(base, "QQ.exe") || iequals(base, "libnode.so") || iequals(base, "qq") ||
-           iequals(base, "QQNT") || iequals(base, "Electron Framework") || iequals(base, "libnode.dylib");
+bool IsManagedImportModule(const std::string_view moduleName) noexcept {
+    const auto base = BaseFileName(moduleName);
+    return Utils::IequalsAscii(base, "QQNT.dll") || Utils::IequalsAscii(base, "QQ.exe") ||
+           Utils::IequalsAscii(base, "libnode.so") || Utils::IequalsAscii(base, "qq") ||
+           Utils::IequalsAscii(base, "QQNT") || Utils::IequalsAscii(base, "Electron Framework") ||
+           Utils::IequalsAscii(base, "libnode.dylib");
 }
 
-auto findOverloadCandidates(const std::string_view demangledOrCanonical, const std::size_t maxResults)
+auto FindOverloadCandidates(const std::string_view demangledOrCanonical, const std::size_t maxResults)
         -> std::vector<std::string> {
-    auto&                  st = registry();
+    auto&                  st = Registry();
     std::lock_guard        lock(st.mutex);
-    const std::string      canon = CloverNT::Shim::canonicalize(demangledOrCanonical);
-    const std::string_view qual  = extractQualifiedName(canon);
+    const std::string      canon = CloverNT::Shim::Canonicalize(demangledOrCanonical);
+    const std::string_view qual  = ExtractQualifiedName(canon);
     if (qual.empty()) {
         return {};
     }
     std::vector<std::string> out;
-    if (const auto it = st.overloadsByQualName.find(std::string(qual)); it != st.overloadsByQualName.end()) {
+    if (const auto it = st.overloadsByQualName.find(qual); it != st.overloadsByQualName.end()) {
         for (const auto& sig: it->second) {
             if (out.size() >= maxResults) {
                 break;
@@ -856,20 +876,21 @@ auto findOverloadCandidates(const std::string_view demangledOrCanonical, const s
     return out;
 }
 
-auto allocateTripwire(const std::string_view moduleLabel,
+auto AllocateTripwire(const std::string_view moduleLabel,
                       const std::string_view importModule,
                       const std::string_view symbol) -> void* {
-    std::string       decoded = CloverNT::Shim::demangle(symbol);
-    std::lock_guard   lock(gTripwireMutex);
-    const std::size_t used = std::min(gNextTripwireSlot, static_cast<std::size_t>(kMaxTripwireSlots));
+    std::string       decoded = CloverNT::Shim::Demangle(symbol);
+    auto&             tw      = TripwireState();
+    std::lock_guard   lock(tw.mutex);
+    const std::size_t used = std::min(tw.nextSlot, static_cast<std::size_t>(kMaxTripwireSlots));
     for (std::size_t i = 0; i < used; ++i) {
-        if (gTripwireMeta[i].moduleLabel == moduleLabel && gTripwireMeta[i].symbol == symbol) {
+        if (tw.meta[i].moduleLabel == moduleLabel && tw.meta[i].symbol == symbol) {
             return reinterpret_cast<void*>(kTripwireTable[i]);
         }
     }
-    if (gNextTripwireSlot < kMaxTripwireSlots) {
-        const std::size_t slot = gNextTripwireSlot++;
-        gTripwireMeta[slot]    = TripwireMeta{
+    if (tw.nextSlot < kMaxTripwireSlots) {
+        const std::size_t slot = tw.nextSlot++;
+        tw.meta[slot]          = TripwireMeta{
                 .moduleLabel  = std::string(moduleLabel),
                 .importModule = std::string(importModule),
                 .symbol       = std::string(symbol),
@@ -877,17 +898,21 @@ auto allocateTripwire(const std::string_view moduleLabel,
         };
         return reinterpret_cast<void*>(kTripwireTable[slot]);
     }
-    return reinterpret_cast<void*>(&tripwireOverflowFn);
+    return reinterpret_cast<void*>(&TripwireOverflowFn);
 }
 
-void registerSyntheticExport(const std::string_view symbol, void* const address, const std::string_view) {
-    auto&           st = registry();
+void SetTripwireHandler(const TripwireHandler handler) noexcept {
+    TripwireState().customHandler.store(handler, std::memory_order_release);
+}
+
+void RegisterSyntheticExport(const std::string_view symbol, void* const address, const std::string_view) {
+    auto&           st = Registry();
     std::lock_guard lock(st.mutex);
     st.insertExportLocked(symbol, address, true);
 }
 
-void clearSyntheticExports() {
-    auto&           st = registry();
+void ClearSyntheticExports() {
+    auto&           st = Registry();
     std::lock_guard lock(st.mutex);
     st.syntheticRaw.clear();
     st.syntheticCanonical.clear();
@@ -898,33 +923,27 @@ void clearSyntheticExports() {
 
 namespace CloverNT::Shim {
 
-void initialize() {
-    auto&           st = Core::Shim::registry();
+void Initialize() {
+    auto& st = Core::Shim::Registry();
+    std::call_once(st.builtinRulesOnce, [] { Core::Shim::RegisterBuiltinRules(); });
     std::lock_guard lock(st.mutex);
-    if (!st.initialized) {
-        st.initialized = true;
-        Core::Shim::registerBuiltinRules();
-    }
     if (!st.exportsIndexed) {
         st.refreshHostExportsLocked();
     }
 }
 
-void refreshExports() {
-    auto&           st = Core::Shim::registry();
+void RefreshExports() {
+    auto& st = Core::Shim::Registry();
+    std::call_once(st.builtinRulesOnce, [] { Core::Shim::RegisterBuiltinRules(); });
     std::lock_guard lock(st.mutex);
-    if (!st.initialized) {
-        st.initialized = true;
-        Core::Shim::registerBuiltinRules();
-    }
     st.refreshHostExportsLocked();
 }
 
-void registerAlias(const std::span<const std::string_view> equivalentSymbols) {
+void RegisterAlias(const std::span<const std::string_view> equivalentSymbols) {
     if (equivalentSymbols.size() < 2) {
         return;
     }
-    auto&                    st = Core::Shim::registry();
+    auto&                    st = Core::Shim::Registry();
     std::lock_guard          lock(st.mutex);
     std::vector<std::string> groupKeys;
     groupKeys.reserve(equivalentSymbols.size() * 2);
@@ -937,7 +956,7 @@ void registerAlias(const std::span<const std::string_view> equivalentSymbols) {
         }
         rawMembers.emplace_back(sym);
         groupKeys.emplace_back(sym);
-        if (auto canon = canonicalize(sym); !canon.empty() && canon != sym) {
+        if (auto canon = Canonicalize(sym); !canon.empty() && canon != sym) {
             groupKeys.push_back(std::move(canon));
         }
     }
@@ -953,19 +972,19 @@ void registerAlias(const std::span<const std::string_view> equivalentSymbols) {
     st.adapterCache.clear();
 }
 
-void registerAlias(const std::initializer_list<std::string_view> equivalentSymbols) {
-    registerAlias(std::span(equivalentSymbols.begin(), equivalentSymbols.size()));
+void RegisterAlias(const std::initializer_list<std::string_view> equivalentSymbols) {
+    RegisterAlias(std::span(equivalentSymbols.begin(), equivalentSymbols.size()));
 }
 
-void registerAdapter(const std::string_view fromSymbol, const std::string_view toSymbol, const AdapterBuilder builder) {
+void RegisterAdapter(const std::string_view fromSymbol, const std::string_view toSymbol, const AdapterBuilder builder) {
     if (fromSymbol.empty() || toSymbol.empty() || builder == nullptr) {
         return;
     }
-    auto&           st = Core::Shim::registry();
+    auto&           st = Core::Shim::Registry();
     std::lock_guard lock(st.mutex);
 
-    const std::string fromCanon = canonicalize(fromSymbol);
-    const std::string toCanon   = canonicalize(toSymbol);
+    const std::string fromCanon = Canonicalize(fromSymbol);
+    const std::string toCanon   = Canonicalize(toSymbol);
 
     Core::Shim::AdapterEntry entry{
             .fromKey  = fromCanon.empty() ? std::string(fromSymbol) : fromCanon,
@@ -981,30 +1000,28 @@ void registerAdapter(const std::string_view fromSymbol, const std::string_view t
     st.adapterCache.clear();
 }
 
-auto lookup(const std::string_view symbol) -> ResolutionResult {
+auto Lookup(const std::string_view symbol) -> ResolutionResult {
     if (symbol.empty()) {
         return {};
     }
-    auto&           st = Core::Shim::registry();
-    std::lock_guard lock(st.mutex);
-    if (!st.initialized) {
-        initialize();
-    }
+    Initialize();
+    auto&                    st = Core::Shim::Registry();
+    std::lock_guard          lock(st.mutex);
     std::vector<std::string> visited;
     visited.reserve(4);
     return st.lookupImplLocked(symbol, visited, 0);
 }
 
-auto resolve(const std::string_view symbol) -> void* {
-    return lookup(symbol).address;
+auto Resolve(const std::string_view symbol) -> void* {
+    return Lookup(symbol).address;
 }
 
-auto demangle(const std::string_view symbol) -> std::string {
+auto Demangle(const std::string_view symbol) -> std::string {
 #if defined(CloverNT_SYSTEM_WINDOWS)
     if (!symbol.empty() && symbol.front() == '?') {
         constexpr auto kReadableFlags =
                 static_cast<llvm::MSDemangleFlags>(llvm::MSDF_NoAccessSpecifier | llvm::MSDF_NoCallingConvention);
-        return Core::Shim::undecorateMsvc(symbol, kReadableFlags);
+        return Core::Shim::UndecorateMsvc(symbol, kReadableFlags);
     }
 #elif defined(CloverNT_SYSTEM_LINUX) || defined(CloverNT_SYSTEM_MACOS)
     const std::string_view candidate = symbol.starts_with("__Z") ? symbol.substr(1) : symbol;
@@ -1021,17 +1038,17 @@ auto demangle(const std::string_view symbol) -> std::string {
     return std::string(symbol);
 }
 
-auto canonicalize(const std::string_view symbolOrSignature) -> std::string {
+auto Canonicalize(const std::string_view symbolOrSignature) -> std::string {
     if (symbolOrSignature.empty()) {
         return {};
     }
-    const std::string decoded = Core::Shim::demangleForCanonical(symbolOrSignature);
-    return Core::Shim::normalizeSignatureString(decoded);
+    const std::string decoded = Core::Shim::DemangleForCanonical(symbolOrSignature);
+    return Core::Shim::NormalizeSignatureString(decoded);
 }
 
-auto bindModule(const ModuleHandle module, BindOptions const& options) -> Expected<BindReport> {
-    initialize();
-    return Core::Shim::bindPlatformModule(module, options);
+auto BindModule(const ModuleHandle module, BindOptions const& options) -> Expected<BindReport> {
+    Initialize();
+    return Core::Shim::BindPlatformModule(module, options);
 }
 
 } // namespace CloverNT::Shim

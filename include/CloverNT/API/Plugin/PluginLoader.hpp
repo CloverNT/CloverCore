@@ -1,4 +1,5 @@
 #pragma once
+
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -39,13 +40,13 @@ public:
     }
 
     [[nodiscard]] virtual auto loadUnit(PluginUnitDescriptor const&) -> Expected<void> {
-        return unexpected(makeError(ErrorCategory::Plugin,
+        return Unexpected(MakeError(ErrorCategory::Plugin,
                                     CommonErrorCode::Unsupported,
                                     "loader '" + std::string(id()) + "' does not support mixed sub-plugins"));
     }
 
     [[nodiscard]] virtual auto unloadUnit(PluginUnitDescriptor const&) -> Expected<void> {
-        return unexpected(makeError(ErrorCategory::Plugin,
+        return Unexpected(MakeError(ErrorCategory::Plugin,
                                     CommonErrorCode::Unsupported,
                                     "loader '" + std::string(id()) + "' does not support mixed sub-plugins"));
     }

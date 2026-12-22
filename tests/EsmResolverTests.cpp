@@ -1,5 +1,7 @@
+#include "TestHarness.hpp"
+
 #include <CloverNT/API/Plugin/PluginManager.hpp>
-#include <CloverNT/Core/Modules/PluginRuntime/Bridge/EsmResolver.hpp>
+#include <CloverNT/Core/JsHost/EsmResolver.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -18,36 +20,8 @@ auto PluginManager::currentPlugin() -> std::shared_ptr<Plugin> {
 
 namespace {
 
-using namespace CloverNT::Core::Modules::bridge;
-
-int gAssertions = 0;
-
-void checkImpl(const bool cond, const char* expr, const char* file, const int line) {
-    ++gAssertions;
-    if (!cond) {
-        std::cerr << "[FAIL] " << file << ":" << line << " assertion failed: " << expr << "\n";
-        throw std::runtime_error(std::string("Assertion failed: ") + expr);
-    }
-}
-
-#define CHECK(expr) checkImpl(static_cast<bool>(expr), #expr, __FILE__, __LINE__)
-
-struct TempDir {
-    std::filesystem::path path;
-
-    explicit TempDir(const std::string_view prefix) {
-        static std::atomic counter{0};
-        const auto         stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-        path = std::filesystem::temp_directory_path() /
-               (std::string(prefix) + "-" + std::to_string(stamp) + "-" + std::to_string(++counter));
-        std::filesystem::create_directories(path);
-    }
-
-    ~TempDir() {
-        std::error_code ec;
-        std::filesystem::remove_all(path, ec);
-    }
-};
+using namespace CloverNT::Core::JsHost;
+using CloverNT::Test::TempDir;
 
 void writeTextFile(const std::filesystem::path& p, const std::string_view content) {
     std::filesystem::create_directories(p.parent_path());
@@ -116,15 +90,15 @@ void testSdkBuiltinsAndNodeBuiltins() {
 
     const auto coreDir = tmp.path / "core";
     const auto sdkDir  = coreDir / "framework" / "sdk";
-    writeTextFile(sdkDir / "sdk" / "index.js", "export {};\n");
-    writeTextFile(sdkDir / "sdk" / "nt.js", "export {};\n");
-    writeTextFile(sdkDir / "sdk" / "msg.js", "export {};\n");
-    writeTextFile(sdkDir / "sdk" / "future-feature.js", "export {};\n");
-    writeTextFile(sdkDir / "sdk" / "builtins" / "nt.js", "export {};\n");
-    writeTextFile(sdkDir / "sdk" / "builtins" / "events.js", "export {};\n");
-    writeTextFile(sdkDir / "sdk" / "builtins" / "future-builtin.js", "export {};\n");
-    writeTextFile(sdkDir / "sdk" / "builtins" / "ambient.d.js", "export {};\n");
-    writeTextFile(sdkDir / "sdk" / "builtins" / "electron-headless.js", "export {};\n");
+    writeTextFile(sdkDir / "index.js", "export {};\n");
+    writeTextFile(sdkDir / "nt.js", "export {};\n");
+    writeTextFile(sdkDir / "msg.js", "export {};\n");
+    writeTextFile(sdkDir / "future-feature.js", "export {};\n");
+    writeTextFile(sdkDir / "builtins" / "nt.js", "export {};\n");
+    writeTextFile(sdkDir / "builtins" / "events.js", "export {};\n");
+    writeTextFile(sdkDir / "builtins" / "future-builtin.js", "export {};\n");
+    writeTextFile(sdkDir / "builtins" / "ambient.d.js", "export {};\n");
+    writeTextFile(coreDir / "framework" / "electron-headless.js", "export {};\n");
     writeTextFile(sdkDir / "shared" / "wire.js", "export {};\n");
     writeTextFile(coreDir / "outside.js", "export {};\n");
 
@@ -146,26 +120,26 @@ void testSdkBuiltinsAndNodeBuiltins() {
     const auto sdkMain = EsmResolver::resolve("@clovernt/sdk", opts);
     CHECK(sdkMain.has_value());
     CHECK(sdkMain->kind == EsmResolvedKind::SdkFile);
-    CHECK(std::filesystem::equivalent(sdkMain->filePath, sdkDir / "sdk" / "index.js"));
+    CHECK(std::filesystem::equivalent(sdkMain->filePath, sdkDir / "index.js"));
     CHECK(sdkMain->url.find("?v=") == std::string::npos);
 
     const auto cloverNt = EsmResolver::resolve("clover:nt", opts);
     CHECK(cloverNt.has_value());
     CHECK(cloverNt->kind == EsmResolvedKind::SdkFile);
-    CHECK(std::filesystem::equivalent(cloverNt->filePath, sdkDir / "sdk" / "builtins" / "nt.js"));
+    CHECK(std::filesystem::equivalent(cloverNt->filePath, sdkDir / "builtins" / "nt.js"));
 
     const auto cloverMsg = EsmResolver::resolve("clover:msg", opts);
     CHECK(cloverMsg.has_value());
-    CHECK(std::filesystem::equivalent(cloverMsg->filePath, sdkDir / "sdk" / "msg.js"));
+    CHECK(std::filesystem::equivalent(cloverMsg->filePath, sdkDir / "msg.js"));
 
     const auto cloverFutureBuiltin = EsmResolver::resolve("clover:future-builtin", opts);
     CHECK(cloverFutureBuiltin.has_value());
     CHECK(std::filesystem::equivalent(cloverFutureBuiltin->filePath,
-                                      sdkDir / "sdk" / "builtins" / "future-builtin.js"));
+                                      sdkDir / "builtins" / "future-builtin.js"));
 
     const auto cloverFutureSdk = EsmResolver::resolve("clover:future-feature", opts);
     CHECK(cloverFutureSdk.has_value());
-    CHECK(std::filesystem::equivalent(cloverFutureSdk->filePath, sdkDir / "sdk" / "future-feature.js"));
+    CHECK(std::filesystem::equivalent(cloverFutureSdk->filePath, sdkDir / "future-feature.js"));
 
     const auto sdkSharedWire = EsmResolver::resolve("@clovernt/sdk/shared/wire", opts);
     CHECK(sdkSharedWire.has_value());
@@ -188,7 +162,7 @@ void testSdkBuiltinsAndNodeBuiltins() {
     CHECK(headlessElectron.has_value());
     CHECK(headlessElectron->kind == EsmResolvedKind::SdkFile);
     CHECK(std::filesystem::equivalent(headlessElectron->filePath,
-                                      sdkDir / "sdk" / "builtins" / "electron-headless.js"));
+                                      coreDir / "framework" / "electron-headless.js"));
     const auto bareFs = EsmResolver::resolve("fs", opts);
     CHECK(bareFs.has_value());
     CHECK(bareFs->kind == EsmResolvedKind::BuiltinOrCjs);
@@ -299,15 +273,10 @@ void testPackageExportsImportsAndRelativeResolution() {
 } // namespace
 
 int main() {
-    try {
+    return CloverNT::Test::RunSuite("CloverEsmResolverTests", [] {
         testFileUrlRoundTripAndSecurity();
         testDeclaredFormatPrecedence();
         testSdkBuiltinsAndNodeBuiltins();
         testPackageExportsImportsAndRelativeResolution();
-        std::cout << "[OK] CloverEsmResolverTests passed (" << gAssertions << " assertions)\n";
-        return 0;
-    } catch (const std::exception& ex) {
-        std::cerr << "[FATAL] CloverEsmResolverTests failed: " << ex.what() << "\n";
-        return 1;
-    }
+    });
 }

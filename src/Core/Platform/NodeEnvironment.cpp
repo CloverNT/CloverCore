@@ -17,15 +17,15 @@ namespace {
         uv_thread_t           loopThread{};
     };
 
-    Holder& holder() {
-        static auto* instance = new Holder();
-        return *instance;
+    auto HolderInstance() -> Holder& {
+        static Holder instance{};
+        return instance;
     }
 
 } // namespace
 
 void NodeEnvironment::publish(const EnvironmentContext& context) {
-    auto& [mutex, env, isolate, require, coreDir, present, runnable, loopThread] = holder();
+    auto& [mutex, env, isolate, require, coreDir, present, runnable, loopThread] = HolderInstance();
     std::lock_guard lock(mutex);
     env     = context.env;
     isolate = context.isolate;
@@ -37,7 +37,7 @@ void NodeEnvironment::publish(const EnvironmentContext& context) {
 }
 
 void NodeEnvironment::clear() {
-    auto& [mutex, env, isolate, require, coreDir, present, runnable, loopThread] = holder();
+    auto& [mutex, env, isolate, require, coreDir, present, runnable, loopThread] = HolderInstance();
     std::lock_guard lock(mutex);
     if (present && isolate != nullptr) {
         const auto self = uv_thread_self();
@@ -53,25 +53,25 @@ void NodeEnvironment::clear() {
 }
 
 bool NodeEnvironment::isPresent() {
-    auto& [mutex, env, isolate, require, coreDir, present, runnable, loopThread] = holder();
+    auto& [mutex, env, isolate, require, coreDir, present, runnable, loopThread] = HolderInstance();
     std::lock_guard lock(mutex);
     return present;
 }
 
 bool NodeEnvironment::isRunnable() {
-    auto& [mutex, env, isolate, require, coreDir, present, runnable, loopThread] = holder();
+    auto& [mutex, env, isolate, require, coreDir, present, runnable, loopThread] = HolderInstance();
     std::lock_guard lock(mutex);
     return runnable;
 }
 
 void NodeEnvironment::markStopped() {
-    auto& [mutex, env, isolate, require, coreDir, present, runnable, loopThread] = holder();
+    auto& [mutex, env, isolate, require, coreDir, present, runnable, loopThread] = HolderInstance();
     std::lock_guard lock(mutex);
     runnable = false;
 }
 
 bool NodeEnvironment::current(EnvironmentContext& out) {
-    auto& [mutex, env, isolate, require, coreDir, present, runnable, loopThread] = holder();
+    auto& [mutex, env, isolate, require, coreDir, present, runnable, loopThread] = HolderInstance();
     std::lock_guard lock(mutex);
     if (!present || isolate == nullptr) {
         return false;

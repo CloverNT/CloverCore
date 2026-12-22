@@ -2,31 +2,31 @@
 
 #include <utility>
 
-namespace CloverNT::Core::Modules::bridge {
+namespace CloverNT::Core::Bindings {
 
 auto NtRecentApi::getList(std::optional<std::int32_t> count) const
         -> Alka::Promise<std::vector<Nt::RecentContactItem>> {
-    return futureToJsPromise(Nt::client().recent().getList(count.value_or(100)));
+    return FutureToJsPromise(Nt::Client().recent().getList(count.value_or(100)));
 }
 
-auto NtRecentApi::setPinned(Nt::Peer peer, const bool pinned) const -> Alka::Promise<void> {
-    return futureToJsPromise(Nt::client().recent().setPinned(std::move(peer), pinned));
+auto NtRecentApi::setPinned(Nt::Peer peer, const bool pinned) const -> Alka::Promise<> {
+    return FutureToJsPromise(Nt::Client().recent().setPinned(std::move(peer), pinned));
 }
 
-auto NtRecentApi::deleteRecentContact(Nt::Peer peer) const -> Alka::Promise<void> {
-    return futureToJsPromise(Nt::client().recent().deleteRecentContact(std::move(peer)));
+auto NtRecentApi::deleteRecentContact(Nt::Peer peer) const -> Alka::Promise<> {
+    return FutureToJsPromise(Nt::Client().recent().deleteRecentContact(std::move(peer)));
 }
 
-auto NtRecentApi::clearRecentContacts() const -> Alka::Promise<void> {
-    return futureToJsPromise(Nt::client().recent().clearRecentContacts());
+auto NtRecentApi::clearRecentContacts() const -> Alka::Promise<> {
+    return FutureToJsPromise(Nt::Client().recent().clearRecentContacts());
 }
 
-auto NtRecentApi::markRead(Nt::Peer peer) const -> Alka::Promise<void> {
-    return futureToJsPromise(Nt::client().recent().markRead(std::move(peer)));
+auto NtRecentApi::markRead(Nt::Peer peer) const -> Alka::Promise<> {
+    return FutureToJsPromise(Nt::Client().recent().markRead(std::move(peer)));
 }
 
 auto NtRecentApi::getUnreadCount() const -> Alka::Promise<std::int64_t> {
-    return futureToJsPromise(Nt::client().recent().getUnreadCount());
+    return FutureToJsPromise(Nt::Client().recent().getUnreadCount());
 }
 
-} // namespace CloverNT::Core::Modules::bridge
+} // namespace CloverNT::Core::Bindings

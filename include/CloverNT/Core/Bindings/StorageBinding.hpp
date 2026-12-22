@@ -1,4 +1,5 @@
 #pragma once
+
 #include <CloverNT/API/Storage/Collection.hpp>
 #include <CloverNT/API/Storage/PluginConfig.hpp>
 #include <CloverNT/API/Storage/PluginStorage.hpp>
@@ -17,11 +18,11 @@
 #include <variant>
 #include <vector>
 
-namespace CloverNT::Core::Modules::bridge {
+namespace CloverNT::Core::Bindings {
 
-using JsStorageBackend  = JsStringEnum<Storage::StorageBackend>;
-using JsSortOrder       = JsStringEnum<Storage::SortOrder>;
-using JsTransactionMode = JsStringEnum<Storage::TransactionMode>;
+using JsStorageBackend  = JsStringEnum<CloverNT::Storage::StorageBackend>;
+using JsSortOrder       = JsStringEnum<CloverNT::Storage::SortOrder>;
+using JsTransactionMode = JsStringEnum<CloverNT::Storage::TransactionMode>;
 
 struct StorageOpenOptionsDto {
     std::optional<JsStorageBackend> backend;
@@ -64,7 +65,7 @@ struct SqliteRunResultDto {
 
 class StorageCollectionApi : public Alka::Trackable {
 public:
-    explicit StorageCollectionApi(std::shared_ptr<Storage::RawCollection> collection) noexcept
+    explicit StorageCollectionApi(std::shared_ptr<CloverNT::Storage::RawCollection> collection) noexcept
         : mCollection(std::move(collection)) {}
 
     [[nodiscard]] auto name() const -> std::string;
@@ -100,19 +101,19 @@ public:
     [[nodiscard]] auto indexes() const -> std::vector<StorageIndexInfoDto>;
 
 private:
-    std::shared_ptr<Storage::RawCollection> mCollection;
+    std::shared_ptr<CloverNT::Storage::RawCollection> mCollection;
 };
 
 class SqliteDatabaseApi : public Alka::Trackable {
 public:
-    explicit SqliteDatabaseApi(std::shared_ptr<Storage::SqliteDatabase> db) noexcept : mDb(std::move(db)) {}
+    explicit SqliteDatabaseApi(std::shared_ptr<CloverNT::Storage::SqliteDatabase> db) noexcept : mDb(std::move(db)) {}
 
-    void setDatabase(std::shared_ptr<Storage::SqliteDatabase> db) noexcept {
+    void setDatabase(std::shared_ptr<CloverNT::Storage::SqliteDatabase> db) noexcept {
         std::lock_guard lock(mMutex);
         mDb = std::move(db);
     }
 
-    [[nodiscard]] auto database() const -> std::shared_ptr<Storage::SqliteDatabase> {
+    [[nodiscard]] auto database() const -> std::shared_ptr<CloverNT::Storage::SqliteDatabase> {
         std::lock_guard lock(mMutex);
         return mDb;
     }
@@ -141,15 +142,15 @@ public:
 
 private:
     mutable std::mutex                       mMutex;
-    std::shared_ptr<Storage::SqliteDatabase> mDb;
+    std::shared_ptr<CloverNT::Storage::SqliteDatabase> mDb;
 };
 
 class PluginStorageApi : public Alka::Trackable {
 public:
-    explicit PluginStorageApi(std::shared_ptr<Storage::PluginStorage> storage) noexcept
+    explicit PluginStorageApi(std::shared_ptr<CloverNT::Storage::PluginStorage> storage) noexcept
         : mStorage(std::move(storage)) {}
 
-    [[nodiscard]] auto underlying() const noexcept -> const std::shared_ptr<Storage::PluginStorage>& {
+    [[nodiscard]] auto underlying() const noexcept -> const std::shared_ptr<CloverNT::Storage::PluginStorage>& {
         return mStorage;
     }
 
@@ -182,7 +183,7 @@ public:
     [[nodiscard]] auto sqlite() -> SqliteDatabaseApi*;
 
 private:
-    std::shared_ptr<Storage::PluginStorage>                                mStorage;
+    std::shared_ptr<CloverNT::Storage::PluginStorage>                                mStorage;
     mutable std::mutex                                                     mSubApisMutex;
     std::unordered_map<std::string, std::unique_ptr<StorageCollectionApi>> mCollections;
     std::unique_ptr<SqliteDatabaseApi>                                     mSqliteApi;
@@ -190,7 +191,7 @@ private:
 
 class PluginConfigApi : public Alka::Trackable {
 public:
-    PluginConfigApi(std::shared_ptr<Storage::RawPluginConfig> config,
+    PluginConfigApi(std::shared_ptr<CloverNT::Storage::RawPluginConfig> config,
                     std::optional<Reflect::BridgeValue>       defaults = std::nullopt) noexcept
         : mConfig(std::move(config)), mDefaults(std::move(defaults)) {}
 
@@ -207,75 +208,75 @@ public:
     void               save();
 
 private:
-    std::shared_ptr<Storage::RawPluginConfig> mConfig;
+    std::shared_ptr<CloverNT::Storage::RawPluginConfig> mConfig;
     std::optional<Reflect::BridgeValue>       mDefaults;
 };
 
-} // namespace CloverNT::Core::Modules::bridge
+} // namespace CloverNT::Core::Bindings
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::StorageOpenOptionsDto>
-    : Record<CloverNT::Core::Modules::bridge::StorageOpenOptionsDto, "StorageOpenOptions"> {
-    using T                   = CloverNT::Core::Modules::bridge::StorageOpenOptionsDto;
+struct Alka::Bind<CloverNT::Core::Bindings::StorageOpenOptionsDto>
+    : Record<CloverNT::Core::Bindings::StorageOpenOptionsDto, "StorageOpenOptions"> {
+    using T                   = CloverNT::Core::Bindings::StorageOpenOptionsDto;
     static constexpr auto doc = "Options for opening or switching a plugin storage instance.";
     static constexpr auto members =
             Alka::members(Alka::prop<&T::backend>(), Alka::prop<&T::path>(), Alka::prop<&T::autoMigrate>());
 };
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::StorageSortFieldDto>
-    : Record<CloverNT::Core::Modules::bridge::StorageSortFieldDto, "StorageSortField"> {
-    using T                       = CloverNT::Core::Modules::bridge::StorageSortFieldDto;
+struct Alka::Bind<CloverNT::Core::Bindings::StorageSortFieldDto>
+    : Record<CloverNT::Core::Bindings::StorageSortFieldDto, "StorageSortField"> {
+    using T                       = CloverNT::Core::Bindings::StorageSortFieldDto;
     static constexpr auto doc     = "Single field ordering specification for collection queries.";
     static constexpr auto members = Alka::members(Alka::prop<&T::field>(), Alka::prop<&T::order>());
 };
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::StorageFindOptionsDto>
-    : Record<CloverNT::Core::Modules::bridge::StorageFindOptionsDto, "StorageFindOptions"> {
-    using T                   = CloverNT::Core::Modules::bridge::StorageFindOptionsDto;
+struct Alka::Bind<CloverNT::Core::Bindings::StorageFindOptionsDto>
+    : Record<CloverNT::Core::Bindings::StorageFindOptionsDto, "StorageFindOptions"> {
+    using T                   = CloverNT::Core::Bindings::StorageFindOptionsDto;
     static constexpr auto doc = "Sorting and pagination options for collection queries.";
     static constexpr auto members =
             Alka::members(Alka::prop<&T::sort>(), Alka::prop<&T::limit>(), Alka::prop<&T::offset>());
 };
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::StorageIndexOptionsDto>
-    : Record<CloverNT::Core::Modules::bridge::StorageIndexOptionsDto, "StorageIndexOptions"> {
-    using T                       = CloverNT::Core::Modules::bridge::StorageIndexOptionsDto;
+struct Alka::Bind<CloverNT::Core::Bindings::StorageIndexOptionsDto>
+    : Record<CloverNT::Core::Bindings::StorageIndexOptionsDto, "StorageIndexOptions"> {
+    using T                       = CloverNT::Core::Bindings::StorageIndexOptionsDto;
     static constexpr auto doc     = "Options for creating a secondary index on a collection field.";
     static constexpr auto members = Alka::members(Alka::prop<&T::unique>());
 };
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::StorageIndexInfoDto>
-    : Record<CloverNT::Core::Modules::bridge::StorageIndexInfoDto, "StorageIndexInfo"> {
-    using T                   = CloverNT::Core::Modules::bridge::StorageIndexInfoDto;
+struct Alka::Bind<CloverNT::Core::Bindings::StorageIndexInfoDto>
+    : Record<CloverNT::Core::Bindings::StorageIndexInfoDto, "StorageIndexInfo"> {
+    using T                   = CloverNT::Core::Bindings::StorageIndexInfoDto;
     static constexpr auto doc = "Metadata describing an index on a storage collection.";
     static constexpr auto members =
             Alka::members(Alka::prop<&T::name>(), Alka::prop<&T::field>(), Alka::prop<&T::unique>());
 };
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::StorageUpdateResultDto>
-    : Record<CloverNT::Core::Modules::bridge::StorageUpdateResultDto, "StorageUpdateResult"> {
-    using T                       = CloverNT::Core::Modules::bridge::StorageUpdateResultDto;
+struct Alka::Bind<CloverNT::Core::Bindings::StorageUpdateResultDto>
+    : Record<CloverNT::Core::Bindings::StorageUpdateResultDto, "StorageUpdateResult"> {
+    using T                       = CloverNT::Core::Bindings::StorageUpdateResultDto;
     static constexpr auto doc     = "Summary counts returned by collection update operations.";
     static constexpr auto members = Alka::members(Alka::prop<&T::matchedCount>(), Alka::prop<&T::modifiedCount>());
 };
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::SqliteRunResultDto>
-    : Record<CloverNT::Core::Modules::bridge::SqliteRunResultDto, "SqliteRunResult"> {
-    using T                       = CloverNT::Core::Modules::bridge::SqliteRunResultDto;
+struct Alka::Bind<CloverNT::Core::Bindings::SqliteRunResultDto>
+    : Record<CloverNT::Core::Bindings::SqliteRunResultDto, "SqliteRunResult"> {
+    using T                       = CloverNT::Core::Bindings::SqliteRunResultDto;
     static constexpr auto doc     = "Outcome of a parameterized SQLite write statement.";
     static constexpr auto members = Alka::members(Alka::prop<&T::changes>(), Alka::prop<&T::lastInsertRowid>());
 };
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::StorageCollectionApi>
-    : Class<CloverNT::Core::Modules::bridge::StorageCollectionApi, "StorageCollection"> {
-    using C                       = CloverNT::Core::Modules::bridge::StorageCollectionApi;
+struct Alka::Bind<CloverNT::Core::Bindings::StorageCollectionApi>
+    : Class<CloverNT::Core::Bindings::StorageCollectionApi, "StorageCollection"> {
+    using C                       = CloverNT::Core::Bindings::StorageCollectionApi;
     static constexpr auto doc     = "Schema-free document collection supporting unified CRUD across SQLite and JSON.";
     static constexpr auto members = Alka::members(Alka::prop<"name", &C::name>(readonly),
                                                   Alka::method<&C::insert>(arg("doc")),
@@ -300,9 +301,9 @@ struct Alka::Bind<CloverNT::Core::Modules::bridge::StorageCollectionApi>
 };
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::SqliteDatabaseApi>
-    : Class<CloverNT::Core::Modules::bridge::SqliteDatabaseApi, "SqliteDatabase"> {
-    using D                       = CloverNT::Core::Modules::bridge::SqliteDatabaseApi;
+struct Alka::Bind<CloverNT::Core::Bindings::SqliteDatabaseApi>
+    : Class<CloverNT::Core::Bindings::SqliteDatabaseApi, "SqliteDatabase"> {
+    using D                       = CloverNT::Core::Bindings::SqliteDatabaseApi;
     static constexpr auto doc     = "Direct parameterized SQLite database handle.";
     static constexpr auto members = Alka::members(Alka::prop<"path", &D::filePath>(readonly),
                                                   Alka::prop<"open", &D::isOpen>(readonly),
@@ -317,9 +318,9 @@ struct Alka::Bind<CloverNT::Core::Modules::bridge::SqliteDatabaseApi>
 };
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::PluginStorageApi>
-    : Class<CloverNT::Core::Modules::bridge::PluginStorageApi, "PluginStorage"> {
-    using S                       = CloverNT::Core::Modules::bridge::PluginStorageApi;
+struct Alka::Bind<CloverNT::Core::Bindings::PluginStorageApi>
+    : Class<CloverNT::Core::Bindings::PluginStorageApi, "PluginStorage"> {
+    using S                       = CloverNT::Core::Bindings::PluginStorageApi;
     static constexpr auto doc     = "Unified persistent key-value and document collection storage scoped to a plugin.";
     static constexpr auto members = Alka::members(Alka::prop<"path", &S::filePath>(readonly),
                                                   Alka::prop<"backend", &S::backend>(readonly),
@@ -344,9 +345,9 @@ struct Alka::Bind<CloverNT::Core::Modules::bridge::PluginStorageApi>
 };
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::PluginConfigApi>
-    : Class<CloverNT::Core::Modules::bridge::PluginConfigApi, "PluginConfig"> {
-    using C                       = CloverNT::Core::Modules::bridge::PluginConfigApi;
+struct Alka::Bind<CloverNT::Core::Bindings::PluginConfigApi>
+    : Class<CloverNT::Core::Bindings::PluginConfigApi, "PluginConfig"> {
+    using C                       = CloverNT::Core::Bindings::PluginConfigApi;
     static constexpr auto doc     = "Persistent JSON configuration store scoped to a plugin.";
     static constexpr auto members = Alka::members(Alka::prop<"path", &C::filePath>(readonly),
                                                   Alka::method<&C::all>(),

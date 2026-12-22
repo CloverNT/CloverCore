@@ -7,11 +7,6 @@
 #include <CloverNT/API/Macros.hpp>
 #include <CloverNT/API/Plugin/Plugin.hpp>
 
-namespace CloverNT::Core::Modules {
-class PluginRuntime;
-class JsRuntime;
-} // namespace CloverNT::Core::Modules
-
 namespace CloverNT::Plugin {
 
 class CloverNT_API JsPlugin : public Plugin {
@@ -35,8 +30,7 @@ private:
     std::optional<std::filesystem::path> mRendererEntry;
 
     friend class PluginManager;
-    friend class Core::Modules::PluginRuntime;
-    friend class Core::Modules::JsRuntime;
+    friend struct Detail::PluginAccess;
 };
 
 using JsPluginPtr = std::shared_ptr<JsPlugin>;

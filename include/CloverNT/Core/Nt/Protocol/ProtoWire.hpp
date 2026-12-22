@@ -1,5 +1,8 @@
 #pragma once
+
 #include <CloverNT/API/Expected.hpp>
+#include <CloverNT/Core/Utils/Compression.hpp>
+#include <CloverNT/Core/Utils/Crypto.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -9,7 +12,7 @@
 #include <string_view>
 #include <vector>
 
-namespace CloverNT::Core::NtEngine {
+namespace CloverNT::Core::Nt {
 
 enum class WireType : std::uint8_t {
     Varint          = 0,
@@ -106,17 +109,17 @@ struct OidbEnvelope {
     std::string               errorMsg;
 };
 
-[[nodiscard]] auto encodeOidbPacket(std::uint32_t                 cmd,
+[[nodiscard]] auto EncodeOidbPacket(std::uint32_t                 cmd,
                                     std::uint32_t                 serviceType,
                                     std::span<const std::uint8_t> body,
                                     std::string_view              clientVersion = {}) -> std::vector<std::uint8_t>;
 
-[[nodiscard]] auto decodeOidbPacket(std::span<const std::uint8_t> raw) -> Expected<OidbEnvelope>;
+[[nodiscard]] auto DecodeOidbPacket(std::span<const std::uint8_t> raw) -> Expected<OidbEnvelope>;
 
-[[nodiscard]] auto crc32Checksum(std::span<const std::uint8_t> data) noexcept -> std::uint32_t;
-[[nodiscard]] auto gzipCompress(std::span<const std::uint8_t> data) -> std::vector<std::uint8_t>;
-[[nodiscard]] auto deflateDecompress(std::span<const std::uint8_t> data) -> Expected<std::vector<std::uint8_t>>;
-[[nodiscard]] auto zlibDecompress(std::span<const std::uint8_t> data) -> Expected<std::vector<std::uint8_t>>;
-[[nodiscard]] auto gzipDecompress(std::span<const std::uint8_t> data) -> Expected<std::vector<std::uint8_t>>;
+using Core::Utils::Crc32;
+using Core::Utils::DeflateDecompress;
+using Core::Utils::GzipCompress;
+using Core::Utils::GzipDecompress;
+using Core::Utils::ZlibDecompress;
 
-} // namespace CloverNT::Core::NtEngine
+} // namespace CloverNT::Core::Nt

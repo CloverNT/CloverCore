@@ -1,13 +1,19 @@
 #pragma once
+
 #include <CloverNT/Core/Bindings/Nt/AuthBinding.hpp>
 #include <CloverNT/Core/Bindings/Nt/CommonBinding.hpp>
+#include <CloverNT/Core/Bindings/Nt/ContentBinding.hpp>
 #include <CloverNT/Core/Bindings/Nt/EmojiBinding.hpp>
-#include <CloverNT/Core/Bindings/Nt/ExtendedBinding.hpp>
 #include <CloverNT/Core/Bindings/Nt/FileBinding.hpp>
 #include <CloverNT/Core/Bindings/Nt/FriendBinding.hpp>
 #include <CloverNT/Core/Bindings/Nt/GroupBinding.hpp>
-#include <CloverNT/Core/Bindings/Nt/MsgBinding.hpp>
+#include <CloverNT/Core/Bindings/Nt/MessageBinding.hpp>
+#include <CloverNT/Core/Bindings/Nt/OcrBinding.hpp>
 #include <CloverNT/Core/Bindings/Nt/RecentBinding.hpp>
+#include <CloverNT/Core/Bindings/Nt/RobotGuildBinding.hpp>
+#include <CloverNT/Core/Bindings/Nt/SearchBinding.hpp>
+#include <CloverNT/Core/Bindings/Nt/SettingBinding.hpp>
+#include <CloverNT/Core/Bindings/Nt/TransferBinding.hpp>
 #include <CloverNT/Core/Bindings/Nt/UserBinding.hpp>
 #include <CloverNT/Core/Bindings/Nt/VasBinding.hpp>
 
@@ -16,7 +22,7 @@
 #include <string>
 #include <vector>
 
-namespace CloverNT::Core::Modules::bridge {
+namespace CloverNT::Core::Bindings {
 
 class NtSystemApi : public Alka::Trackable {
 public:
@@ -57,8 +63,8 @@ public:
     [[nodiscard]] auto ticket() noexcept -> NtTicketApi& {
         return mTicket;
     }
-    [[nodiscard]] auto msg() noexcept -> NtMsgApi& {
-        return mMsg;
+    [[nodiscard]] auto message() noexcept -> NtMessageApi& {
+        return mMessage;
     }
     [[nodiscard]] auto richMedia() noexcept -> NtRichMediaApi& {
         return mRichMedia;
@@ -87,6 +93,9 @@ public:
     [[nodiscard]] auto emoji() noexcept -> NtEmojiApi& {
         return mEmoji;
     }
+    [[nodiscard]] auto ocr() noexcept -> NtOcrApi& {
+        return mOcr;
+    }
     [[nodiscard]] auto search() noexcept -> NtSearchApi& {
         return mSearch;
     }
@@ -105,8 +114,8 @@ public:
     [[nodiscard]] auto setting() noexcept -> NtSettingApi& {
         return mSetting;
     }
-    [[nodiscard]] auto storage() noexcept -> NtStorageApi& {
-        return mStorage;
+    [[nodiscard]] auto cache() noexcept -> NtCacheCleanApi& {
+        return mCache;
     }
     [[nodiscard]] auto robot() noexcept -> NtRobotApi& {
         return mRobot;
@@ -132,7 +141,7 @@ public:
 private:
     NtAuthApi          mAuth{};
     NtTicketApi        mTicket{};
-    NtMsgApi           mMsg{};
+    NtMessageApi       mMessage{};
     NtRichMediaApi     mRichMedia{};
     NtGroupApi         mGroup{};
     NtFriendApi        mFriend{};
@@ -142,25 +151,25 @@ private:
     NtRecentApi        mRecent{};
     NtAvatarApi        mAvatar{};
     NtEmojiApi         mEmoji{};
+    NtOcrApi           mOcr{};
     NtSearchApi        mSearch{};
     NtCollectionApi    mCollection{};
     NtAlbumApi         mAlbum{};
     NtFileAssistantApi mFileAssistant{};
     NtFlashTransferApi mFlashTransfer{};
     NtSettingApi       mSetting{};
-    NtStorageApi       mStorage{};
+    NtCacheCleanApi    mCache{};
     NtRobotApi         mRobot{};
     NtGuildApi         mGuild{};
     NtVasApi           mVas{};
     NtSystemApi        mSystem{};
 };
 
-} // namespace CloverNT::Core::Modules::bridge
+} // namespace CloverNT::Core::Bindings
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::NtSystemApi>
-    : Class<CloverNT::Core::Modules::bridge::NtSystemApi, "NtSystemApi"> {
-    using S = CloverNT::Core::Modules::bridge::NtSystemApi;
+struct Alka::Bind<CloverNT::Core::Bindings::NtSystemApi> : Class<CloverNT::Core::Bindings::NtSystemApi, "NtSystemApi"> {
+    using S = CloverNT::Core::Bindings::NtSystemApi;
     static constexpr auto doc =
             "QQNT runtime status, version, server clock, file hash, and controlled OIDB/MSF gateway.";
     static constexpr auto members =
@@ -179,15 +188,14 @@ struct Alka::Bind<CloverNT::Core::Modules::bridge::NtSystemApi>
 };
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::NtClientApi>
-    : Class<CloverNT::Core::Modules::bridge::NtClientApi, "NtClientApi"> {
-    using C                   = CloverNT::Core::Modules::bridge::NtClientApi;
+struct Alka::Bind<CloverNT::Core::Bindings::NtClientApi> : Class<CloverNT::Core::Bindings::NtClientApi, "NtClientApi"> {
+    using C                   = CloverNT::Core::Bindings::NtClientApi;
     static constexpr auto doc = "Unified high-level QQNT client API shared across desktop and headless runtimes.";
     static constexpr auto members =
             Alka::members(Alka::method<&C::isReady>(),
                           Alka::prop<"auth", &C::auth>(),
                           Alka::prop<"ticket", &C::ticket>(),
-                          Alka::prop<"msg", &C::msg>(),
+                          Alka::prop<"message", &C::message>(),
                           Alka::prop<"richMedia", &C::richMedia>(),
                           Alka::prop<"group", &C::group>(),
                           Alka::prop<"friend", &C::friendApi>(),
@@ -197,13 +205,14 @@ struct Alka::Bind<CloverNT::Core::Modules::bridge::NtClientApi>
                           Alka::prop<"recent", &C::recent>(),
                           Alka::prop<"avatar", &C::avatar>(),
                           Alka::prop<"emoji", &C::emoji>(),
+                          Alka::prop<"ocr", &C::ocr>(),
                           Alka::prop<"search", &C::search>(),
                           Alka::prop<"collection", &C::collection>(),
                           Alka::prop<"album", &C::album>(),
                           Alka::prop<"fileAssistant", &C::fileAssistant>(),
                           Alka::prop<"flashTransfer", &C::flashTransfer>(),
                           Alka::prop<"setting", &C::setting>(),
-                          Alka::prop<"storage", &C::storage>(),
+                          Alka::prop<"cache", &C::cache>(),
                           Alka::prop<"robot", &C::robot>(),
                           Alka::prop<"guild", &C::guild>(),
                           Alka::prop<"vas", &C::vas>(),

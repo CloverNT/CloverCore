@@ -5,23 +5,11 @@
 #include <cstdint>
 #include <string_view>
 
-namespace CloverNT::Core::Modules {
-class EventRuntime;
-} // namespace CloverNT::Core::Modules
-
-namespace CloverNT::Core::Event {
-struct PacketBridgeAccess;
-} // namespace CloverNT::Core::Event
-
-namespace CloverNT::Core::Platform {
-struct DllEventSourceAccess;
-} // namespace CloverNT::Core::Platform
-
-namespace CloverNT::Core::NtEngine {
-struct NtEventRouterAccess;
-} // namespace CloverNT::Core::NtEngine
-
 namespace CloverNT::Event {
+
+namespace Detail {
+    struct KernelPublishAccess;
+} // namespace Detail
 
 enum class EventPriority : std::int8_t {
     Monitor = -128,
@@ -119,10 +107,7 @@ private:
 class KernelPublishToken final {
     constexpr KernelPublishToken() noexcept = default;
 
-    friend class Core::Modules::EventRuntime;
-    friend struct Core::Event::PacketBridgeAccess;
-    friend struct Core::Platform::DllEventSourceAccess;
-    friend struct Core::NtEngine::NtEventRouterAccess;
+    friend struct Detail::KernelPublishAccess;
 };
 
 template <Reflect::FixedString Topic,

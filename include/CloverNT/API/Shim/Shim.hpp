@@ -59,6 +59,10 @@ struct BindOptions {
     bool             strict{false};
 };
 
+using AdapterBuilder = auto (*)(void* targetAddress) noexcept -> void*;
+
+#if !defined(CloverNT_HEADLESS_MODE)
+
 class CloverNT_API UnresolvedSymbolException final : public Exception {
 public:
     UnresolvedSymbolException(std::string moduleName, std::string symbol, std::string demangled);
@@ -79,31 +83,31 @@ private:
     std::string mDemangled;
 };
 
-using AdapterBuilder = auto (*)(void* targetAddress) noexcept -> void*;
+CloverNT_API void Initialize();
+CloverNT_API void RefreshExports();
 
-CloverNT_API void initialize();
-CloverNT_API void refreshExports();
+CloverNT_API void RegisterAlias(std::span<const std::string_view> equivalentSymbols);
+CloverNT_API void RegisterAlias(std::initializer_list<std::string_view> equivalentSymbols);
 
-CloverNT_API void registerAlias(std::span<const std::string_view> equivalentSymbols);
-CloverNT_API void registerAlias(std::initializer_list<std::string_view> equivalentSymbols);
+CloverNT_API void RegisterAdapter(std::string_view fromSymbol, std::string_view toSymbol, AdapterBuilder builder);
 
-CloverNT_API void registerAdapter(std::string_view fromSymbol, std::string_view toSymbol, AdapterBuilder builder);
-
-[[nodiscard]] CloverNT_API auto lookup(std::string_view symbol) -> ResolutionResult;
-[[nodiscard]] CloverNT_API auto resolve(std::string_view symbol) -> void*;
+[[nodiscard]] CloverNT_API auto Lookup(std::string_view symbol) -> ResolutionResult;
+[[nodiscard]] CloverNT_API auto Resolve(std::string_view symbol) -> void*;
 
 template <typename FnPtr>
     requires std::is_pointer_v<FnPtr>
-[[nodiscard]] auto resolve(const std::string_view symbol) -> FnPtr {
-    return reinterpret_cast<FnPtr>(resolve(symbol));
+[[nodiscard]] auto Resolve(const std::string_view symbol) -> FnPtr {
+    return reinterpret_cast<FnPtr>(Resolve(symbol));
 }
 
-[[nodiscard]] CloverNT_API auto demangle(std::string_view symbol) -> std::string;
-[[nodiscard]] CloverNT_API auto canonicalize(std::string_view symbolOrSignature) -> std::string;
+[[nodiscard]] CloverNT_API auto Demangle(std::string_view symbol) -> std::string;
+[[nodiscard]] CloverNT_API auto Canonicalize(std::string_view symbolOrSignature) -> std::string;
 
-[[nodiscard]] CloverNT_API auto bindModule(ModuleHandle module, BindOptions const& options = {})
+[[nodiscard]] CloverNT_API auto BindModule(ModuleHandle module, BindOptions const& options = {})
         -> Expected<BindReport>;
 
-[[nodiscard]] CloverNT_API auto verifyIsolateAbi(v8::Isolate* isolate) -> Expected<void>;
+[[nodiscard]] CloverNT_API auto VerifyIsolateAbi(v8::Isolate* isolate) -> Expected<void>;
+
+#endif // !defined(CloverNT_HEADLESS_MODE)
 
 } // namespace CloverNT::Shim

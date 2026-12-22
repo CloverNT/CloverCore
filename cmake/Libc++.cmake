@@ -1,11 +1,25 @@
-cmake_minimum_required(VERSION 3.20)
+include_guard(GLOBAL)
+
+add_library(CloverLibcxx INTERFACE)
+add_library(CloverNT::Libcxx ALIAS CloverLibcxx)
 
 if (APPLE)
     function(target_use_libcxx target)
     endfunction()
-    macro(use_libcxx_globally)
-    endmacro()
     return()
+endif ()
+
+if (NOT DEFINED LIBCXX_GITHUB_REPO)
+    set(LIBCXX_GITHUB_REPO "CloverNT/libcxx-build")
+endif ()
+if (NOT DEFINED LIBCXX_ABI_NAMESPACE)
+    set(LIBCXX_ABI_NAMESPACE "__Cr")
+endif ()
+if (NOT DEFINED LIBCXX_ARCH)
+    set(LIBCXX_ARCH "${CLOVER_ARCH_SLUG}")
+endif ()
+if (NOT DEFINED LIBCXX_LINK_TYPE)
+    set(LIBCXX_LINK_TYPE "static")
 endif ()
 
 function(_libcxx_query_github_release repo version arch abi_ns out_url out_tag)
@@ -93,24 +107,6 @@ macro(_libcxx_auto_download)
     if (NOT DEFINED LIBCXX_UPDATE)
         set(LIBCXX_UPDATE OFF)
     endif ()
-    if (NOT DEFINED LIBCXX_ABI_NAMESPACE)
-        set(LIBCXX_ABI_NAMESPACE "__1")
-    endif ()
-    if (NOT DEFINED LIBCXX_ARCH)
-        if (CMAKE_GENERATOR_PLATFORM)
-            set(_libcxx_arch_raw "${CMAKE_GENERATOR_PLATFORM}")
-        elseif (CMAKE_SYSTEM_PROCESSOR)
-            set(_libcxx_arch_raw "${CMAKE_SYSTEM_PROCESSOR}")
-        else ()
-            set(_libcxx_arch_raw "${CMAKE_HOST_SYSTEM_PROCESSOR}")
-        endif ()
-        string(TOLOWER "${_libcxx_arch_raw}" _libcxx_arch_lower)
-        if (_libcxx_arch_lower MATCHES "arm64|aarch64")
-            set(LIBCXX_ARCH "arm64")
-        else ()
-            set(LIBCXX_ARCH "x64")
-        endif ()
-    endif ()
     file(MAKE_DIRECTORY "${LIBCXX_DOWNLOAD_DIR}")
 
     set(_cache_key "${LIBCXX_ARCH}-${LIBCXX_ABI_NAMESPACE}")
@@ -157,17 +153,6 @@ macro(_libcxx_auto_download)
     endif ()
 endmacro()
 
-
-if (NOT DEFINED LIBCXX_ROOT)
-    get_filename_component(_use_libcxx_dir "${CMAKE_CURRENT_LIST_FILE}" DIRECTORY)
-    get_filename_component(_use_libcxx_parent "${_use_libcxx_dir}/.." ABSOLUTE)
-    if (EXISTS "${_use_libcxx_parent}/include/c++/v1/__config")
-        set(LIBCXX_ROOT "${_use_libcxx_parent}")
-    endif ()
-    unset(_use_libcxx_dir)
-    unset(_use_libcxx_parent)
-endif ()
-
 if ((NOT DEFINED LIBCXX_ROOT OR NOT EXISTS "${LIBCXX_ROOT}/include/c++/v1/__config")
         AND DEFINED LIBCXX_GITHUB_REPO)
     _libcxx_auto_download()
@@ -178,109 +163,67 @@ if (NOT DEFINED LIBCXX_ROOT OR NOT EXISTS "${LIBCXX_ROOT}/include/c++/v1/__confi
             "[Libc++] LIBCXX_ROOT is not set or invalid.\n"
             "Either:\n"
             "  -DLIBCXX_ROOT=path/to/libcxx-<platform>-x64\n"
-            "  -DLIBCXX_GITHUB_REPO=owner/repo          (auto-download)\n"
-            "  -DLIBCXX_GITHUB_REPO=owner/repo -DLIBCXX_VERSION=v20.1.6")
+            "  -DLIBCXX_GITHUB_REPO=owner/repo")
 endif ()
 
 file(TO_CMAKE_PATH "${LIBCXX_ROOT}" LIBCXX_ROOT)
 
-if (NOT DEFINED LIBCXX_LINK_TYPE)
-    set(LIBCXX_LINK_TYPE "static")
-endif ()
-
 if (NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     message(FATAL_ERROR
-            "[Libc++] libc++ requires Clang.  "
-            "Current compiler: ${CMAKE_CXX_COMPILER_ID} (${CMAKE_CXX_COMPILER})\n"
-            "Use one of:\n"
-            "  cmake -DCMAKE_CXX_COMPILER=clang-cl ...   (MSVC-compatible, ships with Visual Studio)\n"
-            "  cmake -DCMAKE_CXX_COMPILER=clang++ ...     (GNU-style)")
-endif ()
-
-if (CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
-    set(_LIBCXX_COMPILER "clang-cl")
-else ()
-    set(_LIBCXX_COMPILER "clang")
+            "[Libc++] libc++ requires Clang (current: ${CMAKE_CXX_COMPILER_ID}).\n"
+            "Use -DCMAKE_CXX_COMPILER=clang-cl (Windows) or clang++ (Linux).")
 endif ()
 
 set(_LIBCXX_CFG "$<IF:$<CONFIG:Debug>,Debug,Release>")
 
-function(target_use_libcxx target)
-    if (_LIBCXX_COMPILER STREQUAL "clang-cl")
-        target_compile_options(${target} PRIVATE
-                "SHELL:/clang:-nostdinc++"
-                "/I${LIBCXX_ROOT}/include/c++/v1")
-    else ()
-        target_compile_options(${target} PRIVATE
-                -nostdinc++
-                "-I${LIBCXX_ROOT}/include/c++/v1")
+if (CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+    target_compile_options(CloverLibcxx INTERFACE
+            $<$<COMPILE_LANGUAGE:CXX>:SHELL:/clang:-nostdinc++>
+            "$<$<COMPILE_LANGUAGE:CXX>:/I${LIBCXX_ROOT}/include/c++/v1>")
+    if (WIN32 AND NOT EXISTS "${LIBCXX_ROOT}/include/c++/v1/generator")
+        file(WRITE "${CMAKE_BINARY_DIR}/_libcxx_guard/generator" "// <generator> unavailable in prebuilt libc++\n")
+        target_include_directories(CloverLibcxx SYSTEM INTERFACE "${CMAKE_BINARY_DIR}/_libcxx_guard")
     endif ()
-
-    target_compile_definitions(${target} PRIVATE _LIBCPP_NO_AUTO_LINK)
-
-    target_link_directories(${target} PRIVATE
-            "${LIBCXX_ROOT}/lib/${_LIBCXX_CFG}")
-
-    if (_LIBCXX_COMPILER STREQUAL "clang-cl")
-        target_compile_definitions(${target} PRIVATE _CRT_STDIO_ISO_WIDE_SPECIFIERS)
-        target_link_options(${target} PRIVATE
-                "/DEFAULTLIB:msvcprt$<$<CONFIG:Debug>:d>")
-        if (LIBCXX_LINK_TYPE STREQUAL "shared")
-            target_link_libraries(${target} PRIVATE libc++.lib)
-        else ()
-            target_compile_definitions(${target} PRIVATE
-                    _LIBCPP_DISABLE_VISIBILITY_ANNOTATIONS)
-            target_link_libraries(${target} PRIVATE libc++_static.lib)
-        endif ()
+    target_compile_definitions(CloverLibcxx INTERFACE
+            $<$<COMPILE_LANGUAGE:CXX>:_LIBCPP_NO_AUTO_LINK>
+            $<$<COMPILE_LANGUAGE:CXX>:_CRT_STDIO_ISO_WIDE_SPECIFIERS>)
+    target_link_directories(CloverLibcxx INTERFACE "${LIBCXX_ROOT}/lib/${_LIBCXX_CFG}")
+    target_link_options(CloverLibcxx INTERFACE "/DEFAULTLIB:msvcprt$<$<CONFIG:Debug>:d>")
+    if (LIBCXX_LINK_TYPE STREQUAL "shared")
+        target_link_libraries(CloverLibcxx INTERFACE libc++.lib)
     else ()
-        target_link_options(${target} PRIVATE -nostdlib++)
-        if (LIBCXX_LINK_TYPE STREQUAL "shared")
-            target_link_libraries(${target} PRIVATE c++ c++abi)
-            target_link_options(${target} PRIVATE
-                    "LINKER:-rpath,${LIBCXX_ROOT}/lib/${_LIBCXX_CFG}")
+        target_compile_definitions(CloverLibcxx INTERFACE
+                $<$<COMPILE_LANGUAGE:CXX>:_LIBCPP_DISABLE_VISIBILITY_ANNOTATIONS>)
+        target_link_libraries(CloverLibcxx INTERFACE libc++_static.lib)
+    endif ()
+else ()
+    target_compile_options(CloverLibcxx INTERFACE
+            $<$<COMPILE_LANGUAGE:CXX>:-nostdinc++>
+            "$<$<COMPILE_LANGUAGE:CXX>:-I${LIBCXX_ROOT}/include/c++/v1>")
+    target_compile_definitions(CloverLibcxx INTERFACE
+            $<$<COMPILE_LANGUAGE:CXX>:_LIBCPP_NO_AUTO_LINK>)
+    target_link_directories(CloverLibcxx INTERFACE "${LIBCXX_ROOT}/lib/${_LIBCXX_CFG}")
+    target_link_options(CloverLibcxx INTERFACE -nostdlib++)
+    if (LIBCXX_LINK_TYPE STREQUAL "shared")
+        target_link_libraries(CloverLibcxx INTERFACE c++ c++abi)
+        target_link_options(CloverLibcxx INTERFACE "LINKER:-rpath,${LIBCXX_ROOT}/lib/${_LIBCXX_CFG}")
+    else ()
+        target_compile_definitions(CloverLibcxx INTERFACE
+                $<$<COMPILE_LANGUAGE:CXX>:_LIBCPP_DISABLE_VISIBILITY_ANNOTATIONS>)
+        target_link_libraries(CloverLibcxx INTERFACE
+                "${LIBCXX_ROOT}/lib/${_LIBCXX_CFG}/libc++.a"
+                "${LIBCXX_ROOT}/lib/${_LIBCXX_CFG}/libc++abi.a")
+    endif ()
+    target_link_libraries(CloverLibcxx INTERFACE pthread dl)
+endif ()
+
+function(target_use_libcxx target)
+    if (TARGET ${target})
+        get_target_property(_tgt_type ${target} TYPE)
+        if (_tgt_type STREQUAL "INTERFACE_LIBRARY")
+            target_link_libraries(${target} INTERFACE CloverNT::Libcxx)
         else ()
-            target_compile_definitions(${target} PRIVATE
-                    _LIBCPP_DISABLE_VISIBILITY_ANNOTATIONS)
-            target_link_libraries(${target} PRIVATE
-                    "${LIBCXX_ROOT}/lib/${_LIBCXX_CFG}/libc++.a"
-                    "${LIBCXX_ROOT}/lib/${_LIBCXX_CFG}/libc++abi.a")
+            target_link_libraries(${target} PUBLIC CloverNT::Libcxx)
         endif ()
-        target_link_libraries(${target} PRIVATE pthread dl)
     endif ()
 endfunction()
-
-macro(use_libcxx_globally)
-    if (_LIBCXX_COMPILER STREQUAL "clang-cl")
-        add_compile_options("SHELL:/clang:-nostdinc++"
-                "/I${LIBCXX_ROOT}/include/c++/v1")
-    else ()
-        add_compile_options(-nostdinc++
-                "-I${LIBCXX_ROOT}/include/c++/v1")
-    endif ()
-
-    add_compile_definitions(_LIBCPP_NO_AUTO_LINK)
-    link_directories("${LIBCXX_ROOT}/lib/${_LIBCXX_CFG}")
-
-    if (_LIBCXX_COMPILER STREQUAL "clang-cl")
-        add_compile_definitions(_CRT_STDIO_ISO_WIDE_SPECIFIERS)
-        add_link_options("/DEFAULTLIB:msvcprt$<$<CONFIG:Debug>:d>")
-        if (LIBCXX_LINK_TYPE STREQUAL "shared")
-            link_libraries(libc++.lib)
-        else ()
-            add_compile_definitions(_LIBCPP_DISABLE_VISIBILITY_ANNOTATIONS)
-            link_libraries(libc++_static.lib)
-        endif ()
-    else ()
-        add_link_options(-nostdlib++)
-        if (LIBCXX_LINK_TYPE STREQUAL "shared")
-            link_libraries(c++ c++abi)
-            add_link_options("LINKER:-rpath,${LIBCXX_ROOT}/lib/${_LIBCXX_CFG}")
-        else ()
-            add_compile_definitions(_LIBCPP_DISABLE_VISIBILITY_ANNOTATIONS)
-            link_libraries(
-                    "${LIBCXX_ROOT}/lib/${_LIBCXX_CFG}/libc++.a"
-                    "${LIBCXX_ROOT}/lib/${_LIBCXX_CFG}/libc++abi.a")
-        endif ()
-        link_libraries(pthread dl)
-    endif ()
-endmacro()

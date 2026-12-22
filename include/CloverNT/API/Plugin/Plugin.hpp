@@ -2,16 +2,18 @@
 
 #include <atomic>
 #include <memory>
+#include <mutex>
+#include <string>
 #include <string_view>
 
 #include <CloverNT/API/Macros.hpp>
 #include <CloverNT/API/Plugin/Manifest.hpp>
 
-namespace CloverNT::Core::Modules {
-class PluginRuntime;
-}
-
 namespace CloverNT::Plugin {
+
+namespace Detail {
+    struct PluginAccess;
+} // namespace Detail
 
 enum class PluginState {
     Unloaded,
@@ -37,6 +39,10 @@ public:
     [[nodiscard]] bool isUnloadable() const noexcept;
     [[nodiscard]] bool isBuiltin() const noexcept;
     [[nodiscard]] auto state() const noexcept -> PluginState;
+    [[nodiscard]] auto ownerKey() const -> std::string;
+
+    void setOwnerKey(std::string ownerKey) const;
+    void clearOwnerKey() const noexcept;
 
 protected:
     void setState(PluginState state) noexcept;
@@ -47,9 +53,11 @@ private:
     bool                     mUnloadable{false};
     bool                     mBuiltin{false};
     std::atomic<PluginState> mState{PluginState::Unloaded};
+    mutable std::mutex       mOwnerKeyMutex;
+    mutable std::string      mOwnerKey;
 
     friend class PluginManager;
-    friend class Core::Modules::PluginRuntime;
+    friend struct Detail::PluginAccess;
 };
 
 using PluginPtr = std::shared_ptr<Plugin>;

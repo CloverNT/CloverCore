@@ -1,4 +1,4 @@
-import type { FontChoice, SystemFontFamily } from "../src/shared/fonts";
+import type { FontChoice, SystemFontFamily } from "../packages/protocol/src/fonts";
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
 import fs from "node:fs";

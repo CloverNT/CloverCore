@@ -1,4 +1,5 @@
 #pragma once
+
 #include <CloverNT/API/Expected.hpp>
 #include <CloverNT/API/Macros.hpp>
 #include <CloverNT/API/Reflect/Reflect.hpp>
@@ -159,7 +160,7 @@ namespace Detail {
             if (nativePtr && materialize != nullptr) {
                 auto converted = materialize(nativePtr.get());
                 if (!converted) {
-                    return unexpected(std::move(converted).error());
+                    return Unexpected(std::move(converted).error());
                 }
                 bridgeValue.emplace(std::move(*converted));
                 return &*bridgeValue;
@@ -241,7 +242,7 @@ namespace Detail {
     };
 
     template <class R, class ArgsTuple>
-    consteval bool canSupportWireForSignature() {
+    consteval bool CanSupportWireForSignature() {
         using AsyncInfo       = Reflect::Detail::IsAsync<R>;
         using InnerRet        = std::conditional_t<AsyncInfo::value,
                                                    typename UnwrapRpcSyncReturn<typename AsyncInfo::ValueType>::Type,
@@ -262,17 +263,17 @@ namespace Detail {
         using DecayedFn                     = std::decay_t<Fn>;
         using ArgsTuple                     = std::tuple<Args...>;
         using DecayedArgsTuple              = std::tuple<std::remove_cvref_t<Args>...>;
-        static constexpr bool kSupportsWire = canSupportWireForSignature<R, DecayedArgsTuple>();
+        static constexpr bool kSupportsWire = CanSupportWireForSignature<R, DecayedArgsTuple>();
 
         CppRpcEndpoint(std::string ownerKey, const HandleOptions options, DecayedFn fn)
             : mOwnerKey(std::move(ownerKey)),
               mOptions(options),
-              mSchema(Reflect::Detail::callableSchemaOf<R, ArgsTuple>()) {
+              mSchema(Reflect::Detail::CallableSchemaOf<R, ArgsTuple>()) {
             auto holder   = std::make_shared<DecayedFn>(std::move(fn));
-            auto activity = Reflect::acquirePluginActivity(mOwnerKey);
-            mCell         = std::make_shared<Reflect::RevocableObjectCell>(
+            auto activity = Reflect::AcquirePluginActivity(mOwnerKey);
+            mCell         = std::make_shared<RevocableObjectCell>(
                     holder, holder.get(), nullptr, false, mOwnerKey, std::move(activity), "BridgeRpcEndpoint");
-            Reflect::registerPluginObjectCell(mOwnerKey, mCell);
+            RegisterPluginObjectCell(mOwnerKey, mCell);
         }
 
         [[nodiscard]] auto ownerKey() const noexcept -> std::string_view override {
@@ -304,27 +305,27 @@ namespace Detail {
         [[nodiscard]] auto invokeSync(std::span<const Reflect::BridgeValue> args, Reflect::BorrowLease* activeLease)
                 -> Expected<Reflect::BridgeValue> override {
             if (!mCell) {
-                return Reflect::bridgeUnexpected(Reflect::BridgeErrorCode::ObjectRevoked,
+                return Reflect::BridgeUnexpected(Reflect::BridgeErrorCode::ObjectRevoked,
                                                  "RPC endpoint is no longer available");
             }
             auto pinned = mCell->pin();
             if (!pinned) {
-                return unexpected(std::move(pinned).error());
+                return Unexpected(std::move(pinned).error());
             }
 
-            const Reflect::ScopedOwnerPlugin ownerScope(mOwnerKey);
+            const Reflect::ScopedOwnerPlugin         ownerScope(mOwnerKey);
+            std::optional<Reflect::BorrowScopeGuard> localBorrow;
             if (activeLease == nullptr) {
-                std::optional<Reflect::BorrowScopeGuard> localBorrow;
                 localBorrow.emplace();
                 activeLease = localBorrow->lease().get();
             }
             Reflect::MarshalContext ctx{.activeLease = activeLease};
-            auto unpacked = Reflect::Detail::unpackBridgeArgs<ArgsTuple>(args, ctx, std::index_sequence_for<Args...>{});
+            auto unpacked = Reflect::Detail::UnpackBridgeArgs<ArgsTuple>(args, ctx, std::index_sequence_for<Args...>{});
             if (!unpacked) {
-                return unexpected(std::move(unpacked).error());
+                return Unexpected(std::move(unpacked).error());
             }
             auto& callable = *static_cast<DecayedFn*>(pinned->rawPtr);
-            return Reflect::Detail::invokeAndMarshalReturn<R>(ctx, [&]() -> decltype(auto) {
+            return Reflect::Detail::InvokeAndMarshalReturn<R>(ctx, [&]() -> decltype(auto) {
                 return std::apply([&](auto&... callArgs) -> decltype(auto) { return callable(std::move(callArgs)...); },
                                   *unpacked);
             });
@@ -347,51 +348,51 @@ namespace Detail {
         [[nodiscard]] auto invokeWire(const std::span<const std::uint8_t> requestFrame)
                 -> Expected<Reflect::ByteBuffer> override {
             if constexpr (!kSupportsWire) {
-                return Reflect::bridgeUnexpected(Reflect::BridgeErrorCode::SchemaMismatch,
+                return Reflect::BridgeUnexpected(Reflect::BridgeErrorCode::SchemaMismatch,
                                                  "endpoint signature does not support CloverWire binary encoding");
             } else if constexpr (Reflect::Detail::IsAsync<R>::value) {
-                return Reflect::bridgeUnexpected(
+                return Reflect::BridgeUnexpected(
                         Reflect::BridgeErrorCode::PromiseReturnedToSyncCaller,
                         "async CloverWire endpoint must be invoked via asynchronous callWireAsync");
             } else {
                 if (!mCell) {
-                    return Reflect::bridgeUnexpected(Reflect::BridgeErrorCode::ObjectRevoked,
+                    return Reflect::BridgeUnexpected(Reflect::BridgeErrorCode::ObjectRevoked,
                                                      "RPC endpoint is no longer available");
                 }
                 auto pinned = mCell->pin();
                 if (!pinned) {
-                    return unexpected(std::move(pinned).error());
+                    return Unexpected(std::move(pinned).error());
                 }
 
                 const Reflect::ScopedOwnerPlugin ownerScope(mOwnerKey);
-                auto decodedArgs = Reflect::decodeWireArgs<DecayedArgsTuple>(std::as_bytes(requestFrame));
+                auto decodedArgs = Reflect::DecodeWireArgs<DecayedArgsTuple>(std::as_bytes(requestFrame));
                 if (!decodedArgs) {
-                    return unexpected(std::move(decodedArgs).error());
+                    return Unexpected(std::move(decodedArgs).error());
                 }
                 auto& callable = *static_cast<DecayedFn*>(pinned->rawPtr);
                 try {
                     if constexpr (std::is_void_v<R>) {
                         std::apply([&](auto&... a) { callable(std::move(a)...); }, *decodedArgs);
-                        return Reflect::encodeWireVoid();
+                        return Reflect::EncodeWireVoid();
                     } else if constexpr (Reflect::Detail::IsExpected<R>::value) {
                         using ValT = Reflect::Detail::IsExpected<R>::ValueType;
                         auto ret   = std::apply([&](auto&... a) { return callable(std::move(a)...); }, *decodedArgs);
                         if (!ret) {
-                            return Reflect::encodeWireError(ret.error());
+                            return Reflect::EncodeWireError(ret.error());
                         }
                         if constexpr (std::is_void_v<ValT>) {
-                            return Reflect::encodeWireVoid();
+                            return Reflect::EncodeWireVoid();
                         } else {
-                            return Reflect::encodeWire(*ret);
+                            return Reflect::EncodeWire(*ret);
                         }
                     } else {
                         auto ret = std::apply([&](auto&... a) { return callable(std::move(a)...); }, *decodedArgs);
-                        return Reflect::encodeWire(ret);
+                        return Reflect::EncodeWire(ret);
                     }
                 } catch (const std::exception& ex) {
-                    return Reflect::bridgeUnexpected(Reflect::BridgeErrorCode::ExecutionFailed, ex.what());
+                    return Reflect::BridgeUnexpected(Reflect::BridgeErrorCode::ExecutionFailed, ex.what());
                 } catch (...) {
-                    return Reflect::bridgeUnexpected(Reflect::BridgeErrorCode::ExecutionFailed,
+                    return Reflect::BridgeUnexpected(Reflect::BridgeErrorCode::ExecutionFailed,
                                                      "CloverWire RPC handler threw an unknown exception");
                 }
             }
@@ -401,13 +402,13 @@ namespace Detail {
             auto outState = std::make_shared<Reflect::BridgeAsyncState>();
             if constexpr (!kSupportsWire) {
                 outState->reject(
-                        Reflect::bridgeError(Reflect::BridgeErrorCode::SchemaMismatch,
+                        Reflect::BridgeError(Reflect::BridgeErrorCode::SchemaMismatch,
                                              "endpoint signature does not support CloverWire binary encoding"));
                 return outState;
             } else if constexpr (!Reflect::Detail::IsAsync<R>::value) {
                 if (auto syncBuf = invokeWire(requestFrame); !syncBuf) {
                     outState->reject(std::move(syncBuf).error());
-                } else if (auto bv = Reflect::toBridge(*syncBuf); bv) {
+                } else if (auto bv = Reflect::ToBridge(*syncBuf); bv) {
                     outState->resolve(std::move(*bv));
                 } else {
                     outState->reject(std::move(bv).error());
@@ -415,7 +416,7 @@ namespace Detail {
                 return outState;
             } else {
                 if (!mCell) {
-                    outState->reject(Reflect::bridgeError(Reflect::BridgeErrorCode::ObjectRevoked,
+                    outState->reject(Reflect::BridgeError(Reflect::BridgeErrorCode::ObjectRevoked,
                                                           "RPC endpoint is no longer available"));
                     return outState;
                 }
@@ -426,7 +427,7 @@ namespace Detail {
                 }
 
                 const Reflect::ScopedOwnerPlugin ownerScope(mOwnerKey);
-                auto decodedArgs = Reflect::decodeWireArgs<DecayedArgsTuple>(std::as_bytes(std::span{requestFrame}));
+                auto decodedArgs = Reflect::DecodeWireArgs<DecayedArgsTuple>(std::as_bytes(std::span{requestFrame}));
                 if (!decodedArgs) {
                     outState->reject(std::move(decodedArgs).error());
                     return outState;
@@ -440,17 +441,17 @@ namespace Detail {
                         const Reflect::ScopedOwnerPlugin cbScope(ownerCopy);
                         Expected<Reflect::ByteBuffer>    frame = [&]() -> Expected<Reflect::ByteBuffer> {
                             if (!outcome) {
-                                return Reflect::encodeWireError(outcome.error());
+                                return Reflect::EncodeWireError(outcome.error());
                             }
                             if constexpr (std::is_void_v<ValT>) {
-                                return Reflect::encodeWireVoid();
+                                return Reflect::EncodeWireVoid();
                             } else {
-                                return Reflect::encodeWire(*outcome);
+                                return Reflect::EncodeWire(*outcome);
                             }
                         }();
                         if (!frame) {
                             outState->reject(std::move(frame).error());
-                        } else if (auto bv = Reflect::toBridge(*frame); bv) {
+                        } else if (auto bv = Reflect::ToBridge(*frame); bv) {
                             outState->resolve(std::move(*bv));
                         } else {
                             outState->reject(std::move(bv).error());
@@ -458,10 +459,10 @@ namespace Detail {
                     });
                     return outState;
                 } catch (const std::exception& ex) {
-                    outState->reject(Reflect::bridgeError(Reflect::BridgeErrorCode::ExecutionFailed, ex.what()));
+                    outState->reject(Reflect::BridgeError(Reflect::BridgeErrorCode::ExecutionFailed, ex.what()));
                     return outState;
                 } catch (...) {
-                    outState->reject(Reflect::bridgeError(Reflect::BridgeErrorCode::ExecutionFailed,
+                    outState->reject(Reflect::BridgeError(Reflect::BridgeErrorCode::ExecutionFailed,
                                                           "CloverWire async RPC handler threw an unknown exception"));
                     return outState;
                 }
@@ -472,7 +473,7 @@ namespace Detail {
         std::string                                   mOwnerKey;
         HandleOptions                                 mOptions;
         const Reflect::CallableSchema*                mSchema{};
-        std::shared_ptr<Reflect::RevocableObjectCell> mCell;
+        std::shared_ptr<RevocableObjectCell> mCell;
     };
 
     template <class T, class Fn>
@@ -483,10 +484,10 @@ namespace Detail {
 
         CppStreamSubscriber(std::string ownerKey, DecayedFn fn) : mOwnerKey(std::move(ownerKey)) {
             auto holder   = std::make_shared<DecayedFn>(std::move(fn));
-            auto activity = Reflect::acquirePluginActivity(mOwnerKey);
-            mCell         = std::make_shared<Reflect::RevocableObjectCell>(
+            auto activity = Reflect::AcquirePluginActivity(mOwnerKey);
+            mCell         = std::make_shared<RevocableObjectCell>(
                     holder, holder.get(), nullptr, false, mOwnerKey, std::move(activity), "BridgeStreamSubscriber");
-            Reflect::registerPluginObjectCell(mOwnerKey, mCell);
+            RegisterPluginObjectCell(mOwnerKey, mCell);
         }
 
         [[nodiscard]] auto ownerKey() const noexcept -> std::string_view override {
@@ -533,7 +534,7 @@ namespace Detail {
                 if (!bv) {
                     continue;
                 }
-                auto converted = Reflect::fromBridge<CleanT>(**bv);
+                auto converted = Reflect::FromBridge<CleanT>(**bv);
                 if (converted) {
                     typedBatch.push_back(std::move(*converted));
                 }
@@ -556,81 +557,80 @@ namespace Detail {
 
     private:
         std::string                                   mOwnerKey;
-        std::shared_ptr<Reflect::RevocableObjectCell> mCell;
+        std::shared_ptr<RevocableObjectCell> mCell;
     };
 
-    // Out-of-line runtime hooks implemented in BridgeRuntime.cpp
-    CloverNT_API auto exposeValueImpl(std::string_view     callerOwnerKey,
+    CloverNT_API auto ExposeValueImpl(std::string_view     callerOwnerKey,
                                       std::string_view     name,
                                       Reflect::BridgeValue value,
                                       const ExposeOptions& options) -> Expected<void>;
 
-    CloverNT_API bool unexposeValueImpl(std::string_view callerOwnerKey, std::string_view name) noexcept;
+    CloverNT_API bool UnexposeValueImpl(std::string_view callerOwnerKey, std::string_view name) noexcept;
 
     CloverNT_API bool
-    hasValueImpl(std::string_view callerOwnerKey, std::string_view targetPlugin, std::string_view name) noexcept;
+    HasValueImpl(std::string_view callerOwnerKey, std::string_view targetPlugin, std::string_view name) noexcept;
 
-    CloverNT_API auto getValueImpl(std::string_view callerOwnerKey,
+    CloverNT_API auto GetValueImpl(std::string_view callerOwnerKey,
                                    std::string_view targetPlugin,
                                    std::string_view name) -> Expected<Reflect::BridgeValue>;
 
-    CloverNT_API auto registerRpcImpl(std::string_view callerOwnerKey, std::string_view name, RpcEndpointPtr endpoint)
+    CloverNT_API auto RegisterRpcImpl(std::string_view callerOwnerKey, std::string_view name, RpcEndpointPtr endpoint)
             -> Expected<BridgeHandleId>;
 
-    CloverNT_API bool unregisterRpcByIdImpl(BridgeHandleId id) noexcept;
-    CloverNT_API bool unregisterRpcByNameImpl(std::string_view callerOwnerKey, std::string_view name) noexcept;
+    CloverNT_API bool UnregisterRpcByIdImpl(BridgeHandleId id) noexcept;
+    CloverNT_API bool UnregisterRpcByNameImpl(std::string_view callerOwnerKey, std::string_view name) noexcept;
 
-    CloverNT_API auto lookupRpcSchemaImpl(std::string_view callerOwnerKey,
+    CloverNT_API auto LookupRpcSchemaImpl(std::string_view callerOwnerKey,
                                           std::string_view targetPlugin,
                                           std::string_view name,
-                                          bool* outNeedsSnapshot = nullptr) noexcept -> const Reflect::CallableSchema*;
+                                          bool* outNeedsSnapshot = nullptr) -> std::optional<Reflect::CallableSchema>;
 
-    CloverNT_API auto callRpcSyncImpl(std::string_view                      callerOwnerKey,
+    CloverNT_API auto CallRpcSyncImpl(std::string_view                      callerOwnerKey,
                                       std::string_view                      targetPlugin,
                                       std::string_view                      name,
                                       std::span<const Reflect::BridgeValue> args,
                                       Reflect::BorrowLease* activeLease) -> Expected<Reflect::BridgeValue>;
 
-    CloverNT_API auto callRpcAsyncImpl(std::string_view                  callerOwnerKey,
+    CloverNT_API auto CallRpcAsyncImpl(std::string_view                  callerOwnerKey,
                                        std::string_view                  targetPlugin,
                                        std::string_view                  name,
                                        std::vector<Reflect::BridgeValue> args) -> Reflect::BridgeAsync;
 
-    CloverNT_API auto callRpcWireImpl(std::string_view              callerOwnerKey,
+    CloverNT_API auto CallRpcWireImpl(std::string_view              callerOwnerKey,
                                       std::string_view              targetPlugin,
                                       std::string_view              name,
                                       std::span<const std::uint8_t> requestFrame) -> Expected<Reflect::ByteBuffer>;
 
-    CloverNT_API auto callRpcWireAsyncImpl(std::string_view              callerOwnerKey,
+    CloverNT_API auto CallRpcWireAsyncImpl(std::string_view              callerOwnerKey,
                                            std::string_view              targetPlugin,
                                            std::string_view              name,
                                            std::span<const std::uint8_t> requestFrame) -> Reflect::BridgeAsync;
 
-    CloverNT_API auto createStreamImpl(std::string_view     callerOwnerKey,
+    CloverNT_API auto CreateStreamImpl(std::string_view     callerOwnerKey,
                                        std::string_view     name,
                                        const StreamOptions& options) -> Expected<StreamChannelBackendPtr>;
 
-    CloverNT_API auto openStreamImpl(std::string_view callerOwnerKey,
+    CloverNT_API auto OpenStreamImpl(std::string_view callerOwnerKey,
                                      std::string_view targetPlugin,
                                      std::string_view name) -> Expected<StreamChannelBackendPtr>;
 
-    CloverNT_API auto subscribeStreamImpl(std::string_view    callerOwnerKey,
+    CloverNT_API auto SubscribeStreamImpl(std::string_view    callerOwnerKey,
                                           std::string_view    targetPlugin,
                                           std::string_view    name,
                                           StreamSubscriberPtr subscriber) -> Expected<BridgeHandleId>;
 
-    CloverNT_API bool unsubscribeStreamImpl(BridgeHandleId id) noexcept;
+    CloverNT_API bool UnsubscribeStreamImpl(BridgeHandleId id) noexcept;
 
-    CloverNT_API auto openSharedMemoryImpl(std::string_view           callerOwnerKey,
+    CloverNT_API auto OpenSharedMemoryImpl(std::string_view           callerOwnerKey,
                                            std::string_view           targetPlugin,
                                            std::string_view           name,
                                            std::size_t                byteLength,
                                            const SharedMemoryOptions& options) -> Expected<Reflect::ByteBuffer>;
 
-    CloverNT_API bool closeSharedMemoryImpl(std::string_view callerOwnerKey, std::string_view name) noexcept;
+    CloverNT_API bool CloseSharedMemoryImpl(std::string_view callerOwnerKey, std::string_view name) noexcept;
 
-    CloverNT_API auto clearPluginImpl(std::string_view ownerKey) -> Expected<void>;
-    CloverNT_API auto waitPluginIdleImpl(std::string_view ownerKey) -> Expected<void>;
+    CloverNT_API auto ClearPluginImpl(std::string_view ownerKey) -> Expected<void>;
+    CloverNT_API auto WaitPluginIdleImpl(std::string_view ownerKey) -> Expected<void>;
 
 } // namespace Detail
 
@@ -653,11 +653,11 @@ public:
 
     [[nodiscard]] auto push(ValueType item) const -> Expected<void> {
         if (!mBackend) {
-            return Reflect::bridgeUnexpected(Reflect::BridgeErrorCode::StreamClosed, "stream handle is empty");
+            return Reflect::BridgeUnexpected(Reflect::BridgeErrorCode::StreamClosed, "stream handle is empty");
         }
         auto                                    ptr   = std::make_shared<const ValueType>(std::move(item));
         const Detail::StreamItem::MaterializeFn matFn = +[](const void* rawPtr) -> Expected<Reflect::BridgeValue> {
-            return Reflect::toBridge(*static_cast<const ValueType*>(rawPtr));
+            return Reflect::ToBridge(*static_cast<const ValueType*>(rawPtr));
         };
         auto wrapped = std::make_shared<const Detail::StreamItem>(Reflect::typeIdOf<ValueType>, std::move(ptr), matFn);
         return mBackend->pushItem(std::move(wrapped));
@@ -701,17 +701,17 @@ public:
 
     [[nodiscard]] bool has(const std::string_view name) const noexcept {
         const auto caller = callerKey();
-        return Detail::hasValueImpl(caller, mTargetPlugin, name);
+        return Detail::HasValueImpl(caller, mTargetPlugin, name);
     }
 
     template <Reflect::FromBridgeConvertible T>
     [[nodiscard]] auto get(const std::string_view name) const -> Expected<T> {
         const auto caller = callerKey();
-        auto       raw    = Detail::getValueImpl(caller, mTargetPlugin, name);
+        auto       raw    = Detail::GetValueImpl(caller, mTargetPlugin, name);
         if (!raw) {
-            return unexpected(std::move(raw).error());
+            return Unexpected(std::move(raw).error());
         }
-        return Reflect::fromBridge<T>(*raw);
+        return Reflect::FromBridge<T>(*raw);
     }
 
     template <class R = void, class... Args>
@@ -721,24 +721,24 @@ public:
         const auto                      caller = callerKey();
         const Reflect::BorrowScopeGuard borrowScope;
         Reflect::MarshalContext         ctx{.activeLease = borrowScope.lease().get()};
-        auto                            packed = Reflect::Detail::packBridgeArgs(ctx, args...);
+        auto                            packed = Reflect::Detail::PackBridgeArgs(ctx, args...);
         if (!packed) {
-            return unexpected(Reflect::prependErrorPath(std::move(packed).error(), name));
+            return Unexpected(Reflect::PrependErrorPath(std::move(packed).error(), name));
         }
-        auto rawRet = Detail::callRpcSyncImpl(caller, mTargetPlugin, name, *packed, borrowScope.lease().get());
+        auto rawRet = Detail::CallRpcSyncImpl(caller, mTargetPlugin, name, *packed, borrowScope.lease().get());
         if (!rawRet) {
-            return unexpected(std::move(rawRet).error());
+            return Unexpected(std::move(rawRet).error());
         }
         if constexpr (std::is_void_v<R>) {
             return {};
         } else {
             if (std::holds_alternative<Reflect::BridgeAsync>(rawRet->data)) {
-                return Reflect::bridgeUnexpected(
+                return Reflect::BridgeUnexpected(
                         Reflect::BridgeErrorCode::PromiseReturnedToSyncCaller,
                         "RPC endpoint '" + std::string(name) +
                                 "' returned a Promise where a synchronous return value was expected");
             }
-            return Reflect::fromBridge<R>(*rawRet, ctx);
+            return Reflect::FromBridge<R>(*rawRet, ctx);
         }
     }
 
@@ -748,17 +748,17 @@ public:
     [[nodiscard]] auto callAsync(const std::string_view name, const Args&... args) const -> Reflect::Async<R> {
         const auto              caller = callerKey();
         Reflect::MarshalContext ctx{};
-        auto                    packed = Reflect::Detail::packBridgeArgs(ctx, args...);
+        auto                    packed = Reflect::Detail::PackBridgeArgs(ctx, args...);
         if (!packed) {
-            return Reflect::Async<R>::rejected(Reflect::prependErrorPath(std::move(packed).error(), name));
+            return Reflect::Async<R>::rejected(Reflect::PrependErrorPath(std::move(packed).error(), name));
         }
-        return Reflect::Async<R>{Detail::callRpcAsyncImpl(caller, mTargetPlugin, name, std::move(*packed))};
+        return Reflect::Async<R>{Detail::CallRpcAsyncImpl(caller, mTargetPlugin, name, std::move(*packed))};
     }
 
     [[nodiscard]] auto callWire(const std::string_view name, const std::span<const std::uint8_t> requestFrame) const
             -> Expected<Reflect::ByteBuffer> {
         const auto caller = callerKey();
-        return Detail::callRpcWireImpl(caller, mTargetPlugin, name, requestFrame);
+        return Detail::CallRpcWireImpl(caller, mTargetPlugin, name, requestFrame);
     }
 
     [[nodiscard]] auto callWireAsync(const std::string_view              name,
@@ -766,15 +766,15 @@ public:
             -> Reflect::Async<Reflect::ByteBuffer> {
         const auto caller = callerKey();
         return Reflect::Async<Reflect::ByteBuffer>{
-                Detail::callRpcWireAsyncImpl(caller, mTargetPlugin, name, requestFrame)};
+                Detail::CallRpcWireAsyncImpl(caller, mTargetPlugin, name, requestFrame)};
     }
 
     template <Reflect::ToBridgeConvertible T>
     [[nodiscard]] auto openStream(const std::string_view name) const -> Expected<Stream<T>> {
         const auto caller  = callerKey();
-        auto       backend = Detail::openStreamImpl(caller, mTargetPlugin, name);
+        auto       backend = Detail::OpenStreamImpl(caller, mTargetPlugin, name);
         if (!backend) {
-            return unexpected(std::move(backend).error());
+            return Unexpected(std::move(backend).error());
         }
         return Stream<T>{std::move(*backend)};
     }
@@ -785,9 +785,9 @@ public:
         auto caller = callerKey();
         auto sub =
                 std::make_shared<Detail::CppStreamSubscriber<T, std::decay_t<Fn>>>(caller, std::forward<Fn>(callback));
-        auto id = Detail::subscribeStreamImpl(caller, mTargetPlugin, name, std::move(sub));
+        auto id = Detail::SubscribeStreamImpl(caller, mTargetPlugin, name, std::move(sub));
         if (!id) {
-            return unexpected(std::move(id).error());
+            return Unexpected(std::move(id).error());
         }
         return ScopedHandle{*id, ScopedHandleKind::StreamSubscription};
     }
@@ -798,12 +798,12 @@ public:
                                                                                  .create     = false}) const
             -> Expected<Reflect::ByteBuffer> {
         const auto caller = callerKey();
-        return Detail::openSharedMemoryImpl(caller, mTargetPlugin, name, byteLength, options);
+        return Detail::OpenSharedMemoryImpl(caller, mTargetPlugin, name, byteLength, options);
     }
 
 private:
     [[nodiscard]] auto callerKey() const -> std::string {
-        return mCallerOwnerKey.empty() ? Reflect::currentOwnerPluginName() : mCallerOwnerKey;
+        return mCallerOwnerKey.empty() ? Reflect::CurrentOwnerPluginName() : mCallerOwnerKey;
     }
 
     std::string mTargetPlugin;
@@ -814,75 +814,67 @@ class CloverNT_API Bridge final {
 public:
     Bridge() = delete;
 
-    // =========================================================================
-    // 1. Service & Object Registry (expose / get / has / unexpose)
-    // =========================================================================
-
     template <Reflect::ToBridgeConvertible T>
     [[nodiscard]] static auto expose(const std::string_view name, const T& value, const ExposeOptions& options = {})
             -> Expected<void> {
-        const auto owner = Reflect::currentOwnerPluginName();
-        auto       bv    = Reflect::toBridge(value);
+        const auto owner = Reflect::CurrentOwnerPluginName();
+        auto       bv    = Reflect::ToBridge(value);
         if (!bv) {
-            return unexpected(Reflect::prependErrorPath(std::move(bv).error(), name));
+            return Unexpected(Reflect::PrependErrorPath(std::move(bv).error(), name));
         }
-        return Detail::exposeValueImpl(owner, name, std::move(*bv), options);
+        return Detail::ExposeValueImpl(owner, name, std::move(*bv), options);
     }
 
     static bool unexpose(const std::string_view name) noexcept {
-        const auto owner = Reflect::currentOwnerPluginName();
-        return Detail::unexposeValueImpl(owner, name);
+        const auto owner = Reflect::CurrentOwnerPluginName();
+        return Detail::UnexposeValueImpl(owner, name);
     }
 
     [[nodiscard]] static bool has(const std::string_view name) noexcept {
-        const auto owner = Reflect::currentOwnerPluginName();
-        return Detail::hasValueImpl(owner, {}, name);
+        const auto owner = Reflect::CurrentOwnerPluginName();
+        return Detail::HasValueImpl(owner, {}, name);
     }
 
     template <Reflect::FromBridgeConvertible T>
     [[nodiscard]] static auto get(const std::string_view name) -> Expected<T> {
-        const auto owner = Reflect::currentOwnerPluginName();
-        auto       raw   = Detail::getValueImpl(owner, {}, name);
+        const auto owner = Reflect::CurrentOwnerPluginName();
+        auto       raw   = Detail::GetValueImpl(owner, {}, name);
         if (!raw) {
-            return unexpected(std::move(raw).error());
+            return Unexpected(std::move(raw).error());
         }
-        return Reflect::fromBridge<T>(*raw);
+        return Reflect::FromBridge<T>(*raw);
     }
-
-    // =========================================================================
-    // 2. Typed & Binary RPC (handle / call / callAsync / callWire)
-    // =========================================================================
 
     template <Reflect::MonomorphicCallable Fn>
     [[nodiscard]] static auto handle(const std::string_view name, Fn&& fn, const HandleOptions& options = {})
             -> Expected<ScopedHandle> {
         using Decayed = std::decay_t<Fn>;
         using Traits  = Reflect::CallableTraits<Decayed>;
-        auto owner    = Reflect::currentOwnerPluginName();
+        auto owner    = Reflect::CurrentOwnerPluginName();
         auto endpoint = std::make_shared<
                 Detail::CppRpcEndpoint<Decayed, typename Traits::ReturnType, typename Traits::ArgsTuple>>(
                 owner, options, std::forward<Fn>(fn));
-        auto id = Detail::registerRpcImpl(owner, name, std::move(endpoint));
+        auto id = Detail::RegisterRpcImpl(owner, name, std::move(endpoint));
         if (!id) {
-            return unexpected(std::move(id).error());
+            return Unexpected(std::move(id).error());
         }
         return ScopedHandle{*id, ScopedHandleKind::RpcHandler};
     }
 
     static bool unhandle(const BridgeHandleId id) noexcept {
-        return Detail::unregisterRpcByIdImpl(id);
+        return Detail::UnregisterRpcByIdImpl(id);
     }
 
     static bool unhandle(const std::string_view name) noexcept {
-        const auto owner = Reflect::currentOwnerPluginName();
-        return Detail::unregisterRpcByNameImpl(owner, name);
+        const auto owner = Reflect::CurrentOwnerPluginName();
+        return Detail::UnregisterRpcByNameImpl(owner, name);
     }
 
     template <class R = void, class... Args>
         requires((std::is_void_v<R> || Reflect::FromBridgeConvertible<R>) &&
                  (Reflect::ToBridgeConvertible<Args> && ...))
     [[nodiscard]] static auto call(const std::string_view name, const Args&... args) -> Expected<R> {
-        const auto owner = Reflect::currentOwnerPluginName();
+        const auto owner = Reflect::CurrentOwnerPluginName();
         return PeerScope{{}, owner}.call<R>(name, args...);
     }
 
@@ -890,44 +882,40 @@ public:
         requires((std::is_void_v<R> || Reflect::FromBridgeConvertible<R>) &&
                  (Reflect::ToBridgeConvertible<Args> && ...))
     [[nodiscard]] static auto callAsync(const std::string_view name, const Args&... args) -> Reflect::Async<R> {
-        const auto owner = Reflect::currentOwnerPluginName();
+        const auto owner = Reflect::CurrentOwnerPluginName();
         return PeerScope{{}, owner}.callAsync<R>(name, args...);
     }
 
     [[nodiscard]] static auto callWire(const std::string_view name, const std::span<const std::uint8_t> requestFrame)
             -> Expected<Reflect::ByteBuffer> {
-        const auto owner = Reflect::currentOwnerPluginName();
-        return Detail::callRpcWireImpl(owner, {}, name, requestFrame);
+        const auto owner = Reflect::CurrentOwnerPluginName();
+        return Detail::CallRpcWireImpl(owner, {}, name, requestFrame);
     }
 
     [[nodiscard]] static auto callWireAsync(const std::string_view              name,
                                             const std::span<const std::uint8_t> requestFrame)
             -> Reflect::Async<Reflect::ByteBuffer> {
-        const auto owner = Reflect::currentOwnerPluginName();
-        return Reflect::Async<Reflect::ByteBuffer>{Detail::callRpcWireAsyncImpl(owner, {}, name, requestFrame)};
+        const auto owner = Reflect::CurrentOwnerPluginName();
+        return Reflect::Async<Reflect::ByteBuffer>{Detail::CallRpcWireAsyncImpl(owner, {}, name, requestFrame)};
     }
-
-    // =========================================================================
-    // 3. High-Throughput Bounded MPSC Stream<T>
-    // =========================================================================
 
     template <Reflect::ToBridgeConvertible T>
     [[nodiscard]] static auto createStream(const std::string_view name, const StreamOptions& options = {})
             -> Expected<Stream<T>> {
-        const auto owner   = Reflect::currentOwnerPluginName();
-        auto       backend = Detail::createStreamImpl(owner, name, options);
+        const auto owner   = Reflect::CurrentOwnerPluginName();
+        auto       backend = Detail::CreateStreamImpl(owner, name, options);
         if (!backend) {
-            return unexpected(std::move(backend).error());
+            return Unexpected(std::move(backend).error());
         }
         return Stream<T>{std::move(*backend)};
     }
 
     template <Reflect::ToBridgeConvertible T>
     [[nodiscard]] static auto openStream(const std::string_view name) -> Expected<Stream<T>> {
-        const auto owner   = Reflect::currentOwnerPluginName();
-        auto       backend = Detail::openStreamImpl(owner, {}, name);
+        const auto owner   = Reflect::CurrentOwnerPluginName();
+        auto       backend = Detail::OpenStreamImpl(owner, {}, name);
         if (!backend) {
-            return unexpected(std::move(backend).error());
+            return Unexpected(std::move(backend).error());
         }
         return Stream<T>{std::move(*backend)};
     }
@@ -935,50 +923,42 @@ public:
     template <class T, class Fn>
         requires StreamSubscriberCallback<T, Fn>
     [[nodiscard]] static auto subscribe(const std::string_view name, Fn&& callback) -> Expected<ScopedHandle> {
-        auto owner = Reflect::currentOwnerPluginName();
+        auto owner = Reflect::CurrentOwnerPluginName();
         auto sub =
                 std::make_shared<Detail::CppStreamSubscriber<T, std::decay_t<Fn>>>(owner, std::forward<Fn>(callback));
-        auto id = Detail::subscribeStreamImpl(owner, {}, name, std::move(sub));
+        auto id = Detail::SubscribeStreamImpl(owner, {}, name, std::move(sub));
         if (!id) {
-            return unexpected(std::move(id).error());
+            return Unexpected(std::move(id).error());
         }
         return ScopedHandle{*id, ScopedHandleKind::StreamSubscription};
     }
 
     static bool unsubscribe(const BridgeHandleId id) noexcept {
-        return Detail::unsubscribeStreamImpl(id);
+        return Detail::UnsubscribeStreamImpl(id);
     }
-
-    // =========================================================================
-    // 4. Zero-Latency Named SharedMemory (SharedArrayBuffer)
-    // =========================================================================
 
     [[nodiscard]] static auto
     openSharedMemory(const std::string_view name, const std::size_t byteLength, const SharedMemoryOptions& options = {})
             -> Expected<Reflect::ByteBuffer> {
-        const auto owner = Reflect::currentOwnerPluginName();
-        return Detail::openSharedMemoryImpl(owner, {}, name, byteLength, options);
+        const auto owner = Reflect::CurrentOwnerPluginName();
+        return Detail::OpenSharedMemoryImpl(owner, {}, name, byteLength, options);
     }
 
     static bool closeSharedMemory(const std::string_view name) noexcept {
-        const auto owner = Reflect::currentOwnerPluginName();
-        return Detail::closeSharedMemoryImpl(owner, name);
+        const auto owner = Reflect::CurrentOwnerPluginName();
+        return Detail::CloseSharedMemoryImpl(owner, name);
     }
 
-    // =========================================================================
-    // 5. Cross-Plugin Access & Lifecycle
-    // =========================================================================
-
     [[nodiscard]] static auto peer(const std::string_view targetPlugin) -> PeerScope {
-        return PeerScope{std::string(targetPlugin), Reflect::currentOwnerPluginName()};
+        return PeerScope{std::string(targetPlugin), Reflect::CurrentOwnerPluginName()};
     }
 
     [[nodiscard]] static auto clearPlugin(const std::string_view ownerKey) -> Expected<void> {
-        return Detail::clearPluginImpl(ownerKey);
+        return Detail::ClearPluginImpl(ownerKey);
     }
 
     [[nodiscard]] static auto waitPluginIdle(const std::string_view ownerKey) -> Expected<void> {
-        return Detail::waitPluginIdleImpl(ownerKey);
+        return Detail::WaitPluginIdleImpl(ownerKey);
     }
 };
 

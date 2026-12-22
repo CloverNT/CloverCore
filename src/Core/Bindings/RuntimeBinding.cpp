@@ -2,8 +2,8 @@
 #include <CloverNT/API/Plugin/NativePlugin.hpp>
 #include <CloverNT/API/Plugin/PluginManager.hpp>
 #include <CloverNT/Core/Bindings/RuntimeBinding.hpp>
-#include <CloverNT/Core/Modules/PluginRuntime/Bridge/Binding.hpp>
-#include <CloverNT/Core/Modules/PluginRuntime/JsRuntimeState.hpp>
+#include <CloverNT/Core/JsHost/Binding.hpp>
+#include <CloverNT/Core/JsHost/JsRuntimeState.hpp>
 
 #include <Alka/Alka.hpp>
 
@@ -15,7 +15,7 @@
 #include <utility>
 #include <vector>
 
-namespace CloverNT::Core::Modules::bridge {
+namespace CloverNT::Core::Bindings {
 
 void JsLogger::debug(const std::string& message) const {
     if (mLogger) {
@@ -224,7 +224,7 @@ bool PluginManagerApi::registerLoader(std::string id, const PluginLoaderConfigDt
         return false;
     }
     if (const auto result =
-                Plugin::PluginManager::registerLoader(std::make_shared<JsPluginLoader>(mState->selfCell(), id));
+                Plugin::PluginManager::registerLoader(std::make_shared<JsHost::JsPluginLoader>(mState->selfCell(), id));
         !result) {
         mState->unregisterLoaderCallbacks(id);
         return false;
@@ -243,4 +243,4 @@ bool PluginManagerApi::unregisterLoader(std::string id) const {
     return result.has_value();
 }
 
-} // namespace CloverNT::Core::Modules::bridge
+} // namespace CloverNT::Core::Bindings

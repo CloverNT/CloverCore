@@ -197,14 +197,14 @@ export default antfu({
                 },
             ],
 
-            "ts/no-redeclare": "warn",
+            "ts/no-redeclare": "error",
         },
 
         overridesTypeAware: {
             "ts/no-unnecessary-type-assertion": "warn",
             "ts/non-nullable-type-assertion-style": "warn",
-            "ts/no-floating-promises": "warn",
-            "ts/no-misused-promises": "warn",
+            "ts/no-floating-promises": "error",
+            "ts/no-misused-promises": "error",
             "ts/promise-function-async": "off",
             "ts/switch-exhaustiveness-check": "off",
             "ts/strict-boolean-expressions": "off",
@@ -265,7 +265,8 @@ export default antfu({
 
     ignores: [
         "dist/**",
-        "src/clovernt.gen.d.ts",
+        "packages/protocol/src/clovernt.gen.d.ts",
+        "packages/sdk/clovernt.gen.d.ts",
     ],
 }, {
     files: ["**/*.{js,jsx,ts,tsx,cjs,mjs,cts,mts}"],
@@ -283,8 +284,8 @@ export default antfu({
 
         "one-var": ["warn", "never"],
         "one-var-declaration-per-line": ["warn", "always"],
-        "prefer-const": "warn",
-        "no-var": "warn",
+        "prefer-const": "error",
+        "no-var": "error",
 
         camelcase: "warn",
         "new-cap": "warn",
@@ -292,20 +293,20 @@ export default antfu({
         "no-shadow": "warn",
 
         "no-unused-vars": [
-            "warn",
+            "error",
             {
                 varsIgnorePattern: "^_",
                 argsIgnorePattern: "^_",
                 caughtErrorsIgnorePattern: "^_",
             },
         ],
-        "unused-imports/no-unused-imports": "warn",
-        "no-redeclare": "warn",
-        "no-dupe-args": "warn",
-        "no-dupe-class-members": "warn",
-        "no-dupe-else-if": "warn",
-        "no-dupe-keys": "warn",
-        "no-duplicate-case": "warn",
+        "unused-imports/no-unused-imports": "error",
+        "no-redeclare": "error",
+        "no-dupe-args": "error",
+        "no-dupe-class-members": "error",
+        "no-dupe-else-if": "error",
+        "no-dupe-keys": "error",
+        "no-duplicate-case": "error",
         "no-duplicate-imports": [
             "warn",
             { allowSeparateTypeImports: true },
@@ -333,14 +334,14 @@ export default antfu({
 
         "unicorn/no-for-loop": "warn",
 
-        "no-async-promise-executor": "warn",
-        "no-promise-executor-return": "warn",
-        "prefer-promise-reject-errors": "warn",
+        "no-async-promise-executor": "error",
+        "no-promise-executor-return": "error",
+        "prefer-promise-reject-errors": "error",
         "require-await": "warn",
         "unicorn/no-unnecessary-await": "warn",
 
-        "no-throw-literal": "warn",
-        "unicorn/throw-new-error": "warn",
+        "no-throw-literal": "error",
+        "unicorn/throw-new-error": "error",
 
         "regexp/no-useless-flag": "warn",
         "regexp/no-useless-quantifier": "warn",
@@ -353,13 +354,13 @@ export default antfu({
         "regexp/prefer-w": "warn",
         "regexp/require-unicode-regexp": "off",
 
-        "no-irregular-whitespace": "warn",
-        "no-misleading-character-class": "warn",
-        "no-control-regex": "warn",
+        "no-irregular-whitespace": "error",
+        "no-misleading-character-class": "error",
+        "no-control-regex": "error",
 
-        "eslint-comments/disable-enable-pair": "warn",
-        "eslint-comments/no-unlimited-disable": "warn",
-        "eslint-comments/no-unused-disable": "warn",
+        "eslint-comments/disable-enable-pair": "error",
+        "eslint-comments/no-unlimited-disable": "error",
+        "eslint-comments/no-unused-disable": "error",
         "no-warning-comments": "warn",
 
         "unicorn/consistent-destructuring": "warn",

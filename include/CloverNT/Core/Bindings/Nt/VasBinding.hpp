@@ -1,4 +1,5 @@
 #pragma once
+
 #include <CloverNT/Core/Bindings/Nt/CommonBinding.hpp>
 #include <CloverNT/Core/Bindings/Nt/Records/VasRecords.hpp>
 
@@ -7,7 +8,7 @@
 #include <string>
 #include <vector>
 
-namespace CloverNT::Core::Modules::bridge {
+namespace CloverNT::Core::Bindings {
 
 class NtVasApi : public Alka::Trackable {
 public:
@@ -81,12 +82,11 @@ public:
     [[nodiscard]] auto getGroupSkinInfo(UinParam groupId) const -> Alka::Promise<Nt::GroupSkinInfo>;
 };
 
-} // namespace CloverNT::Core::Modules::bridge
+} // namespace CloverNT::Core::Bindings
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::NtVasApi>
-    : Class<CloverNT::Core::Modules::bridge::NtVasApi, "NtVasApi"> {
-    using V                   = CloverNT::Core::Modules::bridge::NtVasApi;
+struct Alka::Bind<CloverNT::Core::Bindings::NtVasApi> : Class<CloverNT::Core::Bindings::NtVasApi, "NtVasApi"> {
+    using V                   = CloverNT::Core::Bindings::NtVasApi;
     static constexpr auto doc = "QQNT VAS / dress-up service (avatar pendants, bubbles, nameplates, VIP data, SCUpdate "
                                 "materials, themes, and group skins).";
     static constexpr auto members = Alka::members(

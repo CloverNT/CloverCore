@@ -1,6 +1,7 @@
 #pragma once
+
 #include <CloverNT/API/Events/EventTopic.hpp>
-#include <CloverNT/API/Nt/Types/FriendAndUserTypes.hpp>
+#include <CloverNT/Nt/Types/GroupTypes.hpp>
 
 #include <cstdint>
 #include <string>

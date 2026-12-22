@@ -1,4 +1,5 @@
 #pragma once
+
 #include <CloverNT/API/HostEnv.hpp>
 #include <CloverNT/API/Logger.hpp>
 #include <CloverNT/API/Plugin/PluginLoader.hpp>
@@ -13,7 +14,7 @@
 #include <variant>
 #include <vector>
 
-namespace CloverNT::Core::Modules::bridge {
+namespace CloverNT::Core::Bindings {
 
 using CloverNT::LogLevel;
 
@@ -121,7 +122,7 @@ struct PluginLoaderConfigDto {
 
 class PluginManagerApi : public Alka::Trackable {
 public:
-    explicit PluginManagerApi(JsRuntime::State* state) noexcept : mState(state) {}
+    explicit PluginManagerApi(JsHost::JsRuntimeState* state) noexcept : mState(state) {}
 
     [[nodiscard]] auto list() const -> std::vector<PluginListDto>;
     [[nodiscard]] auto scan() const -> std::vector<PluginScanDto>;
@@ -141,10 +142,10 @@ public:
     [[nodiscard]] bool unregisterLoader(std::string id) const;
 
 private:
-    JsRuntime::State* mState;
+    JsHost::JsRuntimeState* mState;
 };
 
-} // namespace CloverNT::Core::Modules::bridge
+} // namespace CloverNT::Core::Bindings
 
 template <>
 struct Alka::Bind<CloverNT::Host::EnvironmentInfo> : Record<CloverNT::Host::EnvironmentInfo, "HostEnvironment"> {
@@ -167,9 +168,8 @@ struct Alka::Bind<CloverNT::Host::EnvironmentInfo> : Record<CloverNT::Host::Envi
 };
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::JsLogger>
-    : Class<CloverNT::Core::Modules::bridge::JsLogger, "Logger"> {
-    using L                       = CloverNT::Core::Modules::bridge::JsLogger;
+struct Alka::Bind<CloverNT::Core::Bindings::JsLogger> : Class<CloverNT::Core::Bindings::JsLogger, "Logger"> {
+    using L                       = CloverNT::Core::Bindings::JsLogger;
     static constexpr auto doc     = "A scoped logger.";
     static constexpr auto members = Alka::members(Alka::method<&L::debug>(arg("message")),
                                                   Alka::method<&L::info>(arg("message")),
@@ -189,9 +189,9 @@ struct Alka::Bind<CloverNT::Core::Modules::bridge::JsLogger>
 };
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::PluginManagerApi>
-    : Class<CloverNT::Core::Modules::bridge::PluginManagerApi, "PluginManager"> {
-    using P                       = CloverNT::Core::Modules::bridge::PluginManagerApi;
+struct Alka::Bind<CloverNT::Core::Bindings::PluginManagerApi>
+    : Class<CloverNT::Core::Bindings::PluginManagerApi, "PluginManager"> {
+    using P                       = CloverNT::Core::Bindings::PluginManagerApi;
     static constexpr auto doc     = "Manages CloverNT plugins.";
     static constexpr auto members = Alka::members(Alka::method<&P::list>(),
                                                   Alka::method<&P::scan>(),
@@ -212,9 +212,9 @@ struct Alka::Bind<CloverNT::Core::Modules::bridge::PluginManagerApi>
 };
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::PluginListDto>
-    : Record<CloverNT::Core::Modules::bridge::PluginListDto, "PluginListing"> {
-    using T                       = CloverNT::Core::Modules::bridge::PluginListDto;
+struct Alka::Bind<CloverNT::Core::Bindings::PluginListDto>
+    : Record<CloverNT::Core::Bindings::PluginListDto, "PluginListing"> {
+    using T                       = CloverNT::Core::Bindings::PluginListDto;
     static constexpr auto doc     = "A loaded plugin's entry points.";
     static constexpr auto members = Alka::members(Alka::prop<&T::name>(readonly),
                                                   Alka::prop<&T::main>(readonly),
@@ -223,9 +223,9 @@ struct Alka::Bind<CloverNT::Core::Modules::bridge::PluginListDto>
 };
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::PluginScanDto>
-    : Record<CloverNT::Core::Modules::bridge::PluginScanDto, "PluginScan"> {
-    using T                       = CloverNT::Core::Modules::bridge::PluginScanDto;
+struct Alka::Bind<CloverNT::Core::Bindings::PluginScanDto>
+    : Record<CloverNT::Core::Bindings::PluginScanDto, "PluginScan"> {
+    using T                       = CloverNT::Core::Bindings::PluginScanDto;
     static constexpr auto doc     = "A discovered plugin (whether or not loaded).";
     static constexpr auto members = Alka::members(Alka::prop<&T::name>(readonly),
                                                   Alka::prop<&T::type>(readonly),
@@ -240,27 +240,27 @@ struct Alka::Bind<CloverNT::Core::Modules::bridge::PluginScanDto>
 };
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::PluginActionResultDto>
-    : Record<CloverNT::Core::Modules::bridge::PluginActionResultDto, "PluginActionResult"> {
-    using T                       = CloverNT::Core::Modules::bridge::PluginActionResultDto;
+struct Alka::Bind<CloverNT::Core::Bindings::PluginActionResultDto>
+    : Record<CloverNT::Core::Bindings::PluginActionResultDto, "PluginActionResult"> {
+    using T                       = CloverNT::Core::Bindings::PluginActionResultDto;
     static constexpr auto doc     = "Result of a plugin lifecycle or rescan operation.";
     static constexpr auto members = Alka::members(
             Alka::prop<&T::ok>(readonly), Alka::prop<&T::error>(readonly), Alka::prop<&T::count>(readonly));
 };
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::GuardSetResultDto>
-    : Record<CloverNT::Core::Modules::bridge::GuardSetResultDto, "GuardSetResult"> {
-    using T                   = CloverNT::Core::Modules::bridge::GuardSetResultDto;
+struct Alka::Bind<CloverNT::Core::Bindings::GuardSetResultDto>
+    : Record<CloverNT::Core::Bindings::GuardSetResultDto, "GuardSetResult"> {
+    using T                   = CloverNT::Core::Bindings::GuardSetResultDto;
     static constexpr auto doc = "Result of toggling an ApiGuard / PatchGuard family mask.";
     static constexpr auto members =
             Alka::members(Alka::prop<&T::status>(readonly), Alka::prop<&T::lockedMask>(readonly));
 };
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::PluginUnitDescriptorDto>
-    : Record<CloverNT::Core::Modules::bridge::PluginUnitDescriptorDto, "CloverPluginUnitDescriptor"> {
-    using T                       = CloverNT::Core::Modules::bridge::PluginUnitDescriptorDto;
+struct Alka::Bind<CloverNT::Core::Bindings::PluginUnitDescriptorDto>
+    : Record<CloverNT::Core::Bindings::PluginUnitDescriptorDto, "CloverPluginUnitDescriptor"> {
+    using T                       = CloverNT::Core::Bindings::PluginUnitDescriptorDto;
     static constexpr auto doc     = "Describes one unit inside a `type=\"mixed\"` plugin.";
     static constexpr auto members = Alka::members(Alka::prop<&T::pluginName>(readonly),
                                                   Alka::prop<&T::unitId>(readonly),
@@ -275,17 +275,17 @@ struct Alka::Bind<CloverNT::Core::Modules::bridge::PluginUnitDescriptorDto>
 };
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::PluginLifecycleResultDto>
-    : Record<CloverNT::Core::Modules::bridge::PluginLifecycleResultDto, "CloverPluginLifecycleResult"> {
-    using T                       = CloverNT::Core::Modules::bridge::PluginLifecycleResultDto;
+struct Alka::Bind<CloverNT::Core::Bindings::PluginLifecycleResultDto>
+    : Record<CloverNT::Core::Bindings::PluginLifecycleResultDto, "CloverPluginLifecycleResult"> {
+    using T                       = CloverNT::Core::Bindings::PluginLifecycleResultDto;
     static constexpr auto doc     = "Result returned by a plugin loader lifecycle callback.";
     static constexpr auto members = Alka::members(Alka::prop<&T::ok>(), Alka::prop<&T::error>());
 };
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::PluginLoaderConfigDto>
-    : Record<CloverNT::Core::Modules::bridge::PluginLoaderConfigDto, "CloverPluginLoaderConfig"> {
-    using T                       = CloverNT::Core::Modules::bridge::PluginLoaderConfigDto;
+struct Alka::Bind<CloverNT::Core::Bindings::PluginLoaderConfigDto>
+    : Record<CloverNT::Core::Bindings::PluginLoaderConfigDto, "CloverPluginLoaderConfig"> {
+    using T                       = CloverNT::Core::Bindings::PluginLoaderConfigDto;
     static constexpr auto doc     = "Config accepted by `PluginManager.registerLoader`.";
     static constexpr auto members = Alka::members(Alka::prop<&T::id>(),
                                                   Alka::prop<&T::load>(),

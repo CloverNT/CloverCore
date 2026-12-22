@@ -9,14 +9,14 @@ import { after, before, test } from "./helpers/node-test.ts";
 
 const require = createRequire(import.meta.url);
 
-type StylesheetEntry = typeof import("../src/renderer/stylesheet.ts");
+type StylesheetEntry = typeof import("../packages/settings-ui/src/stylesheet.ts");
 
 let scratch: string;
 let stylesheet: StylesheetEntry;
 before(async () => {
     scratch = fs.mkdtempSync(join(tmpdir(), "clover-styles-"));
     const bundle = await bundleCjs({
-        entry: resolve(import.meta.dirname, "../src/renderer/stylesheet.ts"),
+        entry: resolve(import.meta.dirname, "../packages/settings-ui/src/stylesheet.ts"),
         outDir: scratch,
         plugins: [cssAsText],
     });
@@ -68,7 +68,12 @@ function rules(css: string): Rule[] {
     return found;
 }
 
-const read = (file: string) => fs.readFileSync(resolve(import.meta.dirname, "../src/renderer", file), "utf8");
+function read(file: string): string {
+    const pkgBase = file.startsWith("core/")
+        ? "../packages/renderer/src"
+        : "../packages/settings-ui/src";
+    return fs.readFileSync(resolve(import.meta.dirname, pkgBase, file), "utf8");
+}
 const selectorsOf = (file: string) => rules(read(file)).flatMap(rule => rule.selectors);
 
 void test("CloverNT's rules are not in a cascade layer, which QQ's unlayered reset would beat", () => {

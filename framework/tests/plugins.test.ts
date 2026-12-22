@@ -1,5 +1,5 @@
-import type { PluginActionResult, PluginScan } from "../src/clovernt.gen";
-import type { PluginActionRequest } from "../src/shared/ipc";
+import type { PluginActionResult, PluginScan } from "../packages/protocol/src/clovernt.gen";
+import type { PluginActionRequest } from "../packages/protocol/src/ipc";
 import type { TestContext } from "./helpers/node-test.ts";
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";

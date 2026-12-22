@@ -1,0 +1,7 @@
+{
+    "name": "@clovernt/headless",
+    "type": "module",
+    "version": "0.0.0",
+    "private": true,
+    "description": "Headless runtime entry and Electron API compatibility shim."
+}

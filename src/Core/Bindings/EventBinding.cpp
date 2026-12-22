@@ -1,9 +1,9 @@
 #include <CloverNT/API/Events/EventBus.hpp>
 #include <CloverNT/Core/Bindings/EventBinding.hpp>
-#include <CloverNT/Core/Modules/PluginRuntime/Bridge/Events.hpp>
-#include <CloverNT/Core/Modules/PluginRuntime/Bridge/ReflectBridge.hpp>
-#include <CloverNT/Core/Modules/PluginRuntime/Bridge/Support.hpp>
-#include <CloverNT/Core/Modules/PluginRuntime/JsRuntimeState.hpp>
+#include <CloverNT/Core/JsHost/Events.hpp>
+#include <CloverNT/Core/JsHost/JsRuntimeState.hpp>
+#include <CloverNT/Core/JsHost/ReflectBridge.hpp>
+#include <CloverNT/Core/JsHost/Support.hpp>
 
 #include <Alka/Alka.hpp>
 
@@ -16,7 +16,27 @@
 #include <utility>
 #include <vector>
 
-namespace CloverNT::Core::Modules::bridge {
+namespace CloverNT::Core::Bindings {
+
+bool JsEventControl::cancelled() const noexcept {
+    return mInvocation != nullptr ? mInvocation->isCancelled() : mCancelledSnapshot;
+}
+
+bool JsEventControl::cancel() noexcept {
+    if (!mCanCancel || mInvocation == nullptr) {
+        return false;
+    }
+    mInvocation->cancel();
+    mCancelledSnapshot = true;
+    return true;
+}
+
+void JsEventControl::detach() noexcept {
+    if (mInvocation != nullptr) {
+        mCancelledSnapshot = mInvocation->isCancelled();
+        mInvocation        = nullptr;
+    }
+}
 
 auto EventsApi::on(std::string name, JsEventCallback callback, const Event::EventPriority priority) -> double {
     return subscribe(name, std::move(callback), false, priority);
@@ -64,10 +84,10 @@ auto EventsApi::emit(const Alka::CallInfo& call, std::string name, Alka::Rest<Al
         std::vector<Reflect::BridgeValue> out;
         out.reserve(rawJsArgs.size());
         for (std::size_t i = 0; i < rawJsArgs.size(); ++i) {
-            auto converted = bridgeValueFromV8(isolate, context, rawJsArgs[i], mctx.activeLease);
+            auto converted = JsHost::BridgeValueFromV8(isolate, context, rawJsArgs[i], mctx.activeLease);
             if (!converted) {
-                return unexpected(
-                        Reflect::prependErrorPath(std::move(converted).error(), "arg[" + std::to_string(i) + "]"));
+                return Unexpected(
+                        Reflect::PrependErrorPath(std::move(converted).error(), "arg[" + std::to_string(i) + "]"));
             }
             out.push_back(std::move(*converted));
         }
@@ -87,29 +107,30 @@ auto EventsApi::emit(const Alka::CallInfo& call, std::string name, Alka::Rest<Al
                 const auto         arr   = orig.As<v8::Array>();
                 const auto&        items = updated[i].asArray();
                 if (!arr->Set(context,
-                              v8Str(isolate, "length"),
+                              JsHost::V8Str(isolate, "length"),
                               v8::Integer::NewFromUnsigned(isolate, static_cast<std::uint32_t>(items.size())))
                              .FromMaybe(false)) {
-                    return Reflect::bridgeUnexpected(Reflect::BridgeErrorCode::ExecutionFailed,
+                    return Reflect::BridgeUnexpected(Reflect::BridgeErrorCode::ExecutionFailed,
                                                      tryCatch.HasCaught()
-                                                             ? describeException(isolate, context, tryCatch)
+                                                             ? JsHost::DescribeException(isolate, context, tryCatch)
                                                              : "failed to update array length");
                 }
                 for (std::size_t k = 0; k < items.size(); ++k) {
-                    auto elemJs = bridgeValueToV8(isolate, context, items[k]);
+                    auto elemJs = JsHost::BridgeValueToV8(isolate, context, items[k]);
                     if (!elemJs) {
-                        return unexpected(elemJs.error());
+                        return Unexpected(elemJs.error());
                     }
                     if (!arr->Set(context, static_cast<std::uint32_t>(k), *elemJs).FromMaybe(false)) {
-                        return Reflect::bridgeUnexpected(
+                        return Reflect::BridgeUnexpected(
                                 Reflect::BridgeErrorCode::ExecutionFailed,
-                                tryCatch.HasCaught() ? describeException(isolate, context, tryCatch)
+                                tryCatch.HasCaught() ? JsHost::DescribeException(isolate, context, tryCatch)
                                                      : "failed to update array element [" + std::to_string(k) + "]");
                     }
                 }
             } else if (!orig->IsArray() && !orig->IsArrayBufferView() && !orig->IsArrayBuffer() &&
                        updated[i].isObject()) {
-                if (auto res = writeBridgeFieldsToV8Object(isolate, context, orig.As<v8::Object>(), updated[i]); !res) {
+                if (auto res = JsHost::WriteBridgeFieldsToV8Object(isolate, context, orig.As<v8::Object>(), updated[i]);
+                    !res) {
                     return res;
                 }
             }
@@ -153,15 +174,15 @@ auto EventsApi::subscribe(const std::string&         name,
     }
 
     const auto subId    = Event::EventBus::allocateSubscriptionId();
-    auto       activity = Reflect::acquirePluginActivity(mOwnerName);
-    auto       slot     = std::make_shared<JsListenerSlot>(subId,
-                                                           priority,
-                                                           once,
-                                                           mOwnerName,
-                                                           std::move(activity),
-                                                           mState->selfCell(),
-                                                           std::move(callback),
-                                                           mState->mAlkaDispatcher);
+    auto       activity = Reflect::AcquirePluginActivity(mOwnerName);
+    auto       slot     = std::make_shared<JsHost::JsListenerSlot>(subId,
+                                                                   priority,
+                                                                   once,
+                                                                   mOwnerName,
+                                                                   std::move(activity),
+                                                                   mState->selfCell(),
+                                                                   std::move(callback),
+                                                                   mState->mAlkaDispatcher);
 
     const auto added = Event::EventBus::addSlot(*topic, std::move(slot));
     if (!added) {
@@ -171,4 +192,4 @@ auto EventsApi::subscribe(const std::string&         name,
     return static_cast<double>(*added);
 }
 
-} // namespace CloverNT::Core::Modules::bridge
+} // namespace CloverNT::Core::Bindings

@@ -1,4 +1,5 @@
 #include <CloverNT/API/Logger.hpp>
+#include <CloverNT/API/Utils/String.hpp>
 #include <CloverNT/Core/Platform/NativeImage.hpp>
 #include <CloverNT/Core/Utils/CoreLogger.hpp>
 
@@ -7,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <expected>
 #include <filesystem>
 #include <fstream>
@@ -17,6 +19,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -25,17 +28,17 @@
 namespace CloverNT::Core::Platform {
 namespace {
 
-    auto logger() -> Logger& {
-        return coreLogger();
+    auto GetLogger() -> Logger& {
+        return CoreLogger();
     }
 
-    [[nodiscard]] auto imageError(const std::string&    message,
+    [[nodiscard]] auto ImageError(const std::string&    message,
                                   const CommonErrorCode code = CommonErrorCode::OperationFailed)
             -> std::unexpected<Error> {
-        return unexpected(makeError(ErrorCategory::Plugin, code, message));
+        return Unexpected(MakeError(ErrorCategory::Plugin, code, message));
     }
 
-    [[nodiscard]] bool ownedByRunningProcess(std::filesystem::path const& directory) {
+    [[nodiscard]] bool OwnedByRunningProcess(std::filesystem::path const& directory) {
         const auto name = directory.filename().string();
         DWORD      pid  = 0;
         if (const auto [end, error] = std::from_chars(name.data(), name.data() + name.size(), pid);
@@ -51,7 +54,7 @@ namespace {
         return running;
     }
 
-    [[nodiscard]] auto imageRoot() -> Expected<std::filesystem::path> {
+    [[nodiscard]] auto ImageRoot() -> Expected<std::filesystem::path> {
         static std::once_flag        once;
         static std::filesystem::path root;
         static std::error_code       failure;
@@ -63,7 +66,7 @@ namespace {
             const auto      base = temp / "CloverNT" / "images";
             std::error_code ec;
             for (std::filesystem::directory_iterator it(base, ec), end; !ec && it != end; it.increment(ec)) {
-                if (!ownedByRunningProcess(it->path())) {
+                if (!OwnedByRunningProcess(it->path())) {
                     std::error_code removeEc;
                     std::filesystem::remove_all(it->path(), removeEc);
                 }
@@ -71,37 +74,37 @@ namespace {
             root = base / std::to_string(GetCurrentProcessId());
         });
         if (failure) {
-            return imageError("cannot locate the temp directory: " + failure.message());
+            return ImageError("cannot locate the temp directory: " + failure.message());
         }
         return root;
     }
 
-    [[nodiscard]] auto readImage(std::filesystem::path const& path) -> Expected<std::vector<char>> {
+    [[nodiscard]] auto ReadImage(std::filesystem::path const& path) -> Expected<std::vector<char>> {
         std::ifstream in(path, std::ios::binary | std::ios::ate);
         if (!in) {
-            return imageError("cannot open " + path.string(), CommonErrorCode::NotFound);
+            return ImageError("cannot open " + path.string(), CommonErrorCode::NotFound);
         }
         const auto endPos = in.tellg();
         if (endPos < 0) {
-            return imageError("cannot determine size of " + path.string());
+            return ImageError("cannot determine size of " + path.string());
         }
         std::vector<char> bytes(endPos);
         in.seekg(0);
         if (!bytes.empty() && !in.read(bytes.data(), static_cast<std::streamsize>(bytes.size()))) {
-            return imageError("cannot read " + path.string());
+            return ImageError("cannot read " + path.string());
         }
         return bytes;
     }
 
-    [[nodiscard]] auto writeImage(std::filesystem::path const& path, std::span<const char> bytes) -> Expected<void> {
+    [[nodiscard]] auto WriteImage(std::filesystem::path const& path, std::span<const char> bytes) -> Expected<void> {
         std::ofstream out(path, std::ios::binary | std::ios::trunc);
         if (!out || !out.write(bytes.data(), static_cast<std::streamsize>(bytes.size())) || !out.flush()) {
-            return imageError("cannot write " + path.string());
+            return ImageError("cannot write " + path.string());
         }
         return {};
     }
 
-    [[nodiscard]] auto importedModules(std::span<const char> image) -> std::vector<std::string> {
+    [[nodiscard]] auto ImportedModules(std::span<const char> image) -> std::vector<std::string> {
         std::vector<std::string> names;
         const auto               read = [&]<class T>(const std::size_t offset, T& out) {
             if (offset > image.size() || image.size() - offset < sizeof(T)) {
@@ -155,38 +158,58 @@ namespace {
         return names;
     }
 
-    [[nodiscard]] auto preloadSiblings(std::vector<std::string> const& imports,
-                                       std::filesystem::path const&    entryDirectory,
-                                       std::filesystem::path const&    pluginDirectory)
-            -> Expected<std::vector<Utils::DynamicLibrary>> {
-        std::vector<Utils::DynamicLibrary> loaded;
-        for (auto const& name: imports) {
-            const auto file = std::filesystem::path(name);
+    [[nodiscard]] auto StageSiblingImports(std::vector<std::string> const& initialImports,
+                                           std::filesystem::path const&    entryDirectory,
+                                           std::filesystem::path const&    pluginDirectory,
+                                           std::filesystem::path const&    stagingDirectory) -> Expected<void> {
+        std::unordered_set<std::string> visited;
+        std::deque                      queue(initialImports.begin(), initialImports.end());
+
+        while (!queue.empty()) {
+            std::string dllName = std::move(queue.front());
+            queue.pop_front();
+            if (dllName.empty() || !visited.emplace(Utils::AsciiLower(dllName)).second) {
+                continue;
+            }
+
+            const auto file = std::filesystem::path(dllName).filename();
             if (GetModuleHandleW(file.c_str()) != nullptr) {
                 continue;
             }
-            const auto candidate = entryDirectory / file;
-            if (std::error_code ec; !std::filesystem::is_regular_file(candidate, ec)) {
-                continue;
+
+            std::error_code       ec;
+            std::filesystem::path sourcePath = entryDirectory / file;
+            if (!std::filesystem::is_regular_file(sourcePath, ec)) {
+                sourcePath = pluginDirectory / file;
+                if (!std::filesystem::is_regular_file(sourcePath, ec)) {
+                    continue;
+                }
             }
-            Utils::DynamicLibrary dependency;
-            if (auto result = dependency.load(candidate, pluginDirectory); !result) {
-                return imageError("failed to load dependency " + candidate.string() + ": " + result.error().message);
+
+            auto bytes = ReadImage(sourcePath);
+            if (!bytes) {
+                return Unexpected(bytes.error());
             }
-            loaded.push_back(std::move(dependency));
+            if (auto written = WriteImage(stagingDirectory / file, *bytes); !written) {
+                return written;
+            }
+
+            for (auto& dep: ImportedModules(*bytes)) {
+                queue.push_back(std::move(dep));
+            }
         }
-        return loaded;
+        return {};
     }
 
 } // namespace
 
-auto loadNativeImage(Utils::DynamicLibrary&       library,
+auto LoadNativeImage(Utils::DynamicLibrary&       library,
                      const std::string_view       pluginName,
                      std::filesystem::path const& entryPath,
                      std::filesystem::path const& pluginDirectory) -> Expected<std::filesystem::path> {
-    auto root = imageRoot();
+    auto root = ImageRoot();
     if (!root) {
-        return unexpected(root.error());
+        return Unexpected(root.error());
     }
     static std::atomic<std::uint64_t> sequence{0};
     const auto                        directory = *root / (std::string(pluginName) + "-" + std::to_string(++sequence));
@@ -194,24 +217,25 @@ auto loadNativeImage(Utils::DynamicLibrary&       library,
     std::error_code ec;
     std::filesystem::create_directories(directory, ec);
     if (ec) {
-        return imageError("cannot create " + directory.string() + ": " + ec.message());
+        return ImageError("cannot create " + directory.string() + ": " + ec.message());
     }
 
     const auto fail = [&](const Error& error) -> std::unexpected<Error> {
-        discardNativeImage(directory);
-        return unexpected(error);
+        DiscardNativeImage(directory);
+        return Unexpected(error);
     };
 
-    auto bytes = readImage(entryPath);
+    auto bytes = ReadImage(entryPath);
     if (!bytes) {
         return fail(bytes.error());
     }
     const auto image = directory / entryPath.filename();
-    if (auto written = writeImage(image, *bytes); !written) {
+    if (auto written = WriteImage(image, *bytes); !written) {
         return fail(written.error());
     }
-    if (auto siblings = preloadSiblings(importedModules(*bytes), entryPath.parent_path(), pluginDirectory); !siblings) {
-        return fail(siblings.error());
+    if (auto staged = StageSiblingImports(ImportedModules(*bytes), entryPath.parent_path(), pluginDirectory, directory);
+        !staged) {
+        return fail(staged.error());
     }
     if (auto loaded = library.load(image, pluginDirectory); !loaded) {
         return fail(loaded.error());
@@ -219,13 +243,13 @@ auto loadNativeImage(Utils::DynamicLibrary&       library,
     return directory;
 }
 
-void discardNativeImage(std::filesystem::path const& imageDirectory) noexcept {
+void DiscardNativeImage(std::filesystem::path const& imageDirectory) noexcept {
     if (imageDirectory.empty()) {
         return;
     }
     try {
         if (std::error_code ec; std::filesystem::remove_all(imageDirectory, ec) == static_cast<std::uintmax_t>(-1)) {
-            logger().warn("failed to remove plugin image copy {}: {}", imageDirectory.string(), ec.message());
+            GetLogger().warn("failed to remove plugin image copy {}: {}", imageDirectory.string(), ec.message());
             return;
         }
         std::error_code ec;

@@ -163,6 +163,20 @@ void test("CloverWire roundtrips primitives, UTF-8 CJK/emoji, typed arrays, opti
             && err.code === WireErrorCode.PermissionDenied
             && err.message.includes("endpoint is private"),
     );
+
+    const mapSchema = Wire.map(Wire.str);
+    const crafted = new wireMod.WireWriter();
+    crafted.writeHeader(wireMod.WireFlags.None, mapSchema.hash);
+    crafted.writeVarUint(2);
+    crafted.writeString("__proto__");
+    crafted.writeString("polluted");
+    crafted.writeString("safe");
+    crafted.writeString("ok");
+    const decodedMap = decodeWire(mapSchema, crafted.finish());
+    assert.equal(({} as Record<string, unknown>).polluted, undefined, "Object.prototype must not be polluted");
+    assert.equal(Object.getPrototypeOf(decodedMap), Object.prototype);
+    assert.equal(Object.hasOwn(decodedMap, "__proto__"), true);
+    assert.equal(decodedMap.safe, "ok");
 });
 
 void test("installBridgeGateway and createPluginBridgeApi support call, 0-unpack CloverWire RPC, and auto-cleaned streams", async () => {

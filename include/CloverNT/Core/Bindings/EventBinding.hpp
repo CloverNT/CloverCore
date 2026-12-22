@@ -1,6 +1,6 @@
 #pragma once
 
-#include <CloverNT/API/Events/BuiltInEvents.hpp>
+#include <CloverNT/API/Events/PlatformEvents.hpp>
 #include <CloverNT/Core/Bindings/Common.hpp>
 
 #include <string>
@@ -10,7 +10,7 @@ namespace CloverNT::Event {
 class EventInvocation;
 } // namespace CloverNT::Event
 
-namespace CloverNT::Core::Modules::bridge {
+namespace CloverNT::Core::Bindings {
 
 class JsEventControl : public Alka::Trackable {
 public:
@@ -56,7 +56,7 @@ private:
 
 class EventsApi : public Alka::Trackable {
 public:
-    EventsApi(JsRuntime::State* state, std::string ownerName) noexcept
+    EventsApi(JsHost::JsRuntimeState* state, std::string ownerName) noexcept
         : mState(state), mOwnerName(std::move(ownerName)) {}
 
     [[nodiscard]] auto on(std::string          name,
@@ -73,16 +73,16 @@ private:
     [[nodiscard]] auto
     subscribe(const std::string& name, JsEventCallback callback, bool once, Event::EventPriority priority) -> double;
 
-    JsRuntime::State* mState;
-    std::string       mOwnerName;
+    JsHost::JsRuntimeState* mState;
+    std::string             mOwnerName;
 };
 
-} // namespace CloverNT::Core::Modules::bridge
+} // namespace CloverNT::Core::Bindings
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::JsEventControl>
-    : Class<CloverNT::Core::Modules::bridge::JsEventControl, "EventControl"> {
-    using C                        = CloverNT::Core::Modules::bridge::JsEventControl;
+struct Alka::Bind<CloverNT::Core::Bindings::JsEventControl>
+    : Class<CloverNT::Core::Bindings::JsEventControl, "EventControl"> {
+    using C                        = CloverNT::Core::Bindings::JsEventControl;
     static constexpr auto lifetime = Lifetime::Manual;
     static constexpr auto doc =
             "Scoped delivery metadata and cancellation handle passed as the trailing argument to event listeners.";
@@ -95,9 +95,8 @@ struct Alka::Bind<CloverNT::Core::Modules::bridge::JsEventControl>
 };
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::EventsApi>
-    : Class<CloverNT::Core::Modules::bridge::EventsApi, "Events"> {
-    using E                       = CloverNT::Core::Modules::bridge::EventsApi;
+struct Alka::Bind<CloverNT::Core::Bindings::EventsApi> : Class<CloverNT::Core::Bindings::EventsApi, "Events"> {
+    using E                       = CloverNT::Core::Bindings::EventsApi;
     static constexpr auto doc     = "Unified C++<->JS event bus.";
     static constexpr auto members = Alka::members(
             Alka::method<&E::on>(

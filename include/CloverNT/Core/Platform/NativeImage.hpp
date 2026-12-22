@@ -8,11 +8,11 @@
 
 namespace CloverNT::Core::Platform {
 
-[[nodiscard]] auto loadNativeImage(Utils::DynamicLibrary& library,
-                                   std::string_view                 pluginName,
-                                   std::filesystem::path const&     entryPath,
-                                   std::filesystem::path const&     pluginDirectory) -> Expected<std::filesystem::path>;
+[[nodiscard]] auto LoadNativeImage(Utils::DynamicLibrary&       library,
+                                   std::string_view             pluginName,
+                                   std::filesystem::path const& entryPath,
+                                   std::filesystem::path const& pluginDirectory) -> Expected<std::filesystem::path>;
 
-void discardNativeImage(std::filesystem::path const& imageDirectory) noexcept;
+void DiscardNativeImage(std::filesystem::path const& imageDirectory) noexcept;
 
 } // namespace CloverNT::Core::Platform

@@ -45,11 +45,11 @@ std::filesystem::path const& PluginBase::directory() const {
 }
 
 std::filesystem::path PluginBase::dataDir() const {
-    return Host::pluginDataDirectory(name());
+    return Host::GetPluginDataDirectory(name());
 }
 
 std::filesystem::path PluginBase::configDir() const {
-    return Host::pluginConfigDirectory(name());
+    return Host::GetPluginConfigDirectory(name());
 }
 
 Host::EnvironmentInfo PluginBase::env() const {

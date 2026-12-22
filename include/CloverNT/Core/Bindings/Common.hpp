@@ -2,7 +2,7 @@
 
 #include <CloverNT/API/Bridge.hpp>
 #include <CloverNT/API/Events/EventTopic.hpp>
-#include <CloverNT/Core/Modules/PluginRuntime/JsRuntime.hpp>
+#include <CloverNT/Core/JsHost/JsRuntime.hpp>
 #include <CloverNT/Core/Platform/V8NodeHeaders.hpp>
 
 #include <Alka/Binding/Bind.hpp>
@@ -32,9 +32,7 @@
 #include <utility>
 #include <vector>
 
-namespace CloverNT::Core::Modules::bridge {
-
-namespace Event = CloverNT::Event;
+namespace CloverNT::Core::Bindings {
 
 struct DefaultStringEnumPolicy {
     static constexpr auto naming = Alka::naming(Alka::only<Alka::NameKind::EnumValue>(
@@ -91,11 +89,11 @@ using JsBytesView           = Alka::SharedBufferView;
 using JsPromiseBytes        = JsPromiseValue<JsBytesView>;
 using JsStreamBatchCallback = Alka::Function<void(std::vector<JsAny>)>;
 
-} // namespace CloverNT::Core::Modules::bridge
+} // namespace CloverNT::Core::Bindings
 
 template <Alka::Enum E, class NamingPolicy>
-struct Alka::Converter<CloverNT::Core::Modules::bridge::JsStringEnum<E, NamingPolicy>> {
-    using Wrapper = CloverNT::Core::Modules::bridge::JsStringEnum<E, NamingPolicy>;
+struct Alka::Converter<CloverNT::Core::Bindings::JsStringEnum<E, NamingPolicy>> {
+    using Wrapper = CloverNT::Core::Bindings::JsStringEnum<E, NamingPolicy>;
 
     static auto fromJs(ConvertCtx& cx, const v8::Local<v8::Value> value) -> Result<Wrapper> {
         auto raw = Converter<std::string>::fromJs(cx, value);
@@ -131,8 +129,8 @@ struct Alka::Converter<CloverNT::Core::Modules::bridge::JsStringEnum<E, NamingPo
 };
 
 template <Alka::Enum E, class NamingPolicy>
-struct Alka::TsTypeName<CloverNT::Core::Modules::bridge::JsStringEnum<E, NamingPolicy>> {
-    using Wrapper = CloverNT::Core::Modules::bridge::JsStringEnum<E, NamingPolicy>;
+struct Alka::TsTypeName<CloverNT::Core::Bindings::JsStringEnum<E, NamingPolicy>> {
+    using Wrapper = CloverNT::Core::Bindings::JsStringEnum<E, NamingPolicy>;
 
     static auto get(const TsNameRegistry&) -> TsType {
         std::string unionText;
@@ -149,72 +147,70 @@ struct Alka::TsTypeName<CloverNT::Core::Modules::bridge::JsStringEnum<E, NamingP
 };
 
 template <>
-struct Alka::Converter<CloverNT::Core::Modules::bridge::JsAny> {
-    static auto fromJs(ConvertCtx& cx, const v8::Local<v8::Value> value)
-            -> Result<CloverNT::Core::Modules::bridge::JsAny> {
-        return CloverNT::Core::Modules::bridge::JsAny(cx, value);
+struct Alka::Converter<CloverNT::Core::Bindings::JsAny> {
+    static auto fromJs(ConvertCtx& cx, const v8::Local<v8::Value> value) -> Result<CloverNT::Core::Bindings::JsAny> {
+        return CloverNT::Core::Bindings::JsAny(cx, value);
     }
 
-    static auto toJs(ConvertCtx& cx, const CloverNT::Core::Modules::bridge::JsAny& value) -> v8::Local<v8::Value> {
+    static auto toJs(ConvertCtx& cx, const CloverNT::Core::Bindings::JsAny& value) -> v8::Local<v8::Value> {
         return Detail::handleToJs(cx, value, v8::Undefined(cx.mIsolate));
     }
 };
 
 template <>
-struct Alka::TsTypeName<CloverNT::Core::Modules::bridge::JsAny> {
+struct Alka::TsTypeName<CloverNT::Core::Bindings::JsAny> {
     static auto get(const TsNameRegistry&) -> TsType {
         return {.mText = "any"};
     }
 };
 
 template <class T>
-struct Alka::Converter<CloverNT::Core::Modules::bridge::JsPromiseValue<T>> {
-    static auto toJs(ConvertCtx& cx, const CloverNT::Core::Modules::bridge::JsPromiseValue<T>& value)
+struct Alka::Converter<CloverNT::Core::Bindings::JsPromiseValue<T>> {
+    static auto toJs(ConvertCtx& cx, const CloverNT::Core::Bindings::JsPromiseValue<T>& value)
             -> v8::Local<v8::Value> {
         return Detail::handleToJs(cx, value, v8::Undefined(cx.mIsolate));
     }
 };
 
 template <class T>
-struct Alka::TsTypeName<CloverNT::Core::Modules::bridge::JsPromiseValue<T>> {
+struct Alka::TsTypeName<CloverNT::Core::Bindings::JsPromiseValue<T>> {
     static auto get(const TsNameRegistry& reg) -> TsType {
         return {.mText = "Promise<" + Detail::tsNameOf<T>(reg).mText + ">"};
     }
 };
 
 template <>
-struct Alka::Converter<CloverNT::Core::Modules::bridge::JsEventCallback> {
+struct Alka::Converter<CloverNT::Core::Bindings::JsEventCallback> {
     static auto fromJs(ConvertCtx& cx, const v8::Local<v8::Value> value)
-            -> Result<CloverNT::Core::Modules::bridge::JsEventCallback> {
+            -> Result<CloverNT::Core::Bindings::JsEventCallback> {
         if (value.IsEmpty() || !value->IsFunction()) {
             return std::unexpected(ConvertError::typeMismatch("function", describeJsValue(value)));
         }
-        return CloverNT::Core::Modules::bridge::JsEventCallback(cx, value);
+        return CloverNT::Core::Bindings::JsEventCallback(cx, value);
     }
 
-    static auto toJs(ConvertCtx& cx, const CloverNT::Core::Modules::bridge::JsEventCallback& value)
-            -> v8::Local<v8::Value> {
+    static auto toJs(ConvertCtx& cx, const CloverNT::Core::Bindings::JsEventCallback& value) -> v8::Local<v8::Value> {
         return Detail::handleToJs(cx, value, v8::Undefined(cx.mIsolate));
     }
 };
 
 template <>
-struct Alka::TsTypeName<CloverNT::Core::Modules::bridge::JsEventCallback> {
+struct Alka::TsTypeName<CloverNT::Core::Bindings::JsEventCallback> {
     static auto get(const TsNameRegistry&) -> TsType {
         return {.mText = "(...args: any[]) => unknown"};
     }
 };
 
 template <>
-struct Alka::Converter<CloverNT::Core::Modules::bridge::JsSharedArrayBuffer> {
-    static auto toJs(ConvertCtx& cx, const CloverNT::Core::Modules::bridge::JsSharedArrayBuffer& value)
+struct Alka::Converter<CloverNT::Core::Bindings::JsSharedArrayBuffer> {
+    static auto toJs(ConvertCtx& cx, const CloverNT::Core::Bindings::JsSharedArrayBuffer& value)
             -> v8::Local<v8::Value> {
         return Detail::handleToJs(cx, value, v8::Undefined(cx.mIsolate));
     }
 };
 
 template <>
-struct Alka::TsTypeName<CloverNT::Core::Modules::bridge::JsSharedArrayBuffer> {
+struct Alka::TsTypeName<CloverNT::Core::Bindings::JsSharedArrayBuffer> {
     static auto get(const TsNameRegistry&) -> TsType {
         return {.mText = "SharedArrayBuffer"};
     }

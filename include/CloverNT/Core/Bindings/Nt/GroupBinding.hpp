@@ -1,4 +1,5 @@
 #pragma once
+
 #include <CloverNT/Core/Bindings/Nt/CommonBinding.hpp>
 
 #include <cstdint>
@@ -6,7 +7,7 @@
 #include <string>
 #include <vector>
 
-namespace CloverNT::Core::Modules::bridge {
+namespace CloverNT::Core::Bindings {
 
 class NtGroupApi : public Alka::Trackable {
 public:
@@ -38,10 +39,8 @@ public:
                                        UinParam                    userUin,
                                        std::string                 specialTitle,
                                        std::optional<std::int64_t> durationSeconds) const -> Alka::Promise<>;
-    [[nodiscard]] auto setIdentityTitleInfo(UinParam                   groupId,
-                                            UinParam                   userUin,
-                                            std::int32_t               titleId,
-                                            std::optional<std::string> titleText) const -> Alka::Promise<>;
+    [[nodiscard]] auto setIdentityTitleInfo(UinParam groupId, UinParam userUin, std::int32_t titleId) const
+            -> Alka::Promise<>;
     [[nodiscard]] auto setName(UinParam groupId, std::string groupName) const -> Alka::Promise<>;
     [[nodiscard]] auto setRemark(UinParam groupId, std::string remark) const -> Alka::Promise<>;
     [[nodiscard]] auto setMsgMask(UinParam groupId, std::int32_t maskType) const -> Alka::Promise<>;
@@ -74,12 +73,11 @@ public:
             -> Alka::Promise<>;
 };
 
-} // namespace CloverNT::Core::Modules::bridge
+} // namespace CloverNT::Core::Bindings
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::NtGroupApi>
-    : Class<CloverNT::Core::Modules::bridge::NtGroupApi, "NtGroupApi"> {
-    using G                       = CloverNT::Core::Modules::bridge::NtGroupApi;
+struct Alka::Bind<CloverNT::Core::Bindings::NtGroupApi> : Class<CloverNT::Core::Bindings::NtGroupApi, "NtGroupApi"> {
+    using G                       = CloverNT::Core::Bindings::NtGroupApi;
     static constexpr auto doc     = "QQNT group administration, bulletins, essence, honor, and join requests service.";
     static constexpr auto members = Alka::members(
             Alka::method<&G::getList>(arg("forceRefresh")),
@@ -97,7 +95,7 @@ struct Alka::Bind<CloverNT::Core::Modules::bridge::NtGroupApi>
             Alka::method<&G::setCard>(arg("groupId"), arg("userUin"), arg("card")),
             Alka::method<&G::setSpecialTitle>(
                     arg("groupId"), arg("userUin"), arg("specialTitle"), arg("durationSeconds")),
-            Alka::method<&G::setIdentityTitleInfo>(arg("groupId"), arg("userUin"), arg("titleId"), arg("titleText")),
+            Alka::method<&G::setIdentityTitleInfo>(arg("groupId"), arg("userUin"), arg("titleId")),
             Alka::method<&G::setName>(arg("groupId"), arg("groupName")),
             Alka::method<&G::setRemark>(arg("groupId"), arg("remark")),
             Alka::method<&G::setMsgMask>(arg("groupId"), arg("maskType")),

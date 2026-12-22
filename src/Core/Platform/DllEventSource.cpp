@@ -1,6 +1,7 @@
-#include <CloverNT/API/Events/BuiltInEvents.hpp>
 #include <CloverNT/API/Events/EventBus.hpp>
+#include <CloverNT/API/Events/PlatformEvents.hpp>
 #include <CloverNT/Core/Platform/DllEventSource.hpp>
+#include <CloverNT/Core/Subsystems/KernelPublishAccess.hpp>
 #include <CloverNT/Runtime/Kernel.hpp>
 
 #include <cstddef>
@@ -10,12 +11,6 @@
 
 namespace CloverNT::Core::Platform {
 
-struct DllEventSourceAccess {
-    [[nodiscard]] static constexpr auto token() noexcept -> CloverNT::Event::KernelPublishToken {
-        return CloverNT::Event::KernelPublishToken{};
-    }
-};
-
 namespace {
 
     struct DllEventState {
@@ -23,38 +18,38 @@ namespace {
         Runtime::Kernel::Subscription subscription;
     };
 
-    auto dllEventState() -> DllEventState& {
+    auto DllEventStateInstance() -> DllEventState& {
         static DllEventState state;
         return state;
     }
 
-    void CloverNT_KERNEL_CALL onDllLoad(const char* const   baseName,
+    void CloverNT_KERNEL_CALL OnDllLoad(const char* const   baseName,
                                         const char* const   fullPath,
                                         const CloverAddress base,
                                         const std::size_t   size,
                                         void*) {
         try {
-            const CloverNT::Event::DllLoadInfo info{
+            const Event::DllLoadInfo info{
                     .baseName    = baseName != nullptr ? baseName : "",
                     .fullPath    = fullPath != nullptr ? fullPath : "",
                     .baseAddress = static_cast<std::uint64_t>(base),
                     .imageSize   = static_cast<std::uint64_t>(size),
             };
-            (void) CloverNT::Event::EventBus::emit<CloverNT::Event::Events::DllLoad>(info,
-                                                                                     DllEventSourceAccess::token());
+            (void) Event::EventBus::emit<Event::Events::DllLoad>(
+                    info, Event::Detail::KernelPublishAccess::token());
         } catch (...) {}
     }
 
 } // namespace
 
-void startDllEventSource() {
-    auto& [mutex, subscription] = dllEventState();
+void StartDllEventSource() {
+    auto& [mutex, subscription] = DllEventStateInstance();
     std::lock_guard lock(mutex);
-    subscription = Runtime::Kernel::onDllLoad(&onDllLoad);
+    subscription = Runtime::Kernel::onDllLoad(&OnDllLoad);
 }
 
-void stopDllEventSource() {
-    auto& [mutex, subscription] = dllEventState();
+void StopDllEventSource() {
+    auto& [mutex, subscription] = DllEventStateInstance();
     Runtime::Kernel::Subscription old;
     {
         std::lock_guard lock(mutex);

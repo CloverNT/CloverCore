@@ -1,9 +1,0 @@
-#pragma once
-#include <CloverNT/API/Nt/Services/AuthAndTicketService.hpp>
-#include <CloverNT/API/Nt/Services/ExtendedServices.hpp>
-#include <CloverNT/API/Nt/Services/FileAndUserServices.hpp>
-#include <CloverNT/API/Nt/Services/GroupAndFriendService.hpp>
-#include <CloverNT/API/Nt/Services/MsgAndMediaService.hpp>
-#include <CloverNT/API/Nt/Services/NtClient.hpp>
-#include <CloverNT/API/Nt/Services/SystemService.hpp>
-#include <CloverNT/API/Nt/Services/VasService.hpp>

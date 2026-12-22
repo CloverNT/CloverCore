@@ -1,0 +1,19 @@
+#pragma once
+
+#include <CloverNT/Nt/Types/AuthTypes.hpp>
+#include <CloverNT/Nt/Types/CommonTypes.hpp>
+#include <CloverNT/Nt/Types/ContentTypes.hpp>
+#include <CloverNT/Nt/Types/EmojiTypes.hpp>
+#include <CloverNT/Nt/Types/FriendTypes.hpp>
+#include <CloverNT/Nt/Types/GroupTypes.hpp>
+#include <CloverNT/Nt/Types/GuildTypes.hpp>
+#include <CloverNT/Nt/Types/MediaTypes.hpp>
+#include <CloverNT/Nt/Types/MessageTypes.hpp>
+#include <CloverNT/Nt/Types/OcrTypes.hpp>
+#include <CloverNT/Nt/Types/RecentTypes.hpp>
+#include <CloverNT/Nt/Types/RobotTypes.hpp>
+#include <CloverNT/Nt/Types/SearchTypes.hpp>
+#include <CloverNT/Nt/Types/SystemTypes.hpp>
+#include <CloverNT/Nt/Types/TicketTypes.hpp>
+#include <CloverNT/Nt/Types/UserTypes.hpp>
+#include <CloverNT/Nt/Types/VasTypes.hpp>

@@ -1,4 +1,5 @@
 #pragma once
+
 #include <cstdint>
 #include <exception>
 #include <expected>
@@ -6,17 +7,19 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <type_traits>
 #include <utility>
 
 namespace CloverNT {
 
 enum class ErrorCategory : std::uint8_t {
-    General,
+    General = 0,
     Argument,
     Filesystem,
     System,
     DynamicLibrary,
-    Module,
+    Subsystem,
+    Module = Subsystem,
     Plugin,
     Event,
     Memory,
@@ -24,6 +27,77 @@ enum class ErrorCategory : std::uint8_t {
     Json,
     Bridge,
     Storage,
+    Network,
+    Protocol,
+    Hook,
+    Shim,
+    JsHost,
+    Nt,
+    Custom = 255,
+};
+
+[[nodiscard]] constexpr auto ErrorCategoryName(const ErrorCategory category) noexcept -> std::string_view {
+    switch (category) {
+    case ErrorCategory::General:
+        return "General";
+    case ErrorCategory::Argument:
+        return "Argument";
+    case ErrorCategory::Filesystem:
+        return "Filesystem";
+    case ErrorCategory::System:
+        return "System";
+    case ErrorCategory::DynamicLibrary:
+        return "DynamicLibrary";
+    case ErrorCategory::Subsystem:
+        return "Subsystem";
+    case ErrorCategory::Plugin:
+        return "Plugin";
+    case ErrorCategory::Event:
+        return "Event";
+    case ErrorCategory::Memory:
+        return "Memory";
+    case ErrorCategory::Logger:
+        return "Logger";
+    case ErrorCategory::Json:
+        return "Json";
+    case ErrorCategory::Bridge:
+        return "Bridge";
+    case ErrorCategory::Storage:
+        return "Storage";
+    case ErrorCategory::Network:
+        return "Network";
+    case ErrorCategory::Protocol:
+        return "Protocol";
+    case ErrorCategory::Hook:
+        return "Hook";
+    case ErrorCategory::Shim:
+        return "Shim";
+    case ErrorCategory::JsHost:
+        return "JsHost";
+    case ErrorCategory::Nt:
+        return "Nt";
+    case ErrorCategory::Custom:
+        return "Custom";
+    }
+    return "Unknown";
+}
+
+struct ErrorDomain {
+    std::string_view name;
+    std::uint32_t    id{};
+
+    [[nodiscard]] static consteval auto Make(const std::string_view domainName) noexcept -> ErrorDomain {
+        std::uint32_t hash = 2166136261u;
+        for (const char ch: domainName) {
+            hash ^= static_cast<std::uint8_t>(ch);
+            hash *= 16777619u;
+        }
+        return ErrorDomain{.name = domainName, .id = hash};
+    }
+
+    [[nodiscard]] constexpr bool operator==(const ErrorDomain& other) const noexcept {
+        return id == other.id && name == other.name;
+    }
 };
 
 enum class CommonErrorCode : std::int32_t {
@@ -41,6 +115,7 @@ enum class CommonErrorCode : std::int32_t {
     ParseFailed,
     Timeout,
     Cancelled,
+    PermissionDenied,
 };
 
 struct Error {
@@ -48,141 +123,165 @@ struct Error {
     std::int32_t                code{static_cast<std::int32_t>(CommonErrorCode::Unknown)};
     std::string                 message;
     std::optional<std::int64_t> nativeCode;
+    const ErrorDomain*          domain{nullptr};
+
+    [[nodiscard]] constexpr auto domainName() const noexcept -> std::string_view {
+        return domain != nullptr ? domain->name : ErrorCategoryName(category);
+    }
+
+    [[nodiscard]] constexpr bool inDomain(const ErrorDomain& target) const noexcept {
+        return domain != nullptr && *domain == target;
+    }
 };
 
 template <class T>
 using Expected = std::expected<T, Error>;
 
-[[nodiscard]] inline auto normalizeErrorMessage(std::string_view message) -> std::string {
-    while (!message.empty() && (message.front() == ' ' || message.front() == '\t')) {
-        message.remove_prefix(1);
-    }
-    if (message.empty()) {
-        return {};
-    }
+template <class Code>
+concept ErrorCodeEnum = std::is_enum_v<Code> && !std::is_same_v<Code, ErrorCategory>;
 
-    constexpr std::string_view kIpcPrefix       = "Error invoking remote method '";
-    constexpr std::string_view kErrorPrefixes[] = {
-            "Error:",
-            "TypeError:",
-            "RangeError:",
-            "SyntaxError:",
-            "ReferenceError:",
-            "URIError:",
-            "EvalError:",
-            "AggregateError:",
-    };
-
-    std::string_view stripped = message;
-    bool             changed  = true;
-    while (changed) {
-        changed = false;
-        while (!stripped.empty() && (stripped.front() == ' ' || stripped.front() == '\t')) {
-            stripped.remove_prefix(1);
-        }
-        if (stripped.starts_with(kIpcPrefix)) {
-            if (const auto closePos = stripped.find("':", kIpcPrefix.size()); closePos != std::string_view::npos) {
-                auto rest = stripped.substr(closePos + 2);
-                while (!rest.empty() && (rest.front() == ' ' || rest.front() == '\t')) {
-                    rest.remove_prefix(1);
-                }
-                if (!rest.empty()) {
-                    stripped = rest;
-                    changed  = true;
-                    continue;
-                }
-            }
-        }
-        for (const auto prefix: kErrorPrefixes) {
-            if (stripped.starts_with(prefix)) {
-                auto rest = stripped.substr(prefix.size());
-                while (!rest.empty() && (rest.front() == ' ' || rest.front() == '\t')) {
-                    rest.remove_prefix(1);
-                }
-                if (!rest.empty()) {
-                    stripped = rest;
-                    changed  = true;
-                    break;
-                }
-            }
-        }
-    }
-
-    return std::string(stripped);
-}
-
-[[nodiscard]] inline auto makeError(const ErrorCategory category,
-                                    const std::string&  message,
-                                    const std::int32_t  code = static_cast<std::int32_t>(CommonErrorCode::Unknown),
+[[nodiscard]] inline auto MakeError(const ErrorCategory               category,
+                                    const std::string_view            message,
+                                    const std::int32_t                code = static_cast<std::int32_t>(CommonErrorCode::Unknown),
                                     const std::optional<std::int64_t> nativeCode = std::nullopt) -> Error {
     return Error{
             .category   = category,
             .code       = code,
-            .message    = normalizeErrorMessage(message),
+            .message    = std::string(message),
             .nativeCode = nativeCode,
+            .domain     = nullptr,
     };
 }
 
-[[nodiscard]] inline auto makeError(const ErrorCategory               category,
-                                    const CommonErrorCode             code,
-                                    const std::string&                message,
+[[nodiscard]] inline auto MakeError(const ErrorCategory               category,
+                                    const std::int32_t                code,
+                                    const std::string_view            message,
                                     const std::optional<std::int64_t> nativeCode = std::nullopt) -> Error {
-    return makeError(category, message, static_cast<std::int32_t>(code), nativeCode);
+    return MakeError(category, message, code, nativeCode);
 }
 
-[[nodiscard]] inline auto unexpected(const Error& error) -> std::unexpected<Error> {
-    return std::unexpected(error);
+template <ErrorCodeEnum Code>
+[[nodiscard]] inline auto MakeError(const ErrorCategory               category,
+                                    const Code                        code,
+                                    const std::string_view            message,
+                                    const std::optional<std::int64_t> nativeCode = std::nullopt) -> Error {
+    return MakeError(category, message, static_cast<std::int32_t>(code), nativeCode);
 }
 
-[[nodiscard]] inline auto unexpected(const ErrorCategory category,
-                                     const std::string&  message,
-                                     const std::int32_t  code = static_cast<std::int32_t>(CommonErrorCode::Unknown),
+[[nodiscard]] inline auto MakeError(const ErrorDomain&                domain,
+                                    const std::int32_t                code,
+                                    const std::string_view            message,
+                                    const std::optional<std::int64_t> nativeCode = std::nullopt) -> Error {
+    return Error{
+            .category   = ErrorCategory::Custom,
+            .code       = code,
+            .message    = std::string(message),
+            .nativeCode = nativeCode,
+            .domain     = &domain,
+    };
+}
+
+template <ErrorCodeEnum Code>
+[[nodiscard]] inline auto MakeError(const ErrorDomain&                domain,
+                                    const Code                        code,
+                                    const std::string_view            message,
+                                    const std::optional<std::int64_t> nativeCode = std::nullopt) -> Error {
+    return MakeError(domain, static_cast<std::int32_t>(code), message, nativeCode);
+}
+
+[[nodiscard]] inline auto Unexpected(Error error) -> std::unexpected<Error> {
+    return std::unexpected(std::move(error));
+}
+
+[[nodiscard]] inline auto Unexpected(const ErrorCategory               category,
+                                     const std::string_view            message,
+                                     const std::int32_t                code = static_cast<std::int32_t>(CommonErrorCode::Unknown),
                                      const std::optional<std::int64_t> nativeCode = std::nullopt)
         -> std::unexpected<Error> {
-    return unexpected(makeError(category, message, code, nativeCode));
+    return Unexpected(MakeError(category, message, code, nativeCode));
 }
 
-[[nodiscard]] inline auto unexpected(const ErrorCategory               category,
-                                     const CommonErrorCode             code,
-                                     const std::string&                message,
+[[nodiscard]] inline auto Unexpected(const ErrorCategory               category,
+                                     const std::int32_t                code,
+                                     const std::string_view            message,
                                      const std::optional<std::int64_t> nativeCode = std::nullopt)
         -> std::unexpected<Error> {
-    return unexpected(makeError(category, code, message, nativeCode));
+    return Unexpected(MakeError(category, message, code, nativeCode));
 }
 
-[[nodiscard]] inline auto fromStdErrorCode(std::error_code     error,
-                                           const ErrorCategory category = ErrorCategory::System,
-                                           std::string         context  = {}) -> Error {
+template <ErrorCodeEnum Code>
+[[nodiscard]] inline auto Unexpected(const ErrorCategory               category,
+                                     const Code                        code,
+                                     const std::string_view            message,
+                                     const std::optional<std::int64_t> nativeCode = std::nullopt)
+        -> std::unexpected<Error> {
+    return Unexpected(MakeError(category, code, message, nativeCode));
+}
+
+[[nodiscard]] inline auto Unexpected(const ErrorDomain&                domain,
+                                     const std::int32_t                code,
+                                     const std::string_view            message,
+                                     const std::optional<std::int64_t> nativeCode = std::nullopt)
+        -> std::unexpected<Error> {
+    return Unexpected(MakeError(domain, code, message, nativeCode));
+}
+
+template <ErrorCodeEnum Code>
+[[nodiscard]] inline auto Unexpected(const ErrorDomain&                domain,
+                                     const Code                        code,
+                                     const std::string_view            message,
+                                     const std::optional<std::int64_t> nativeCode = std::nullopt)
+        -> std::unexpected<Error> {
+    return Unexpected(MakeError(domain, code, message, nativeCode));
+}
+
+[[nodiscard]] inline auto FromStdErrorCode(const std::error_code error,
+                                           const ErrorCategory   category = ErrorCategory::System,
+                                           std::string           context  = {}) -> Error {
     auto message = std::move(context);
     if (!message.empty()) {
         message += ": ";
     }
     message += error.message();
-    return makeError(category, message, error.value(), error.value());
+    return MakeError(category, message, error.value(), error.value());
 }
 
-[[nodiscard]] inline auto fromException(std::exception const& exception,
+[[nodiscard]] inline auto FromException(std::exception const& exception,
                                         const ErrorCategory   category = ErrorCategory::General,
-                                        const CommonErrorCode code     = CommonErrorCode::OperationFailed) -> Error {
-    return makeError(category, code, exception.what());
+                                        const std::int32_t    code     = static_cast<std::int32_t>(CommonErrorCode::OperationFailed))
+        -> Error {
+    return MakeError(category, code, exception.what());
 }
 
-[[nodiscard]] inline auto fromCurrentException(const ErrorCategory   category = ErrorCategory::General,
-                                               const CommonErrorCode code = CommonErrorCode::OperationFailed) -> Error {
+template <ErrorCodeEnum Code>
+[[nodiscard]] inline auto FromException(std::exception const& exception,
+                                        const ErrorCategory   category,
+                                        const Code            code) -> Error {
+    return MakeError(category, code, exception.what());
+}
+
+[[nodiscard]] inline auto FromCurrentException(
+        const ErrorCategory category = ErrorCategory::General,
+        const std::int32_t  code     = static_cast<std::int32_t>(CommonErrorCode::OperationFailed)) -> Error {
     const auto exceptionPtr = std::current_exception();
     if (!exceptionPtr) {
-        return makeError(category, code, "unknown exception");
+        return MakeError(category, code, "unknown exception");
     }
     try {
         std::rethrow_exception(exceptionPtr);
     } catch (std::exception const& exception) {
-        return fromException(exception, category, code);
+        return FromException(exception, category, code);
     } catch (...) {
-        return makeError(category, code, "unknown exception");
+        return MakeError(category, code, "unknown exception");
     }
 }
 
-[[nodiscard]] inline auto errorMessage(Error const& error) noexcept -> std::string const& {
+template <ErrorCodeEnum Code>
+[[nodiscard]] auto FromCurrentException(const ErrorCategory category, const Code code) -> Error {
+    return FromCurrentException(category, static_cast<std::int32_t>(code));
+}
+
+[[nodiscard]] inline auto ErrorMessage(Error const& error) noexcept -> std::string const& {
     return error.message;
 }
 

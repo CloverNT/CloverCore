@@ -1,9 +1,0 @@
-#pragma once
-#include <CloverNT/API/Nt/Types/AuthAndTicketTypes.hpp>
-#include <CloverNT/API/Nt/Types/CommonTypes.hpp>
-#include <CloverNT/API/Nt/Types/ExtendedTypes.hpp>
-#include <CloverNT/API/Nt/Types/FriendAndUserTypes.hpp>
-#include <CloverNT/API/Nt/Types/GroupTypes.hpp>
-#include <CloverNT/API/Nt/Types/MediaAndSystemTypes.hpp>
-#include <CloverNT/API/Nt/Types/MessageTypes.hpp>
-#include <CloverNT/API/Nt/Types/VasTypes.hpp>

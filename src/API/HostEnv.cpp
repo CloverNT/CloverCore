@@ -1,13 +1,16 @@
 #include <CloverNT/API/HostEnv.hpp>
+#include <CloverNT/API/Plugin/PluginId.hpp>
+#include <CloverNT/API/Utils/String.hpp>
 #include <CloverNT/API/Utils/System.hpp>
-#include <CloverNT/Core/PluginOwner.hpp>
-#include <CloverNT/Core/Utils/System.hpp>
 #include <CloverNT/Runtime/Host.h>
 #include <CloverNT/Runtime/Kernel.h>
 
-#include <cctype>
+#include <atomic>
+#include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #if defined(_WIN32)
     #ifndef WIN32_LEAN_AND_MEAN
@@ -23,49 +26,128 @@
 
 namespace CloverNT::Host {
 
-auto resolveHostSymbol(const char* name) noexcept -> void* {
+namespace {
+
+    struct HostSymbolCache {
+        std::atomic<ModuleHandle> hostModule{nullptr};
+        std::shared_mutex         mutex;
+        Utils::StringMap<void*>   symbols;
+    };
+
+    auto GetSymbolCache() -> HostSymbolCache& {
+        static HostSymbolCache cache;
+        return cache;
+    }
+
+    [[nodiscard]] auto ResolveHostSymbolUncached(const char* const name) noexcept -> void* {
+        const auto registered = GetSymbolCache().hostModule.load(std::memory_order_acquire);
+#if defined(_WIN32)
+        const auto addrModule = static_cast<HMODULE>(registered);
+        if (addrModule != nullptr) {
+            if (auto* const fn = ::GetProcAddress(addrModule, name); fn != nullptr) {
+                return reinterpret_cast<void*>(fn);
+            }
+        }
+        if (const HMODULE loaderDll = ::GetModuleHandleW(L"CloverLoader.dll");
+            loaderDll != nullptr && loaderDll != addrModule) {
+            if (auto* const fn = ::GetProcAddress(loaderDll, name); fn != nullptr) {
+                return reinterpret_cast<void*>(fn);
+            }
+        }
+        if (const HMODULE hostExe = ::GetModuleHandleW(nullptr); hostExe != nullptr && hostExe != addrModule) {
+            if (auto* const fn = ::GetProcAddress(hostExe, name); fn != nullptr) {
+                return reinterpret_cast<void*>(fn);
+            }
+        }
+        return nullptr;
+#else
+        if (void* const fn = ::dlsym(RTLD_DEFAULT, name); fn != nullptr) {
+            return fn;
+        }
+        if (registered != nullptr) {
+            Dl_info info{};
+            if (::dladdr(registered, &info) != 0 && info.dli_fname != nullptr) {
+                if (void* const handle = ::dlopen(info.dli_fname, RTLD_NOLOAD | RTLD_NOW); handle != nullptr) {
+                    void* const fn = ::dlsym(handle, name);
+                    ::dlclose(handle);
+                    if (fn != nullptr) {
+                        return fn;
+                    }
+                }
+            }
+        }
+    #if defined(CloverNT_SYSTEM_MACOS)
+        constexpr const char* kLoaderDsoName = "libCloverLoader.dylib";
+    #else
+        constexpr const char* kLoaderDsoName = "libCloverLoader.so";
+    #endif
+        if (void* const handle = ::dlopen(kLoaderDsoName, RTLD_NOLOAD | RTLD_NOW); handle != nullptr) {
+            void* const fn = ::dlsym(handle, name);
+            ::dlclose(handle);
+            if (fn != nullptr) {
+                return fn;
+            }
+        }
+        return nullptr;
+#endif
+    }
+
+} // namespace
+
+void RegisterHostModule(const ModuleHandle module) noexcept {
+    if (module == nullptr) {
+        return;
+    }
+    auto& [hostModule, mutex, symbols] = GetSymbolCache();
+    hostModule.store(module, std::memory_order_release);
+    std::unique_lock writeLock(mutex);
+    symbols.clear();
+}
+
+auto ResolveHostSymbol(const char* name) noexcept -> void* {
     if (name == nullptr || name[0] == '\0') {
         return nullptr;
     }
-#if defined(_WIN32)
-    if (HMODULE loaderDll = ::GetModuleHandleW(L"CloverLoader.dll"); loaderDll != nullptr) {
-        if (auto* const fn = ::GetProcAddress(loaderDll, name); fn != nullptr) {
-            return reinterpret_cast<void*>(fn);
+    try {
+        auto&                  cache = GetSymbolCache();
+        const std::string_view key{name};
+        {
+            std::shared_lock readLock(cache.mutex);
+            if (const auto it = cache.symbols.find(key); it != cache.symbols.end()) {
+                return it->second;
+            }
         }
-    }
-    if (HMODULE hostExe = ::GetModuleHandleW(nullptr); hostExe != nullptr) {
-        if (auto* const fn = ::GetProcAddress(hostExe, name); fn != nullptr) {
-            return reinterpret_cast<void*>(fn);
+        void* const resolved = ResolveHostSymbolUncached(name);
+        if (resolved != nullptr) {
+            std::unique_lock writeLock(cache.mutex);
+            cache.symbols.emplace(std::string{key}, resolved);
         }
+        return resolved;
+    } catch (...) {
+        return ResolveHostSymbolUncached(name);
     }
-    return nullptr;
-#else
-    return ::dlsym(RTLD_DEFAULT, name);
-#endif
 }
 
 namespace {
 
     template <class FnPtr>
-    [[nodiscard]] auto hostFn(const char* name) noexcept -> FnPtr {
-        return reinterpret_cast<FnPtr>(resolveHostSymbol(name));
+    [[nodiscard]] auto GetHostFn(const char* name) noexcept -> FnPtr {
+        return reinterpret_cast<FnPtr>(ResolveHostSymbol(name));
     }
 
-    [[nodiscard]] auto safeStr(const char* ptr) -> std::string {
+    [[nodiscard]] auto SafeStr(const char* ptr) -> std::string {
         return ptr != nullptr ? std::string{ptr} : std::string{};
     }
 
-    [[nodiscard]] auto callHostStr(const char* symbol) -> std::string {
-        using StrFn                              = const char*(CloverNT_KERNEL_CALL*) ();
-        static thread_local const char* sLastSym = nullptr;
-        (void) sLastSym;
-        if (const auto fn = hostFn<StrFn>(symbol); fn != nullptr) {
-            return safeStr(fn());
+    [[nodiscard]] auto CallHostStr(const char* symbol) -> std::string {
+        using StrFn = const char*(CloverNT_KERNEL_CALL*) ();
+        if (const auto fn = GetHostFn<StrFn>(symbol); fn != nullptr) {
+            return SafeStr(fn());
         }
         return {};
     }
 
-    [[nodiscard]] constexpr auto currentArchName() noexcept -> std::string_view {
+    [[nodiscard]] constexpr auto GetCurrentArchName() noexcept -> std::string_view {
 #if defined(CloverNT_ARCH_ARM64)
         return "arm64";
 #else
@@ -73,35 +155,21 @@ namespace {
 #endif
     }
 
-    [[nodiscard]] auto sanitizePluginFolderName(const std::string_view raw) -> std::string {
-        const auto  logical = Plugin::Detail::logicalNameOf(raw);
-        std::string out;
-        out.reserve(logical.size());
-        for (const char ch: logical) {
-            if (ch == '/' || ch == '\\' || ch == ':' || ch == '*' || ch == '?' || ch == '"' || ch == '<' || ch == '>' ||
-                ch == '|') {
-                out.push_back('_');
-            } else {
-                out.push_back(ch);
-            }
-        }
-        return out.empty() ? "default" : out;
+    [[nodiscard]] auto SanitizePluginFolderName(const std::string_view raw) -> std::string {
+        return Utils::SanitizePathComponent(Plugin::Detail::LogicalNameOf(raw), "default");
     }
 
-    [[nodiscard]] auto isReservedDataRootName(const std::string_view folder) noexcept -> bool {
-        std::string lower;
-        lower.reserve(folder.size());
-        for (const char ch: folder) {
-            lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
-        }
-        return lower == "nt" || lower == "env" || lower == "downloads" || lower == "temp_media" || lower == "plugins";
+    [[nodiscard]] auto IsReservedDataRootName(const std::string_view folder) noexcept -> bool {
+        return Utils::IequalsAscii(folder, "nt") || Utils::IequalsAscii(folder, "env") ||
+               Utils::IequalsAscii(folder, "downloads") || Utils::IequalsAscii(folder, "temp_media") ||
+               Utils::IequalsAscii(folder, "plugins");
     }
 
 } // namespace
 
-auto runtimeMode() noexcept -> RuntimeMode {
+auto GetRuntimeMode() noexcept -> RuntimeMode {
     using GetModeFn      = std::uint32_t(CloverNT_KERNEL_CALL*)();
-    static const auto fn = hostFn<GetModeFn>("CloverHostGetMode");
+    static const auto fn = GetHostFn<GetModeFn>("CloverHostGetMode");
     if (fn != nullptr) {
         return fn() == CLOVER_HOST_MODE_HEADLESS ? RuntimeMode::Headless : RuntimeMode::Desktop;
     }
@@ -112,21 +180,21 @@ auto runtimeMode() noexcept -> RuntimeMode {
 #endif
 }
 
-auto runtimeModeName() noexcept -> std::string_view {
-    return runtimeMode() == RuntimeMode::Headless ? "headless" : "desktop";
+auto GetRuntimeModeName() noexcept -> std::string_view {
+    return GetRuntimeMode() == RuntimeMode::Headless ? "headless" : "desktop";
 }
 
-bool isHeadless() noexcept {
-    return runtimeMode() == RuntimeMode::Headless;
+bool IsHeadless() noexcept {
+    return GetRuntimeMode() == RuntimeMode::Headless;
 }
 
-bool hasUI() noexcept {
-    return (capabilities() & CLOVER_HOST_CAP_UI) != 0;
+bool HasUI() noexcept {
+    return (GetCapabilities() & CLOVER_HOST_CAP_UI) != 0;
 }
 
-auto capabilities() noexcept -> std::uint32_t {
+auto GetCapabilities() noexcept -> std::uint32_t {
     using GetCapsFn      = std::uint32_t(CloverNT_KERNEL_CALL*)();
-    static const auto fn = hostFn<GetCapsFn>("CloverHostGetCapabilities");
+    static const auto fn = GetHostFn<GetCapsFn>("CloverHostGetCapabilities");
     if (fn != nullptr) {
         return fn();
     }
@@ -137,108 +205,106 @@ auto capabilities() noexcept -> std::uint32_t {
 #endif
 }
 
-bool eventLogEnabled() noexcept {
+bool IsEventLogEnabled() noexcept {
     using GetEvLogFn     = CloverBool(CloverNT_KERNEL_CALL*)();
-    static const auto fn = hostFn<GetEvLogFn>("CloverHostGetEventLogEnabled");
+    static const auto fn = GetHostFn<GetEvLogFn>("CloverHostGetEventLogEnabled");
     return fn != nullptr && fn() != 0;
 }
 
-auto phase() -> std::string {
-    if (auto s = callHostStr("CloverHostGetPhase"); !s.empty()) {
+auto GetPhase() -> std::string {
+    if (auto s = CallHostStr("CloverHostGetPhase"); !s.empty()) {
         return s;
     }
     return "ready";
 }
 
-void setPhase(const std::string_view newPhase) noexcept {
+void SetPhase(const std::string_view newPhase) noexcept {
     using SetPhaseFn     = void(CloverNT_KERNEL_CALL*)(const char*);
-    static const auto fn = hostFn<SetPhaseFn>("CloverHostSetPhase");
+    static const auto fn = GetHostFn<SetPhaseFn>("CloverHostSetPhase");
     if (fn != nullptr) {
         const std::string copy{newPhase};
         fn(copy.c_str());
     }
 }
 
-auto appId() -> std::string {
-    return callHostStr("CloverHostGetAppId");
+auto GetAppId() -> std::string {
+    return CallHostStr("CloverHostGetAppId");
 }
 
-auto qua() -> std::string {
-    return callHostStr("CloverHostGetQua");
+auto GetQua() -> std::string {
+    return CallHostStr("CloverHostGetQua");
 }
 
-auto configDirectory() -> std::filesystem::path {
-    if (const auto raw = callHostStr("CloverHostGetConfigDirectory"); !raw.empty()) {
+auto GetConfigDirectory() -> std::filesystem::path {
+    if (const auto raw = CallHostStr("CloverHostGetConfigDirectory"); !raw.empty()) {
         return std::filesystem::path{raw};
     }
-    const auto plugins = pluginsDirectory();
-    if (!plugins.empty()) {
+    if (const auto plugins = GetPluginsDirectory(); !plugins.empty()) {
         return plugins.parent_path() / "config";
     }
-    return dataDirectory().parent_path() / "config";
+    return GetDataDirectory().parent_path() / "config";
 }
 
-auto dataDirectory() -> std::filesystem::path {
-    if (const auto raw = callHostStr("CloverHostGetDataDirectory"); !raw.empty()) {
+auto GetDataDirectory() -> std::filesystem::path {
+    if (const auto raw = CallHostStr("CloverHostGetDataDirectory"); !raw.empty()) {
         return std::filesystem::path{raw};
     }
-    const auto plugins = pluginsDirectory();
-    if (!plugins.empty()) {
+    if (const auto plugins = GetPluginsDirectory(); !plugins.empty()) {
         return plugins.parent_path() / "data";
     }
     return std::filesystem::current_path() / "data";
 }
 
-auto logsDirectory() -> std::filesystem::path {
-    if (const auto raw = callHostStr("CloverHostGetLogsDirectory"); !raw.empty()) {
+auto GetLogsDirectory() -> std::filesystem::path {
+    if (const auto raw = CallHostStr("CloverHostGetLogsDirectory"); !raw.empty()) {
         return std::filesystem::path{raw};
     }
-    return dataDirectory().parent_path() / "logs";
+    return GetDataDirectory().parent_path() / "logs";
 }
 
-auto pluginsDirectory() -> std::filesystem::path {
-    if (const auto raw = callHostStr("CloverPluginsDirectory"); !raw.empty()) {
+auto GetPluginsDirectory() -> std::filesystem::path {
+    if (const auto raw = CallHostStr("CloverPluginsDirectory"); !raw.empty()) {
         return std::filesystem::path{raw};
     }
     return {};
 }
 
-auto pluginConfigDirectory(const std::string_view pluginName) -> std::filesystem::path {
-    return configDirectory() / sanitizePluginFolderName(pluginName);
+auto GetPluginConfigDirectory(const std::string_view pluginName) -> std::filesystem::path {
+    return GetConfigDirectory() / SanitizePluginFolderName(pluginName);
 }
 
-auto pluginDataDirectory(const std::string_view pluginName) -> std::filesystem::path {
-    auto folder = sanitizePluginFolderName(pluginName);
-    if (isReservedDataRootName(folder)) {
+auto GetPluginDataDirectory(const std::string_view pluginName) -> std::filesystem::path {
+    auto folder = SanitizePluginFolderName(pluginName);
+    if (IsReservedDataRootName(folder)) {
         folder.insert(0, "plugin_");
     }
-    return dataDirectory() / folder;
+    return GetDataDirectory() / folder;
 }
 
-auto environment(const std::string_view coreDirOverride) -> EnvironmentInfo {
+auto GetEnvironment(const std::string_view coreDirOverride) -> EnvironmentInfo {
     std::string coreDirStr{coreDirOverride};
     if (coreDirStr.empty()) {
-        if (const auto mod = Core::Utils::System::GetCurrentModuleHandle(); mod != nullptr) {
+        if (const auto mod = Utils::System::GetCurrentModuleHandle(); mod != nullptr) {
             coreDirStr = Utils::System::GetModuleDirectory(mod).string();
         }
     }
     return EnvironmentInfo{
-            .mode        = std::string{runtimeModeName()},
-            .hasUI       = hasUI(),
+            .mode        = std::string{GetRuntimeModeName()},
+            .hasUI       = HasUI(),
             .platform    = std::string{Utils::System::GetCurrentPlatformName()},
-            .arch        = std::string{currentArchName()},
-            .qqVersion   = callHostStr("CloverQQVersion"),
-            .buildId     = callHostStr("CloverHostGetBuildId"),
-            .appId       = appId(),
-            .qua         = qua(),
+            .arch        = std::string{GetCurrentArchName()},
+            .qqVersion   = CallHostStr("CloverQQVersion"),
+            .buildId     = CallHostStr("CloverHostGetBuildId"),
+            .appId       = GetAppId(),
+            .qua         = GetQua(),
             .coreDir     = std::move(coreDirStr),
-            .pluginsDir  = pluginsDirectory().string(),
-            .configDir   = configDirectory().string(),
-            .dataDir     = dataDirectory().string(),
-            .logsDir     = logsDirectory().string(),
-            .appDir      = callHostStr("CloverHostGetAppDirectory"),
-            .nodeVersion = callHostStr("CloverHostGetNodeVersion"),
-            .uvVersion   = callHostStr("CloverHostGetUvVersion"),
+            .pluginsDir  = GetPluginsDirectory().string(),
+            .configDir   = GetConfigDirectory().string(),
+            .dataDir     = GetDataDirectory().string(),
+            .logsDir     = GetLogsDirectory().string(),
+            .appDir      = CallHostStr("CloverHostGetAppDirectory"),
+            .nodeVersion = CallHostStr("CloverHostGetNodeVersion"),
+            .uvVersion   = CallHostStr("CloverHostGetUvVersion"),
     };
 }
 

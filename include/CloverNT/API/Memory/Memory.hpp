@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -16,6 +17,8 @@
 #include <CloverNT/API/Expected.hpp>
 #include <CloverNT/API/Macros.hpp>
 #include <CloverNT/API/Plugin/Plugin.hpp>
+#include <CloverNT/API/Utils/BitFlags.hpp>
+#include <CloverNT/API/Utils/FixedString.hpp>
 
 namespace CloverNT::Memory {
 
@@ -38,8 +41,8 @@ enum class ErrorCode : std::uint8_t {
     HookRemoveFailed,
 };
 
-[[nodiscard]] inline auto makeMemoryError(ErrorCode code, std::string message) -> Error {
-    return makeError(ErrorCategory::Memory, std::move(message), static_cast<std::int32_t>(code));
+[[nodiscard]] inline auto MakeMemoryError(const ErrorCode code, std::string message) -> Error {
+    return MakeError(ErrorCategory::Memory, std::move(message), static_cast<std::int32_t>(code));
 }
 
 enum class MemoryProtection : std::uint32_t {
@@ -52,16 +55,37 @@ enum class MemoryProtection : std::uint32_t {
     ReadWriteExec = Read | Write | Execute,
 };
 
-constexpr auto operator|(const MemoryProtection lhs, const MemoryProtection rhs) noexcept -> MemoryProtection {
-    return static_cast<MemoryProtection>(std::to_underlying(lhs) | std::to_underlying(rhs));
-}
+enum class ScanAlignment : std::uint8_t {
+    X1  = 1,
+    X16 = 16,
+};
 
-constexpr auto operator&(const MemoryProtection lhs, const MemoryProtection rhs) noexcept -> MemoryProtection {
-    return static_cast<MemoryProtection>(std::to_underlying(lhs) & std::to_underlying(rhs));
-}
+enum class ScanHint : std::uint64_t {
+    None   = 0,
+    X86_64 = 1 << 0,
+    Pair0  = 1 << 1,
+};
 
-constexpr auto hasFlag(const MemoryProtection value, const MemoryProtection flag) noexcept -> bool {
-    return (value & flag) == flag;
+} // namespace CloverNT::Memory
+
+template <>
+struct CloverNT::Utils::EnableBitFlags<CloverNT::Memory::MemoryProtection> : std::true_type {};
+
+template <>
+struct CloverNT::Utils::EnableBitFlags<CloverNT::Memory::ScanHint> : std::true_type {};
+
+namespace CloverNT::Memory {
+
+using Utils::operator|;
+using Utils::operator&;
+using Utils::operator^;
+using Utils::operator~;
+using Utils::operator|=;
+using Utils::operator&=;
+using Utils::operator^=;
+
+[[nodiscard]] constexpr bool HasFlag(const MemoryProtection value, const MemoryProtection flag) noexcept {
+    return Utils::HasFlag(value, flag);
 }
 
 class CloverNT_API Module {
@@ -109,6 +133,8 @@ struct SignatureElement {
     }
 };
 
+using SignatureView = std::span<SignatureElement const>;
+
 class CloverNT_API Signature {
 public:
     Signature() = default;
@@ -116,34 +142,21 @@ public:
 
     [[nodiscard]] bool empty() const noexcept;
     [[nodiscard]] auto size() const noexcept -> std::size_t;
-    [[nodiscard]] auto elements() const noexcept -> std::span<SignatureElement const>;
+    [[nodiscard]] auto elements() const noexcept -> SignatureView;
     [[nodiscard]] auto toString() const -> std::string;
+
+    // NOLINTNEXTLINE(google-explicit-constructor)
+    [[nodiscard]] operator SignatureView() const noexcept {
+        return mElements;
+    }
 
 private:
     std::vector<SignatureElement> mElements;
 };
 
-using SignatureView = std::span<SignatureElement const>;
-
 namespace Detail {
 
-    template <std::size_t N>
-    struct SignatureString {
-        char value[N + 1]{};
-
-        // NOLINTNEXTLINE(google-explicit-constructor)
-        consteval SignatureString(const char (&str)[N + 1]) {
-            std::copy_n(str, N + 1, value);
-        }
-
-        [[nodiscard]] constexpr auto view() const noexcept -> std::string_view {
-            return {value, N};
-        }
-    };
-    template <std::size_t N>
-    SignatureString(const char (&)[N]) -> SignatureString<N - 1>;
-
-    consteval auto signatureHexDigit(const char c) noexcept -> std::uint8_t {
+    consteval auto SignatureHexDigit(const char c) noexcept -> std::uint8_t {
         if (c >= '0' && c <= '9') {
             return static_cast<std::uint8_t>(c - '0');
         }
@@ -153,10 +166,10 @@ namespace Detail {
         if (c >= 'a' && c <= 'f') {
             return static_cast<std::uint8_t>(c - 'a' + 10);
         }
-        return 0xFF; // invalid marker
+        return 0xFF;
     }
 
-    consteval auto signatureTokenCount(const std::string_view pattern) noexcept -> std::size_t {
+    consteval auto SignatureTokenCount(const std::string_view pattern) noexcept -> std::size_t {
         std::size_t count   = 0;
         bool        inToken = false;
         for (const char c: pattern) {
@@ -171,7 +184,7 @@ namespace Detail {
     }
 
     template <std::size_t MaxN>
-    consteval auto parseSignatureTokens(const std::string_view pattern)
+    consteval auto ParseSignatureTokens(const std::string_view pattern)
             -> std::pair<std::array<SignatureElement, MaxN>, std::size_t> {
         std::array<SignatureElement, MaxN> result{};
         std::size_t                        count = 0;
@@ -199,20 +212,20 @@ namespace Detail {
                 if (hi == '?' && lo == '?') {
                     result[count++] = SignatureElement::wildcard();
                 } else if (hi == '?') {
-                    const auto loVal = signatureHexDigit(lo);
+                    const auto loVal = SignatureHexDigit(lo);
                     if (loVal == 0xFF) {
                         throw "signature: invalid hex digit";
                     }
                     result[count++] = {std::byte{loVal}, std::byte{0x0F}};
                 } else if (lo == '?') {
-                    const auto hiVal = signatureHexDigit(hi);
+                    const auto hiVal = SignatureHexDigit(hi);
                     if (hiVal == 0xFF) {
                         throw "signature: invalid hex digit";
                     }
                     result[count++] = {static_cast<std::byte>(hiVal << 4), std::byte{0xF0}};
                 } else {
-                    const auto hiVal = signatureHexDigit(hi);
-                    const auto loVal = signatureHexDigit(lo);
+                    const auto hiVal = SignatureHexDigit(hi);
+                    const auto loVal = SignatureHexDigit(lo);
                     if (hiVal == 0xFF || loVal == 0xFF) {
                         throw "signature: invalid hex digit";
                     }
@@ -231,10 +244,10 @@ namespace Detail {
 
 } // namespace Detail
 
-template <Detail::SignatureString Pattern>
-[[nodiscard]] consteval auto compileSignature() {
-    constexpr auto maxN   = Detail::signatureTokenCount(Pattern.view());
-    constexpr auto parsed = Detail::parseSignatureTokens<maxN>(Pattern.view());
+template <Utils::FixedString Pattern>
+[[nodiscard]] consteval auto CompileSignature() {
+    constexpr auto maxN   = Detail::SignatureTokenCount(Pattern.view());
+    constexpr auto parsed = Detail::ParseSignatureTokens<maxN>(Pattern.view());
 
     std::array<SignatureElement, parsed.second> out{};
     for (std::size_t i = 0; i < parsed.second; ++i) {
@@ -245,57 +258,38 @@ template <Detail::SignatureString Pattern>
 
 inline namespace literals {
 
-    /// @brief `"48 8B ? CC"_sig` → std::array<SignatureElement, N>.
-    template <Detail::SignatureString Pattern>
+    /// @brief `"48 8B ? CC"_sig` -> std::array<SignatureElement, N>.
+    template <Utils::FixedString Pattern>
     [[nodiscard]] consteval auto operator""_sig() {
-        return compileSignature<Pattern>();
+        return CompileSignature<Pattern>();
     }
 
-    /// @brief `"48 8B ? CC"_sigv` → SignatureView backed by static storage.
-    template <Detail::SignatureString Pattern>
+    /// @brief `"48 8B ? CC"_sigv` -> SignatureView backed by static storage.
+    template <Utils::FixedString Pattern>
     [[nodiscard]] constexpr auto operator""_sigv() noexcept -> SignatureView {
-        static constexpr auto storage = compileSignature<Pattern>();
+        static constexpr auto storage = CompileSignature<Pattern>();
         return SignatureView{storage};
     }
 
 } // namespace literals
-
-enum class ScanAlignment : std::uint8_t {
-    X1  = 1,
-    X16 = 16,
-};
-
-enum class ScanHint : std::uint64_t {
-    None   = 0,
-    X86_64 = 1 << 0,
-    Pair0  = 1 << 1,
-};
-
-constexpr auto operator|(const ScanHint lhs, const ScanHint rhs) noexcept -> ScanHint {
-    return static_cast<ScanHint>(std::to_underlying(lhs) | std::to_underlying(rhs));
-}
-
-constexpr auto operator&(const ScanHint lhs, const ScanHint rhs) noexcept -> ScanHint {
-    return static_cast<ScanHint>(std::to_underlying(lhs) & std::to_underlying(rhs));
-}
 
 struct ScanOptions {
     ScanAlignment alignment{ScanAlignment::X1};
     ScanHint      hints{ScanHint::None};
 };
 
-[[nodiscard]] CloverNT_API auto findModule(std::string_view moduleName = {}) -> Expected<Module>;
-[[nodiscard]] CloverNT_API auto enumerateModules() -> std::vector<Module>;
+[[nodiscard]] CloverNT_API auto FindModule(std::string_view moduleName = {}) -> Expected<Module>;
+[[nodiscard]] CloverNT_API auto EnumerateModules() -> std::vector<Module>;
 
-[[nodiscard]] CloverNT_API auto readMemory(void* dest, Address source, std::size_t size) -> Expected<void>;
-[[nodiscard]] CloverNT_API auto writeMemory(Address dest, void const* source, std::size_t size) -> Expected<void>;
-[[nodiscard]] CloverNT_API auto setProtection(Address address, std::size_t size, MemoryProtection protection)
+[[nodiscard]] CloverNT_API auto ReadMemory(void* dest, Address source, std::size_t size) -> Expected<void>;
+[[nodiscard]] CloverNT_API auto WriteMemory(Address dest, void const* source, std::size_t size) -> Expected<void>;
+[[nodiscard]] CloverNT_API auto SetProtection(Address address, std::size_t size, MemoryProtection protection)
         -> Expected<MemoryProtection>;
-[[nodiscard]] CloverNT_API auto setProtectionRaw(Address address, std::size_t size, MemoryProtection protection)
+[[nodiscard]] CloverNT_API auto SetProtectionRaw(Address address, std::size_t size, MemoryProtection protection)
         -> Expected<void>;
-[[nodiscard]] CloverNT_API auto queryProtection(Address address) -> Expected<MemoryProtection>;
-[[nodiscard]] CloverNT_API bool isReadable(Address address, std::size_t size = 1);
-[[nodiscard]] CloverNT_API bool isWritable(Address address, std::size_t size = 1);
+[[nodiscard]] CloverNT_API auto QueryProtection(Address address) -> Expected<MemoryProtection>;
+[[nodiscard]] CloverNT_API bool IsReadable(Address address, std::size_t size = 1);
+[[nodiscard]] CloverNT_API bool IsWritable(Address address, std::size_t size = 1);
 
 class ScanResult {
 public:
@@ -317,11 +311,11 @@ public:
     template <std::integral Int>
     [[nodiscard]] auto read(const std::size_t offset = 0) const -> Expected<Int> {
         if (!hasResult()) {
-            return unexpected(makeMemoryError(ErrorCode::InvalidHandle, "Scan produced no result"));
+            return Unexpected(MakeMemoryError(ErrorCode::InvalidHandle, "Scan produced no result"));
         }
         Int value{};
-        if (auto result = readMemory(&value, mAddress + offset, sizeof(Int)); !result) {
-            return unexpected(result.error());
+        if (auto result = ReadMemory(&value, mAddress + offset, sizeof(Int)); !result) {
+            return Unexpected(result.error());
         }
         return value;
     }
@@ -329,7 +323,7 @@ public:
     [[nodiscard]] auto rel(const std::size_t offset, const std::size_t remaining = 0) const -> Expected<Address> {
         auto displacement = read<std::int32_t>(offset);
         if (!displacement) {
-            return unexpected(displacement.error());
+            return Unexpected(displacement.error());
         }
         return mAddress + offset + sizeof(std::int32_t) + remaining + static_cast<Address>(*displacement);
     }
@@ -368,70 +362,55 @@ private:
 
 template <class T>
     requires std::is_trivially_copyable_v<T>
-[[nodiscard]] auto read(const Address address) -> Expected<T> {
+[[nodiscard]] auto Read(const Address address) -> Expected<T> {
     T value{};
-    if (auto result = readMemory(&value, address, sizeof(T)); !result) {
-        return unexpected(result.error());
+    if (auto result = ReadMemory(&value, address, sizeof(T)); !result) {
+        return Unexpected(result.error());
     }
     return value;
 }
 
 template <class T>
     requires std::is_trivially_copyable_v<T>
-[[nodiscard]] auto write(const Address address, T const& value) -> Expected<void> {
-    return writeMemory(address, &value, sizeof(T));
+[[nodiscard]] auto Write(const Address address, T const& value) -> Expected<void> {
+    return WriteMemory(address, &value, sizeof(T));
 }
 
-[[nodiscard]] CloverNT_API auto readBytes(Address address, std::size_t size) -> Expected<std::vector<std::uint8_t>>;
-[[nodiscard]] CloverNT_API auto writeBytes(Address address, std::span<std::uint8_t const> bytes) -> Expected<void>;
+[[nodiscard]] CloverNT_API auto ReadBytes(Address address, std::size_t size) -> Expected<std::vector<std::uint8_t>>;
+[[nodiscard]] CloverNT_API auto WriteBytes(Address address, std::span<std::uint8_t const> bytes) -> Expected<void>;
 
-[[nodiscard]] CloverNT_API auto parseSignature(std::string_view pattern) -> Expected<Signature>;
-[[nodiscard]] CloverNT_API auto
-findFirst(std::string_view moduleName, std::string_view pattern, ScanOptions options = {}) -> ScanResult;
-[[nodiscard]] CloverNT_API auto findFirst(Module const& module, std::string_view pattern, ScanOptions options = {})
-        -> ScanResult;
-[[nodiscard]] CloverNT_API auto findAll(std::string_view moduleName, std::string_view pattern, ScanOptions options = {})
-        -> std::vector<ScanResult>;
-[[nodiscard]] CloverNT_API auto findAll(Module const& module, std::string_view pattern, ScanOptions options = {})
-        -> std::vector<ScanResult>;
-[[nodiscard]] CloverNT_API auto
-findFirst(std::string_view moduleName, Signature const& signature, ScanOptions options = {}) -> ScanResult;
-[[nodiscard]] CloverNT_API auto findFirst(Module const& module, Signature const& signature, ScanOptions options = {})
-        -> ScanResult;
-[[nodiscard]] CloverNT_API auto
-findAll(std::string_view moduleName, Signature const& signature, ScanOptions options = {}) -> std::vector<ScanResult>;
-[[nodiscard]] CloverNT_API auto findAll(Module const& module, Signature const& signature, ScanOptions options = {})
-        -> std::vector<ScanResult>;
-[[nodiscard]] CloverNT_API auto findFirstInSection(std::string_view moduleName,
-                                                   std::string_view sectionName,
-                                                   Signature const& signature,
-                                                   ScanOptions      options = {}) -> ScanResult;
-[[nodiscard]] CloverNT_API auto findAllInSection(std::string_view moduleName,
-                                                 std::string_view sectionName,
-                                                 Signature const& signature,
-                                                 ScanOptions      options = {}) -> std::vector<ScanResult>;
+[[nodiscard]] CloverNT_API auto ParseSignature(std::string_view pattern) -> Expected<Signature>;
 
 [[nodiscard]] CloverNT_API auto
-findFirst(std::string_view moduleName, SignatureView signature, ScanOptions options = {}) -> ScanResult;
-[[nodiscard]] CloverNT_API auto findFirst(Module const& module, SignatureView signature, ScanOptions options = {})
+FindFirst(std::string_view moduleName, std::string_view pattern, ScanOptions options = {}) -> ScanResult;
+[[nodiscard]] CloverNT_API auto FindFirst(Module const& module, std::string_view pattern, ScanOptions options = {})
         -> ScanResult;
-[[nodiscard]] CloverNT_API auto findAll(std::string_view moduleName, SignatureView signature, ScanOptions options = {})
+[[nodiscard]] CloverNT_API auto FindAll(std::string_view moduleName, std::string_view pattern, ScanOptions options = {})
         -> std::vector<ScanResult>;
-[[nodiscard]] CloverNT_API auto findAll(Module const& module, SignatureView signature, ScanOptions options = {})
+[[nodiscard]] CloverNT_API auto FindAll(Module const& module, std::string_view pattern, ScanOptions options = {})
         -> std::vector<ScanResult>;
-[[nodiscard]] CloverNT_API auto findFirstInSection(std::string_view moduleName,
+
+[[nodiscard]] CloverNT_API auto
+FindFirst(std::string_view moduleName, SignatureView signature, ScanOptions options = {}) -> ScanResult;
+[[nodiscard]] CloverNT_API auto FindFirst(Module const& module, SignatureView signature, ScanOptions options = {})
+        -> ScanResult;
+[[nodiscard]] CloverNT_API auto FindAll(std::string_view moduleName, SignatureView signature, ScanOptions options = {})
+        -> std::vector<ScanResult>;
+[[nodiscard]] CloverNT_API auto FindAll(Module const& module, SignatureView signature, ScanOptions options = {})
+        -> std::vector<ScanResult>;
+[[nodiscard]] CloverNT_API auto FindFirstInSection(std::string_view moduleName,
                                                    std::string_view sectionName,
                                                    SignatureView    signature,
                                                    ScanOptions      options = {}) -> ScanResult;
-[[nodiscard]] CloverNT_API auto findAllInSection(std::string_view moduleName,
+[[nodiscard]] CloverNT_API auto FindAllInSection(std::string_view moduleName,
                                                  std::string_view sectionName,
                                                  SignatureView    signature,
                                                  ScanOptions      options = {}) -> std::vector<ScanResult>;
 
-[[nodiscard]] CloverNT_API auto createPatch(Address                   address,
+[[nodiscard]] CloverNT_API auto CreatePatch(Address                   address,
                                             std::vector<std::uint8_t> bytes,
                                             const ResourceOptions&    options = {}) -> Expected<PatchHandle>;
-[[nodiscard]] CloverNT_API auto createNopPatch(Address address, std::size_t size, const ResourceOptions& options = {})
+[[nodiscard]] CloverNT_API auto CreateNopPatch(Address address, std::size_t size, const ResourceOptions& options = {})
         -> Expected<PatchHandle>;
 
 namespace Detail {
@@ -443,13 +422,13 @@ namespace Detail {
         virtual void quiesce() noexcept {}
     };
 
-    [[nodiscard]] CloverNT_API auto createInlineHook(Address                              target,
+    [[nodiscard]] CloverNT_API auto CreateInlineHook(Address                              target,
                                                      Address                              detour,
                                                      int                                  priority,
                                                      void**                               originalSlot,
                                                      const std::weak_ptr<Plugin::Plugin>& owner,
                                                      std::shared_ptr<ResourcePayload> payload) -> Expected<ResourceId>;
-    [[nodiscard]] CloverNT_API auto createImportHook(std::string_view                     moduleName,
+    [[nodiscard]] CloverNT_API auto CreateImportHook(std::string_view                     moduleName,
                                                      std::string_view                     importModule,
                                                      std::string_view                     functionName,
                                                      Address                              detour,
@@ -458,10 +437,29 @@ namespace Detail {
                                                      const std::weak_ptr<Plugin::Plugin>& owner,
                                                      std::shared_ptr<ResourcePayload> payload) -> Expected<ResourceId>;
 
-    [[nodiscard]] CloverNT_API auto enableResource(ResourceId id) -> Expected<void>;
-    [[nodiscard]] CloverNT_API auto disableResource(ResourceId id) -> Expected<void>;
-    [[nodiscard]] CloverNT_API auto removeResource(ResourceId id) -> Expected<void>;
-    [[nodiscard]] CloverNT_API bool isResourceEnabled(ResourceId id);
+    [[nodiscard]] CloverNT_API auto EnableResource(ResourceId id) -> Expected<void>;
+    [[nodiscard]] CloverNT_API auto DisableResource(ResourceId id) -> Expected<void>;
+    [[nodiscard]] CloverNT_API auto RemoveResource(ResourceId id) -> Expected<void>;
+    [[nodiscard]] CloverNT_API bool IsResourceEnabled(ResourceId id);
+
+    struct CoreRelayHandle {
+        Address     entryAddress{};
+        void**      targetSlot{};
+        std::size_t entrySpan{};
+
+        [[nodiscard]] constexpr explicit operator bool() const noexcept {
+            return entryAddress != 0 && targetSlot != nullptr;
+        }
+    };
+
+    [[nodiscard]] CloverNT_API auto AllocateCoreRelay(void* initialTarget) noexcept -> CoreRelayHandle;
+    CloverNT_API void               RedirectCoreRelay(CoreRelayHandle relay, void* newTarget) noexcept;
+    CloverNT_API void               ReleaseCoreRelay(CoreRelayHandle relay) noexcept;
+
+    CloverNT_API void QuiesceHookTrampoline(Address                    entryAddress,
+                                            std::size_t                entrySpan,
+                                            std::atomic<std::int32_t>& inFlight,
+                                            std::int32_t               selfDepth) noexcept;
 
 } // namespace Detail
 

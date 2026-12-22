@@ -1,13 +1,17 @@
+#include "TestHarness.hpp"
+
 #include <CloverNT/API/Plugin/JsPlugin.hpp>
 #include <CloverNT/API/Plugin/Manifest.hpp>
 #include <CloverNT/API/Plugin/MixedPlugin.hpp>
 #include <CloverNT/API/Plugin/NativePlugin.hpp>
 #include <CloverNT/API/Plugin/Plugin.hpp>
+#include <CloverNT/API/Plugin/PluginBase.hpp>
+#include <CloverNT/API/Plugin/PluginContext.hpp>
 #include <CloverNT/API/Plugin/PluginLoader.hpp>
 #include <CloverNT/API/Plugin/PluginManager.hpp>
 #include <CloverNT/API/Utils/System.hpp>
-#include <CloverNT/Core/Modules/PluginRuntime/PluginResolver.hpp>
-#include <CloverNT/Core/PluginOwner.hpp>
+#include <CloverNT/Core/Plugin/PluginOwner.hpp>
+#include <CloverNT/Core/Plugin/PluginResolver.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -32,34 +36,7 @@ auto PluginManager::currentPlugin() -> std::shared_ptr<Plugin> {
 
 namespace {
 
-int gAssertions = 0;
-
-void checkImpl(const bool cond, const char* expr, const char* file, const int line) {
-    ++gAssertions;
-    if (!cond) {
-        std::cerr << "[FAIL] " << file << ":" << line << " assertion failed: " << expr << "\n";
-        throw std::runtime_error(std::string("Assertion failed: ") + expr);
-    }
-}
-
-#define CHECK(expr) checkImpl(static_cast<bool>(expr), #expr, __FILE__, __LINE__)
-
-struct TempDir {
-    std::filesystem::path path;
-
-    explicit TempDir(const std::string_view prefix) {
-        static std::atomic counter{0};
-        const auto         stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-        path = std::filesystem::temp_directory_path() /
-               (std::string(prefix) + "-" + std::to_string(stamp) + "-" + std::to_string(++counter));
-        std::filesystem::create_directories(path);
-    }
-
-    ~TempDir() {
-        std::error_code ec;
-        std::filesystem::remove_all(path, ec);
-    }
-};
+using CloverNT::Test::TempDir;
 
 auto writePluginManifest(std::filesystem::path const& root,
                          const std::string_view       dirName,
@@ -78,10 +55,11 @@ auto otherPlatformName() -> std::string_view {
 
 void testOwnerKeyRegistryAndLifetime() {
     using namespace CloverNT::Plugin;
+    namespace CorePlugin = CloverNT::Core::Plugin;
 
-    CHECK(Detail::makeUnitOwnerKey("DemoMixed", "core") == "DemoMixed#core");
-    CHECK(Detail::logicalNameOf("DemoMixed#core") == "DemoMixed");
-    CHECK(Detail::logicalNameOf("Standalone") == "Standalone");
+    CHECK(CorePlugin::MakeUnitOwnerKey("DemoMixed", "core") == "DemoMixed#core");
+    CHECK(CorePlugin::LogicalNameOf("DemoMixed#core") == "DemoMixed");
+    CHECK(CorePlugin::LogicalNameOf("Standalone") == "Standalone");
 
     Manifest m;
     m.name = "DemoMixed";
@@ -90,30 +68,30 @@ void testOwnerKeyRegistryAndLifetime() {
     {
         const auto unit = std::make_shared<Plugin>(m, true);
         CHECK(unit->name() == "DemoMixed");
-        CHECK(Detail::ownerKeyOf(*unit) == "DemoMixed");
+        CHECK(CorePlugin::OwnerKeyOf(*unit) == "DemoMixed");
 
-        Detail::setOwnerKey(unit.get(), Detail::makeUnitOwnerKey("DemoMixed", "core"));
-        CHECK(Detail::ownerKeyOf(*unit) == "DemoMixed#core");
-        CHECK(Detail::logicalNameOf(Detail::ownerKeyOf(*unit)) == "DemoMixed");
+        CorePlugin::SetOwnerKey(unit.get(), CorePlugin::MakeUnitOwnerKey("DemoMixed", "core"));
+        CHECK(CorePlugin::OwnerKeyOf(*unit) == "DemoMixed#core");
+        CHECK(CorePlugin::LogicalNameOf(CorePlugin::OwnerKeyOf(*unit)) == "DemoMixed");
 
-        Detail::setOwnerKey(unit.get(), {});
-        CHECK(Detail::ownerKeyOf(*unit) == "DemoMixed");
+        CorePlugin::SetOwnerKey(unit.get(), {});
+        CHECK(CorePlugin::OwnerKeyOf(*unit) == "DemoMixed");
 
-        Detail::setOwnerKey(unit.get(), "DemoMixed#core2");
-        CHECK(Detail::ownerKeyOf(*unit) == "DemoMixed#core2");
+        CorePlugin::SetOwnerKey(unit.get(), "DemoMixed#core2");
+        CHECK(CorePlugin::OwnerKeyOf(*unit) == "DemoMixed#core2");
     }
 
     alignas(Plugin) unsigned char storage[sizeof(Plugin)]{};
     auto*                         first = new (storage) Plugin(m, true);
-    Detail::setOwnerKey(first, "DemoMixed#ephemeral");
-    CHECK(Detail::ownerKeyOf(*first) == "DemoMixed#ephemeral");
+    CorePlugin::SetOwnerKey(first, "DemoMixed#ephemeral");
+    CHECK(CorePlugin::OwnerKeyOf(*first) == "DemoMixed#ephemeral");
     first->~Plugin();
 
     Manifest m2;
     m2.name      = "ReusedSlot";
     m2.type      = "js";
     auto* second = new (storage) Plugin(m2, true);
-    CHECK(Detail::ownerKeyOf(*second) == "ReusedSlot");
+    CHECK(CorePlugin::OwnerKeyOf(*second) == "ReusedSlot");
     second->~Plugin();
 }
 
@@ -201,7 +179,7 @@ void testPluginLoaderUnitProtocol() {
 
 void testMixedManifestParsingAndValidation() {
     using namespace CloverNT;
-    using namespace CloverNT::Core::Modules;
+    using namespace CloverNT::Core::Plugin;
 
     TempDir    temp("clover-mixed-tests");
     const auto curPlat   = std::string(Utils::System::GetCurrentPlatformName());
@@ -243,7 +221,7 @@ void testMixedManifestParsingAndValidation() {
                 ]
             })");
 
-    const auto parsed = Resolver::loadParsedManifest(validDir);
+    const auto parsed = Resolver::LoadParsedManifest(validDir);
     CHECK(parsed.has_value());
     CHECK(parsed->manifest.name == "SampleMixed");
     CHECK(parsed->manifest.type == "mixed");
@@ -269,7 +247,7 @@ void testMixedManifestParsingAndValidation() {
 
     const auto expectInvalid = [&](const std::string_view folder, const std::string_view jsonText) {
         const auto dir = writePluginManifest(temp.path, folder, jsonText);
-        const auto res = Resolver::loadParsedManifest(dir);
+        const auto res = Resolver::LoadParsedManifest(dir);
         CHECK(!res.has_value());
     };
 
@@ -345,7 +323,7 @@ void testMixedManifestParsingAndValidation() {
 
 void testResolveLoadSetWithMixedPlatformUnits() {
     using namespace CloverNT;
-    using namespace CloverNT::Core::Modules;
+    using namespace CloverNT::Core::Plugin;
 
     TempDir    temp("clover-mixed-resolve");
     const auto curPlat   = std::string(Utils::System::GetCurrentPlatformName());
@@ -377,9 +355,9 @@ void testResolveLoadSetWithMixedPlatformUnits() {
                 ]
             })");
 
-    const auto baseParsed    = Resolver::loadParsedManifest(baseDir);
-    const auto activeParsed  = Resolver::loadParsedManifest(activeMixedDir);
-    const auto foreignParsed = Resolver::loadParsedManifest(emptyPlatformMixedDir);
+    const auto baseParsed    = Resolver::LoadParsedManifest(baseDir);
+    const auto activeParsed  = Resolver::LoadParsedManifest(activeMixedDir);
+    const auto foreignParsed = Resolver::LoadParsedManifest(emptyPlatformMixedDir);
     CHECK(baseParsed.has_value());
     CHECK(activeParsed.has_value());
     CHECK(foreignParsed.has_value());
@@ -387,8 +365,8 @@ void testResolveLoadSetWithMixedPlatformUnits() {
 
     Resolver::ManifestMap manifests;
     manifests.emplace(
-            std::string(Resolver::CorePluginName),
-            PluginRuntime::ManifestEntry{.manifest = Resolver::makeCoreManifest(), .directory = {}, .subPlugins = {}});
+            std::string(Resolver::kCorePluginName),
+            PluginRuntime::ManifestEntry{.manifest = Resolver::MakeCoreManifest(), .directory = {}, .subPlugins = {}});
     manifests.emplace(
             "BaseDep",
             PluginRuntime::ManifestEntry{.manifest = baseParsed->manifest, .directory = baseDir, .subPlugins = {}});
@@ -401,13 +379,13 @@ void testResolveLoadSetWithMixedPlatformUnits() {
                                                    .directory  = emptyPlatformMixedDir,
                                                    .subPlugins = foreignParsed->subPlugins});
 
-    const auto [selected, log] = Resolver::resolveLoadSet(manifests);
+    const auto [selected, log] = Resolver::ResolveLoadSet(manifests);
     CHECK(selected.contains("CloverCore"));
     CHECK(selected.contains("BaseDep"));
     CHECK(selected.contains("ActiveMixed"));
     CHECK(!selected.contains("ForeignOnlyMixed"));
 
-    const auto order = Resolver::sortLoadOrder(manifests, selected);
+    const auto order = Resolver::SortLoadOrder(manifests, selected);
     CHECK(order.has_value());
     std::size_t baseIdx   = 0;
     std::size_t activeIdx = 0;
@@ -440,7 +418,7 @@ void testMixedPluginContainerBasics() {
 
 void testEnvironmentAndStorageFacilities() {
     using namespace CloverNT;
-    using namespace CloverNT::Core::Modules;
+    using namespace CloverNT::Core::Plugin;
 
     TempDir    temp("clover-env-storage");
     const auto curPlat = std::string(Utils::System::GetCurrentPlatformName());
@@ -469,10 +447,10 @@ void testEnvironmentAndStorageFacilities() {
             "UniversalPlugin",
             R"({"name":"UniversalPlugin","type":"js","version":"1.0.0","entry":"index.js","environments":["any"]})");
 
-    const auto uiParsed       = Resolver::loadParsedManifest(uiOnlyDir);
-    const auto desktopParsed  = Resolver::loadParsedManifest(desktopOnlyDir);
-    const auto headlessParsed = Resolver::loadParsedManifest(headlessOnlyDir);
-    const auto univParsed     = Resolver::loadParsedManifest(universalDir);
+    const auto uiParsed       = Resolver::LoadParsedManifest(uiOnlyDir);
+    const auto desktopParsed  = Resolver::LoadParsedManifest(desktopOnlyDir);
+    const auto headlessParsed = Resolver::LoadParsedManifest(headlessOnlyDir);
+    const auto univParsed     = Resolver::LoadParsedManifest(universalDir);
     CHECK(uiParsed.has_value());
     CHECK(desktopParsed.has_value());
     CHECK(headlessParsed.has_value());
@@ -480,8 +458,8 @@ void testEnvironmentAndStorageFacilities() {
 
     Resolver::ManifestMap manifests;
     manifests.emplace(
-            std::string(Resolver::CorePluginName),
-            PluginRuntime::ManifestEntry{.manifest = Resolver::makeCoreManifest(), .directory = {}, .subPlugins = {}});
+            std::string(Resolver::kCorePluginName),
+            PluginRuntime::ManifestEntry{.manifest = Resolver::MakeCoreManifest(), .directory = {}, .subPlugins = {}});
     manifests.emplace("PureUiMixed",
                       PluginRuntime::ManifestEntry{.manifest   = uiParsed->manifest,
                                                    .directory  = uiOnlyDir,
@@ -496,9 +474,9 @@ void testEnvironmentAndStorageFacilities() {
                       PluginRuntime::ManifestEntry{
                               .manifest = univParsed->manifest, .directory = universalDir, .subPlugins = {}});
 
-    const auto [selected, log] = Resolver::resolveLoadSet(manifests);
+    const auto [selected, log] = Resolver::ResolveLoadSet(manifests);
     CHECK(selected.contains("UniversalPlugin"));
-    if (Host::isHeadless()) {
+    if (Host::IsHeadless()) {
         CHECK(!selected.contains("PureUiMixed"));
         CHECK(!selected.contains("DesktopOnly"));
         CHECK(selected.contains("HeadlessOnly"));
@@ -508,7 +486,6 @@ void testEnvironmentAndStorageFacilities() {
         CHECK(!selected.contains("HeadlessOnly"));
     }
 
-    // Verify PluginStorage atomic JSON persistence
     Storage::PluginStorage store{"TestPlugin", temp.path / "kv.json"};
     CHECK(store.set("count", std::int64_t{42}).has_value());
     CHECK(store.set("greeting", std::string{"hello"}).has_value());
@@ -516,12 +493,11 @@ void testEnvironmentAndStorageFacilities() {
     CHECK(store.getOr<std::string>("greeting", "") == "hello");
     CHECK(store.keys().size() == 2);
 
-    // Verify clover.json ESM/CJS format parsing, mixed unit inheritance, and validation
     const auto esmJsDir = writePluginManifest(
             temp.path,
             "EsmPlugin",
             R"({"name":"EsmPlugin","type":"js","format":"esm","entry":"main.mjs","preloadEntry":"preload.mjs","rendererEntry":"renderer.mjs"})");
-    const auto esmParsed = Resolver::loadParsedManifest(esmJsDir);
+    const auto esmParsed = Resolver::LoadParsedManifest(esmJsDir);
     CHECK(esmParsed.has_value());
     CHECK(esmParsed->manifest.format.has_value());
     CHECK(*esmParsed->manifest.format == "esm");
@@ -530,7 +506,7 @@ void testEnvironmentAndStorageFacilities() {
             temp.path,
             "EsmMixed",
             R"({"name":"EsmMixed","type":"mixed","format":"esm","plugins":[{"id":"a","type":"js","entry":"a.js"},{"id":"b","type":"js","format":"cjs","entry":"b.js"}]})");
-    const auto esmMixedParsed = Resolver::loadParsedManifest(esmMixedDir);
+    const auto esmMixedParsed = Resolver::LoadParsedManifest(esmMixedDir);
     CHECK(esmMixedParsed.has_value());
     CHECK(esmMixedParsed->subPlugins.size() == 2);
     CHECK(esmMixedParsed->subPlugins[0].format == std::optional<std::string>{"esm"});
@@ -538,19 +514,19 @@ void testEnvironmentAndStorageFacilities() {
 
     const auto badFormatDir = writePluginManifest(
             temp.path, "BadFormat", R"({"name":"BadFormat","type":"js","format":"amd","entry":"main.js"})");
-    CHECK(!Resolver::loadParsedManifest(badFormatDir).has_value());
+    CHECK(!Resolver::LoadParsedManifest(badFormatDir).has_value());
 
     const auto badNativeFormatDir =
             writePluginManifest(temp.path,
                                 "BadNativeFormat",
                                 R"({"name":"BadNativeFormat","type":"native","format":"esm","entry":"core.dll"})");
-    CHECK(!Resolver::loadParsedManifest(badNativeFormatDir).has_value());
+    CHECK(!Resolver::LoadParsedManifest(badNativeFormatDir).has_value());
 
     const auto sqliteManifestDir =
             writePluginManifest(temp.path,
                                 "SqliteStoragePlugin",
                                 R"({"name":"SqliteStoragePlugin","type":"js","storage":"sqlite","entry":"main.js"})");
-    const auto sqliteManifestParsed = Resolver::loadParsedManifest(sqliteManifestDir);
+    const auto sqliteManifestParsed = Resolver::LoadParsedManifest(sqliteManifestDir);
     CHECK(sqliteManifestParsed.has_value());
     CHECK(sqliteManifestParsed->manifest.storage == std::optional<std::string>{"sqlite"});
 
@@ -558,7 +534,7 @@ void testEnvironmentAndStorageFacilities() {
             writePluginManifest(temp.path,
                                 "JsonStoragePlugin",
                                 R"({"name":"JsonStoragePlugin","type":"native","storage":"json","entry":"core.dll"})");
-    const auto jsonManifestParsed = Resolver::loadParsedManifest(jsonManifestDir);
+    const auto jsonManifestParsed = Resolver::LoadParsedManifest(jsonManifestDir);
     CHECK(jsonManifestParsed.has_value());
     CHECK(jsonManifestParsed->manifest.storage == std::optional<std::string>{"json"});
 
@@ -566,12 +542,12 @@ void testEnvironmentAndStorageFacilities() {
             writePluginManifest(temp.path,
                                 "BadStoragePlugin",
                                 R"({"name":"BadStoragePlugin","type":"js","storage":"xml","entry":"main.js"})");
-    CHECK(!Resolver::loadParsedManifest(badStorageManifestDir).has_value());
+    CHECK(!Resolver::LoadParsedManifest(badStorageManifestDir).has_value());
 }
 
 void testPluginTouchesView() {
     using namespace CloverNT::Plugin;
-    using namespace CloverNT::Core::Modules;
+    using namespace CloverNT::Core::Plugin;
 
     Manifest jsManifest;
     jsManifest.name = "ViewProbe";
@@ -611,17 +587,17 @@ void testPluginTouchesView() {
 
     const Plugin basePlugin(nativeManifest, true);
 
-    CHECK(!Resolver::pluginTouchesView(basePlugin));
-    CHECK(!Resolver::pluginTouchesView(nativePlugin));
-    CHECK(!Resolver::pluginTouchesView(emptyMixed));
-    CHECK(!Resolver::pluginTouchesView(mainOnly));
-    CHECK(Resolver::pluginTouchesView(preloadOnly));
-    CHECK(Resolver::pluginTouchesView(rendererOnly));
-    CHECK(Resolver::pluginTouchesView(fullView));
+    CHECK(!Resolver::PluginTouchesView(basePlugin));
+    CHECK(!Resolver::PluginTouchesView(nativePlugin));
+    CHECK(!Resolver::PluginTouchesView(emptyMixed));
+    CHECK(!Resolver::PluginTouchesView(mainOnly));
+    CHECK(Resolver::PluginTouchesView(preloadOnly));
+    CHECK(Resolver::PluginTouchesView(rendererOnly));
+    CHECK(Resolver::PluginTouchesView(fullView));
 }
 
 void testDisabledMarkerInResolveLoadSet() {
-    using namespace CloverNT::Core::Modules;
+    using namespace CloverNT::Core::Plugin;
 
     TempDir temp("clover-disabled");
 
@@ -638,19 +614,19 @@ void testDisabledMarkerInResolveLoadSet() {
             "OptionalDependent",
             R"({"name":"OptionalDependent","type":"js","entry":"main.js","optionalDependencies":{"DisabledBase":"*"}})");
 
-    CHECK(!Resolver::isPluginDirectoryDisabled(disabledBaseDir));
+    CHECK(!Resolver::IsPluginDirectoryDisabled(disabledBaseDir));
     {
-        std::ofstream marker(disabledBaseDir / Resolver::DisabledMarkerFile, std::ios::binary | std::ios::trunc);
+        std::ofstream marker(disabledBaseDir / Resolver::kDisabledMarkerFile, std::ios::binary | std::ios::trunc);
         CHECK(static_cast<bool>(marker));
     }
-    CHECK(Resolver::isPluginDirectoryDisabled(disabledBaseDir));
+    CHECK(Resolver::IsPluginDirectoryDisabled(disabledBaseDir));
 
     Resolver::ManifestMap manifests;
     manifests.emplace(
-            std::string(Resolver::CorePluginName),
-            PluginRuntime::ManifestEntry{.manifest = Resolver::makeCoreManifest(), .directory = {}, .subPlugins = {}});
+            std::string(Resolver::kCorePluginName),
+            PluginRuntime::ManifestEntry{.manifest = Resolver::MakeCoreManifest(), .directory = {}, .subPlugins = {}});
     for (auto const& dir: {enabledDir, disabledBaseDir, hardDepDir, optDepDir}) {
-        auto parsed = Resolver::loadParsedManifest(dir);
+        auto parsed = Resolver::LoadParsedManifest(dir);
         CHECK(parsed.has_value());
         auto pluginName = parsed->manifest.name;
         manifests.emplace(std::move(pluginName),
@@ -661,7 +637,7 @@ void testDisabledMarkerInResolveLoadSet() {
                           });
     }
 
-    const auto [selected, log] = Resolver::resolveLoadSet(manifests);
+    const auto [selected, log] = Resolver::ResolveLoadSet(manifests);
     CHECK(selected.contains("CloverCore"));
     CHECK(selected.contains("EnabledOne"));
     CHECK(selected.contains("OptionalDependent"));
@@ -669,22 +645,22 @@ void testDisabledMarkerInResolveLoadSet() {
     CHECK(!selected.contains("HardDependent"));
     CHECK(log.find("HardDependent skipped because dependency DisabledBase is disabled") != std::string::npos);
 
-    std::filesystem::remove(disabledBaseDir / Resolver::DisabledMarkerFile);
-    CHECK(!Resolver::isPluginDirectoryDisabled(disabledBaseDir));
-    const auto [reselected, relog] = Resolver::resolveLoadSet(manifests);
+    std::filesystem::remove(disabledBaseDir / Resolver::kDisabledMarkerFile);
+    CHECK(!Resolver::IsPluginDirectoryDisabled(disabledBaseDir));
+    const auto [reselected, relog] = Resolver::ResolveLoadSet(manifests);
     CHECK(reselected.contains("DisabledBase"));
     CHECK(reselected.contains("HardDependent"));
     CHECK(relog.empty());
 }
 
 void testSortJsUnitOrderTopological() {
-    using namespace CloverNT::Core::Modules;
+    using namespace CloverNT::Core::Plugin;
     using CloverNT::Plugin::Manifest;
     using CloverNT::Plugin::Version;
 
     const auto orderedKeys = [](std::vector<Resolver::JsUnitOrderNode> const& units,
                                 std::vector<Manifest> const&                  loaded = {}) -> std::vector<std::string> {
-        const auto               indices = Resolver::sortJsUnitOrder(units, loaded);
+        const auto               indices = Resolver::SortJsUnitOrder(units, loaded);
         std::vector<std::string> keys;
         keys.reserve(indices.size());
         for (const auto idx: indices) {
@@ -824,10 +800,45 @@ void testSortJsUnitOrderTopological() {
     }
 }
 
+void TestPluginContextAndDecoupledPluginBase() {
+    using namespace CloverNT::Plugin;
+
+    TempDir  tmp("clover-plugin-ctx");
+    Manifest manifest;
+    manifest.name        = "ContextDemo";
+    manifest.version     = Version(1, 2, 3);
+    manifest.type        = "native";
+    manifest.entry       = "ContextDemo.dll";
+    manifest.description = "PluginContext test";
+
+    auto native = std::make_shared<NativePlugin>(manifest, tmp.path, tmp.path / "ContextDemo.dll");
+
+    struct DemoBasePlugin final : PluginBase {
+        [[nodiscard]] auto exposedContext() const -> PluginContext {
+            return context();
+        }
+    };
+
+    DemoBasePlugin base;
+    base.bindSelf(*native);
+    const auto ctx = base.exposedContext();
+    CHECK(&ctx.plugin() == native.get());
+    CHECK(ctx.name() == "ContextDemo");
+    CHECK(ctx.ownerKey() == native->ownerKey());
+    CHECK(ctx.manifest().version == Version(1, 2, 3));
+    CHECK(ctx.directory() == tmp.path);
+    CHECK(!ctx.dataDir().empty());
+    CHECK(!ctx.configDir().empty());
+    CHECK(&ctx.logger() == &native->logger());
+    CHECK(ctx.storage().isOpen());
+    CloverNT::Storage::PluginStorage::closeForPlugin("ContextDemo");
+    base.clearSelf();
+}
+
 } // namespace
 
 int main() {
-    try {
+    return CloverNT::Test::RunSuite("CloverPluginTests", [] {
         testOwnerKeyRegistryAndLifetime();
         testPluginLoaderUnitProtocol();
         testMixedManifestParsingAndValidation();
@@ -837,11 +848,6 @@ int main() {
         testPluginTouchesView();
         testDisabledMarkerInResolveLoadSet();
         testSortJsUnitOrderTopological();
-
-        std::cout << "[PASS] CloverPluginTests passed all " << gAssertions << " assertions.\n";
-        return 0;
-    } catch (const std::exception& ex) {
-        std::cerr << "[FATAL] " << ex.what() << "\n";
-        return 1;
-    }
+        TestPluginContextAndDecoupledPluginBase();
+    });
 }

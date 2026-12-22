@@ -1,12 +1,14 @@
 #include <CloverNT/API/Exception.hpp>
+#include <CloverNT/API/HostEnv.hpp>
+#include <CloverNT/API/LibraryEntrypoint.hpp>
 #include <CloverNT/API/Logger.hpp>
 #include <CloverNT/API/Macros.hpp>
 #include <CloverNT/API/Shim/Shim.hpp>
+#include <CloverNT/API/Utils/System.hpp>
 #include <CloverNT/Core/Bootstrap.hpp>
-#include <CloverNT/Core/Nt/Services/NtServiceBackend.hpp>
-#include <CloverNT/Core/Platform/NodeEnvironmentGate.hpp>
+#include <CloverNT/Core/Platform/NodeBootstrapHook.hpp>
 #include <CloverNT/Core/Utils/CoreLogger.hpp>
-#include <CloverNT/Core/Utils/System.hpp>
+#include <CloverNT/Runtime/Kernel.h>
 
 #include <exception>
 #include <memory>
@@ -14,76 +16,77 @@
 namespace CloverNT::Core {
 namespace {
 
-    auto logger() -> Logger& {
-        return coreLogger();
+    auto GetLogger() -> Logger& {
+        return CoreLogger();
     }
 
-    auto environmentGate() -> std::unique_ptr<Platform::NodeEnvironmentGate>& {
-        static std::unique_ptr<Platform::NodeEnvironmentGate> gate;
-        return gate;
+    auto BootstrapHook() -> std::unique_ptr<Platform::NodeBootstrapHook>& {
+        static std::unique_ptr<Platform::NodeBootstrapHook> hook;
+        return hook;
     }
 
 } // namespace
 
 void Load(const ModuleHandle) {
     try {
-        Shim::initialize();
-        if (const auto initRes = Bootstrap::initializeCoreRuntime(); !initRes) {
-            logger().fatal("Failed to initialize core runtime: {}", initRes.error().message);
+        Host::RegisterHostModule(
+                Utils::System::GetModuleHandleOf(reinterpret_cast<const void*>(&CloverPluginsDirectory)));
+        Shim::Initialize();
+        if (const auto initRes = Bootstrap::InitializeCoreRuntime(); !initRes) {
+            GetLogger().fatal("Failed to initialize core runtime: {}", initRes.error().message);
             return;
         }
 
-        auto& gate = environmentGate();
-        gate       = std::make_unique<Platform::NodeEnvironmentGate>(Platform::NodeEnvironmentGate::Callbacks{
+        auto& hook = BootstrapHook();
+        hook       = std::make_unique<Platform::NodeBootstrapHook>(Platform::NodeBootstrapHook::Callbacks{
                 .onEnvironmentReady =
                         [](const Platform::EnvironmentContext& environment) {
-                            if (const auto enabled = Bootstrap::attachNodeEnvironment(environment); !enabled) {
-                                logger().fatal("Failed to enable modules for the Node environment: {}",
-                                               enabled.error().message);
+                            if (const auto enabled = Bootstrap::AttachNodeEnvironment(environment); !enabled) {
+                                GetLogger().fatal("Failed to enable subsystems for the Node environment: {}",
+                                                  enabled.error().message);
                             }
                         },
                 .onEnvironmentDestroyed =
                         [] {
-                            logger().info("Unloading CloverCore...");
-                            if (const auto destroyed = Bootstrap::shutdownCoreRuntime(); !destroyed) {
-                                logger().error("Failed to unload core modules on environment teardown: {}",
-                                               destroyed.error().message);
+                            GetLogger().info("Unloading CloverCore...");
+                            if (const auto destroyed = Bootstrap::ShutdownCoreRuntime(); !destroyed) {
+                                GetLogger().error("Failed to unload core subsystems on environment teardown: {}",
+                                                  destroyed.error().message);
                             }
                         },
         });
-        gate->arm();
+        hook->arm();
     } catch (const Exception& e) {
-        logger().fatal("Failed to load core: {}", e.describe());
+        GetLogger().fatal("Failed to load core: {}", e.describe());
     } catch (std::exception const& exception) {
-        logger().fatal("Failed to load core: {}", exception.what());
+        GetLogger().fatal("Failed to load core: {}", exception.what());
     } catch (...) {
-        logger().fatal("Failed to load core: unknown exception");
+        GetLogger().fatal("Failed to load core: unknown exception");
     }
 }
 
 void Unload(const ModuleHandle, const UnloadReason reason) {
     if (reason == UnloadReason::ProcessTerminating) {
-        Utils::System::markProcessTerminating();
-        Bootstrap::stopNodeBridge();
-        NtEngine::setServiceBackend(nullptr);
+        Utils::System::Detail::MarkProcessTerminating();
+        Bootstrap::StopNodeBridge();
         return;
     }
     try {
         if (reason == UnloadReason::DynamicUnload) {
-            environmentGate().reset();
+            BootstrapHook().reset();
         }
-        if (const auto destroyed = Bootstrap::shutdownCoreRuntime(); !destroyed) {
-            logger().fatal("Failed to unload core: {}", destroyed.error().message);
+        if (const auto destroyed = Bootstrap::ShutdownCoreRuntime(); !destroyed) {
+            GetLogger().fatal("Failed to unload core: {}", destroyed.error().message);
         }
     } catch (const Exception& e) {
-        logger().fatal("Failed to unload core: {}", e.describe());
+        GetLogger().fatal("Failed to unload core: {}", e.describe());
     } catch (std::exception const& exception) {
-        logger().fatal("Failed to unload core: {}", exception.what());
+        GetLogger().fatal("Failed to unload core: {}", exception.what());
     } catch (...) {
-        logger().fatal("Failed to unload core: unknown exception");
+        GetLogger().fatal("Failed to unload core: unknown exception");
     }
 }
 
 } // namespace CloverNT::Core
 
-LIBRARY_ENTRYPOINT(CloverNT::Core, Load, Unload);
+CloverNT_LIBRARY_ENTRYPOINT(CloverNT::Core, Load, Unload);

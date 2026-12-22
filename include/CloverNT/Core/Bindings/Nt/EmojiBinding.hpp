@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-namespace CloverNT::Core::Modules::bridge {
+namespace CloverNT::Core::Bindings {
 
 class NtEmojiApi : public Alka::Trackable {
 public:
@@ -23,17 +23,17 @@ public:
                                            std::optional<std::string>  key,
                                            std::optional<std::int32_t> emojiPackageId) const
             -> Alka::Promise<Nt::MarketFaceDetail>;
-    [[nodiscard]] auto ocrImage(std::string imageFile) const -> Alka::Promise<Nt::OcrResult>;
-    [[nodiscard]] auto joinDragonEmoji(Nt::Peer peer, std::string msgId, std::int32_t emojiId) const -> Alka::Promise<>;
+    [[nodiscard]] auto joinDragonEmoji(Nt::Peer peer, std::string msgId, std::int32_t emojiId) const
+            -> Alka::Promise<>;
 };
 
-} // namespace CloverNT::Core::Modules::bridge
+} // namespace CloverNT::Core::Bindings
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::NtEmojiApi>
-    : Class<CloverNT::Core::Modules::bridge::NtEmojiApi, "NtEmojiApi"> {
-    using E                   = CloverNT::Core::Modules::bridge::NtEmojiApi;
-    static constexpr auto doc = "QQNT favorite stickers, market faces, dragon emoji chain, and image OCR service.";
+struct Alka::Bind<CloverNT::Core::Bindings::NtEmojiApi>
+    : Class<CloverNT::Core::Bindings::NtEmojiApi, "NtEmojiApi"> {
+    using E                   = CloverNT::Core::Bindings::NtEmojiApi;
+    static constexpr auto doc = "QQNT favorite stickers, market faces, and dragon emoji chain service.";
     static constexpr auto members =
             Alka::members(Alka::method<&E::getFavEmojis>(arg("count")),
                           Alka::method<&E::addFavEmoji>(arg("imageFile")),
@@ -41,6 +41,5 @@ struct Alka::Bind<CloverNT::Core::Modules::bridge::NtEmojiApi>
                           Alka::method<&E::fetchSysEmojis>(),
                           Alka::method<&E::downloadBaseEmoji>(arg("emojiId")),
                           Alka::method<&E::fetchMarketFaceInfo>(arg("emojiId"), arg("key"), arg("emojiPackageId")),
-                          Alka::method<&E::ocrImage>(arg("imageFile")),
                           Alka::method<&E::joinDragonEmoji>(arg("peer"), arg("msgId"), arg("emojiId")));
 };

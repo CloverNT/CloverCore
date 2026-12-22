@@ -1,5 +1,11 @@
 #include <CloverNT/API/Exception.hpp>
 
+#ifndef WIN32_LEAN_AND_MEAN
+    #define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+    #define NOMINMAX
+#endif
 #include <Windows.h>
 // dbghelp.h must follow Windows.h.
 #include <dbghelp.h>
@@ -20,7 +26,7 @@ namespace {
     constexpr DWORD kBreakpointCode = 0x80000003;
     constexpr DWORD kSingleStepCode = 0x80000004;
 
-    [[nodiscard]] auto sehCodeToKind(const DWORD code) noexcept -> FaultKind {
+    [[nodiscard]] auto SehCodeToKind(const DWORD code) noexcept -> FaultKind {
         switch (code) {
         case EXCEPTION_ACCESS_VIOLATION:
             return FaultKind::AccessViolation;
@@ -49,17 +55,17 @@ namespace {
         }
     }
 
-    [[nodiscard]] bool shouldTranslate(const DWORD code) noexcept {
-        return sehCodeToKind(code) != FaultKind::Unknown;
+    [[nodiscard]] bool ShouldTranslate(const DWORD code) noexcept {
+        return SehCodeToKind(code) != FaultKind::Unknown;
     }
 
-    void fillRecord(detail::FaultRecord& record, const EXCEPTION_POINTERS* pointers) noexcept {
+    void FillRecord(Detail::FaultRecord& record, const EXCEPTION_POINTERS* pointers) noexcept {
         const EXCEPTION_RECORD* exceptionRecord = pointers != nullptr ? pointers->ExceptionRecord : nullptr;
         DWORD                   code            = 0;
         if (exceptionRecord != nullptr) {
             code              = exceptionRecord->ExceptionCode;
             record.nativeCode = static_cast<std::uint32_t>(code);
-            record.kind       = sehCodeToKind(code);
+            record.kind       = SehCodeToKind(code);
             record.address    = exceptionRecord->ExceptionAddress;
             if ((code == EXCEPTION_ACCESS_VIOLATION || code == EXCEPTION_IN_PAGE_ERROR) &&
                 exceptionRecord->NumberParameters >= 2) {
@@ -81,33 +87,33 @@ namespace {
             return;
         }
 
-        void*        frames[detail::kFaultMaxFrames];
-        const USHORT captured = RtlCaptureStackBackTrace(0, detail::kFaultMaxFrames, frames, nullptr);
+        void*        frames[Detail::kFaultMaxFrames];
+        const USHORT captured = ::RtlCaptureStackBackTrace(0, Detail::kFaultMaxFrames, frames, nullptr);
         record.frameCount     = captured;
         for (USHORT i = 0; i < captured; ++i) {
             record.frames[i] = frames[i];
         }
     }
 
-    auto symbolMutex() -> std::mutex& {
+    auto GetSymbolMutex() -> std::mutex& {
         static std::mutex mutex;
         return mutex;
     }
 
-    bool ensureSymbolHandler() {
+    bool EnsureSymbolHandler() {
         static const bool initialized = [] {
             SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_LINES);
-            return SymInitialize(GetCurrentProcess(), nullptr, TRUE) != FALSE;
+            return SymInitialize(::GetCurrentProcess(), nullptr, TRUE) != FALSE;
         }();
         return initialized;
     }
 
-    auto structuredFilter(const DWORD code, const EXCEPTION_POINTERS* pointers, detail::FaultRecord& record) noexcept
+    auto StructuredFilter(const DWORD code, const EXCEPTION_POINTERS* pointers, Detail::FaultRecord& record) noexcept
             -> int {
-        if (!shouldTranslate(code)) {
+        if (!ShouldTranslate(code)) {
             return EXCEPTION_CONTINUE_SEARCH;
         }
-        fillRecord(record, pointers);
+        FillRecord(record, pointers);
         return EXCEPTION_EXECUTE_HANDLER;
     }
 
@@ -124,7 +130,7 @@ auto StackTrace::capture(const std::size_t skip, const std::size_t maxFrames) no
     const std::size_t     want = std::min(maxFrames, kHardCap);
 
     const USHORT captured =
-            RtlCaptureStackBackTrace(static_cast<DWORD>(skip + 1), static_cast<DWORD>(want), buffer, nullptr);
+            ::RtlCaptureStackBackTrace(static_cast<DWORD>(skip + 1), static_cast<DWORD>(want), buffer, nullptr);
     try {
         trace.mAddresses.assign(buffer, buffer + captured);
     } catch (...) {
@@ -137,8 +143,8 @@ auto StackTrace::frames() const -> std::vector<Frame> {
     std::vector<Frame> out;
     out.reserve(mAddresses.size());
 
-    const std::scoped_lock lock(symbolMutex());
-    const bool             haveSymbols = ensureSymbolHandler();
+    const std::scoped_lock lock(GetSymbolMutex());
+    const bool             haveSymbols = EnsureSymbolHandler();
     HANDLE                 process     = GetCurrentProcess();
 
     alignas(SYMBOL_INFO) std::byte symbolStorage[sizeof(SYMBOL_INFO) + MAX_SYM_NAME * sizeof(char)];
@@ -177,7 +183,7 @@ auto StackTrace::frames() const -> std::vector<Frame> {
     return out;
 }
 
-auto sehCodeName(std::uint32_t code) noexcept -> std::string_view {
+auto SehCodeName(const std::uint32_t code) noexcept -> std::string_view {
     switch (code) {
     case EXCEPTION_ACCESS_VIOLATION:
         return "access violation";
@@ -210,15 +216,11 @@ auto sehCodeName(std::uint32_t code) noexcept -> std::string_view {
     }
 }
 
-bool detail::vehTry(void (*invoke)(void*), void* ctx, FaultRecord& record) {
-    return sehTry(invoke, ctx, record);
-}
-
-bool detail::sehTry(void (*invoke)(void*), void* ctx, FaultRecord& record) {
+bool Detail::SehTry(void (*invoke)(void*), void* ctx, FaultRecord& record) {
     __try {
         invoke(ctx);
         return true;
-    } __except (structuredFilter(GetExceptionCode(), GetExceptionInformation(), record)) {
+    } __except (StructuredFilter(GetExceptionCode(), GetExceptionInformation(), record)) {
         if (record.kind == FaultKind::StackOverflow) {
             (void) _resetstkoflw();
         }

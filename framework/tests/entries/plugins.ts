@@ -1,1 +1,1 @@
-export { collectPlugins, runPluginAction } from "../../src/main/plugins";
+export { collectPlugins, runPluginAction } from "../../packages/main/src/plugins";

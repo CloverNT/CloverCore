@@ -4,7 +4,7 @@
 
 namespace CloverNT::Core {
 
-[[nodiscard]] inline auto coreLogger() -> Logger& {
+[[nodiscard]] inline auto CoreLogger() -> Logger& {
     static auto instance = LoggerRegistry::getInstance().getOrCreate("CloverCore");
     return *instance;
 }

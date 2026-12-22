@@ -2,10 +2,10 @@
 
 #include <CloverNT/API/Events/EventTopic.hpp>
 #include <CloverNT/API/Future.hpp>
-#include <CloverNT/API/Nt/MessageBuilder.hpp>
-#include <CloverNT/API/Nt/Segments.hpp>
-#include <CloverNT/API/Nt/Services.hpp>
-#include <CloverNT/API/Nt/Types.hpp>
+#include <CloverNT/Nt/MessageBuilder.hpp>
+#include <CloverNT/Nt/Segments.hpp>
+#include <CloverNT/Nt/Services.hpp>
+#include <CloverNT/Nt/Types.hpp>
 
 #include <cstdint>
 #include <optional>
@@ -59,15 +59,15 @@ struct MessageEvent {
         for (const auto& seg: content.segments()) {
             builder.add(seg);
         }
-        return Nt::client().msg().sendMessage(peer(), builder);
+        return Nt::Client().message().sendMessage(peer(), builder);
     }
 
     [[nodiscard]] auto recall() const -> Async::Future<void> {
-        return Nt::client().msg().recallMessage(peer(), msgId);
+        return Nt::Client().message().recallMessage(peer(), msgId);
     }
 
     [[nodiscard]] auto react(std::string emojiId, const bool set = true) const -> Async::Future<void> {
-        return Nt::client().msg().setEmojiLike(peer(), msgId, std::move(emojiId), set);
+        return Nt::Client().message().setEmojiLike(peer(), msgId, std::move(emojiId), set);
     }
 };
 

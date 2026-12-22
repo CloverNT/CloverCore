@@ -1,4 +1,5 @@
 #pragma once
+
 #include <CloverNT/Core/Bindings/Nt/CommonBinding.hpp>
 
 #include <cstdint>
@@ -6,7 +7,7 @@
 #include <string>
 #include <vector>
 
-namespace CloverNT::Core::Modules::bridge {
+namespace CloverNT::Core::Bindings {
 
 class NtFriendApi : public Alka::Trackable {
 public:
@@ -47,12 +48,11 @@ public:
     [[nodiscard]] auto getShareCardArkJson(UinParam userUin) const -> Alka::Promise<std::string>;
 };
 
-} // namespace CloverNT::Core::Modules::bridge
+} // namespace CloverNT::Core::Bindings
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::NtFriendApi>
-    : Class<CloverNT::Core::Modules::bridge::NtFriendApi, "NtFriendApi"> {
-    using F                       = CloverNT::Core::Modules::bridge::NtFriendApi;
+struct Alka::Bind<CloverNT::Core::Bindings::NtFriendApi> : Class<CloverNT::Core::Bindings::NtFriendApi, "NtFriendApi"> {
+    using F                       = CloverNT::Core::Bindings::NtFriendApi;
     static constexpr auto doc     = "QQNT friend / buddy list, remark, categories, profile like, and friend requests.";
     static constexpr auto members = Alka::members(
             Alka::method<&F::getList>(arg("forceRefresh")),

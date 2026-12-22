@@ -1,11 +1,16 @@
+#include "TestHarness.hpp"
+
 #include <CloverNT/API/Events/Event.hpp>
+#include <CloverNT/API/Future.hpp>
 #include <CloverNT/API/Logger.hpp>
 #include <CloverNT/API/Plugin/PluginManager.hpp>
 #include <CloverNT/API/Reflect/Reflect.hpp>
-#include <CloverNT/Core/Modules/EventRuntime.hpp>
-#include <CloverNT/Core/Modules/Manager.hpp>
-
-#include <CloverNT/Core/PluginOwner.hpp>
+#include <CloverNT/API/Utils/UniqueHandle.hpp>
+#include <CloverNT/Core/JsHost/JsErrorFormat.hpp>
+#include <CloverNT/Core/Plugin/PluginOwner.hpp>
+#include <CloverNT/Core/Subsystems/EventRuntime.hpp>
+#include <CloverNT/Core/Subsystems/KernelPublishAccess.hpp>
+#include <CloverNT/Core/Subsystems/SubsystemManager.hpp>
 
 #include <atomic>
 #include <cstdint>
@@ -42,24 +47,12 @@ auto PluginManager::currentPlugin() -> std::shared_ptr<Plugin> {
 namespace CloverNT::Core::Event {
 struct PacketBridgeAccess {
     [[nodiscard]] static constexpr auto token() noexcept -> CloverNT::Event::KernelPublishToken {
-        return CloverNT::Event::KernelPublishToken{};
+        return CloverNT::Event::Detail::KernelPublishAccess::token();
     }
 };
 } // namespace CloverNT::Core::Event
 
 namespace {
-
-int gAssertions = 0;
-
-void checkImpl(const bool cond, const char* expr, const char* file, const int line) {
-    ++gAssertions;
-    if (!cond) {
-        std::cerr << "[FAIL] " << file << ":" << line << " assertion failed: " << expr << "\n";
-        throw std::runtime_error(std::string("Assertion failed: ") + expr);
-    }
-}
-
-#define CHECK(expr) checkImpl(static_cast<bool>(expr), #expr, __FILE__, __LINE__)
 
 enum class SpeedMode : std::int32_t {
     Eco   = 0,
@@ -154,32 +147,74 @@ struct IJsStore {
     void put(std::string, std::string) {}
 };
 
+struct NoDefaultValue {
+    int v;
+    explicit NoDefaultValue(const int x) : v(x) {}
+};
+
+struct NonDefaultAggregate {
+    NoDefaultValue token;
+    std::string    tag;
+};
+
+struct AttributedRecord {
+    std::string id;
+    int         score{};
+    std::string secretCache;
+};
+
+struct RecursiveNode {
+    std::string                label;
+    std::vector<RecursiveNode> children;
+};
+
+struct Agg64 {
+    int f00, f01, f02, f03, f04, f05, f06, f07;
+    int f08, f09, f10, f11, f12, f13, f14, f15;
+    int f16, f17, f18, f19, f20, f21, f22, f23;
+    int f24, f25, f26, f27, f28, f29, f30, f31;
+    int f32, f33, f34, f35, f36, f37, f38, f39;
+    int f40, f41, f42, f43, f44, f45, f46, f47;
+    int f48, f49, f50, f51, f52, f53, f54, f55;
+    int f56, f57, f58, f59, f60, f61, f62, f63;
+};
+
 } // namespace
+
+template <>
+struct CloverNT::Reflect::AggregateFieldAttributes<AttributedRecord, 0> {
+    static constexpr auto attributes = std::tuple{Reflect::Attr::rename<"_id">, Reflect::Attr::doc<"primary key">};
+};
+
+template <>
+struct CloverNT::Reflect::AggregateFieldAttributes<AttributedRecord, 2> {
+    static constexpr auto attributes = std::tuple{Reflect::Attr::transient};
+};
 
 template <>
 struct CloverNT::Reflect::Class<Animal> {
     static constexpr bool isReflected = true;
     static constexpr auto members =
-            Reflect::members(Reflect::prop<&Animal::species>(readonly), Reflect::method<&Animal::speak>());
+            Reflect::Members(Reflect::Prop<&Animal::species>(readonly), Reflect::Method<&Animal::speak>());
 };
 
 template <>
 struct CloverNT::Reflect::Class<Dog> {
     static constexpr bool isReflected = true;
     using Base                        = Animal;
-    static constexpr auto members     = Reflect::members(Reflect::ctor<std::string, int>(),
-                                                         Reflect::prop<&Dog::name>(),
-                                                         Reflect::prop<&Dog::age>(),
-                                                         Reflect::prop<"energy", &Dog::energy, &Dog::setEnergy>(),
-                                                         Reflect::method<&Dog::birthday>(),
-                                                         Reflect::overload<"bark", &Dog::barkOnce, &Dog::barkMany>());
+    static constexpr auto members     = Members(Reflect::Ctor<std::string, int>(),
+                                                         Reflect::Prop<&Dog::name>(),
+                                                         Reflect::Prop<&Dog::age>(),
+                                                         Reflect::Prop<"energy", &Dog::energy, &Dog::setEnergy>(),
+                                                         Reflect::Method<&Dog::birthday>(),
+                                                         Reflect::Overload<"bark", &Dog::barkOnce, &Dog::barkMany>());
 };
 
 template <>
 struct CloverNT::Reflect::Interface<IJsStore> {
     static constexpr bool isReflected = true;
-    static constexpr auto members     = Reflect::members(
-            Reflect::prop<&IJsStore::version>(), Reflect::method<&IJsStore::get>(), Reflect::method<&IJsStore::put>());
+    static constexpr auto members     = Members(
+            Reflect::Prop<&IJsStore::version>(), Reflect::Method<&IJsStore::get>(), Reflect::Method<&IJsStore::put>());
 };
 
 namespace {
@@ -207,7 +242,7 @@ public:
 
     [[nodiscard]] auto post(std::vector<Reflect::BridgeValue> args) -> Expected<void> override {
         if (auto r = mFn(args); !r) {
-            return unexpected(std::move(r).error());
+            return Unexpected(std::move(r).error());
         }
         return {};
     }
@@ -247,7 +282,7 @@ public:
             return Reflect::BridgeValue{std::static_pointer_cast<Reflect::BridgeCallableImpl>(
                     std::make_shared<MockMethodCallable>(mit->second))};
         }
-        return Reflect::bridgeUnexpected(Reflect::BridgeErrorCode::MemberNotFound, "missing prop");
+        return Reflect::BridgeUnexpected(Reflect::BridgeErrorCode::MemberNotFound, "missing prop");
     }
 
     [[nodiscard]] auto setProperty(const std::string_view key, Reflect::BridgeValue value) -> Expected<void> override {
@@ -268,7 +303,7 @@ public:
             -> Expected<Reflect::BridgeValue> override {
         const auto it = methods.find(std::string(method));
         if (it == methods.end()) {
-            return Reflect::bridgeUnexpected(Reflect::BridgeErrorCode::MemberNotFound, "missing method");
+            return Reflect::BridgeUnexpected(Reflect::BridgeErrorCode::MemberNotFound, "missing method");
         }
         return it->second(args);
     }
@@ -276,7 +311,7 @@ public:
     [[nodiscard]] auto postMethod(const std::string_view method, std::vector<Reflect::BridgeValue> args)
             -> Expected<void> override {
         if (auto r = invokeMethod(method, args); !r) {
-            return unexpected(std::move(r).error());
+            return Unexpected(std::move(r).error());
         }
         return {};
     }
@@ -303,7 +338,7 @@ public:
                       const Event::EventPriority  prio,
                       const std::string&          owner,
                       Handler                     fn)
-        : ListenerSlot(id, prio, /*once=*/false, std::string(owner), Reflect::acquirePluginActivity(owner)),
+        : ListenerSlot(id, prio, /*once=*/false, std::string(owner), Reflect::AcquirePluginActivity(owner)),
           mFn(std::move(fn)) {}
 
     void dispatch(Event::EventInvocation& inv) override {
@@ -337,11 +372,11 @@ void testValueAndAggregateMarshaling() {
     };
 
     Reflect::MarshalContext ctx{};
-    auto                    bridged = Reflect::toBridge(src, ctx);
+    auto                    bridged = Reflect::ToBridge(src, ctx);
     CHECK(bridged.has_value());
     CHECK(bridged->isObject());
 
-    auto restored = Reflect::fromBridge<ComplexAggregate>(*bridged, ctx);
+    auto restored = Reflect::FromBridge<ComplexAggregate>(*bridged, ctx);
     CHECK(restored.has_value());
     CHECK(restored->id == 99);
     CHECK(restored->label == "alpha");
@@ -358,7 +393,7 @@ void testValueAndAggregateMarshaling() {
     CHECK(restored->transform(10) == 31);
 
     const Reflect::BridgeValue hugeInt{std::int64_t{5'000'000'000LL}};
-    auto                       narrow = Reflect::fromBridge<std::int32_t>(hugeInt, ctx);
+    auto                       narrow = Reflect::FromBridge<std::int32_t>(hugeInt, ctx);
     CHECK(!narrow.has_value());
     CHECK(narrow.error().code == static_cast<std::int32_t>(Reflect::BridgeErrorCode::IntegerOverflow));
 }
@@ -371,7 +406,7 @@ void testSharedObjectAndProxy() {
 
     {
         const Reflect::ScopedOwnerPlugin ownerScope{"plugin-dog"};
-        const auto*                      desc = Reflect::classDescriptorOf<Dog>();
+        const auto*                      desc = Reflect::ClassDescriptorOf<Dog>();
         CHECK(desc != nullptr);
         CHECK(!desc->ctors.empty());
 
@@ -385,20 +420,20 @@ void testSharedObjectAndProxy() {
 
         escapedCell = Reflect::BridgeValue{*constructedCell};
 
-        auto dogPtr = Reflect::fromBridge<std::shared_ptr<Dog>>(escapedCell, ctx);
+        auto dogPtr = Reflect::FromBridge<std::shared_ptr<Dog>>(escapedCell, ctx);
         CHECK(dogPtr.has_value() && *dogPtr != nullptr);
         CHECK((*dogPtr)->name == "Rex");
         CHECK((*dogPtr)->age == 4);
 
-        auto animalPtr = Reflect::fromBridge<std::shared_ptr<Animal>>(escapedCell, ctx);
+        auto animalPtr = Reflect::FromBridge<std::shared_ptr<Animal>>(escapedCell, ctx);
         CHECK(animalPtr.has_value() && *animalPtr != nullptr);
         CHECK((*animalPtr)->speak() == "Rex:woof");
         CHECK(animalPtr->get() == static_cast<Animal*>(dogPtr->get()));
 
         std::weak_ptr weakDog = *dogPtr;
-        auto          wb      = Reflect::toBridge(weakDog, ctx);
+        auto          wb      = Reflect::ToBridge(weakDog, ctx);
         CHECK(wb.has_value());
-        auto weakRestored = Reflect::fromBridge<std::weak_ptr<Dog>>(*wb, ctx);
+        auto weakRestored = Reflect::FromBridge<std::weak_ptr<Dog>>(*wb, ctx);
         CHECK(weakRestored.has_value());
         CHECK(!weakRestored->expired());
 
@@ -423,7 +458,7 @@ void testSharedObjectAndProxy() {
     CHECK(Event::EventBus::waitPluginIdle("plugin-dog").has_value());
     CHECK(Dog::liveCount.load() == 0);
 
-    auto afterUnload = Reflect::fromBridge<std::shared_ptr<Dog>>(escapedCell, ctx);
+    auto afterUnload = Reflect::FromBridge<std::shared_ptr<Dog>>(escapedCell, ctx);
     CHECK(!afterUnload.has_value());
     CHECK(afterUnload.error().code == static_cast<std::int32_t>(Reflect::BridgeErrorCode::ObjectRevoked));
 
@@ -442,7 +477,7 @@ void testSharedObjectAndProxy() {
     };
 
     const Reflect::BridgeValue remoteVal{std::static_pointer_cast<Reflect::RemoteObjectImpl>(mockJs)};
-    auto                       proxy = Reflect::fromBridge<Reflect::Proxy<IJsStore>>(remoteVal, ctx);
+    auto                       proxy = Reflect::FromBridge<Reflect::Proxy<IJsStore>>(remoteVal, ctx);
     CHECK(proxy.has_value());
     CHECK(proxy->get<&IJsStore::version>().value() == 7);
     CHECK(proxy->set<&IJsStore::version>(8).has_value());
@@ -454,7 +489,7 @@ void testSharedObjectAndProxy() {
     auto incompleteJs              = std::make_shared<MockJsObject>();
     incompleteJs->props["version"] = Reflect::BridgeValue{std::int64_t{1}};
     const Reflect::BridgeValue badRemoteVal{std::static_pointer_cast<Reflect::RemoteObjectImpl>(incompleteJs)};
-    auto                       badProxy = Reflect::fromBridge<Reflect::Proxy<IJsStore>>(badRemoteVal, ctx);
+    auto                       badProxy = Reflect::FromBridge<Reflect::Proxy<IJsStore>>(badRemoteVal, ctx);
     CHECK(!badProxy.has_value());
     CHECK(badProxy.error().code == static_cast<std::int32_t>(Reflect::BridgeErrorCode::MissingField));
 }
@@ -467,37 +502,37 @@ void testScopedBorrow() {
         Reflect::BorrowScopeGuard borrowGuard;
         Reflect::MarshalContext   ctx{.activeLease = borrowGuard.lease().get()};
 
-        auto bv = Reflect::toBridge(Reflect::borrow(&stackDog), ctx);
+        auto bv = Reflect::ToBridge(Reflect::Borrow(&stackDog), ctx);
         CHECK(bv.has_value());
         CHECK(bv->isBorrowedObject());
         escapedBorrow = *bv;
 
-        auto borrowedDog = Reflect::fromBridge<Reflect::Borrowed<Dog>>(escapedBorrow, ctx);
+        auto borrowedDog = Reflect::FromBridge<Reflect::Borrowed<Dog>>(escapedBorrow, ctx);
         CHECK(borrowedDog.has_value() && static_cast<bool>(*borrowedDog));
         (*borrowedDog)->birthday();
         CHECK(stackDog.age == 3);
 
-        auto borrowedAnimal = Reflect::fromBridge<Reflect::Borrowed<const Animal>>(escapedBorrow, ctx);
+        auto borrowedAnimal = Reflect::FromBridge<Reflect::Borrowed<const Animal>>(escapedBorrow, ctx);
         CHECK(borrowedAnimal.has_value());
         CHECK((*borrowedAnimal)->speak() == "Bolt:woof");
     }
 
     Reflect::MarshalContext afterCtx{};
-    auto                    expired = Reflect::fromBridge<Reflect::Borrowed<Dog>>(escapedBorrow, afterCtx);
+    auto                    expired = Reflect::FromBridge<Reflect::Borrowed<Dog>>(escapedBorrow, afterCtx);
     CHECK(!expired.has_value());
     CHECK(expired.error().code == static_cast<std::int32_t>(Reflect::BridgeErrorCode::BorrowExpired));
 }
 
 auto asyncStepAdd(const int base) -> Reflect::Async<int> {
-    auto [f1, r1] = Reflect::makeAsync<int>();
+    auto [f1, r1] = Reflect::MakeAsync<int>();
     r1.resolve(base + 10);
 
     const auto v1 = co_await f1;
     if (!v1) {
-        co_return unexpected(v1.error());
+        co_return Unexpected(v1.error());
     }
 
-    auto [f2, r2] = Reflect::makeAsync<int>();
+    auto [f2, r2] = Reflect::MakeAsync<int>();
     r2.resolve(*v1 * 2);
 
     const auto v2 = co_await f2;
@@ -505,8 +540,8 @@ auto asyncStepAdd(const int base) -> Reflect::Async<int> {
 }
 
 auto asyncStepFail() -> Reflect::Async<int> {
-    auto [f, r] = Reflect::makeAsync<int>();
-    r.reject(Reflect::bridgeError(Reflect::BridgeErrorCode::ExecutionFailed, "boom"));
+    auto [f, r] = Reflect::MakeAsync<int>();
+    r.reject(Reflect::BridgeError(Reflect::BridgeErrorCode::ExecutionFailed, "boom"));
     const auto v = co_await f;
     co_return v;
 }
@@ -520,11 +555,11 @@ void testCallableAndAsync() {
         auto lambda = [prefix = std::string("res=")](const int a, const std::string& b) -> std::string {
             return prefix + std::to_string(a) + ":" + b;
         };
-        auto bridged = Reflect::toBridge(lambda, ctx);
+        auto bridged = Reflect::ToBridge(lambda, ctx);
         CHECK(bridged.has_value());
         escapedFn = *bridged;
 
-        auto callable = Reflect::fromBridge<Reflect::Callable<std::string(int, std::string)>>(escapedFn, ctx);
+        auto callable = Reflect::FromBridge<Reflect::Callable<std::string(int, std::string)>>(escapedFn, ctx);
         CHECK(callable.has_value());
         CHECK((*callable)(42, "ok") == "res=42:ok");
         auto tried = callable->tryInvoke(7, "hi");
@@ -533,7 +568,7 @@ void testCallableAndAsync() {
 
     CHECK(Event::EventBus::clearPlugin("plugin-fn").has_value());
     CHECK(Event::EventBus::waitPluginIdle("plugin-fn").has_value());
-    auto callableAfter = Reflect::fromBridge<Reflect::Callable<std::string(int, std::string)>>(escapedFn, ctx);
+    auto callableAfter = Reflect::FromBridge<Reflect::Callable<std::string(int, std::string)>>(escapedFn, ctx);
     CHECK(callableAfter.has_value());
     auto revokedRes = callableAfter->tryInvoke(1, "x");
     CHECK(!revokedRes.has_value());
@@ -558,30 +593,65 @@ void testCallableAndAsync() {
 }
 
 void testErrorNormalizationAndNoNesting() {
-    CHECK(normalizeErrorMessage("Error: Error: TypeError: invalid token") == "invalid token");
-    CHECK(normalizeErrorMessage("Error invoking remote method 'clovernt:plugin-action': Error: Error: bad config") ==
-          "bad config");
-    CHECK(normalizeErrorMessage("   RangeError:  Error: out of bounds") == "out of bounds");
-    CHECK(normalizeErrorMessage("Error:") == "Error:");
-    CHECK(normalizeErrorMessage("plain failure") == "plain failure");
+    CHECK(Core::JsHost::NormalizeErrorMessage("Error: Error: TypeError: invalid token") == "invalid token");
+    CHECK(Core::JsHost::NormalizeErrorMessage(
+                  "Error invoking remote method 'clovernt:plugin-action': Error: Error: bad config") == "bad config");
+    CHECK(Core::JsHost::NormalizeErrorMessage("   RangeError:  Error: out of bounds") == "out of bounds");
+    CHECK(Core::JsHost::NormalizeErrorMessage("Error:") == "Error:");
+    CHECK(Core::JsHost::NormalizeErrorMessage("plain failure") == "plain failure");
 
-    const auto err = makeError(
+    // Core MakeError preserves the exact C++ message without JS/Electron prefix stripping
+    const auto err = MakeError(
             ErrorCategory::Plugin, CommonErrorCode::OperationFailed, "Error: TypeError: Error: nested failure");
-    CHECK(err.message == "nested failure");
+    CHECK(err.message == "Error: TypeError: Error: nested failure");
+    CHECK(err.domainName() == "Plugin");
+
+    // Extensible custom ErrorDomain
+    static constexpr auto kCustomDomain = ErrorDomain::Make("demo.custom");
+    const auto            customErr     = MakeError(kCustomDomain, 42, "domain failure");
+    CHECK(customErr.category == ErrorCategory::Custom);
+    CHECK(customErr.code == 42);
+    CHECK(customErr.domainName() == "demo.custom");
+    CHECK(customErr.inDomain(kCustomDomain));
+
+    // UniqueHandle RAII test
+    static int closedCount = 0;
+    struct TestHandleTraits {
+        using HandleType = int;
+        static constexpr auto Invalid() noexcept -> int { return -1; }
+        static void           Close(int) noexcept { ++closedCount; }
+    };
+    {
+        Utils::UniqueHandle<TestHandleTraits> h1{7};
+        CHECK(h1.valid() && h1.get() == 7);
+        Utils::UniqueHandle h2{std::move(h1)};
+        CHECK(!h1.valid() && h2.get() == 7);
+    }
+    CHECK(closedCount == 1);
+
+    // BridgeValue::Object indexed lookup (> 8 fields)
+    Reflect::BridgeValue::Object bigObj;
+    for (int i = 0; i < 20; ++i) {
+        bigObj.emplace_back("field_" + std::to_string(i), Reflect::BridgeValue{static_cast<std::int64_t>(i * 10)});
+    }
+    Reflect::BridgeValue bigVal{std::move(bigObj)};
+    const auto*          found15 = bigVal.findField("field_15");
+    CHECK(found15 != nullptr && std::get<std::int64_t>(found15->data) == 150);
+    CHECK(bigVal.findField("missing_field") == nullptr);
 
     Reflect::MarshalContext          ctx{};
     const Reflect::ScopedOwnerPlugin ownerScope{"plugin-err"};
 
-    auto inner = []() -> int { throw std::runtime_error("Error: Error: disk full"); };
-    auto b1    = Reflect::toBridge(inner, ctx);
+    auto inner = []() -> int { throw std::runtime_error("disk full"); };
+    auto b1    = Reflect::ToBridge(inner, ctx);
     CHECK(b1.has_value());
-    auto c1 = Reflect::fromBridge<std::function<int()>>(*b1, ctx);
+    auto c1 = Reflect::FromBridge<std::function<int()>>(*b1, ctx);
     CHECK(c1.has_value());
 
     auto outer = [fn = *c1]() -> int { return fn(); };
-    auto b2    = Reflect::toBridge(outer, ctx);
+    auto b2    = Reflect::ToBridge(outer, ctx);
     CHECK(b2.has_value());
-    auto c2 = Reflect::fromBridge<Reflect::Callable<int()>>(*b2, ctx);
+    auto c2 = Reflect::FromBridge<Reflect::Callable<int()>>(*b2, ctx);
     CHECK(c2.has_value());
 
     auto res = c2->tryInvoke();
@@ -637,13 +707,13 @@ void testSingleChannelEventBus() {
                 CHECK(args.has_value() && args->size() == 1);
 
                 Reflect::MarshalContext mctx{};
-                auto                    seen = Reflect::fromBridge<Nt::Packet>((*args)[0], mctx);
+                auto                    seen = Reflect::FromBridge<Nt::Packet>((*args)[0], mctx);
                 CHECK(seen.has_value());
                 CHECK(seen->seq == 777);
 
                 seen->command = "trpc.modified.ByJs";
                 seen->body.push_back(0x99);
-                auto updatedVal = Reflect::toBridge(*seen, mctx);
+                auto updatedVal = Reflect::ToBridge(*seen, mctx);
                 CHECK(updatedVal.has_value());
                 std::vector updatedVec{std::move(*updatedVal)};
                 CHECK(inv.commitBridgeMutation(updatedVec).has_value());
@@ -785,16 +855,16 @@ void testSingleChannelEventBus() {
 }
 
 void testMixedSubUnitOwnerKeyIsolation() {
-    using Plugin::Detail::logicalNameOf;
-    using Plugin::Detail::makeUnitOwnerKey;
-    using Plugin::Detail::setOwnerKey;
+    using Core::Plugin::LogicalNameOf;
+    using Core::Plugin::MakeUnitOwnerKey;
+    using Core::Plugin::SetOwnerKey;
 
-    constexpr auto coreOwner = makeUnitOwnerKey("Hybrid", "core");
-    constexpr auto uiOwner   = makeUnitOwnerKey("Hybrid", "ui");
+    const auto coreOwner = MakeUnitOwnerKey("Hybrid", "core");
+    const auto uiOwner   = MakeUnitOwnerKey("Hybrid", "ui");
     CHECK(coreOwner == "Hybrid#core");
     CHECK(uiOwner == "Hybrid#ui");
-    CHECK(logicalNameOf(coreOwner) == "Hybrid");
-    CHECK(logicalNameOf(uiOwner) == "Hybrid");
+    CHECK(LogicalNameOf(coreOwner) == "Hybrid");
+    CHECK(LogicalNameOf(uiOwner) == "Hybrid");
 
     int         coreHits = 0;
     int         uiHits   = 0;
@@ -816,10 +886,10 @@ void testMixedSubUnitOwnerKeyIsolation() {
     unitManifest.name = "Hybrid";
     unitManifest.type = "native";
     auto nativeSub    = std::make_shared<Plugin::Plugin>(unitManifest, true);
-    setOwnerKey(nativeSub.get(), coreOwner);
+    SetOwnerKey(nativeSub.get(), coreOwner);
     {
         gCurrentTestPlugin = nativeSub;
-        CHECK(Reflect::currentOwnerPluginName() == "Hybrid#core");
+        CHECK(Reflect::CurrentOwnerPluginName() == "Hybrid#core");
         const auto emitted = Event::EventBus::emit("ready");
         gCurrentTestPlugin.reset();
         CHECK(emitted.has_value());
@@ -920,14 +990,286 @@ void testVoidEventTopicAndLoggerFlush() {
     CHECK(log->removeConsumer(*consumerId).has_value());
 }
 
+auto CoroMoveOnlyPtr(const int v) -> Async::Future<std::unique_ptr<int>> {
+    co_return std::make_unique<int>(v * 3);
+}
+
+auto CoroVoidFail(const bool fail) -> Async::Future<void> {
+    if (fail) {
+        co_return Unexpected(ErrorCategory::General, CommonErrorCode::InvalidArgument, "void-coro-rejected");
+    }
+    co_return {};
+}
+
+void TestGenericReflectionAndNativeFuture() {
+    static_assert(Reflect::qualifiedTypeNameOf<std::string>.view() == "std::string");
+    static_assert(Reflect::qualifiedTypeNameOf<std::string_view>.view() == "std::string_view");
+    static_assert(!Reflect::qualifiedTypeNameOf<std::vector<std::string>>.view().contains("__Cr"));
+
+    static_assert(Reflect::EnumNameOf(SpeedMode::Eco) == "Eco");
+    static_assert(Reflect::EnumNameOf(SpeedMode::Turbo) == "Turbo");
+    static_assert(Reflect::EnumFromName<SpeedMode>("Turbo") == SpeedMode::Turbo);
+    static_assert(Reflect::IsKnownEnumValue(SpeedMode::Eco));
+    const auto* enumSchema = Reflect::SchemaOf<SpeedMode>();
+    CHECK(enumSchema->kind == Reflect::SchemaKind::Enum);
+    CHECK(enumSchema->enumEntries.size() == 2);
+    auto parsedEnum = Reflect::FromBridge<SpeedMode>(Reflect::BridgeValue{std::string("Turbo")});
+    CHECK(parsedEnum.has_value() && *parsedEnum == SpeedMode::Turbo);
+
+    static_assert(Reflect::aggregateArity<Agg64> == 64);
+    static_assert(Reflect::rawAggregateFieldName<Agg64, 0> == "f00");
+    static_assert(Reflect::rawAggregateFieldName<Agg64, 63> == "f63");
+    static_assert(Reflect::aggregateArity<NonDefaultAggregate> == 2);
+    const auto* nonDefSchema = Reflect::SchemaOf<NonDefaultAggregate>();
+    CHECK(nonDefSchema->kind == Reflect::SchemaKind::Aggregate);
+    CHECK(nonDefSchema->fields.size() == 2);
+    CHECK(nonDefSchema->fields[0].name == "token");
+    CHECK(nonDefSchema->fields[1].name == "tag");
+
+    AttributedRecord rec{.id = "doc-1", .score = 99, .secretCache = "do-not-serialize"};
+    std::vector<std::string> visitedFields;
+    Reflect::ForEachField(rec, [&](const std::string_view name, auto& val) {
+        visitedFields.emplace_back(name);
+        if constexpr (std::same_as<std::remove_cvref_t<decltype(val)>, int>) {
+            val += 1;
+        }
+    });
+    CHECK((visitedFields == std::vector<std::string>{"_id", "score"}));
+    CHECK(rec.score == 100);
+
+    auto recBv = Reflect::ToBridge(rec);
+    CHECK(recBv.has_value());
+    CHECK(recBv->findField("_id") != nullptr);
+    CHECK(recBv->findField("secretCache") == nullptr);
+    auto recRoundtrip = Reflect::FromBridge<AttributedRecord>(*recBv);
+    CHECK(recRoundtrip.has_value());
+    CHECK(recRoundtrip->id == "doc-1" && recRoundtrip->score == 100 && recRoundtrip->secretCache.empty());
+
+    auto recWire = Reflect::EncodeWire(rec);
+    CHECK(recWire.has_value());
+    auto recWireDecoded = Reflect::DecodeWire<AttributedRecord>(recWire->span());
+    CHECK(recWireDecoded.has_value());
+    CHECK(recWireDecoded->id == "doc-1" && recWireDecoded->score == 100 && recWireDecoded->secretCache.empty());
+
+    Dog rex{"Rex", 4};
+    const auto* dogDesc = Reflect::ClassDescriptorOf<Dog>();
+    const auto* ageProp = dogDesc->findProperty("age");
+    CHECK(ageProp != nullptr && ageProp->rawConst != nullptr && ageProp->rawMut != nullptr);
+    if (auto mutRef = ageProp->rawMut(&rex); int* pAge = mutRef.as<int>()) {
+        *pAge = 9;
+    }
+    CHECK(rex.age == 9);
+    CHECK(*ageProp->rawConst(&rex).as<int>() == 9);
+
+    CHECK(Reflect::SchemaOf<std::shared_ptr<Dog>>()->kind == Reflect::SchemaKind::Class);
+    CHECK(Reflect::SchemaOf<Reflect::Borrowed<Dog>>()->kind == Reflect::SchemaKind::BorrowedClass);
+    CHECK(Reflect::SchemaOf<Reflect::Callable<int(std::string)>>()->kind == Reflect::SchemaKind::Callable);
+    CHECK(Reflect::SchemaOf<Async::Future<int>>()->kind == Reflect::SchemaKind::Async);
+    const auto* recNodeSchema = Reflect::SchemaOf<RecursiveNode>();
+    CHECK(recNodeSchema->kind == Reflect::SchemaKind::Aggregate);
+    CHECK(recNodeSchema->fields.size() == 2);
+
+    {
+        const Reflect::ScopedOwnerPlugin tempOwner{std::string("ephemeral-") + "owner"};
+        CHECK(Reflect::CurrentOwnerPluginName() == "ephemeral-owner");
+    }
+
+    auto ptrRes = CoroMoveOnlyPtr(14).get();
+    CHECK(ptrRes.has_value() && **ptrRes == 42);
+
+    auto voidErr = CoroVoidFail(true).get();
+    CHECK(!voidErr.has_value() && voidErr.error().message == "void-coro-rejected");
+    CHECK(CoroVoidFail(false).get().has_value());
+
+    struct InlineExecutor final : Async::IExecutor {
+        int dispatches{0};
+        void execute(std::function<void()> task) override {
+            ++dispatches;
+            task();
+        }
+    } exec;
+    auto [fut, prom] = Async::MakePromise<std::unique_ptr<int>>();
+    int observedMoveOnly = 0;
+    std::move(fut).then(exec, [&](Expected<std::unique_ptr<int>> out) {
+        if (out && *out) {
+            observedMoveOnly = **out;
+        }
+    });
+    prom.resolve(std::make_unique<int>(77));
+    CHECK(exec.dispatches == 1 && observedMoveOnly == 77);
+
+    Reflect::WireWriter ww;
+    static_assert(std::same_as<decltype(ww.span()), std::span<const std::byte>>);
+    ww.writeHeader(static_cast<std::uint8_t>(Reflect::WireFrameFlags::None),
+                   Reflect::WireSchemaHashOf<std::vector<std::string>>());
+    ww.writeVarUint(50'000'000u); // claims 50M strings in a 16-byte frame!
+    auto rejectedTruncated = Reflect::DecodeWire<std::vector<std::string>>(ww.span());
+    CHECK(!rejectedTruncated.has_value());
+    CHECK(rejectedTruncated.error().code == static_cast<std::int32_t>(Reflect::BridgeErrorCode::WireCorrupted));
+
+    {
+        std::vector<std::string> propNames;
+        Reflect::ForEachPropertyDesc<Dog>([&](const auto& desc) { propNames.emplace_back(desc.name); });
+        CHECK(!propNames.empty());
+        CHECK(std::ranges::find(propNames, "age") != propNames.end());
+
+        std::vector<std::string> methodNames;
+        Reflect::ForEachMethodDesc<Dog>([&](const auto& desc) { methodNames.emplace_back(desc.name); });
+        CHECK(!methodNames.empty());
+
+        std::vector<std::string> visitedPropNames;
+        int                      observedAge = -1;
+        Reflect::VisitProperties(rex, [&](const std::string_view name, const auto& val) {
+            visitedPropNames.emplace_back(name);
+            if constexpr (std::same_as<std::remove_cvref_t<decltype(val)>, int>) {
+                if (name == "age") {
+                    observedAge = val;
+                }
+            }
+        });
+        CHECK(observedAge == 9);
+        CHECK(std::ranges::find(visitedPropNames, "age") != visitedPropNames.end());
+    }
+
+    {
+        Reflect::BridgeValue::Object obj;
+        for (int i = 0; i < 16; ++i) {
+            obj.emplace_back("field_" + std::to_string(i), Reflect::BridgeValue{static_cast<std::int64_t>(i * 10)});
+        }
+        CHECK(obj.size() == 16);
+        for (int i = 0; i < 16; ++i) {
+            const auto  key = "field_" + std::to_string(i);
+            const auto* v   = obj.findField(key);
+            CHECK(v != nullptr && std::get<std::int64_t>(v->data) == i * 10);
+        }
+        if (auto* f12 = obj.findField("field_12")) {
+            *f12 = Reflect::BridgeValue{std::int64_t{12345}};
+        }
+        CHECK(obj.size() == 16);
+        CHECK(obj.findField("field_12") != nullptr && std::get<std::int64_t>(obj.findField("field_12")->data) == 12345);
+        CHECK(obj.findField("nonexistent_key") == nullptr);
+    }
+
+    {
+        static constexpr auto kPluginDomain = ErrorDomain::Make("DemoPlugin.Network");
+        static constexpr auto kOtherDomain  = ErrorDomain::Make("DemoPlugin.Other");
+        const auto            err           = MakeError(kPluginDomain, 404, "route not found");
+        CHECK(err.category == ErrorCategory::Custom);
+        CHECK(err.domainName() == "DemoPlugin.Network");
+        CHECK(err.inDomain(kPluginDomain));
+        CHECK(!err.inDomain(kOtherDomain));
+        CHECK(err.code == 404);
+    }
+}
+
+void TestSubsystemManagerDependencyOrderAndCycles() {
+    using namespace Core::Subsystems;
+
+    auto& mgr = SubsystemManager::getInstance();
+
+    {
+        std::vector<std::string> log;
+
+        struct TraceSubsystem : ISubsystem {
+            std::string               tag;
+            std::vector<std::string>* out{};
+
+            TraceSubsystem(std::string t, std::vector<std::string>* o) : tag(std::move(t)), out(o) {}
+
+            auto onLoad() -> Expected<void> override {
+                out->push_back("load:" + tag);
+                return {};
+            }
+            auto onEnable() -> Expected<void> override {
+                out->push_back("enable:" + tag);
+                return {};
+            }
+            auto onDisable() -> Expected<void> override {
+                out->push_back("disable:" + tag);
+                return {};
+            }
+            auto onUnload() -> Expected<void> override {
+                out->push_back("unload:" + tag);
+                return {};
+            }
+        };
+
+        struct SubC final : TraceSubsystem {
+            using TraceSubsystem::TraceSubsystem;
+        };
+        struct SubB final : TraceSubsystem {
+            using TraceSubsystem::TraceSubsystem;
+        };
+        struct SubA final : TraceSubsystem {
+            using TraceSubsystem::TraceSubsystem;
+        };
+
+        CHECK(mgr.initialize().has_value());
+        CHECK(mgr.registerSubsystem<SubC>(
+                         "SubC", "Consumer", [&log] { return std::make_unique<SubC>("C", &log); }, SubsystemDeps<SubB>())
+                      .has_value());
+        CHECK(mgr.registerSubsystem<SubB>(
+                         "SubB", "Middle", [&log] { return std::make_unique<SubB>("B", &log); }, SubsystemDeps<SubA>())
+                      .has_value());
+        CHECK(mgr.registerSubsystem<SubA>("SubA", "Base", [&log] { return std::make_unique<SubA>("A", &log); })
+                      .has_value());
+
+        CHECK(mgr.loadAll().has_value());
+        CHECK(mgr.enableAll().has_value());
+        CHECK(mgr.disableAll().has_value());
+        CHECK(mgr.unloadAll().has_value());
+        CHECK(mgr.destroy().has_value());
+
+        const std::vector<std::string> expected{
+                "load:A",   "load:B",   "load:C",   "enable:A", "enable:B", "enable:C",
+                "disable:C", "disable:B", "disable:A", "unload:C", "unload:B", "unload:A",
+        };
+        CHECK(log == expected);
+    }
+
+    struct NoopSubsystem : ISubsystem {
+        auto onEnable() -> Expected<void> override {
+            return {};
+        }
+        auto onDisable() -> Expected<void> override {
+            return {};
+        }
+    };
+
+    {
+        struct CycleX final : NoopSubsystem {};
+        struct CycleY final : NoopSubsystem {};
+
+        CHECK(mgr.initialize().has_value());
+        CHECK(mgr.registerSubsystem<CycleX>("CycleX", "X", SubsystemDeps<CycleY>()).has_value());
+        CHECK(mgr.registerSubsystem<CycleY>("CycleY", "Y", SubsystemDeps<CycleX>()).has_value());
+        const auto res = mgr.loadAll();
+        CHECK(!res.has_value());
+        CHECK(res.error().code == static_cast<std::int32_t>(CommonErrorCode::InvalidState));
+        CHECK(mgr.destroy().has_value());
+    }
+
+    {
+        struct MissingDep final : NoopSubsystem {};
+        struct Dependent final : NoopSubsystem {};
+
+        CHECK(mgr.initialize().has_value());
+        CHECK(mgr.registerSubsystem<Dependent>("Dependent", "D", SubsystemDeps<MissingDep>()).has_value());
+        const auto res = mgr.loadAll();
+        CHECK(!res.has_value());
+        CHECK(res.error().code == static_cast<std::int32_t>(CommonErrorCode::NotFound));
+        CHECK(mgr.destroy().has_value());
+    }
+}
+
 } // namespace
 
 int main() {
-    try {
-        auto&      mgr  = Core::Modules::Manager::getInstance();
+    return Test::RunSuite("CloverEventTests", [] {
+        auto&      mgr  = Core::Subsystems::SubsystemManager::getInstance();
         const auto init = mgr.initialize();
         CHECK(init.has_value());
-        CHECK(mgr.registerModule<Core::Modules::EventRuntime>("EventRuntime", "Test EventRuntime").has_value());
+        CHECK(mgr.registerSubsystem<Core::Subsystems::EventRuntime>("EventRuntime", "Test EventRuntime").has_value());
         CHECK(mgr.loadAll().has_value());
         CHECK(mgr.enableAll().has_value());
 
@@ -939,12 +1281,9 @@ int main() {
         testSingleChannelEventBus();
         testMixedSubUnitOwnerKeyIsolation();
         testVoidEventTopicAndLoggerFlush();
+        TestGenericReflectionAndNativeFuture();
 
         CHECK(mgr.destroy().has_value());
-        std::cout << "[PASS] CloverEventTests passed all " << gAssertions << " assertions.\n";
-        return 0;
-    } catch (const std::exception& ex) {
-        std::cerr << "[FATAL] " << ex.what() << "\n";
-        return 1;
-    }
+        TestSubsystemManagerDependencyOrderAndCycles();
+    });
 }

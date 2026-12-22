@@ -1,15 +1,16 @@
 #include <CloverNT/Core/Nt/Services/FileMediaInternal.hpp>
 
-namespace CloverNT::Core::NtEngine {
+namespace CloverNT::Nt {
 
-using namespace FileMediaDetail;
+using namespace Core::Nt;
+using namespace Core::Nt::FileMediaDetail;
 
-auto NtEngineServiceBackend::downloadMessageMedia(Nt::Peer           peer,
-                                                  std::string        msgId,
-                                                  std::string        elementId,
-                                                  const std::int32_t downloadType,
-                                                  const std::int32_t thumbSize,
-                                                  std::string        savePath) -> Async::Future<std::string> {
+auto RichMediaService::downloadMessageMedia(Peer               peer,
+                                            std::string        msgId,
+                                            std::string        elementId,
+                                            const std::int32_t downloadType,
+                                            const std::int32_t thumbSize,
+                                            std::string        savePath) const -> Async::Future<std::string> {
     auto dlPath = co_await NtSessionBridge::instance().runAsync<std::string>(
             [peer      = std::move(peer),
              msgId     = std::move(msgId),
@@ -18,30 +19,30 @@ auto NtEngineServiceBackend::downloadMessageMedia(Nt::Peer           peer,
              thumbSize,
              savePath = std::move(savePath)](
                     v8::Isolate* iso, const v8::Local<v8::Context> ctx, const Async::Promise<std::string>& p) {
-                const auto msgSvc = resolveKernelService(iso, ctx, "MsgService");
+                const auto msgSvc = ResolveKernelService(iso, ctx, "MsgService");
                 if (msgSvc.IsEmpty()) {
-                    p.reject(makeError(ErrorCategory::Plugin, CommonErrorCode::InvalidState, "MsgService unavailable"));
+                    p.reject(MakeError(ErrorCategory::Plugin, CommonErrorCode::InvalidState, "MsgService unavailable"));
                     return;
                 }
                 auto waitFut = NtEventRouter::instance().awaitRichMediaDownload(iso, ctx, msgId, elementId, 30000);
 
                 const auto getReq = v8::Object::New(iso);
-                setPropStr(ctx, getReq, "msgId", msgId);
-                setPropInt(ctx, getReq, "chatType", peer.chatType);
-                setPropStr(ctx, getReq, "peerUid", peer.peerUid);
+                SetPropertyStr(ctx, getReq, "msgId", msgId);
+                SetPropertyInt(ctx, getReq, "chatType", peer.chatType);
+                SetPropertyStr(ctx, getReq, "peerUid", peer.peerUid);
                 if (peer.chatType == 4 || !peer.guildId.empty()) {
-                    setPropStr(ctx, getReq, "guildId", !peer.guildId.empty() ? peer.guildId : peer.peerUid);
+                    SetPropertyStr(ctx, getReq, "guildId", !peer.guildId.empty() ? peer.guildId : peer.peerUid);
                 }
-                setPropStr(ctx, getReq, "elementId", elementId);
-                setPropInt(ctx, getReq, "downloadType", downloadType > 0 ? downloadType : 1);
-                setPropInt(ctx, getReq, "thumbSize", thumbSize >= 0 ? thumbSize : 0);
-                setPropStr(ctx, getReq, "filePath", savePath);
-                setPropStr(ctx, getReq, "fileModelId", "0");
-                setPropInt(ctx, getReq, "downSourceType", 1);
-                setPropInt(ctx, getReq, "triggerType", 0);
+                SetPropertyStr(ctx, getReq, "elementId", elementId);
+                SetPropertyInt(ctx, getReq, "downloadType", downloadType > 0 ? downloadType : 1);
+                SetPropertyInt(ctx, getReq, "thumbSize", thumbSize >= 0 ? thumbSize : 0);
+                SetPropertyStr(ctx, getReq, "filePath", savePath);
+                SetPropertyStr(ctx, getReq, "fileModelId", "0");
+                SetPropertyInt(ctx, getReq, "downSourceType", 1);
+                SetPropertyInt(ctx, getReq, "triggerType", 0);
 
                 v8::Local<v8::Value> args[1] = {getReq};
-                if (auto res = callMethod(ctx, msgSvc, "downloadRichMedia", args); !res) {
+                if (auto res = CallMethod(ctx, msgSvc, "downloadRichMedia", args); !res) {
                     NtEventRouter::instance().cancelRichMediaDownload(msgId, elementId, res.error());
                     p.reject(res.error());
                     return;
@@ -52,15 +53,15 @@ auto NtEngineServiceBackend::downloadMessageMedia(Nt::Peer           peer,
                         return;
                     }
                     std::string finalPath = *done;
-                    if (std::error_code ec; finalPath.empty() || !std::filesystem::exists(utf8ToPath(finalPath), ec)) {
-                        p.reject(makeError(ErrorCategory::General,
+                    if (std::error_code ec; finalPath.empty() || !std::filesystem::exists(Utf8ToPath(finalPath), ec)) {
+                        p.reject(MakeError(ErrorCategory::General,
                                            CommonErrorCode::OperationFailed,
                                            "downloadRichMedia completed without an existing file on disk"));
                         return;
                     }
                     if (!savePath.empty() && finalPath != savePath) {
-                        if (!copyFileUtf8(finalPath, savePath)) {
-                            p.reject(makeError(ErrorCategory::General,
+                        if (!CopyFileUtf8(finalPath, savePath)) {
+                            p.reject(MakeError(ErrorCategory::General,
                                                CommonErrorCode::OperationFailed,
                                                "failed copying downloaded media to savePath"));
                             return;
@@ -74,61 +75,74 @@ auto NtEngineServiceBackend::downloadMessageMedia(Nt::Peer           peer,
     co_return dlPath;
 }
 
-auto NtEngineServiceBackend::downloadMediaByToken(std::string token, std::string savePath)
-        -> Async::Future<Nt::MediaResourceInfo> {
-    return downloadMediaByTokenImpl(*this, std::move(token), std::move(savePath), 0);
+auto RichMediaService::downloadMediaByToken(std::string token, std::string savePath) const
+        -> Async::Future<MediaResourceInfo> {
+    return DownloadMediaByTokenImpl(std::move(token), std::move(savePath), 0);
 }
 
-auto NtEngineServiceBackend::uploadFileWithoutMsg(Nt::Peer peer, std::string filePath, const std::int32_t bizType)
-        -> Async::Future<Nt::MediaResourceInfo> {
-    auto resolved = resolveMediaResource(filePath, "bin");
-    if (!resolved) {
-        co_return unexpected(resolved.error());
+auto RichMediaService::uploadFileWithoutMsg(Peer peer, std::string filePath, const std::int32_t bizType) const
+        -> Async::Future<MediaResourceInfo> {
+    const bool isGroup = peer.chatType == static_cast<std::int32_t>(ChatType::Group);
+    struct PreparedUpload {
+        ResolvedResource resolved;
+        std::int32_t     actualBiz{0};
+    };
+    auto prepRes = co_await NtSubsystem::IoPool().submit(
+            [filePath = std::move(filePath), bizType, isGroup]() -> Expected<PreparedUpload> {
+                auto resolved = ResolveMediaResource(filePath, "bin");
+                if (!resolved) {
+                    return Unexpected(std::move(resolved).error());
+                }
+                std::int32_t actualBiz = bizType;
+                if (actualBiz <= 0) {
+                    if (InspectImageFile(resolved->localPath).valid) {
+                        actualBiz = isGroup ? 6 : 5; // RMFileBizType::GroupPic / C2CPic
+                    } else if (InspectVideoFile(resolved->localPath).valid) {
+                        actualBiz = isGroup ? 9 : 8; // RMFileBizType::GroupVideo / C2CVideo
+                    } else if (InspectAudioFile(resolved->localPath).valid) {
+                        actualBiz = isGroup ? 11 : 10; // RMFileBizType::GroupPtt / C2CPtt
+                    } else {
+                        actualBiz = isGroup ? 3 : 2; // RMFileBizType::GroupFile / C2CFile
+                    }
+                }
+                return PreparedUpload{.resolved = std::move(*resolved), .actualBiz = actualBiz};
+            });
+    if (!prepRes) {
+        co_return Unexpected(prepRes.error());
     }
-    const auto   transferId = nextUploadTransferId();
-    const bool   isGroup    = peer.chatType == static_cast<std::int32_t>(Nt::ChatType::Group);
-    std::int32_t actualBiz  = bizType;
-    if (actualBiz <= 0) {
-        if (inspectImageFile(resolved->localPath).valid) {
-            actualBiz = isGroup ? 6 : 5; // RMFileBizType::GroupPic / C2CPic
-        } else if (inspectVideoFile(resolved->localPath).valid) {
-            actualBiz = isGroup ? 9 : 8; // RMFileBizType::GroupVideo / C2CVideo
-        } else if (inspectAudioFile(resolved->localPath).valid) {
-            actualBiz = isGroup ? 11 : 10; // RMFileBizType::GroupPtt / C2CPtt
-        } else {
-            actualBiz = isGroup ? 3 : 2; // RMFileBizType::GroupFile / C2CFile
-        }
-    }
-    const std::string localPath = pathToUtf8(resolved->localPath);
-    const std::string peerUid   = peer.peerUid;
+    const auto        transferId = NextUploadTransferId();
+    const auto        actualBiz  = prepRes->actualBiz;
+    const auto&       resolved   = prepRes->resolved;
+    const std::string localPath  = PathToUtf8(resolved.localPath);
+    const std::string peerUid    = peer.peerUid;
 
-    Nt::MediaResourceInfo out{};
+    MediaResourceInfo out{};
     out.path     = localPath;
-    out.url      = makeFileUri(resolved->localPath);
-    out.fileName = resolved->fileName;
-    out.md5      = resolved->md5Hex;
-    out.size     = resolved->fileSize;
+    out.url      = MakeFileUri(resolved.localPath);
+    out.fileName = resolved.fileName;
+    out.md5      = resolved.md5Hex;
+    out.size     = resolved.fileSize;
 
     auto waitFut = co_await NtSessionBridge::instance().runAsync<Async::Future<UploadedRichMediaResult>>(
             [transferId, actualBiz, localPath, peerUid](
                     v8::Isolate*                                                  iso,
                     const v8::Local<v8::Context>                                  ctx,
                     const Async::Promise<Async::Future<UploadedRichMediaResult>>& p) {
-                const auto rmSvc = resolveKernelService(iso, ctx, "RichMediaService");
+                const auto rmSvc = ResolveKernelService(iso, ctx, "RichMediaService");
                 if (rmSvc.IsEmpty()) {
-                    p.reject(makeError(
+                    p.reject(MakeError(
                             ErrorCategory::Plugin, CommonErrorCode::InvalidState, "RichMediaService unavailable"));
                     return;
                 }
                 auto       doneFut = NtEventRouter::instance().awaitRichMediaUpload(iso, ctx, localPath, 30000);
                 const auto params  = v8::Object::New(iso);
-                setProp(ctx, params, "transferId", v8::Integer::NewFromUnsigned(iso, transferId));
-                setPropInt(ctx, params, "bizType", actualBiz);
-                setPropStr(ctx, params, "filePath", localPath);
-                setPropStr(ctx, params, "peerUid", peerUid);
-                setPropBool(ctx, params, "useNTV2", true);
+                SetProperty(ctx, params, "transferId", v8::Integer::NewFromUnsigned(iso, transferId));
+                SetPropertyInt(ctx, params, "bizType", actualBiz);
+                SetPropertyStr(ctx, params, "filePath", localPath);
+                SetPropertyStr(ctx, params, "peerUid", peerUid);
+                SetPropertyBool(ctx, params, "useNTV2", true);
                 v8::Local<v8::Value> args[1] = {params};
-                if (auto res = callMethod(ctx, rmSvc, "uploadRMFileWithoutMsg", args); !res) {
+                if (auto res = CallMethod(ctx, rmSvc, "uploadRMFileWithoutMsg", args); !res) {
                     NtEventRouter::instance().cancelRichMediaUpload(localPath, res.error());
                     p.reject(res.error());
                     return;
@@ -136,32 +150,32 @@ auto NtEngineServiceBackend::uploadFileWithoutMsg(Nt::Peer peer, std::string fil
                 p.resolve(std::move(doneFut));
             });
     if (!waitFut) {
-        co_return unexpected(waitFut.error());
+        co_return Unexpected(waitFut.error());
     }
     auto uploaded = co_await std::move(*waitFut);
     if (!uploaded) {
-        co_return unexpected(uploaded.error());
+        co_return Unexpected(uploaded.error());
     }
     out.fileId = uploaded->fileId;
     co_return out;
 }
 
-auto NtEngineServiceBackend::getVideoPlayUrl(Nt::Peer peer, std::string msgId, std::string elementId)
+auto RichMediaService::getVideoPlayUrl(Peer peer, std::string msgId, std::string elementId) const
         -> Async::Future<std::string> {
     if (elementId.empty()) {
-        co_return co_await getVideoUrl(std::move(peer), std::move(msgId));
+        co_return co_await Client().file().getVideoUrl(std::move(peer), std::move(msgId));
     }
-    co_return co_await callKernel<std::string>(
+    co_return co_await CallKernel<std::string>(
             "RichMediaService",
             "getVideoPlayUrlV2",
             [peer = std::move(peer), msgId = std::move(msgId), elementId = std::move(elementId)](
                     v8::Isolate* iso, const v8::Local<v8::Context> ctx, std::vector<v8::Local<v8::Value>>& args) {
                 const auto exParams = v8::Object::New(iso);
-                setPropInt(ctx, exParams, "downSourceType", 0);
-                setPropInt(ctx, exParams, "triggerType", 0);
-                args.emplace_back(makeV8Peer(iso, ctx, peer));
-                args.emplace_back(v8Str(iso, msgId));
-                args.emplace_back(v8Str(iso, elementId));
+                SetPropertyInt(ctx, exParams, "downSourceType", 0);
+                SetPropertyInt(ctx, exParams, "triggerType", 0);
+                args.emplace_back(MakeV8Peer(iso, ctx, peer));
+                args.emplace_back(V8Str(iso, msgId));
+                args.emplace_back(V8Str(iso, elementId));
                 args.emplace_back(v8::Integer::New(iso, 0));
                 args.emplace_back(exParams);
             },
@@ -169,39 +183,39 @@ auto NtEngineServiceBackend::getVideoPlayUrl(Nt::Peer peer, std::string msgId, s
                const v8::Local<v8::Context> c2,
                const v8::Local<v8::Value>   uv) -> Expected<std::string> {
                 if (uv->IsObject()) {
-                    if (const auto ur = getProp(c2, uv.As<v8::Object>(), "urlResult"); ur->IsObject()) {
+                    if (const auto ur = GetProperty(c2, uv.As<v8::Object>(), "urlResult"); ur->IsObject()) {
                         const auto urObj = ur.As<v8::Object>();
                         for (const std::string_view key: {"domainUrl", "v4IpUrl", "v6IpUrl"}) {
-                            const auto arrVal = getProp(c2, urObj, key);
+                            const auto arrVal = GetProperty(c2, urObj, key);
                             if (!arrVal->IsArray() || arrVal.As<v8::Array>()->Length() == 0) {
                                 continue;
                             }
                             v8::Local<v8::Value> u0;
                             if (arrVal.As<v8::Array>()->Get(c2, 0).ToLocal(&u0) && u0->IsObject()) {
-                                if (auto url = toUtf8(iso, getProp(c2, u0.As<v8::Object>(), "url")); !url.empty()) {
+                                if (auto url = ToUtf8(iso, GetProperty(c2, u0.As<v8::Object>(), "url")); !url.empty()) {
                                     return url;
                                 }
                             }
                         }
                     }
                 }
-                return unexpected(
-                        makeError(ErrorCategory::General, CommonErrorCode::NotFound, "video play URL unavailable"));
+                return Unexpected(
+                        MakeError(ErrorCategory::General, CommonErrorCode::NotFound, "video play URL unavailable"));
             });
 }
 
-auto NtEngineServiceBackend::downloadGroupFile(const std::int64_t groupId,
-                                               std::string        fileId,
-                                               const std::int32_t busId,
-                                               std::string        savePath) -> Async::Future<Nt::MediaResourceInfo> {
+auto RichMediaService::downloadGroupFile(const std::int64_t groupId,
+                                         std::string        fileId,
+                                         const std::int32_t busId,
+                                         std::string        savePath) const -> Async::Future<MediaResourceInfo> {
     if (groupId <= 0 || fileId.empty()) {
-        co_return unexpected(
-                makeError(ErrorCategory::General, CommonErrorCode::InvalidArgument, "invalid groupId or fileId"));
+        co_return Unexpected(
+                MakeError(ErrorCategory::General, CommonErrorCode::InvalidArgument, "invalid groupId or fileId"));
     }
 
     if (const auto indexed = NtStore::instance().lookupMediaElement(fileId, 3);
         indexed && !indexed->msgId.empty() && !indexed->elementId.empty()) {
-        if (auto byMsg = co_await downloadMediaByTokenImpl(*this, fileId, savePath, 3); byMsg && !byMsg->path.empty()) {
+        if (auto byMsg = co_await DownloadMediaByTokenImpl(fileId, savePath, 3); byMsg && !byMsg->path.empty()) {
             co_return std::move(*byMsg);
         }
     }
@@ -219,33 +233,33 @@ auto NtEngineServiceBackend::downloadGroupFile(const std::int64_t groupId,
         if (meta.busId > 0) {
             actualBus = meta.busId;
         }
-        if (std::error_code ec; !meta.localPath.empty() && std::filesystem::exists(utf8ToPath(meta.localPath), ec)) {
-            Nt::MediaResourceInfo existing{};
+        if (std::error_code ec; !meta.localPath.empty() && std::filesystem::exists(Utf8ToPath(meta.localPath), ec)) {
+            MediaResourceInfo existing{};
             existing.fileId   = fileId;
             existing.path     = meta.localPath;
             existing.fileName = fileName;
             existing.size     = fileSize;
             existing.md5      = md5;
             if (!savePath.empty() && existing.path != savePath) {
-                if (!copyFileUtf8(existing.path, savePath)) {
-                    co_return unexpected(makeError(ErrorCategory::General,
+                if (!CopyFileUtf8(existing.path, savePath)) {
+                    co_return Unexpected(MakeError(ErrorCategory::General,
                                                    CommonErrorCode::OperationFailed,
                                                    "failed copying group file to savePath"));
                 }
                 existing.path = savePath;
             }
-            populateLocalMediaSummary(existing);
+            PopulateLocalMediaSummary(existing);
             co_return existing;
         }
     }
 
-    const auto            safeName   = sanitizeFileName(fileName, md5StringHex(fileId) + ".bin");
-    std::filesystem::path targetPath = savePath.empty() ? Host::dataDirectory() / "downloads" / "group_files" /
-                                                                  std::to_string(groupId) / utf8ToPath(safeName)
-                                                        : utf8ToPath(savePath);
+    const auto            safeName   = SanitizeFileName(fileName, Md5StringHex(fileId) + ".bin");
+    std::filesystem::path targetPath = savePath.empty() ? Host::GetDataDirectory() / "downloads" / "group_files" /
+                                                                  std::to_string(groupId) / Utf8ToPath(safeName)
+                                                        : Utf8ToPath(savePath);
     std::error_code       ec;
     std::filesystem::create_directories(targetPath.parent_path(), ec);
-    const std::string targetPathStr = pathToUtf8(targetPath);
+    const std::string targetPathStr = PathToUtf8(targetPath);
 
     std::string downloadedPath;
     if (const auto modelId = NtStore::instance().getGroupFileModelId(groupId, fileId);
@@ -253,31 +267,31 @@ auto NtEngineServiceBackend::downloadGroupFile(const std::int64_t groupId,
         auto dlByModel = co_await NtSessionBridge::instance().runAsync<std::string>(
                 [groupId, modelId, targetPathStr](
                         v8::Isolate* iso, const v8::Local<v8::Context> ctx, const Async::Promise<std::string>& p) {
-                    const auto rmSvc = resolveKernelService(iso, ctx, "RichMediaService");
+                    const auto rmSvc = ResolveKernelService(iso, ctx, "RichMediaService");
                     if (rmSvc.IsEmpty()) {
-                        p.reject(makeError(
+                        p.reject(MakeError(
                                 ErrorCategory::Plugin, CommonErrorCode::InvalidState, "RichMediaService unavailable"));
                         return;
                     }
                     auto waitFut = NtEventRouter::instance().awaitRichMediaDownload(iso, ctx, "model", modelId, 60000);
                     const std::array     models  = {modelId};
                     v8::Local<v8::Value> args[3] = {
-                            makeV8Peer(iso, ctx, Nt::Peer::groupPeer(std::to_string(groupId))),
-                            makeV8StringArray(iso, ctx, models),
-                            v8Str(iso, targetPathStr),
+                            MakeV8Peer(iso, ctx, Peer::groupPeer(std::to_string(groupId))),
+                            MakeV8StringArray(iso, ctx, models),
+                            V8Str(iso, targetPathStr),
                     };
-                    auto callRes = callMethod(ctx, rmSvc, "downloadFileForModelId", args);
+                    auto callRes = CallMethod(ctx, rmSvc, "downloadFileForModelId", args);
                     if (!callRes) {
                         NtEventRouter::instance().cancelRichMediaDownload("model", modelId, callRes.error());
                         p.reject(callRes.error());
                         return;
                     }
-                    attachV8PromiseContinuation(
+                    AttachV8PromiseContinuation(
                             iso,
                             ctx,
                             *callRes,
                             [iso, modelId](const v8::Local<v8::Context> c, const v8::Local<v8::Value> v) {
-                                if (auto ok = checkNtCallResult(iso, c, v, "downloadFileForModelId"); !ok) {
+                                if (auto ok = CheckNtCallResult(iso, c, v, "downloadFileForModelId"); !ok) {
                                     NtEventRouter::instance().cancelRichMediaDownload("model", modelId, ok.error());
                                 }
                             },
@@ -285,23 +299,23 @@ auto NtEngineServiceBackend::downloadGroupFile(const std::int64_t groupId,
                                 NtEventRouter::instance().cancelRichMediaDownload(
                                         "model",
                                         modelId,
-                                        makeError(ErrorCategory::General, CommonErrorCode::OperationFailed, err));
+                                        MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, err));
                             });
                     std::move(waitFut).then([targetPathStr, p](Expected<std::string> done) mutable {
                         if (!done) {
                             p.reject(done.error());
                             return;
                         }
-                        std::string     finalPath = *done;
+                        std::string finalPath = *done;
                         if (std::error_code fsEc;
-                            finalPath.empty() || !std::filesystem::exists(utf8ToPath(finalPath), fsEc)) {
-                            p.reject(makeError(ErrorCategory::General,
+                            finalPath.empty() || !std::filesystem::exists(Utf8ToPath(finalPath), fsEc)) {
+                            p.reject(MakeError(ErrorCategory::General,
                                                CommonErrorCode::OperationFailed,
                                                "group file download completed without an existing file on disk"));
                             return;
                         }
                         if (!targetPathStr.empty() && finalPath != targetPathStr) {
-                            if (copyFileUtf8(finalPath, targetPathStr)) {
+                            if (CopyFileUtf8(finalPath, targetPathStr)) {
                                 finalPath = targetPathStr;
                             }
                         }
@@ -314,35 +328,35 @@ auto NtEngineServiceBackend::downloadGroupFile(const std::int64_t groupId,
     }
 
     if (downloadedPath.empty()) {
-        auto urlRes = co_await getGroupFileUrl(groupId, fileId, actualBus);
+        auto urlRes = co_await Client().file().getGroupFileUrl(groupId, fileId, actualBus);
         if (!urlRes) {
-            co_return unexpected(urlRes.error());
+            co_return Unexpected(urlRes.error());
         }
-        auto httpDl = co_await downloadUrl(*urlRes, targetPathStr);
+        auto httpDl = co_await Client().file().downloadUrl(*urlRes, targetPathStr);
         if (!httpDl) {
-            co_return unexpected(httpDl.error());
+            co_return Unexpected(httpDl.error());
         }
         downloadedPath = std::move(*httpDl);
     }
 
-    Nt::MediaResourceInfo info{};
+    MediaResourceInfo info{};
     info.fileId   = std::move(fileId);
     info.path     = std::move(downloadedPath);
     info.fileName = !fileName.empty() ? fileName : safeName;
     info.size     = fileSize;
     info.md5      = std::move(md5);
-    populateLocalMediaSummary(info);
+    PopulateLocalMediaSummary(info);
     co_return info;
 }
 
-auto NtEngineServiceBackend::downloadPrivateFile(const std::int64_t userUin,
-                                                 std::string        fileUuid,
-                                                 std::string        fileName,
-                                                 const std::int64_t fileSize,
-                                                 std::string        savePath) -> Async::Future<Nt::MediaResourceInfo> {
+auto RichMediaService::downloadPrivateFile(const std::int64_t userUin,
+                                           std::string        fileUuid,
+                                           std::string        fileName,
+                                           const std::int64_t fileSize,
+                                           std::string        savePath) const -> Async::Future<MediaResourceInfo> {
     if (fileUuid.empty()) {
-        co_return unexpected(
-                makeError(ErrorCategory::General, CommonErrorCode::InvalidArgument, "empty private fileUuid"));
+        co_return Unexpected(
+                MakeError(ErrorCategory::General, CommonErrorCode::InvalidArgument, "empty private fileUuid"));
     }
 
     std::string  modelId = "0";
@@ -351,8 +365,7 @@ auto NtEngineServiceBackend::downloadPrivateFile(const std::int64_t userUin,
     std::string  cachedUid;
     if (const auto indexed = NtStore::instance().lookupMediaElement(fileUuid, 3)) {
         if (!indexed->sourcePath.empty() || (!indexed->msgId.empty() && !indexed->elementId.empty())) {
-            if (auto byMsg = co_await downloadMediaByTokenImpl(*this, fileUuid, savePath, 3);
-                byMsg && !byMsg->path.empty()) {
+            if (auto byMsg = co_await DownloadMediaByTokenImpl(fileUuid, savePath, 3); byMsg && !byMsg->path.empty()) {
                 co_return std::move(*byMsg);
             }
         }
@@ -375,9 +388,9 @@ auto NtEngineServiceBackend::downloadPrivateFile(const std::int64_t userUin,
         if (userUin == self.uin && !self.uid.empty()) {
             targetUid = self.uid;
         } else {
-            auto uidRes = co_await resolveUid(userUin);
+            auto uidRes = co_await Client().user().resolveUid(userUin);
             if (!uidRes || uidRes->empty()) {
-                co_return unexpected(makeError(
+                co_return Unexpected(MakeError(
                         ErrorCategory::General, CommonErrorCode::NotFound, "private file peer uid not found"));
             }
             targetUid = std::move(*uidRes);
@@ -386,43 +399,43 @@ auto NtEngineServiceBackend::downloadPrivateFile(const std::int64_t userUin,
         targetUid = !cachedUid.empty() ? cachedUid : self.uid;
     }
     if (targetUid.empty()) {
-        co_return unexpected(
-                makeError(ErrorCategory::General, CommonErrorCode::InvalidState, "private file peer uid unavailable"));
+        co_return Unexpected(
+                MakeError(ErrorCategory::General, CommonErrorCode::InvalidState, "private file peer uid unavailable"));
     }
 
-    const auto            safeName = sanitizeFileName(fileName, md5StringHex(fileUuid) + ".bin");
+    const auto            safeName = SanitizeFileName(fileName, Md5StringHex(fileUuid) + ".bin");
     std::filesystem::path targetPath =
-            savePath.empty() ? Host::dataDirectory() / "downloads" / "c2c_files" / utf8ToPath(safeName)
-                             : utf8ToPath(savePath);
+            savePath.empty() ? Host::GetDataDirectory() / "downloads" / "c2c_files" / Utf8ToPath(safeName)
+                             : Utf8ToPath(savePath);
     std::error_code ec;
     std::filesystem::create_directories(targetPath.parent_path(), ec);
-    const std::string targetPathStr = pathToUtf8(targetPath);
+    const std::string targetPathStr = PathToUtf8(targetPath);
 
     auto dlPath = co_await NtSessionBridge::instance().runAsync<std::string>(
             [targetUid, fileUuid, safeName, actualSz, modelId, targetPathStr](
                     v8::Isolate* iso, const v8::Local<v8::Context> ctx, const Async::Promise<std::string>& p) {
-                const auto rmSvc = resolveKernelService(iso, ctx, "RichMediaService");
+                const auto rmSvc = ResolveKernelService(iso, ctx, "RichMediaService");
                 if (rmSvc.IsEmpty()) {
-                    p.reject(makeError(
+                    p.reject(MakeError(
                             ErrorCategory::Plugin, CommonErrorCode::InvalidState, "RichMediaService unavailable"));
                     return;
                 }
                 auto waitFut = NtEventRouter::instance().awaitRichMediaDownload(iso, ctx, "file", fileUuid, 60000);
 
                 const auto param = v8::Object::New(iso);
-                setPropStr(ctx, param, "fileId", fileUuid);
-                setPropStr(ctx, param, "fileName", safeName);
-                setPropStr(ctx, param, "fileSize", std::to_string(actualSz));
-                setPropStr(ctx, param, "fileModelId", modelId);
+                SetPropertyStr(ctx, param, "fileId", fileUuid);
+                SetPropertyStr(ctx, param, "fileName", safeName);
+                SetPropertyStr(ctx, param, "fileSize", std::to_string(actualSz));
+                SetPropertyStr(ctx, param, "fileModelId", modelId);
                 const auto paramArr = v8::Array::New(iso, 1);
                 (void) paramArr->Set(ctx, 0, param);
 
                 v8::Local<v8::Value> args[3] = {
-                        makeV8Peer(iso, ctx, Nt::Peer::privatePeer(targetUid)),
-                        v8Str(iso, targetPathStr),
+                        MakeV8Peer(iso, ctx, Peer::privatePeer(targetUid)),
+                        V8Str(iso, targetPathStr),
                         paramArr,
                 };
-                if (auto res = callMethod(ctx, rmSvc, "downloadFileForFileUuid", args); !res) {
+                if (auto res = CallMethod(ctx, rmSvc, "downloadFileForFileUuid", args); !res) {
                     NtEventRouter::instance().cancelRichMediaDownload("file", fileUuid, res.error());
                     p.reject(res.error());
                     return;
@@ -434,14 +447,14 @@ auto NtEngineServiceBackend::downloadPrivateFile(const std::int64_t userUin,
                     }
                     std::string finalPath = *done;
                     if (std::error_code fsEc;
-                        finalPath.empty() || !std::filesystem::exists(utf8ToPath(finalPath), fsEc)) {
-                        p.reject(makeError(ErrorCategory::General,
+                        finalPath.empty() || !std::filesystem::exists(Utf8ToPath(finalPath), fsEc)) {
+                        p.reject(MakeError(ErrorCategory::General,
                                            CommonErrorCode::OperationFailed,
                                            "private file download completed without an existing file on disk"));
                         return;
                     }
                     if (!targetPathStr.empty() && finalPath != targetPathStr) {
-                        if (copyFileUtf8(finalPath, targetPathStr)) {
+                        if (CopyFileUtf8(finalPath, targetPathStr)) {
                             finalPath = targetPathStr;
                         }
                     }
@@ -452,30 +465,30 @@ auto NtEngineServiceBackend::downloadPrivateFile(const std::int64_t userUin,
     std::string finalPath;
     if (dlPath) {
         finalPath = std::move(*dlPath);
-    } else if (auto urlRes = co_await getPrivateFileUrl(userUin, fileUuid, fileHash); urlRes) {
-        if (auto httpDl = co_await downloadUrl(*urlRes, targetPathStr); httpDl) {
+    } else if (auto urlRes = co_await Client().file().getPrivateFileUrl(userUin, fileUuid, fileHash); urlRes) {
+        if (auto httpDl = co_await Client().file().downloadUrl(*urlRes, targetPathStr); httpDl) {
             finalPath = std::move(*httpDl);
         } else {
-            co_return unexpected(httpDl.error());
+            co_return Unexpected(httpDl.error());
         }
     } else {
-        co_return unexpected(dlPath.error());
+        co_return Unexpected(dlPath.error());
     }
 
-    Nt::MediaResourceInfo info{};
+    MediaResourceInfo info{};
     info.fileId   = std::move(fileUuid);
     info.path     = std::move(finalPath);
     info.fileName = safeName;
     info.size     = actualSz;
-    populateLocalMediaSummary(info);
+    PopulateLocalMediaSummary(info);
     co_return info;
 }
 
-auto NtEngineServiceBackend::renameGroupFile(const std::int64_t groupId,
-                                             std::string        fileId,
-                                             std::string        parentFolderId,
-                                             std::string        newFileName,
-                                             const std::int32_t busId) -> Async::Future<void> {
+auto RichMediaService::renameGroupFile(const std::int64_t groupId,
+                                       std::string        fileId,
+                                       std::string        parentFolderId,
+                                       std::string        newFileName,
+                                       const std::int32_t busId) const -> Async::Future<> {
     std::int32_t actualBus    = busId;
     std::string  actualParent = std::move(parentFolderId);
     if (actualParent.empty() || actualBus <= 0) {
@@ -488,7 +501,7 @@ auto NtEngineServiceBackend::renameGroupFile(const std::int64_t groupId,
             }
         }
     }
-    if (auto r = co_await callKernelVoid(
+    if (auto r = co_await CallKernelVoid(
                 "RichMediaService",
                 "renameGroupFile",
                 [groupId,
@@ -496,39 +509,39 @@ auto NtEngineServiceBackend::renameGroupFile(const std::int64_t groupId,
                  actualParent = std::move(actualParent),
                  newFileName  = std::move(newFileName),
                  actualBus](v8::Isolate* iso, v8::Local<v8::Context>, std::vector<v8::Local<v8::Value>>& args) {
-                    args.emplace_back(v8Str(iso, std::to_string(groupId)));
+                    args.emplace_back(V8Str(iso, std::to_string(groupId)));
                     args.emplace_back(v8::Integer::New(iso, actualBus > 0 ? actualBus : 102));
-                    args.emplace_back(v8Str(iso, fileId));
-                    args.emplace_back(v8Str(iso, actualParent.empty() ? "/" : actualParent));
-                    args.emplace_back(v8Str(iso, newFileName));
+                    args.emplace_back(V8Str(iso, fileId));
+                    args.emplace_back(V8Str(iso, actualParent.empty() ? "/" : actualParent));
+                    args.emplace_back(V8Str(iso, newFileName));
                 });
         !r) {
         throw std::runtime_error(r.error().message);
     }
-    co_return;
+    co_return {};
 }
 
-auto NtEngineServiceBackend::transGroupFile(const std::int64_t groupId, std::string fileId) -> Async::Future<void> {
-    return callKernelVoid("RichMediaService",
+auto RichMediaService::transGroupFile(const std::int64_t groupId, std::string fileId) const -> Async::Future<> {
+    return CallKernelVoid("RichMediaService",
                           "transGroupFile",
                           [groupId, fileId = std::move(fileId)](
                                   v8::Isolate* iso, v8::Local<v8::Context>, std::vector<v8::Local<v8::Value>>& args) {
-                              args.emplace_back(v8Str(iso, std::to_string(groupId)));
-                              args.emplace_back(v8Str(iso, fileId));
+                              args.emplace_back(V8Str(iso, std::to_string(groupId)));
+                              args.emplace_back(V8Str(iso, fileId));
                           });
 }
 
-auto NtEngineServiceBackend::getGroupFileInfo(const std::int64_t groupId, std::string fileId)
-        -> Async::Future<std::optional<Nt::GroupFileInfo>> {
+auto RichMediaService::getGroupFileInfo(const std::int64_t groupId, std::string fileId) const
+        -> Async::Future<std::optional<GroupFileInfo>> {
     if (groupId <= 0 || fileId.empty()) {
         co_return std::nullopt;
     }
-    if (auto oidbRes = co_await PacketFallback::queryGroupFileInfo0x6d8_0(groupId, fileId); oidbRes && *oidbRes) {
+    if (auto oidbRes = co_await Protocol::QueryGroupFileInfo0x6d8_0(groupId, fileId); oidbRes && *oidbRes) {
         co_return std::move(*oidbRes);
     }
-    auto rootRes = co_await getGroupFiles(groupId, "/");
+    auto rootRes = co_await Client().file().getGroupRootFiles(groupId);
     if (!rootRes) {
-        co_return unexpected(rootRes.error());
+        co_return Unexpected(rootRes.error());
     }
     for (auto& f: rootRes->files) {
         if (f.fileId == fileId) {
@@ -539,7 +552,7 @@ auto NtEngineServiceBackend::getGroupFileInfo(const std::int64_t groupId, std::s
         if (folder.folderId.empty()) {
             continue;
         }
-        if (auto subRes = co_await getGroupFiles(groupId, folder.folderId); subRes) {
+        if (auto subRes = co_await Client().file().getGroupFolderFiles(groupId, folder.folderId); subRes) {
             for (auto& f: subRes->files) {
                 if (f.fileId == fileId) {
                     co_return std::move(f);
@@ -550,17 +563,16 @@ auto NtEngineServiceBackend::getGroupFileInfo(const std::int64_t groupId, std::s
     co_return std::nullopt;
 }
 
-auto NtEngineServiceBackend::searchGroupFiles(std::vector<std::int64_t> groupIds,
-                                              std::string               keyword,
-                                              const std::int32_t        count)
-        -> Async::Future<std::vector<Nt::GroupFileInfo>> {
+auto RichMediaService::searchGroupFiles(std::vector<std::int64_t> groupIds,
+                                        std::string               keyword,
+                                        const std::int32_t count) const -> Async::Future<std::vector<GroupFileInfo>> {
     if (keyword.empty()) {
-        co_return std::vector<Nt::GroupFileInfo>{};
+        co_return std::vector<GroupFileInfo>{};
     }
     std::vector<std::string> groupStrs;
     std::vector<std::string> groupNames;
     if (groupIds.empty()) {
-        if (auto allGroups = co_await getGroupList(false); allGroups) {
+        if (auto allGroups = co_await Client().group().getList(false); allGroups) {
             groupStrs.reserve(allGroups->size());
             groupNames.reserve(allGroups->size());
             for (const auto& g: *allGroups) {
@@ -587,42 +599,42 @@ auto NtEngineServiceBackend::searchGroupFiles(std::vector<std::int64_t> groupIds
         }
     }
     if (groupStrs.empty()) {
-        co_return std::vector<Nt::GroupFileInfo>{};
+        co_return std::vector<GroupFileInfo>{};
     }
 
     const std::int32_t effectiveCount = count > 0 ? count : 20;
-    auto waitFut = co_await NtSessionBridge::instance().runAsync<Async::Future<std::vector<Nt::GroupFileInfo>>>(
+    auto waitFut = co_await NtSessionBridge::instance().runAsync<Async::Future<std::vector<GroupFileInfo>>>(
             [groupStrs  = std::move(groupStrs),
              groupNames = std::move(groupNames),
              keyword    = std::move(keyword),
-             effectiveCount](v8::Isolate*                                                         iso,
-                             const v8::Local<v8::Context>                                         ctx,
-                             const Async::Promise<Async::Future<std::vector<Nt::GroupFileInfo>>>& p) {
-                const auto rmSvc = resolveKernelService(iso, ctx, "RichMediaService");
+             effectiveCount](v8::Isolate*                                                     iso,
+                             const v8::Local<v8::Context>                                     ctx,
+                             const Async::Promise<Async::Future<std::vector<GroupFileInfo>>>& p) {
+                const auto rmSvc = ResolveKernelService(iso, ctx, "RichMediaService");
                 if (rmSvc.IsEmpty()) {
-                    p.reject(makeError(
+                    p.reject(MakeError(
                             ErrorCategory::Plugin, CommonErrorCode::InvalidState, "RichMediaService unavailable"));
                     return;
                 }
                 const std::array keywords = {keyword};
                 const auto       params   = v8::Object::New(iso);
-                setProp(ctx, params, "groupIds", makeV8StringArray(iso, ctx, groupStrs));
-                setProp(ctx, params, "groupNames", makeV8StringArray(iso, ctx, groupNames));
-                setPropInt(ctx, params, "fileType", 1000);
-                setPropStr(ctx, params, "context", "");
-                setPropInt(ctx, params, "count", effectiveCount);
-                setPropInt(ctx, params, "sortType", 0);
+                SetProperty(ctx, params, "groupIds", MakeV8StringArray(iso, ctx, groupStrs));
+                SetProperty(ctx, params, "groupNames", MakeV8StringArray(iso, ctx, groupNames));
+                SetPropertyInt(ctx, params, "fileType", 1000);
+                SetPropertyStr(ctx, params, "context", "");
+                SetPropertyInt(ctx, params, "count", effectiveCount);
+                SetPropertyInt(ctx, params, "sortType", 0);
 
-                v8::Local<v8::Value> args[2] = {makeV8StringArray(iso, ctx, keywords), params};
-                auto                 res     = callMethod(ctx, rmSvc, "searchGroupFile", args);
+                v8::Local<v8::Value> args[2] = {MakeV8StringArray(iso, ctx, keywords), params};
+                auto                 res     = CallMethod(ctx, rmSvc, "searchGroupFile", args);
                 if (!res) {
                     p.reject(res.error());
                     return;
                 }
                 if ((*res)->IsNumber() || (*res)->IsBigInt()) {
-                    const auto reqId = toInt32(ctx, *res, -1);
+                    const auto reqId = ToInt32(ctx, *res, -1);
                     if (reqId < 0) {
-                        p.reject(makeError(ErrorCategory::General,
+                        p.reject(MakeError(ErrorCategory::General,
                                            CommonErrorCode::OperationFailed,
                                            "searchGroupFile returned invalid searchId"));
                         return;
@@ -631,35 +643,35 @@ auto NtEngineServiceBackend::searchGroupFiles(std::vector<std::int64_t> groupIds
                     return;
                 }
                 auto fallbackWait = NtEventRouter::instance().awaitGroupFileSearch(iso, ctx, -1, 8000);
-                attachV8PromiseContinuation(
+                AttachV8PromiseContinuation(
                         iso,
                         ctx,
                         *res,
                         [iso, p, fallbackWait = std::move(fallbackWait)](const v8::Local<v8::Context> c,
                                                                          const v8::Local<v8::Value>   v) mutable {
                             if (v->IsNumber() || v->IsBigInt()) {
-                                const auto reqId = toInt32(c, v, -1);
+                                const auto reqId = ToInt32(c, v, -1);
                                 p.resolve(reqId >= 0
                                                   ? NtEventRouter::instance().awaitGroupFileSearch(iso, c, reqId, 8000)
                                                   : std::move(fallbackWait));
                                 return;
                             }
-                            if (auto ok = checkNtCallResult(iso, c, v, "searchGroupFile"); !ok) {
+                            if (auto ok = CheckNtCallResult(iso, c, v, "searchGroupFile"); !ok) {
                                 p.reject(ok.error());
                                 return;
                             }
                             p.resolve(std::move(fallbackWait));
                         },
                         [p](const std::string& err) mutable {
-                            p.reject(makeError(ErrorCategory::General, CommonErrorCode::OperationFailed, err));
+                            p.reject(MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, err));
                         });
             });
     if (!waitFut) {
-        co_return unexpected(waitFut.error());
+        co_return Unexpected(waitFut.error());
     }
     auto matches = co_await std::move(*waitFut);
     if (!matches) {
-        co_return unexpected(matches.error());
+        co_return Unexpected(matches.error());
     }
     if (count > 0 && matches->size() > static_cast<std::size_t>(count)) {
         matches->resize(static_cast<std::size_t>(count));
@@ -667,50 +679,8 @@ auto NtEngineServiceBackend::searchGroupFiles(std::vector<std::int64_t> groupIds
     co_return std::move(*matches);
 }
 
-auto NtEngineServiceBackend::moveGroupFile(const std::int64_t groupId,
-                                           std::string        fileId,
-                                           std::string        srcFolderId,
-                                           std::string        dstFolderId,
-                                           const std::int32_t busId) -> Async::Future<void> {
-    std::int32_t actualBus = busId;
-    std::string  actualSrc = std::move(srcFolderId);
-    if (actualSrc.empty() || actualBus <= 0) {
-        if (auto meta = co_await getGroupFileInfo(groupId, fileId); meta && *meta) {
-            if (actualSrc.empty() && !(*meta)->parentFolderId.empty()) {
-                actualSrc = (*meta)->parentFolderId;
-            }
-            if (actualBus <= 0 && (*meta)->busId > 0) {
-                actualBus = (*meta)->busId;
-            }
-        }
-    }
-    if (auto r = co_await callKernelVoid(
-                "RichMediaService",
-                "moveGroupFile",
-                [groupId,
-                 fileId    = std::move(fileId),
-                 actualSrc = std::move(actualSrc),
-                 dst       = std::move(dstFolderId),
-                 actualBus](
-                        v8::Isolate* iso, const v8::Local<v8::Context> ctx, std::vector<v8::Local<v8::Value>>& args) {
-                    const auto busArr = v8::Array::New(iso, 1);
-                    (void) busArr->Set(ctx, 0, v8::Integer::New(iso, actualBus > 0 ? actualBus : 102));
-                    const std::array files = {fileId};
-                    args.emplace_back(v8Str(iso, std::to_string(groupId)));
-                    args.emplace_back(busArr);
-                    args.emplace_back(makeV8StringArray(iso, ctx, files));
-                    args.emplace_back(v8Str(iso, actualSrc.empty() ? "/" : actualSrc));
-                    args.emplace_back(v8Str(iso, dst.empty() ? "/" : dst));
-                });
-        !r) {
-        throw std::runtime_error(r.error().message);
-    }
-    co_return;
-}
-
-auto NtEngineServiceBackend::cancelTransferTask(Nt::Peer peer, std::vector<std::string> fileModelIds)
-        -> Async::Future<void> {
-    return callKernelVoid(
+auto RichMediaService::cancelTransferTask(Peer peer, std::vector<std::string> fileModelIds) const -> Async::Future<> {
+    return CallKernelVoid(
             "RichMediaService",
             "cancelTransferTask",
             [peer = std::move(peer), fileModelIds = std::move(fileModelIds)](
@@ -718,39 +688,39 @@ auto NtEngineServiceBackend::cancelTransferTask(Nt::Peer peer, std::vector<std::
                 const auto statusTypes = v8::Array::New(iso, 2);
                 (void) statusTypes->Set(ctx, 0, v8::Integer::New(iso, 1));
                 (void) statusTypes->Set(ctx, 1, v8::Integer::New(iso, 2));
-                args.emplace_back(makeV8Peer(iso, ctx, peer));
-                args.emplace_back(makeV8StringArray(iso, ctx, fileModelIds));
+                args.emplace_back(MakeV8Peer(iso, ctx, peer));
+                args.emplace_back(MakeV8StringArray(iso, ctx, fileModelIds));
                 args.emplace_back(statusTypes);
             });
 }
 
-auto NtEngineServiceBackend::translateImage(std::string imageFile, std::string targetLang)
+auto RichMediaService::translateImage(std::string imageFile, std::string targetLang) const
         -> Async::Future<std::string> {
-    auto resolved = resolveMediaResource(imageFile, "jpg");
+    auto resolved = co_await ResolveMediaResourceAsync(std::move(imageFile), "jpg");
     if (!resolved) {
-        co_return unexpected(resolved.error());
+        co_return Unexpected(resolved.error());
     }
-    const std::string localPath = pathToUtf8(resolved->localPath);
-    co_return co_await callKernel<std::string>(
+    const std::string localPath = PathToUtf8(resolved->localPath);
+    co_return co_await CallKernel<std::string>(
             "RichMediaService",
             "imageTranslate",
             [localPath, targetLang = std::move(targetLang)](
                     v8::Isolate* iso, v8::Local<v8::Context>, std::vector<v8::Local<v8::Value>>& args) {
-                args.emplace_back(v8Str(iso, localPath));
-                args.emplace_back(v8Str(iso, targetLang.empty() ? "zh" : targetLang));
+                args.emplace_back(V8Str(iso, localPath));
+                args.emplace_back(V8Str(iso, targetLang.empty() ? "zh" : targetLang));
                 args.emplace_back(v8::Integer::New(iso, 300));
             },
             [](v8::Isolate* iso, const v8::Local<v8::Context> c, const v8::Local<v8::Value> v) {
                 if (v->IsObject()) {
-                    if (const auto rsp = getProp(c, v.As<v8::Object>(), "rsp"); rsp->IsObject()) {
-                        return v8ToJson(iso, c, rsp).dump();
+                    if (const auto rsp = GetProperty(c, v.As<v8::Object>(), "rsp"); rsp->IsObject()) {
+                        return V8ToJson(iso, c, rsp).dump();
                     }
                 }
-                return v8ToJson(iso, c, v).dump();
+                return V8ToJson(iso, c, v).dump();
             });
 }
 
-auto NtEngineServiceBackend::getRichMediaTempDir(const std::string kind) -> Async::Future<std::string> {
+auto RichMediaService::getTempDir(std::string kind) const -> Async::Future<std::string> {
     std::string  method      = "getRichMeidaTmpPath";
     std::int32_t elementType = 3;
     if (kind == "pic" || kind == "image") {
@@ -759,7 +729,7 @@ auto NtEngineServiceBackend::getRichMediaTempDir(const std::string kind) -> Asyn
     } else if (kind == "video") {
         method      = "getVideoTmpPath";
         elementType = 5;
-    } else if (kind == "ptt" || kind == "record" || kind == "audio") {
+    } else if (kind == "ptt" || kind == "voice" || kind == "audio") {
         method      = "getPttTmpPath";
         elementType = 4;
     } else if (kind == "file") {
@@ -770,22 +740,22 @@ auto NtEngineServiceBackend::getRichMediaTempDir(const std::string kind) -> Asyn
                                                                                  v8::Isolate*                       iso,
                                                                                  const v8::Local<v8::Context>       ctx,
                                                                                  const Async::Promise<std::string>& p) {
-        const auto rmSvc = resolveKernelService(iso, ctx, "RichMediaService");
+        const auto rmSvc = ResolveKernelService(iso, ctx, "RichMediaService");
         if (rmSvc.IsEmpty()) {
-            p.reject(makeError(ErrorCategory::Plugin, CommonErrorCode::InvalidState, "RichMediaService unavailable"));
+            p.reject(MakeError(ErrorCategory::Plugin, CommonErrorCode::InvalidState, "RichMediaService unavailable"));
             return;
         }
-        if (const auto res = callMethod(ctx, rmSvc, method); res && !res->IsEmpty()) {
+        if (const auto res = CallMethod(ctx, rmSvc, method); res && !res->IsEmpty()) {
             if ((*res)->IsArray() && res->As<v8::Array>()->Length() > 0) {
                 v8::Local<v8::Value> first;
                 if (res->As<v8::Array>()->Get(ctx, 0).ToLocal(&first) && first->IsString()) {
-                    if (auto dir = toUtf8(iso, first); !dir.empty()) {
+                    if (auto dir = ToUtf8(iso, first); !dir.empty()) {
                         p.resolve(std::move(dir));
                         return;
                     }
                 }
             } else if ((*res)->IsString()) {
-                if (auto dir = toUtf8(iso, *res); !dir.empty()) {
+                if (auto dir = ToUtf8(iso, *res); !dir.empty()) {
                     p.resolve(std::move(dir));
                     return;
                 }
@@ -796,15 +766,15 @@ auto NtEngineServiceBackend::getRichMediaTempDir(const std::string kind) -> Asyn
                 v8::Integer::New(iso, 1),
                 v8::Boolean::New(iso, true),
         };
-        if (const auto dirRes = callMethod(ctx, rmSvc, "getRichMediaFileDir", dirArgs);
+        if (const auto dirRes = CallMethod(ctx, rmSvc, "getRichMediaFileDir", dirArgs);
             dirRes && !dirRes->IsEmpty() && (*dirRes)->IsString()) {
-            if (auto dir = toUtf8(iso, *dirRes); !dir.empty()) {
+            if (auto dir = ToUtf8(iso, *dirRes); !dir.empty()) {
                 p.resolve(std::move(dir));
                 return;
             }
         }
-        p.reject(makeError(ErrorCategory::General, CommonErrorCode::OperationFailed, "RichMedia temp dir unavailable"));
+        p.reject(MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, "RichMedia temp dir unavailable"));
     });
 }
 
-} // namespace CloverNT::Core::NtEngine
+} // namespace CloverNT::Nt

@@ -1,0 +1,7 @@
+{
+    "name": "@clovernt/renderer",
+    "type": "module",
+    "version": "0.0.0",
+    "private": true,
+    "description": "Lightweight renderer runtime kernel, lazy hooks, and core UI primitives."
+}

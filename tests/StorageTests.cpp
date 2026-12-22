@@ -1,11 +1,13 @@
+#include "TestHarness.hpp"
+
 #include <CloverNT/API/Plugin/PluginManager.hpp>
 #include <CloverNT/API/Storage/Collection.hpp>
 #include <CloverNT/API/Storage/PluginConfig.hpp>
 #include <CloverNT/API/Storage/PluginStorage.hpp>
 #include <CloverNT/API/Storage/SqliteDatabase.hpp>
 #include <CloverNT/API/Storage/StorageTypes.hpp>
+#include <CloverNT/API/Utils/String.hpp>
 #include <CloverNT/Core/Storage/DocumentEngine.hpp>
-#include <CloverNT/Core/Storage/StorageJson.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -28,36 +30,21 @@ auto PluginManager::currentPlugin() -> std::shared_ptr<Plugin> {
 }
 } // namespace CloverNT::Plugin
 
-namespace {
+struct FailingBridgeOperand {};
 
-int gAssertions = 0;
+template <>
+struct CloverNT::Reflect::DisableAggregate<FailingBridgeOperand> : std::true_type {};
 
-void checkImpl(const bool cond, const char* const expr, const char* const file, const int line) {
-    ++gAssertions;
-    if (!cond) {
-        std::cerr << "[FAIL] " << file << ":" << line << " assertion failed: " << expr << "\n";
-        throw std::runtime_error(std::string("Assertion failed: ") + expr);
-    }
-}
-
-#define CHECK(...) checkImpl(static_cast<bool>(__VA_ARGS__), #__VA_ARGS__, __FILE__, __LINE__)
-
-struct TempDir {
-    std::filesystem::path path;
-
-    explicit TempDir(const std::string_view prefix) {
-        static std::atomic counter{0};
-        const auto         stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-        path = std::filesystem::temp_directory_path() /
-               (std::string(prefix) + "-" + std::to_string(stamp) + "-" + std::to_string(++counter));
-        std::filesystem::create_directories(path);
-    }
-
-    ~TempDir() {
-        std::error_code ec;
-        std::filesystem::remove_all(path, ec);
+template <>
+struct CloverNT::Reflect::MarshalTraits<FailingBridgeOperand> {
+    static auto toBridge(const FailingBridgeOperand&, MarshalContext&) -> Expected<BridgeValue> {
+        return BridgeUnexpected(BridgeErrorCode::TypeMismatch, "intentional operand conversion failure");
     }
 };
+
+namespace {
+
+using CloverNT::Test::TempDir;
 
 struct UserRecord {
     std::string                id;
@@ -80,12 +67,17 @@ struct SqlMetricRow {
     double       ratio{};
 };
 
-[[nodiscard]] auto makeDoc(std::initializer_list<std::pair<std::string, CloverNT::Reflect::BridgeValue>> fields)
+struct StrictConfigModel {
+    std::int32_t maxRetries{3};
+    std::string  endpoint{"https://example.invalid"};
+};
+
+[[nodiscard]] auto MakeDoc(std::initializer_list<std::pair<std::string, CloverNT::Reflect::BridgeValue>> fields)
         -> CloverNT::Reflect::BridgeValue {
     return CloverNT::Reflect::BridgeValue{CloverNT::Reflect::BridgeValue::Object{fields}};
 }
 
-void runUnifiedBackendContractSuite(const CloverNT::Storage::StorageBackend backend) {
+void RunUnifiedBackendContractSuite(const CloverNT::Storage::StorageBackend backend) {
     using namespace CloverNT;
     using namespace CloverNT::Storage;
 
@@ -115,14 +107,23 @@ void runUnifiedBackendContractSuite(const CloverNT::Storage::StorageBackend back
 
     const auto flagRaw = store.getRaw("flag_true");
     CHECK(flagRaw.has_value() && std::holds_alternative<bool>(flagRaw->data));
-    CHECK(store.get<bool>("flag_true") == std::optional{true});
-    CHECK(store.get<bool>("flag_false") == std::optional{false});
-    CHECK(store.get<std::int64_t>("int_neg") == std::optional{-9876543210LL});
-    CHECK(store.get<std::uint64_t>("uint_big") == std::optional{0xFEDCBA9876543210ULL});
+    const auto flagTrue = store.get<bool>("flag_true");
+    CHECK(flagTrue.has_value() && *flagTrue == std::optional{true});
+    const auto flagFalse = store.get<bool>("flag_false");
+    CHECK(flagFalse.has_value() && *flagFalse == std::optional{false});
+    const auto intNeg = store.get<std::int64_t>("int_neg");
+    CHECK(intNeg.has_value() && *intNeg == std::optional{-9876543210LL});
+    const auto uintBig = store.get<std::uint64_t>("uint_big");
+    CHECK(uintBig.has_value() && *uintBig == std::optional{0xFEDCBA9876543210ULL});
+    const auto missingVal = store.get<std::int64_t>("non_existent_key");
+    CHECK(missingVal.has_value() && !missingVal->has_value());
+    const auto typeMismatch = store.get<std::int64_t>("utf8_str");
+    CHECK(!typeMismatch.has_value());
     CHECK(std::abs(store.getOr<double>("float_pi", 0.0) - 3.1415926535) < 1e-9);
     CHECK(store.getOr<std::string>("utf8_str", "") == "你好 CloverNT 🚀");
     CHECK(store.getOr<std::vector<std::uint8_t>>("raw_bytes", {}) == rawBytes);
-    CHECK(store.get<std::vector<std::uint8_t>>("empty_bytes") == std::optional<std::vector<std::uint8_t>>{{}});
+    const auto emptyBytes = store.get<std::vector<std::uint8_t>>("empty_bytes");
+    CHECK(emptyBytes.has_value() && *emptyBytes == std::optional<std::vector<std::uint8_t>>{{}});
     CHECK(store.getOr<std::string>("$cloverReservedUserKey", "") == "escaped_ok");
     CHECK(store.has("null_val") && store.getRaw("null_val")->isNull());
     CHECK(store.keys().size() == 10);
@@ -135,7 +136,7 @@ void runUnifiedBackendContractSuite(const CloverNT::Storage::StorageBackend back
     CHECK(items.ensureIndex("code", IndexOptions{.unique = true}).has_value());
     CHECK(items.ensureIndex("score", IndexOptions{.unique = false}).has_value());
 
-    const auto id1 = items.insert(makeDoc({
+    const auto id1 = items.insert(MakeDoc({
             {"code", std::string{"A-100"}},
             {"title", std::string{"Alpha Widget"}},
             {"score", std::int64_t{80}},
@@ -145,63 +146,63 @@ void runUnifiedBackendContractSuite(const CloverNT::Storage::StorageBackend back
                      std::string{"core"},
                      std::string{"featured"},
              }}},
-            {"meta", makeDoc({{"tier", std::int64_t{2}}, {"note", nullptr}})},
+            {"meta", MakeDoc({{"tier", std::int64_t{2}}, {"note", nullptr}})},
     }));
     CHECK(id1.has_value() && id1->size() == 24);
 
-    const auto id2 = items.insert(makeDoc({
+    const auto id2 = items.insert(MakeDoc({
             {"_id", std::string{"explicit-2"}},
             {"code", std::string{"B-200"}},
             {"title", std::string{"Beta Gadget"}},
             {"score", std::int64_t{95}},
             {"enabled", std::int64_t{1}}, // integer 1 != boolean true!
             {"tags", Reflect::BridgeValue{Reflect::BridgeValue::Array{std::string{"beta"}}}},
-            {"meta", makeDoc({{"tier", std::int64_t{1}}})},
+            {"meta", MakeDoc({{"tier", std::int64_t{1}}})},
     }));
     CHECK(id2.has_value() && *id2 == "explicit-2");
 
-    const auto dupId = items.insert(makeDoc({{"_id", std::string{"explicit-2"}}, {"code", std::string{"C-999"}}}));
+    const auto dupId = items.insert(MakeDoc({{"_id", std::string{"explicit-2"}}, {"code", std::string{"C-999"}}}));
     CHECK(!dupId.has_value() && dupId.error().code == static_cast<std::int32_t>(CommonErrorCode::AlreadyExists));
 
-    const auto dupCode = items.insert(makeDoc({{"code", std::string{"A-100"}}, {"title", std::string{"Dup"}}}));
+    const auto dupCode = items.insert(MakeDoc({{"code", std::string{"A-100"}}, {"title", std::string{"Dup"}}}));
     CHECK(!dupCode.has_value() && dupCode.error().code == static_cast<std::int32_t>(CommonErrorCode::AlreadyExists));
 
-    CHECK(items.insert(makeDoc({{"_id", std::string{"no-code-1"}}, {"score", std::int64_t{50}}, {"enabled", false}}))
+    CHECK(items.insert(MakeDoc({{"_id", std::string{"no-code-1"}}, {"score", std::int64_t{50}}, {"enabled", false}}))
                   .has_value());
-    CHECK(items.insert(makeDoc({{"_id", std::string{"no-code-2"}},
+    CHECK(items.insert(MakeDoc({{"_id", std::string{"no-code-2"}},
                                 {"code", nullptr},
                                 {"score", std::int64_t{60}},
                                 {"enabled", true}}))
                   .has_value());
 
     CHECK(items.count().value() == 4);
-    CHECK(items.exists(Filter::eq("code", std::string{"B-200"})).value());
-    CHECK(!items.exists(Filter::eq("code", std::string{"Z-999"})).value());
+    CHECK(items.exists(Filter::Eq("code", std::string{"B-200"})).value());
+    CHECK(!items.exists(Filter::Eq("code", std::string{"Z-999"})).value());
 
-    const auto boolTrueDocs = items.find(Filter::eq("enabled", true));
+    const auto boolTrueDocs = items.find(Filter::Eq("enabled", true));
     CHECK(boolTrueDocs.has_value() && boolTrueDocs->size() == 2);
 
-    const auto tierDocs = items.find(Filter::and_({
-            Filter::gte("score", 70),
-            Filter::lte("meta.tier", 2),
+    const auto tierDocs = items.find(Filter::And({
+            Filter::Gte("score", 70),
+            Filter::Lte("meta.tier", 2),
     }));
     CHECK(tierDocs.has_value() && tierDocs->size() == 2);
 
-    const auto noteExists = items.find(Filter::exists("meta.note", true));
+    const auto noteExists = items.find(Filter::Exists("meta.note", true));
     CHECK(noteExists.has_value() && noteExists->size() == 1);
-    const auto noteNullOrMissing = items.find(Filter::eq("meta.note", nullptr));
+    const auto noteNullOrMissing = items.find(Filter::Eq("meta.note", nullptr));
     CHECK(noteNullOrMissing.has_value() && noteNullOrMissing->size() == 4);
 
-    CHECK(items.count(Filter::startsWith("title", "Alpha")).value() == 1);
-    CHECK(items.count(Filter::endsWith("title", "Gadget")).value() == 1);
-    CHECK(items.count(Filter::contains("title", "a G")).value() == 1);
-    CHECK(items.count(Filter::contains("tags", std::string{"featured"})).value() == 1);
-    CHECK(items.count(Filter::in("code", std::vector<std::string>{"A-100", "B-200"})).value() == 2);
-    CHECK(items.count(Filter::nin("score", std::vector<std::int64_t>{50, 60})).value() == 2);
-    CHECK(items.count(Filter::or_({Filter::lt("score", 55), Filter::gt("score", 90)})).value() == 2);
-    CHECK(items.count(Filter::not_(Filter::gte("score", 60))).value() == 1);
+    CHECK(items.count(Filter::StartsWith("title", "Alpha")).value() == 1);
+    CHECK(items.count(Filter::EndsWith("title", "Gadget")).value() == 1);
+    CHECK(items.count(Filter::Contains("title", "a G")).value() == 1);
+    CHECK(items.count(Filter::Contains("tags", std::string{"featured"})).value() == 1);
+    CHECK(items.count(Filter::In("code", std::vector<std::string>{"A-100", "B-200"})).value() == 2);
+    CHECK(items.count(Filter::Nin("score", std::vector<std::int64_t>{50, 60})).value() == 2);
+    CHECK(items.count(Filter::Or({Filter::Lt("score", 55), Filter::Gt("score", 90)})).value() == 2);
+    CHECK(items.count(Filter::Not(Filter::Gte("score", 60))).value() == 1);
 
-    const auto paged = items.find(Filter::all(),
+    const auto paged = items.find(Filter::All(),
                                   FindOptions{
                                           .sort   = {{.field = "score", .order = SortOrder::Desc}},
                                           .limit  = 2,
@@ -212,25 +213,25 @@ void runUnifiedBackendContractSuite(const CloverNT::Storage::StorageBackend back
     CHECK(*std::get_if<std::int64_t>(&paged->at(1).findField("score")->data) == 60);
 
     CHECK(items.updateById(*id1,
-                           Patch::combine({
-                                   Patch::set("meta.region", std::string{"cn"}),
-                                   Patch::inc("score", 15),
-                                   Patch::push("tags", std::string{"hot"}),
-                                   Patch::pull("tags", std::string{"core"}),
-                                   Patch::unset("meta.note"),
+                           Patch::Combine({
+                                   Patch::Set("meta.region", std::string{"cn"}),
+                                   Patch::Inc("score", 15),
+                                   Patch::Push("tags", std::string{"hot"}),
+                                   Patch::Pull("tags", std::string{"core"}),
+                                   Patch::Unset("meta.note"),
                            }))
                   .value());
     const auto afterPatch = items.findById(*id1).value();
     CHECK(afterPatch.has_value());
     CHECK(*std::get_if<std::int64_t>(&afterPatch->findField("score")->data) == 95);
-    CHECK(*std::get_if<std::string>(&Storage::Detail::getNestedField(*afterPatch, "meta.region")->data) == "cn");
-    CHECK(Storage::Detail::getNestedField(*afterPatch, "meta.note") == nullptr);
+    CHECK(*std::get_if<std::string>(&Core::Storage::GetNestedField(*afterPatch, "meta.region")->data) == "cn");
+    CHECK(Core::Storage::GetNestedField(*afterPatch, "meta.note") == nullptr);
     CHECK(afterPatch->findField("tags")->asArray().size() == 2);
 
-    const auto updMany = items.updateMany(Filter::lte("score", 60), makeDoc({{"archived", true}}));
+    const auto updMany = items.updateMany(Filter::Lte("score", 60), MakeDoc({{"archived", true}}));
     CHECK(updMany.has_value() && updMany->matchedCount == 2 && updMany->modifiedCount == 2);
 
-    CHECK(items.upsert(makeDoc({{"_id", std::string{"no-code-1"}}, {"score", std::int64_t{77}}})).value() ==
+    CHECK(items.upsert(MakeDoc({{"_id", std::string{"no-code-1"}}, {"score", std::int64_t{77}}})).value() ==
           "no-code-1");
     CHECK(*std::get_if<std::int64_t>(&items.findById("no-code-1").value()->findField("score")->data) == 77);
 
@@ -269,7 +270,7 @@ void runUnifiedBackendContractSuite(const CloverNT::Storage::StorageBackend back
         const auto innerFail = store.transaction([&]() -> Expected<void> {
             CHECK(store.set("tx_base", std::int64_t{999}).has_value());
             CHECK(logs.insert(AuditLogEntry{.timestamp = 2000, .action = "rolled_back"}).has_value());
-            return unexpected(makeError(ErrorCategory::Storage, CommonErrorCode::OperationFailed, "abort inner"));
+            return Unexpected(MakeError(ErrorCategory::Storage, CommonErrorCode::OperationFailed, "abort inner"));
         });
         CHECK(!innerFail.has_value());
         CHECK(store.getOr<std::int64_t>("tx_base", 0) == 2);
@@ -282,8 +283,8 @@ void runUnifiedBackendContractSuite(const CloverNT::Storage::StorageBackend back
     CHECK(logs.count().value() == 2);
 
     CHECK(items.deleteById("no-code-2").value());
-    CHECK(items.deleteOne(Filter::eq("score", 77)).value());
-    CHECK(items.deleteMany(Filter::gte("score", 90)).value() == 2);
+    CHECK(items.deleteOne(Filter::Eq("score", 77)).value());
+    CHECK(items.deleteMany(Filter::Gte("score", 90)).value() == 2);
     CHECK(items.count().value() == 0);
     CHECK(store.hasCollection("items").value());
     CHECK(store.dropCollection("items").value());
@@ -292,7 +293,7 @@ void runUnifiedBackendContractSuite(const CloverNT::Storage::StorageBackend back
     CHECK(store.close().has_value());
 }
 
-void testDefaultBackendsAndBidirectionalMigration() {
+void TestDefaultBackendsAndBidirectionalMigration() {
     using namespace CloverNT;
     using namespace CloverNT::Storage;
 
@@ -326,7 +327,8 @@ void testDefaultBackendsAndBidirectionalMigration() {
         CHECK(std::filesystem::exists(temp.path / "storage.json.bak"));
 
         CHECK(sqliteStore.getOr<std::int64_t>("legacyCount", 0) == 77);
-        CHECK(sqliteStore.get<bool>("legacyBool") == std::optional<bool>{true});
+        const auto legacyBool = sqliteStore.get<bool>("legacyBool");
+        CHECK(legacyBool.has_value() && *legacyBool == std::optional<bool>{true});
         CHECK(sqliteStore.getOr<std::vector<std::uint8_t>>("legacyBlob", {}) ==
               (std::vector<std::uint8_t>{10, 20, 30, 255}));
 
@@ -421,13 +423,13 @@ void testDefaultBackendsAndBidirectionalMigration() {
     CHECK(!std::filesystem::exists(corruptDir / "storage.db"));
 }
 
-void testUnicodePathFileLockReleaseAndRawSql() {
+void TestUnicodePathFileLockReleaseAndRawSql() {
     using namespace CloverNT;
     using namespace CloverNT::Storage;
 
     TempDir    temp("clover-storage-unicode");
-    const auto unicodeDir = temp.path / Storage::Detail::utf8ToPath("中文目录_插件存储_🚀");
-    const auto dbFile     = unicodeDir / Storage::Detail::utf8ToPath("数据存储.db");
+    const auto unicodeDir = temp.path / Utils::Utf8ToPath("中文目录_插件存储_🚀");
+    const auto dbFile     = unicodeDir / Utils::Utf8ToPath("数据存储.db");
 
     {
         PluginStorage store{"UnicodePlugin",
@@ -480,18 +482,157 @@ void testUnicodePathFileLockReleaseAndRawSql() {
     CHECK(removed && !rmEc);
 }
 
+void TestStorageLifecycleSafetyAndEdgeCases() {
+    using namespace CloverNT;
+    using namespace CloverNT::Storage;
+
+    TempDir temp("clover-storage-edge");
+
+    {
+        std::shared_ptr<RawCollection>        danglingRaw;
+        std::optional<Collection<UserRecord>> danglingTyped;
+        {
+            PluginStorage ephemeral{"EphemeralPlugin",
+                                    StorageOptions{
+                                            .backend  = StorageBackend::Sqlite,
+                                            .filePath = temp.path / "ephemeral.db",
+                                    }};
+            danglingRaw = ephemeral.rawCollection("items");
+            danglingTyped.emplace(ephemeral.collection<UserRecord>("users"));
+            CHECK(danglingRaw->insertRaw(MakeDoc({{"_id", std::string{"k1"}}})).has_value());
+        }
+        const auto rawRes = danglingRaw->count();
+        CHECK(!rawRes.has_value());
+        CHECK(rawRes.error().code == static_cast<std::int32_t>(CommonErrorCode::InvalidState));
+        const auto typedRes = danglingTyped->findById("k1");
+        CHECK(!typedRes.has_value());
+        CHECK(typedRes.error().code == static_cast<std::int32_t>(CommonErrorCode::InvalidState));
+    }
+
+    {
+        const auto cfgPath = temp.path / "strict_config.json";
+        {
+            std::ofstream out(cfgPath, std::ios::binary | std::ios::trunc);
+            out << R"({"maxRetries": "not-an-integer", "endpoint": "https://ok.dev"})";
+        }
+        PluginConfig<StrictConfigModel> cfg{"StrictCfgPlugin", cfgPath};
+        CHECK(cfg->maxRetries == 3);
+        const auto reloaded = cfg.reload();
+        CHECK(!reloaded.has_value());
+        CHECK(cfg->maxRetries == 3);
+    }
+
+    {
+        const auto objA  = MakeDoc({{"b", std::int64_t{2}}, {"a", std::int64_t{1}}});
+        const auto objA2 = MakeDoc({{"a", std::int64_t{1}}, {"b", std::int64_t{2}}});
+        const auto objB  = MakeDoc({{"a", std::int64_t{1}}, {"b", std::int64_t{3}}});
+        const auto objC  = MakeDoc({{"a", std::int64_t{1}}, {"c", std::int64_t{0}}});
+        CHECK(Core::Storage::CompareBridgeValues(&objA, &objA2) == 0);
+        CHECK(Core::Storage::CompareBridgeValues(&objA, &objB) < 0);
+        CHECK(Core::Storage::CompareBridgeValues(&objB, &objA) > 0);
+        CHECK(Core::Storage::CompareBridgeValues(&objB, &objC) < 0);
+        CHECK(Core::Storage::CompareBridgeValues(&objA, &objC) < 0);
+    }
+
+    {
+        auto s1 = PluginStorage::forPlugin("EvictTestPlugin");
+        CHECK(s1 != nullptr);
+        CHECK(s1->isOpen());
+        PluginStorage::closeForPlugin("EvictTestPlugin");
+        CHECK(!s1->isOpen());
+        auto s2 = PluginStorage::forPlugin("EvictTestPlugin");
+        CHECK(s2 != nullptr && s2.get() != s1.get());
+        PluginStorage::closeForPlugin("EvictTestPlugin");
+
+        auto c1 = RawPluginConfig::forPlugin("EvictTestPlugin");
+        CHECK(c1 != nullptr);
+        RawPluginConfig::evictForPlugin("EvictTestPlugin");
+        auto c2 = RawPluginConfig::forPlugin("EvictTestPlugin");
+        CHECK(c2 != nullptr && c2.get() != c1.get());
+        RawPluginConfig::evictForPlugin("EvictTestPlugin");
+    }
+}
+
+struct DirectSqlRow {
+    std::int64_t               id{};
+    std::string                title;
+    double                     score{};
+    bool                       enabled{false};
+    std::optional<std::string> note;
+    std::vector<std::uint8_t>  blob;
+};
+
+void TestDirectSqlStructQueryAndTypedStorageGet() {
+    using namespace CloverNT::Storage;
+    TempDir temp("clover-direct-sql");
+
+    auto dbRes = SqliteDatabase::open(temp.path / "direct.db");
+    CHECK(dbRes.has_value());
+    auto db = *dbRes;
+
+    CHECK(db->exec("CREATE TABLE items ("
+                   "id INTEGER PRIMARY KEY, title TEXT NOT NULL, score REAL NOT NULL, "
+                   "enabled INTEGER NOT NULL, note TEXT, blob BLOB NOT NULL)")
+                  .has_value());
+
+    const std::vector<std::uint8_t> blob1{0xDE, 0xAD, 0xBE, 0xEF};
+    const std::vector<std::uint8_t> blob2{0x01, 0x02};
+    CHECK(db->run("INSERT INTO items (id, title, score, enabled, note, blob) VALUES (?, ?, ?, ?, ?, ?)",
+                  {SqlValue{1}, SqlValue{"Alpha"}, SqlValue{98.5}, SqlValue{1}, SqlValue{"first"}, SqlValue{blob1}})
+                  .has_value());
+    CHECK(db->run("INSERT INTO items (id, title, score, enabled, note, blob) VALUES (?, ?, ?, ?, ?, ?)",
+                  {SqlValue{2}, SqlValue{"Beta"}, SqlValue{42.25}, SqlValue{0}, SqlValue{nullptr}, SqlValue{blob2}})
+                  .has_value());
+
+    const auto rows =
+            db->query<DirectSqlRow>("SELECT id, title, score, enabled, note, blob FROM items ORDER BY id ASC");
+    CHECK(rows.has_value() && rows->size() == 2);
+    CHECK((*rows)[0].id == 1 && (*rows)[0].title == "Alpha" && std::abs((*rows)[0].score - 98.5) < 1e-9);
+    CHECK((*rows)[0].enabled == true && (*rows)[0].note.has_value() && *(*rows)[0].note == "first");
+    CHECK((*rows)[0].blob == blob1);
+    CHECK((*rows)[1].id == 2 && (*rows)[1].title == "Beta" && std::abs((*rows)[1].score - 42.25) < 1e-9);
+    CHECK((*rows)[1].enabled == false && !(*rows)[1].note.has_value());
+    CHECK((*rows)[1].blob == blob2);
+
+    const auto single = db->queryOne<DirectSqlRow>(
+            "SELECT id, title, score, enabled, note, blob FROM items WHERE id = ?", {SqlValue{2}});
+    CHECK(single.has_value() && single->has_value() && (*single)->title == "Beta" && !(*single)->note.has_value());
+    db->close();
+
+    auto st = PluginStorage::open(
+            "DirectGetTest",
+            StorageOptions{.backend = StorageBackend::Sqlite, .filePath = temp.path / "direct_get.db"});
+    CHECK(st.has_value());
+    const auto missing = (*st)->get<std::int64_t>("absent_key");
+    CHECK(missing.has_value() && !missing->has_value());
+
+    CHECK((*st)->set("str_key", std::string{"not-a-number"}).has_value());
+    const auto validStr = (*st)->get<std::string>("str_key");
+    CHECK(validStr.has_value() && validStr->has_value() && **validStr == "not-a-number");
+
+    const auto mismatch = (*st)->get<std::int64_t>("str_key");
+    CHECK(!mismatch.has_value()); // type mismatch surfaces as Error rather than silently returning default
+    CHECK((*st)->getOr<std::int64_t>("str_key", 77) == 77);
+    (*st)->close();
+
+    bool threwOnBadOperand = false;
+    try {
+        (void) Filter::Eq("x", FailingBridgeOperand{});
+    } catch (const CloverNT::Exception&) {
+        threwOnBadOperand = true;
+    }
+    CHECK(threwOnBadOperand);
+}
+
 } // namespace
 
 int main() {
-    try {
-        runUnifiedBackendContractSuite(CloverNT::Storage::StorageBackend::Sqlite);
-        runUnifiedBackendContractSuite(CloverNT::Storage::StorageBackend::Json);
-        testDefaultBackendsAndBidirectionalMigration();
-        testUnicodePathFileLockReleaseAndRawSql();
-        std::cout << "[CloverStorageTests] All " << gAssertions << " assertions passed.\n";
-        return 0;
-    } catch (const std::exception& ex) {
-        std::cerr << "[CloverStorageTests] Fatal failure: " << ex.what() << "\n";
-        return 1;
-    }
+    return CloverNT::Test::RunSuite("CloverStorageTests", [] {
+        RunUnifiedBackendContractSuite(CloverNT::Storage::StorageBackend::Sqlite);
+        RunUnifiedBackendContractSuite(CloverNT::Storage::StorageBackend::Json);
+        TestDefaultBackendsAndBidirectionalMigration();
+        TestUnicodePathFileLockReleaseAndRawSql();
+        TestStorageLifecycleSafetyAndEdgeCases();
+        TestDirectSqlStructQueryAndTypedStorageGet();
+    });
 }

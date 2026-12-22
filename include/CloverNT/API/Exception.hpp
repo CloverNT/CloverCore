@@ -1,4 +1,5 @@
 #pragma once
+
 #include <CloverNT/API/Expected.hpp>
 #include <CloverNT/API/Logger.hpp>
 #include <CloverNT/API/Macros.hpp>
@@ -19,10 +20,10 @@ class CloverNT_API StackTrace {
 public:
     struct Frame {
         const void*   address{};
-        std::string   function; // demangled symbol name, empty if unresolved
-        std::string   module;   // owning module/DLL file name, empty if unknown
-        std::string   file;     // source file name, empty if no line info
-        std::uint32_t line{};   // source line, 0 if unknown
+        std::string   function;
+        std::string   module;
+        std::string   file;
+        std::uint32_t line{};
     };
 
     StackTrace() = default;
@@ -109,24 +110,24 @@ public:
 
 enum class FaultKind : std::uint8_t {
     Unknown,
-    AccessViolation,       // EXCEPTION_ACCESS_VIOLATION / SIGSEGV
-    InPageError,           // EXCEPTION_IN_PAGE_ERROR     / SIGBUS
-    IllegalInstruction,    // EXCEPTION_ILLEGAL_INSTRUCTION / SIGILL
-    PrivilegedInstruction, // EXCEPTION_PRIV_INSTRUCTION  / SIGILL (privileged)
-    IntegerDivideByZero,   // EXCEPTION_INT_DIVIDE_BY_ZERO / SIGFPE (FPE_INTDIV)
-    IntegerOverflow,       // EXCEPTION_INT_OVERFLOW      / SIGFPE (FPE_INTOVF)
-    FloatingPointError,    // EXCEPTION_FLT_*             / SIGFPE
-    StackOverflow,         // EXCEPTION_STACK_OVERFLOW
-    Breakpoint,            // EXCEPTION_BREAKPOINT        / SIGTRAP
+    AccessViolation,
+    InPageError,
+    IllegalInstruction,
+    PrivilegedInstruction,
+    IntegerDivideByZero,
+    IntegerOverflow,
+    FloatingPointError,
+    StackOverflow,
+    Breakpoint,
 };
 
 struct FaultAccess {
     enum class Type : std::uint8_t { Read, Write, Execute, Unknown };
     Type           type{Type::Unknown};
-    std::uintptr_t address{}; // the inaccessible address
+    std::uintptr_t address{};
 };
 
-[[nodiscard]] CloverNT_API auto faultKindName(FaultKind kind) noexcept -> std::string_view;
+[[nodiscard]] CloverNT_API auto FaultKindName(FaultKind kind) noexcept -> std::string_view;
 
 class CloverNT_API StructuredException final : public Exception {
 public:
@@ -157,10 +158,10 @@ private:
 };
 
 #ifdef CloverNT_SYSTEM_WINDOWS
-[[nodiscard]] CloverNT_API auto sehCodeName(std::uint32_t code) noexcept -> std::string_view;
+[[nodiscard]] CloverNT_API auto SehCodeName(std::uint32_t code) noexcept -> std::string_view;
 #endif
 
-namespace detail {
+namespace Detail {
 
     inline constexpr std::size_t kFaultMaxFrames = 32;
 
@@ -175,16 +176,13 @@ namespace detail {
         const void*       frames[kFaultMaxFrames]{};
     };
 
-    [[noreturn]] CloverNT_API void throwStructured(const FaultRecord& record);
-
-    [[nodiscard]] CloverNT_API bool vehTry(void (*invoke)(void*), void* ctx, FaultRecord& record);
+    [[noreturn]] CloverNT_API void ThrowStructured(const FaultRecord& record);
 
 #ifdef CloverNT_SYSTEM_WINDOWS
-    [[nodiscard]] CloverNT_API bool sehTry(void (*invoke)(void*), void* ctx, FaultRecord& record);
-#endif
+    [[nodiscard]] CloverNT_API bool SehTry(void (*invoke)(void*), void* ctx, FaultRecord& record);
 
     template <typename Fn>
-    auto runGuarded(Fn&& fn, bool (*tryFn)(void (*)(void*), void*, FaultRecord&)) {
+    auto RunGuarded(Fn&& fn, bool (*tryFn)(void (*)(void*), void*, FaultRecord&)) {
         using Result = std::invoke_result_t<Fn&>;
         FaultRecord record{};
         if constexpr (std::is_void_v<Result>) {
@@ -195,7 +193,7 @@ namespace detail {
                 }
             } ctx{fn};
             if (!tryFn(&Ctx::run, &ctx, record)) {
-                throwStructured(record);
+                ThrowStructured(record);
             }
         } else {
             std::optional<Result> result;
@@ -208,23 +206,29 @@ namespace detail {
                 }
             } ctx{.fn = fn, .out = result};
             if (!tryFn(&Ctx::run, &ctx, record)) {
-                throwStructured(record);
+                ThrowStructured(record);
             }
             return std::move(*result);
         }
     }
+#endif
 
-} // namespace detail
-
-template <typename Fn>
-auto guardVeh(Fn&& fn) {
-    return detail::runGuarded(std::forward<Fn>(fn), &detail::vehTry);
-}
+} // namespace Detail
 
 #ifdef CloverNT_SYSTEM_WINDOWS
 template <typename Fn>
-auto guardSeh(Fn&& fn) {
-    return detail::runGuarded(std::forward<Fn>(fn), &detail::sehTry);
+auto GuardSeh(Fn&& fn) {
+    return Detail::RunGuarded(std::forward<Fn>(fn), &Detail::SehTry);
+}
+
+template <typename Fn>
+auto GuardHardwareFault(Fn&& fn) {
+    return GuardSeh(std::forward<Fn>(fn));
+}
+#else
+template <typename Fn>
+auto GuardHardwareFault(Fn&& fn) -> decltype(auto) {
+    return std::forward<Fn>(fn)();
 }
 #endif
 

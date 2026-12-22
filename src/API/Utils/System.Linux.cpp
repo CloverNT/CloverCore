@@ -1,5 +1,6 @@
 #include <CloverNT/API/Utils/System.hpp>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <ctime>
@@ -14,6 +15,24 @@
 #include <time.h>
 #include <unistd.h>
 
+namespace CloverNT::Utils::System::Detail {
+
+namespace {
+    std::atomic<bool> gProcessTerminating{false};
+} // namespace
+
+void InitializeProcessShutdownProbe() noexcept {}
+
+void MarkProcessTerminating() noexcept {
+    gProcessTerminating.store(true, std::memory_order_release);
+}
+
+bool IsProcessShuttingDown() noexcept {
+    return gProcessTerminating.load(std::memory_order_acquire);
+}
+
+} // namespace CloverNT::Utils::System::Detail
+
 namespace CloverNT::Utils::System {
 
 auto GetCurrentPlatform() noexcept -> Platform {
@@ -27,7 +46,7 @@ auto GetCurrentPlatformName() noexcept -> std::string_view {
 auto GetCurrentTimeWithMs() noexcept -> TimeWithMs {
     timespec    now{};
     std::time_t seconds      = 0;
-    auto        milliseconds = 0;
+    int         milliseconds = 0;
 
     if (clock_gettime(CLOCK_REALTIME, &now) == 0) {
         seconds      = now.tv_sec;
@@ -49,7 +68,21 @@ auto GetCurrentTimeWithMs() noexcept -> TimeWithMs {
     };
 }
 
-auto GetModuleFilePath(ModuleHandle module) -> std::filesystem::path {
+auto GetCurrentModuleHandle() noexcept -> ModuleHandle {
+    static int anchor = 0;
+    Dl_info    info{};
+    return ::dladdr(&anchor, &info) != 0 ? info.dli_fbase : nullptr;
+}
+
+auto GetModuleHandleOf(const void* address) noexcept -> ModuleHandle {
+    if (address == nullptr) {
+        return nullptr;
+    }
+    Dl_info info{};
+    return ::dladdr(address, &info) != 0 ? info.dli_fbase : nullptr;
+}
+
+auto GetModuleFilePath(const ModuleHandle module) -> std::filesystem::path {
     if (module == nullptr) {
         std::string buffer(256, '\0');
         for (;;) {
@@ -61,7 +94,7 @@ auto GetModuleFilePath(ModuleHandle module) -> std::filesystem::path {
                 buffer.resize(static_cast<std::size_t>(len));
                 return std::filesystem::path(std::move(buffer));
             }
-            if (buffer.size() >= (1u << 20)) { // 1 MiB sanity ceiling
+            if (buffer.size() >= (1u << 20)) {
                 return {};
             }
             buffer.resize(buffer.size() * 2);
@@ -76,10 +109,10 @@ auto GetModuleFilePath(ModuleHandle module) -> std::filesystem::path {
     return {};
 }
 
-auto GetModuleDirectory(ModuleHandle module) -> std::filesystem::path {
+auto GetModuleDirectory(const ModuleHandle module) -> std::filesystem::path {
     Dl_info info{};
     if (const auto* address = module != nullptr ? module : reinterpret_cast<void*>(&GetModuleDirectory);
-        dladdr(address, &info) != 0 && info.dli_fname != nullptr) {
+        ::dladdr(address, &info) != 0 && info.dli_fname != nullptr) {
         std::error_code ec;
         const auto      absolute = std::filesystem::absolute(std::filesystem::path(info.dli_fname), ec);
         if (!ec) {

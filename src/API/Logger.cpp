@@ -1,6 +1,6 @@
 #include <CloverNT/API/HostEnv.hpp>
 #include <CloverNT/API/Logger.hpp>
-#include <CloverNT/Core/Utils/System.hpp>
+#include <CloverNT/API/Utils/System.hpp>
 #include <CloverNT/Runtime/Kernel.h>
 
 #include <algorithm>
@@ -9,9 +9,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <deque>
-#include <format>
 #include <fstream>
-#include <functional>
 #include <ios>
 #include <iostream>
 #include <map>
@@ -23,85 +21,42 @@
 #include <utility>
 #include <vector>
 
-#if defined(_WIN32)
-    #include <windows.h>
-#else
-    #include <dlfcn.h>
-#endif
-
 namespace CloverNT {
 namespace {
     using ConsoleEmitFn = void(CloverNT_KERNEL_CALL*)(const char*);
 
-    ConsoleEmitFn consoleEmit() {
-        static const ConsoleEmitFn fn = []() -> ConsoleEmitFn {
-#if defined(_WIN32)
-            if (HMODULE kernel = ::GetModuleHandleW(L"CloverLoader.dll")) {
-                if (auto* const f = ::GetProcAddress(kernel, "CloverConsoleEmit")) {
-                    return reinterpret_cast<ConsoleEmitFn>(reinterpret_cast<void*>(f));
-                }
-            }
-            if (HMODULE hostExe = ::GetModuleHandleW(nullptr)) {
-                if (auto* const f = ::GetProcAddress(hostExe, "CloverConsoleEmit")) {
-                    return reinterpret_cast<ConsoleEmitFn>(reinterpret_cast<void*>(f));
-                }
-            }
-            return nullptr;
-#else
-            if (void* global = dlopen(nullptr, RTLD_NOW)) {
-                auto* const f = reinterpret_cast<ConsoleEmitFn>(dlsym(global, "CloverConsoleEmit"));
-                dlclose(global);
-                return f;
-            }
-            return nullptr;
-#endif
-        }();
+    auto GetConsoleEmit() -> ConsoleEmitFn {
+        static const auto fn = reinterpret_cast<ConsoleEmitFn>(Host::ResolveHostSymbol("CloverConsoleEmit"));
         return fn;
-    }
-
-    std::string formatPlain(const LogMessage& message) {
-        const auto time = LogProtocol::formatTimestamp(message.time);
-        const auto name = LogProtocol::levelName(message.level);
-        if (message.title.empty()) {
-            return std::format("[{} {}] {}", time, name, message.text);
-        }
-        return std::format("[{} {}] [{}] {}", time, name, message.title, message.text);
-    }
-
-    std::string formatColored(const LogMessage& message, const bool colorEnabled) {
-        if (!colorEnabled) {
-            return formatPlain(message);
-        }
-        const auto time  = LogProtocol::formatTimestamp(message.time);
-        const auto name  = LogProtocol::levelName(message.level);
-        const auto color = LogProtocol::levelColor(message.level);
-        if (message.title.empty()) {
-            return std::format("{}[{} {}]{} {}", color, time, name, LogProtocol::ColorReset, message.text);
-        }
-        return std::format(
-                "{}[{} {}]{} [{}] {}", color, time, name, LogProtocol::ColorReset, message.title, message.text);
     }
 
     class ConsoleConsumer final : public LogConsumer {
     public:
+        [[nodiscard]] static bool usesDirectStructuredSink() noexcept {
+            if (Host::IsHeadless()) {
+                return Host::ResolveHostSymbol("CloverLogWrite") != nullptr;
+            }
+            return GetConsoleEmit() != nullptr;
+        }
+
         void consume(LogMessage const& message, const std::string_view, const std::string_view coloredLine) override {
-            if (Host::isHeadless()) {
+            if (Host::IsHeadless()) {
                 using LogWriteFn = void(CloverNT_KERNEL_CALL*)(CloverLogLevel, const char*, const char*);
                 static const auto hostLogWrite =
-                        reinterpret_cast<LogWriteFn>(Host::resolveHostSymbol("CloverLogWrite"));
+                        reinterpret_cast<LogWriteFn>(Host::ResolveHostSymbol("CloverLogWrite"));
                 if (hostLogWrite != nullptr) {
                     const auto mapped = static_cast<CloverLogLevel>(static_cast<int>(message.level) + 1);
                     const auto cat    = message.title.empty() ? "CloverCore" : message.title.c_str();
                     hostLogWrite(mapped, cat, message.text.c_str());
                     return;
                 }
-            } else if (const auto emit = consoleEmit()) {
-                auto line = LogProtocol::encode(message.level, message.title, message.text);
+            } else if (const auto emit = GetConsoleEmit()) {
+                auto line = LogProtocol::Encode(message.level, message.title, message.text);
                 line.push_back('\n');
                 emit(line.c_str());
                 return;
             }
-            if (Core::Utils::System::isProcessShuttingDown()) {
+            if (Utils::System::Detail::IsProcessShuttingDown()) {
                 std::unique_lock lock(mMutex, std::try_to_lock);
                 if (lock.owns_lock()) {
                     std::cout << coloredLine << '\n';
@@ -114,7 +69,7 @@ namespace {
         }
 
         void flush() override {
-            if (Core::Utils::System::isProcessShuttingDown()) {
+            if (Utils::System::Detail::IsProcessShuttingDown()) {
                 std::unique_lock lock(mMutex, std::try_to_lock);
                 if (lock.owns_lock()) {
                     std::cout.flush();
@@ -129,7 +84,7 @@ namespace {
         std::mutex mMutex;
     };
 
-    std::shared_ptr<LogConsumer> sharedConsoleConsumer() {
+    auto GetSharedConsoleConsumer() -> std::shared_ptr<LogConsumer> {
         static const std::shared_ptr<LogConsumer> consumer = std::make_shared<ConsoleConsumer>();
         return consumer;
     }
@@ -160,17 +115,18 @@ namespace {
 
     struct DispatchItem {
         LogMessage                                message;
-        std::string                               plainLine;
-        std::string                               coloredLine;
+        bool                                      colorEnabled{true};
         std::vector<std::shared_ptr<LogConsumer>> consumers;
     };
 
     class LogDispatcher {
     public:
+        static constexpr std::size_t kMaxQueueCapacity = 16384;
+
         LogDispatcher() : mState(std::make_shared<State>()), mWorker([state = mState] { run(state); }) {}
 
         ~LogDispatcher() {
-            if (Core::Utils::System::isProcessShuttingDown()) {
+            if (Utils::System::Detail::IsProcessShuttingDown()) {
                 if (std::unique_lock lock(mState->mutex, std::try_to_lock); lock.owns_lock()) {
                     mState->stopping = true;
                 }
@@ -185,21 +141,16 @@ namespace {
             }
             mState->wake.notify_all();
             if (mWorker.joinable()) {
-#ifdef CloverNT_SYSTEM_WINDOWS
-                {
-                    std::unique_lock lock(mState->mutex);
-                    (void) mState->done.wait_for(
-                            lock, std::chrono::milliseconds(200), [this] { return mState->exited; });
+                if (mWorker.get_id() == std::this_thread::get_id()) {
+                    mWorker.detach();
+                } else {
+                    mWorker.join();
                 }
-                mWorker.detach();
-#else
-                mWorker.join();
-#endif
             }
         }
 
         void enqueue(DispatchItem item) const {
-            if (Core::Utils::System::isProcessShuttingDown()) {
+            if (Utils::System::Detail::IsProcessShuttingDown()) {
                 dispatchItem(item);
                 return;
             }
@@ -209,6 +160,9 @@ namespace {
                 if (mState->stopping) {
                     runInline = true;
                 } else {
+                    if (mState->queue.size() >= kMaxQueueCapacity) {
+                        mState->queue.pop_front();
+                    }
                     mState->queue.emplace_back(std::move(item));
                 }
             }
@@ -220,7 +174,7 @@ namespace {
         }
 
         [[nodiscard]] bool flush() const {
-            if (Core::Utils::System::isProcessShuttingDown()) {
+            if (Utils::System::Detail::IsProcessShuttingDown()) {
                 std::deque<DispatchItem> pending;
                 if (const std::unique_lock lock(mState->mutex, std::try_to_lock); lock.owns_lock()) {
                     pending = std::move(mState->queue);
@@ -244,7 +198,6 @@ namespace {
             std::mutex               mutex;
             std::condition_variable  wake;
             std::condition_variable  idle;
-            std::condition_variable  done;
             std::deque<DispatchItem> queue;
             std::thread::id          workerThreadId{};
             std::size_t              active{};
@@ -253,12 +206,40 @@ namespace {
         };
 
         static void dispatchItem(const DispatchItem& item) {
+            const auto& consolePtr        = GetSharedConsoleConsumer();
+            bool        needsRenderedLine = false;
+            for (const auto& consumer: item.consumers) {
+                if (!consumer) {
+                    continue;
+                }
+                if (consumer != consolePtr || !ConsoleConsumer::usesDirectStructuredSink()) {
+                    needsRenderedLine = true;
+                    break;
+                }
+            }
+
+            std::string plainLine;
+            std::string coloredLine;
+            if (needsRenderedLine) {
+                plainLine   = LogProtocol::Render(item.message.time,
+                                                  item.message.level,
+                                                  item.message.title,
+                                                  item.message.text,
+                                                  std::string_view{});
+                coloredLine = item.colorEnabled ? LogProtocol::RenderColored(item.message.time,
+                                                                             item.message.level,
+                                                                             item.message.title,
+                                                                             item.message.text,
+                                                                             std::string_view{})
+                                                : plainLine;
+            }
+
             for (const auto& consumer: item.consumers) {
                 if (!consumer) {
                     continue;
                 }
                 try {
-                    consumer->consume(item.message, item.plainLine, item.coloredLine);
+                    consumer->consume(item.message, plainLine, coloredLine);
                 } catch (...) {}
             }
         }
@@ -276,7 +257,6 @@ namespace {
                     if (state->stopping && state->queue.empty()) {
                         state->exited = true;
                         state->idle.notify_all();
-                        state->done.notify_all();
                         break;
                     }
                     item = std::move(state->queue.front());
@@ -300,7 +280,7 @@ namespace {
         std::thread            mWorker;
     };
 
-    LogDispatcher& dispatcher() {
+    auto GetDispatcher() -> LogDispatcher& {
         static LogDispatcher instance;
         return instance;
     }
@@ -315,26 +295,26 @@ Logger::Logger(const std::string_view title) : mTitle(title) {
 #ifdef CloverNT_DEBUG
     mMinLevel = LogLevel::Debug;
 #else
-    if (Host::isHeadless()) {
+    if (Host::IsHeadless()) {
         mMinLevel = LogLevel::Debug;
     }
 #endif
-    (void) dispatcher();
+    (void) GetDispatcher();
     setOutputConsole(true);
 }
 
 Logger::~Logger() = default;
 
-std::string Logger::title() const {
+auto Logger::title() const -> std::string {
     std::lock_guard lock(mMutex);
     return mTitle;
 }
 
-LogLevel Logger::minLevel() const noexcept {
+auto Logger::minLevel() const noexcept -> LogLevel {
     return mMinLevel.load(std::memory_order_relaxed);
 }
 
-bool Logger::shouldLog(LogLevel level) const noexcept {
+bool Logger::shouldLog(const LogLevel level) const noexcept {
     return static_cast<int>(level) >= static_cast<int>(mMinLevel.load(std::memory_order_relaxed));
 }
 
@@ -351,7 +331,7 @@ void Logger::setOutputConsole(const bool enabled) {
     std::lock_guard lock(mMutex);
     if (enabled) {
         if (mConsoleConsumerId == 0) {
-            mConsoleConsumerId = addConsumerLocked(sharedConsoleConsumer());
+            mConsoleConsumerId = addConsumerLocked(GetSharedConsoleConsumer());
         }
     } else if (mConsoleConsumerId != 0) {
         removeConsumerLocked(mConsoleConsumerId);
@@ -364,7 +344,7 @@ void Logger::setOutputColor(const bool enabled) noexcept {
     mOutputColor = enabled;
 }
 
-auto Logger::setLogFile(std::string_view filePath) -> Expected<void> {
+auto Logger::setLogFile(const std::string_view filePath) -> Expected<void> {
     std::lock_guard lock(mMutex);
     if (mFileConsumerId != 0) {
         removeConsumerLocked(mFileConsumerId);
@@ -373,7 +353,7 @@ auto Logger::setLogFile(std::string_view filePath) -> Expected<void> {
     if (!filePath.empty()) {
         auto consumer = std::make_shared<FileConsumer>(filePath);
         if (!consumer->isOpen()) {
-            return unexpected(ErrorCategory::Logger,
+            return Unexpected(ErrorCategory::Logger,
                               CommonErrorCode::OperationFailed,
                               "Failed to open log file: '" + std::string(filePath) + "'.");
         }
@@ -386,7 +366,7 @@ auto Logger::addConsumer(std::shared_ptr<LogConsumer> consumer) -> Expected<LogC
     std::lock_guard lock(mMutex);
     const auto      id = addConsumerLocked(std::move(consumer));
     if (id == 0) {
-        return unexpected(ErrorCategory::Logger, CommonErrorCode::InvalidArgument, "Log consumer is null");
+        return Unexpected(ErrorCategory::Logger, CommonErrorCode::InvalidArgument, "Log consumer is null");
     }
     return id;
 }
@@ -402,7 +382,7 @@ auto Logger::removeConsumer(const LogConsumerId id) -> Expected<void> {
         mFileConsumerId = 0;
     }
     if (mConsumers.size() == oldSize) {
-        return unexpected(ErrorCategory::Logger, CommonErrorCode::NotFound, "Log consumer was not found");
+        return Unexpected(ErrorCategory::Logger, CommonErrorCode::NotFound, "Log consumer was not found");
     }
     return {};
 }
@@ -414,7 +394,7 @@ void Logger::clearConsumers() {
     mFileConsumerId    = 0;
 }
 
-std::vector<std::shared_ptr<LogConsumer>> Logger::consumers() const {
+auto Logger::consumers() const -> std::vector<std::shared_ptr<LogConsumer>> {
     std::lock_guard                           lock(mMutex);
     std::vector<std::shared_ptr<LogConsumer>> result;
     result.reserve(mConsumers.size());
@@ -425,7 +405,7 @@ std::vector<std::shared_ptr<LogConsumer>> Logger::consumers() const {
 }
 
 void Logger::flush() const {
-    if (!dispatcher().flush()) {
+    if (!GetDispatcher().flush()) {
         return;
     }
     for (auto& consumer: consumers()) {
@@ -436,10 +416,10 @@ void Logger::flush() const {
 }
 
 void Logger::flushAll() {
-    (void) dispatcher().flush();
+    (void) GetDispatcher().flush();
 }
 
-void Logger::logString(LogLevel level, std::string message) const noexcept {
+void Logger::logString(const LogLevel level, std::string message) const noexcept {
     try {
         if (!shouldLog(level)) {
             return;
@@ -472,19 +452,15 @@ void Logger::logString(LogLevel level, std::string message) const noexcept {
             return;
         }
 
-        auto plainLine   = formatPlain(logMessage);
-        auto coloredLine = formatColored(logMessage, colorSnapshot);
-
-        dispatcher().enqueue(DispatchItem{
-                .message     = std::move(logMessage),
-                .plainLine   = std::move(plainLine),
-                .coloredLine = std::move(coloredLine),
-                .consumers   = std::move(consumerSnapshot),
+        GetDispatcher().enqueue(DispatchItem{
+                .message      = std::move(logMessage),
+                .colorEnabled = colorSnapshot,
+                .consumers    = std::move(consumerSnapshot),
         });
     } catch (...) {}
 }
 
-LogConsumerId Logger::addConsumerLocked(std::shared_ptr<LogConsumer> consumer) {
+auto Logger::addConsumerLocked(std::shared_ptr<LogConsumer> consumer) -> LogConsumerId {
     if (!consumer) {
         return 0;
     }
@@ -493,7 +469,7 @@ LogConsumerId Logger::addConsumerLocked(std::shared_ptr<LogConsumer> consumer) {
     return id;
 }
 
-void Logger::removeConsumerLocked(LogConsumerId id) {
+void Logger::removeConsumerLocked(const LogConsumerId id) {
     std::erase_if(mConsumers, [id](ConsumerEntry const& entry) { return entry.id == id; });
 }
 
@@ -519,23 +495,27 @@ LoggerRegistry::LoggerRegistry() : mImpl(std::make_unique<Impl>()) {}
 
 LoggerRegistry::~LoggerRegistry() = default;
 
-LoggerRegistry& LoggerRegistry::getInstance() {
+auto LoggerRegistry::getInstance() -> LoggerRegistry& {
     static LoggerRegistry instance;
     return instance;
 }
 
-std::shared_ptr<Logger> LoggerRegistry::getOrCreate(const std::string_view title) const {
+auto LoggerRegistry::getOrCreate(const std::string_view title) const -> std::shared_ptr<Logger> {
     std::lock_guard lock(mImpl->mutex);
-    auto&           weak   = mImpl->loggers[std::string(title)];
-    auto            shared = weak.lock();
-    if (!shared) {
-        shared = std::make_shared<Logger>(title);
-        weak   = shared;
+    if (const auto it = mImpl->loggers.find(title); it != mImpl->loggers.end()) {
+        if (auto existing = it->second.lock()) {
+            return existing;
+        }
+        auto created = std::make_shared<Logger>(title);
+        it->second   = created;
+        return created;
     }
-    return shared;
+    auto created = std::make_shared<Logger>(title);
+    mImpl->loggers.emplace(std::string(title), created);
+    return created;
 }
 
-std::shared_ptr<Logger> LoggerRegistry::tryGet(const std::string_view title) const {
+auto LoggerRegistry::tryGet(const std::string_view title) const -> std::shared_ptr<Logger> {
     std::lock_guard lock(mImpl->mutex);
     const auto      it = mImpl->loggers.find(title);
     return it == mImpl->loggers.end() ? nullptr : it->second.lock();
@@ -543,10 +523,14 @@ std::shared_ptr<Logger> LoggerRegistry::tryGet(const std::string_view title) con
 
 bool LoggerRegistry::erase(const std::string_view title) const {
     std::lock_guard lock(mImpl->mutex);
-    return mImpl->loggers.erase(std::string(title)) != 0;
+    if (const auto it = mImpl->loggers.find(title); it != mImpl->loggers.end()) {
+        mImpl->loggers.erase(it);
+        return true;
+    }
+    return false;
 }
 
-std::vector<std::shared_ptr<Logger>> LoggerRegistry::loggers() const {
+auto LoggerRegistry::loggers() const -> std::vector<std::shared_ptr<Logger>> {
     std::lock_guard                      lock(mImpl->mutex);
     std::vector<std::shared_ptr<Logger>> result;
     for (auto it = mImpl->loggers.begin(); it != mImpl->loggers.end();) {
@@ -562,7 +546,7 @@ std::vector<std::shared_ptr<Logger>> LoggerRegistry::loggers() const {
 
 auto LoggerRegistry::addGlobalConsumer(std::shared_ptr<LogConsumer> consumer) const -> Expected<LogConsumerId> {
     if (!consumer) {
-        return unexpected(ErrorCategory::Logger, CommonErrorCode::InvalidArgument, "Log consumer is null");
+        return Unexpected(ErrorCategory::Logger, CommonErrorCode::InvalidArgument, "Log consumer is null");
     }
     std::lock_guard lock(mImpl->globalMutex);
     const auto      id = mImpl->nextGlobalConsumerId++;
@@ -575,7 +559,7 @@ auto LoggerRegistry::removeGlobalConsumer(const LogConsumerId id) const -> Expec
     const auto      oldSize = mImpl->globalConsumers.size();
     std::erase_if(mImpl->globalConsumers, [id](Impl::GlobalConsumerEntry const& entry) { return entry.id == id; });
     if (mImpl->globalConsumers.size() == oldSize) {
-        return unexpected(ErrorCategory::Logger, CommonErrorCode::NotFound, "Global log consumer was not found");
+        return Unexpected(ErrorCategory::Logger, CommonErrorCode::NotFound, "Global log consumer was not found");
     }
     return {};
 }
@@ -608,9 +592,9 @@ void LoggerRegistry::recordAndAppendGlobalConsumers(LogMessage const&           
     while (mImpl->recent.size() > Impl::kMaxRecentLogs) {
         mImpl->recent.pop_front();
     }
-    for (const auto& entry: mImpl->globalConsumers) {
-        if (entry.consumer) {
-            outConsumers.emplace_back(entry.consumer);
+    for (const auto& [id, consumer]: mImpl->globalConsumers) {
+        if (consumer) {
+            outConsumers.emplace_back(consumer);
         }
     }
 }

@@ -53,10 +53,6 @@ public:
         return std::exchange(mId, kInvalidSubscriptionId);
     }
 
-    auto detachToPlugin() noexcept -> SubscriptionId {
-        return release();
-    }
-
 private:
     SubscriptionId mId{kInvalidSubscriptionId};
 };

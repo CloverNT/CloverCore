@@ -1,3 +1,3 @@
-export { completeFonts, readFonts, saveFonts, settingsFile, writeFonts } from "../../src/main/settings";
-export { scanFonts } from "../../src/main/system-fonts";
-export * from "../../src/shared/fonts";
+export { completeFonts, readFonts, saveFonts, settingsFile, writeFonts } from "../../packages/main/src/settings";
+export { scanFonts } from "../../packages/main/src/system-fonts";
+export * from "../../packages/protocol/src/fonts";

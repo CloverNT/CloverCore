@@ -1,7 +1,7 @@
+#include <CloverNT/API/Utils/String.hpp>
 #include <CloverNT/Core/Bindings/StorageBinding.hpp>
-#include <CloverNT/Core/Modules/PluginRuntime/Bridge/ReflectBridge.hpp>
+#include <CloverNT/Core/JsHost/ReflectBridge.hpp>
 #include <CloverNT/Core/Storage/DocumentEngine.hpp>
-#include <CloverNT/Core/Storage/StorageJson.hpp>
 
 #include <Alka/Alka.hpp>
 
@@ -17,19 +17,19 @@
 #include <variant>
 #include <vector>
 
-namespace CloverNT::Core::Modules::bridge {
+namespace CloverNT::Core::Bindings {
 namespace {
 
-    [[nodiscard]] auto resolveIsolate(const Alka::CallInfo& call) noexcept -> v8::Isolate* {
+    [[nodiscard]] auto ResolveIsolate(const Alka::CallInfo& call) noexcept -> v8::Isolate* {
         return call.mIsolate != nullptr ? call.mIsolate : v8::Isolate::GetCurrent();
     }
 
-    [[nodiscard]] auto resolveContext(const Alka::CallInfo& call, v8::Isolate* const isolate)
+    [[nodiscard]] auto ResolveContext(const Alka::CallInfo& call, v8::Isolate* const isolate)
             -> v8::Local<v8::Context> {
         return !call.mContext.IsEmpty() ? call.mContext : isolate->GetCurrentContext();
     }
 
-    [[nodiscard]] auto alkaValueToBridge(v8::Isolate* const           isolate,
+    [[nodiscard]] auto AlkaValueToBridge(v8::Isolate* const           isolate,
                                          const v8::Local<v8::Context> context,
                                          const Alka::Value&           value) -> Reflect::BridgeValue {
         const auto rawVal = value.valid() && value.belongsTo(isolate) ? value.local(isolate)
@@ -37,46 +37,47 @@ namespace {
         if (rawVal.IsEmpty() || rawVal->IsUndefined()) {
             return Reflect::BridgeValue{nullptr};
         }
-        auto bv =
-                bridgeValueFromV8WithSchema(isolate, context, rawVal, nullptr, nullptr, /*snapshotPlainObjects=*/true);
+        auto bv = JsHost::BridgeValueFromV8WithSchema(
+                isolate, context, rawVal, nullptr, nullptr, /*snapshotPlainObjects=*/true);
         if (!bv) {
             throw Alka::JsException(bv.error().message);
         }
         return std::move(*bv);
     }
 
-    [[nodiscard]] auto optionalFilterToBridge(v8::Isolate* const                isolate,
+    [[nodiscard]] auto OptionalFilterToBridge(v8::Isolate* const                isolate,
                                               const v8::Local<v8::Context>      context,
                                               const std::optional<Alka::Value>& filter) -> Reflect::BridgeValue {
         if (!filter.has_value()) {
-            return Storage::Filter::all();
+            return CloverNT::Storage::Filter::All();
         }
         const auto rawVal = filter->valid() && filter->belongsTo(isolate) ? filter->local(isolate)
                                                                           : v8::Undefined(isolate).As<v8::Value>();
         if (rawVal.IsEmpty() || rawVal->IsNullOrUndefined()) {
-            return Storage::Filter::all();
+            return CloverNT::Storage::Filter::All();
         }
-        auto bv =
-                bridgeValueFromV8WithSchema(isolate, context, rawVal, nullptr, nullptr, /*snapshotPlainObjects=*/true);
+        auto bv = JsHost::BridgeValueFromV8WithSchema(
+                isolate, context, rawVal, nullptr, nullptr, /*snapshotPlainObjects=*/true);
         if (!bv) {
             throw Alka::JsException(bv.error().message);
         }
         return std::move(*bv);
     }
 
-    [[nodiscard]] auto bridgeToAlkaValue(v8::Isolate* const           isolate,
+    [[nodiscard]] auto BridgeToAlkaValue(v8::Isolate* const           isolate,
                                          const v8::Local<v8::Context> context,
                                          const Reflect::BridgeValue&  bv) -> Alka::Value {
         Alka::ConvertCtx cx{isolate, context};
-        const auto       jsVal = bridgeValueToV8(isolate, context, bv);
+        const auto       jsVal = JsHost::BridgeValueToV8(isolate, context, bv);
         if (!jsVal) {
             throw Alka::JsException(jsVal.error().message);
         }
         return Alka::Value{cx, *jsVal};
     }
 
-    [[nodiscard]] auto parseFindOptions(const std::optional<StorageFindOptionsDto>& dto) -> Storage::FindOptions {
-        Storage::FindOptions out{};
+    [[nodiscard]] auto ParseFindOptions(const std::optional<StorageFindOptionsDto>& dto)
+            -> CloverNT::Storage::FindOptions {
+        CloverNT::Storage::FindOptions out{};
         if (!dto.has_value()) {
             return out;
         }
@@ -84,22 +85,22 @@ namespace {
             if (const auto* vec = std::get_if<std::vector<StorageSortFieldDto>>(&*dto->sort)) {
                 out.sort.reserve(vec->size());
                 for (const auto& item: *vec) {
-                    out.sort.push_back(Storage::SortField{
+                    out.sort.push_back(CloverNT::Storage::SortField{
                             .field = item.field,
-                            .order = item.order.has_value() ? static_cast<Storage::SortOrder>(*item.order)
-                                                            : Storage::SortOrder::Asc,
+                            .order = item.order.has_value() ? static_cast<CloverNT::Storage::SortOrder>(*item.order)
+                                                            : CloverNT::Storage::SortOrder::Asc,
                     });
                 }
             } else if (const auto* map = std::get_if<JsSortShorthandMap>(&*dto->sort)) {
                 out.sort.reserve(map->size());
                 for (const auto& [field, spec]: *map) {
-                    Storage::SortOrder ord = Storage::SortOrder::Asc;
+                    CloverNT::Storage::SortOrder ord = CloverNT::Storage::SortOrder::Asc;
                     if (const auto* num = std::get_if<double>(&spec)) {
-                        ord = *num < 0.0 ? Storage::SortOrder::Desc : Storage::SortOrder::Asc;
+                        ord = *num < 0.0 ? CloverNT::Storage::SortOrder::Desc : CloverNT::Storage::SortOrder::Asc;
                     } else if (const auto* strOrd = std::get_if<JsSortOrder>(&spec)) {
-                        ord = static_cast<Storage::SortOrder>(*strOrd);
+                        ord = static_cast<CloverNT::Storage::SortOrder>(*strOrd);
                     }
-                    out.sort.push_back(Storage::SortField{.field = field, .order = ord});
+                    out.sort.push_back(CloverNT::Storage::SortField{.field = field, .order = ord});
                 }
             }
         }
@@ -118,24 +119,24 @@ namespace {
         return out;
     }
 
-    [[nodiscard]] auto parseSqlParams(v8::Isolate* const                isolate,
+    [[nodiscard]] auto ParseSqlParams(v8::Isolate* const                isolate,
                                       const v8::Local<v8::Context>      context,
-                                      const std::optional<Alka::Value>& paramsOpt) -> Storage::SqlParams {
+                                      const std::optional<Alka::Value>& paramsOpt) -> CloverNT::Storage::SqlParams {
         if (!paramsOpt.has_value()) {
-            return Storage::SqlParams{};
+            return CloverNT::Storage::SqlParams{};
         }
         const auto rawVal = paramsOpt->valid() && paramsOpt->belongsTo(isolate)
                                     ? paramsOpt->local(isolate)
                                     : v8::Undefined(isolate).As<v8::Value>();
         if (rawVal.IsEmpty() || rawVal->IsNullOrUndefined()) {
-            return Storage::SqlParams{};
+            return CloverNT::Storage::SqlParams{};
         }
-        auto bv =
-                bridgeValueFromV8WithSchema(isolate, context, rawVal, nullptr, nullptr, /*snapshotPlainObjects=*/true);
+        auto bv = JsHost::BridgeValueFromV8WithSchema(
+                isolate, context, rawVal, nullptr, nullptr, /*snapshotPlainObjects=*/true);
         if (!bv) {
             throw Alka::JsException(bv.error().message);
         }
-        auto parsed = Storage::SqlParams::fromBridge(*bv);
+        auto parsed = CloverNT::Storage::SqlParams::fromBridge(*bv);
         if (!parsed) {
             throw Alka::JsException(parsed.error().message);
         }
@@ -143,12 +144,12 @@ namespace {
     }
 
     template <class Runner>
-    [[nodiscard]] auto executeJsTransaction(const Alka::CallInfo&                  call,
+    [[nodiscard]] auto ExecuteJsTransaction(const Alka::CallInfo&                  call,
                                             const JsEventCallback&                 fn,
                                             const std::optional<JsTransactionMode> modeOpt,
                                             Runner&&                               runTx) -> Alka::Value {
-        v8::Isolate* const isolate = resolveIsolate(call);
-        const auto         context = resolveContext(call, isolate);
+        v8::Isolate* const isolate = ResolveIsolate(call);
+        const auto         context = ResolveContext(call, isolate);
         Alka::ConvertCtx   cx{isolate, context};
 
         if (!fn.valid() || !fn.belongsTo(isolate)) {
@@ -159,8 +160,8 @@ namespace {
             throw Alka::JsException("transaction expects a callback function");
         }
 
-        const auto txMode = modeOpt.has_value() ? static_cast<Storage::TransactionMode>(*modeOpt)
-                                                : Storage::TransactionMode::Immediate;
+        const auto txMode = modeOpt.has_value() ? static_cast<CloverNT::Storage::TransactionMode>(*modeOpt)
+                                                : CloverNT::Storage::TransactionMode::Immediate;
 
         v8::Local<v8::Value>  resultVal = v8::Undefined(isolate);
         v8::Global<v8::Value> caughtJsEx;
@@ -175,7 +176,7 @@ namespace {
                         if (tryCatch.HasCaught()) {
                             caughtJsEx.Reset(isolate, tryCatch.Exception());
                         }
-                        return unexpected(makeError(ErrorCategory::Storage,
+                        return Unexpected(MakeError(ErrorCategory::Storage,
                                                     CommonErrorCode::CallbackFailed,
                                                     "transaction callback threw an exception"));
                     }
@@ -187,7 +188,7 @@ namespace {
                                                                "storage transaction callback must be synchronous "
                                                                "and cannot return a Promise")
                                                 .As<v8::String>()));
-                        return unexpected(makeError(
+                        return Unexpected(MakeError(
                                 ErrorCategory::Storage,
                                 CommonErrorCode::InvalidArgument,
                                 "storage transaction callback must be synchronous and cannot return a Promise"));
@@ -217,9 +218,9 @@ auto StorageCollectionApi::insert(const Alka::CallInfo& call, Alka::Value doc) -
     if (!mCollection) {
         throw Alka::JsException("collection is unavailable");
     }
-    v8::Isolate* const isolate = resolveIsolate(call);
-    const auto         context = resolveContext(call, isolate);
-    const auto         bv      = alkaValueToBridge(isolate, context, doc);
+    v8::Isolate* const isolate = ResolveIsolate(call);
+    const auto         context = ResolveContext(call, isolate);
+    const auto         bv      = AlkaValueToBridge(isolate, context, doc);
     auto               id      = mCollection->insertRaw(bv);
     if (!id) {
         throw Alka::JsException(id.error().message);
@@ -232,12 +233,12 @@ auto StorageCollectionApi::insertMany(const Alka::CallInfo& call, std::vector<Al
     if (!mCollection) {
         throw Alka::JsException("collection is unavailable");
     }
-    v8::Isolate* const                isolate = resolveIsolate(call);
-    const auto                        context = resolveContext(call, isolate);
+    v8::Isolate* const                isolate = ResolveIsolate(call);
+    const auto                        context = ResolveContext(call, isolate);
     std::vector<Reflect::BridgeValue> converted;
     converted.reserve(docs.size());
     for (const auto& item: docs) {
-        converted.push_back(alkaValueToBridge(isolate, context, item));
+        converted.push_back(AlkaValueToBridge(isolate, context, item));
     }
     auto ids = mCollection->insertManyRaw(converted);
     if (!ids) {
@@ -250,9 +251,9 @@ auto StorageCollectionApi::upsert(const Alka::CallInfo& call, Alka::Value doc) -
     if (!mCollection) {
         throw Alka::JsException("collection is unavailable");
     }
-    v8::Isolate* const isolate = resolveIsolate(call);
-    const auto         context = resolveContext(call, isolate);
-    const auto         bv      = alkaValueToBridge(isolate, context, doc);
+    v8::Isolate* const isolate = ResolveIsolate(call);
+    const auto         context = ResolveContext(call, isolate);
+    const auto         bv      = AlkaValueToBridge(isolate, context, doc);
     auto               id      = mCollection->upsertRaw(bv);
     if (!id) {
         throw Alka::JsException(id.error().message);
@@ -261,8 +262,8 @@ auto StorageCollectionApi::upsert(const Alka::CallInfo& call, Alka::Value doc) -
 }
 
 auto StorageCollectionApi::findById(const Alka::CallInfo& call, std::string id) const -> Alka::Value {
-    v8::Isolate* const isolate = resolveIsolate(call);
-    const auto         context = resolveContext(call, isolate);
+    v8::Isolate* const isolate = ResolveIsolate(call);
+    const auto         context = ResolveContext(call, isolate);
     Alka::ConvertCtx   cx{isolate, context};
     if (!mCollection) {
         return Alka::Value{cx, v8::Undefined(isolate)};
@@ -274,17 +275,17 @@ auto StorageCollectionApi::findById(const Alka::CallInfo& call, std::string id) 
     if (!found->has_value()) {
         return Alka::Value{cx, v8::Undefined(isolate)};
     }
-    return bridgeToAlkaValue(isolate, context, **found);
+    return BridgeToAlkaValue(isolate, context, **found);
 }
 
 auto StorageCollectionApi::findOne(const Alka::CallInfo& call, std::optional<Alka::Value> filter) const -> Alka::Value {
-    v8::Isolate* const isolate = resolveIsolate(call);
-    const auto         context = resolveContext(call, isolate);
+    v8::Isolate* const isolate = ResolveIsolate(call);
+    const auto         context = ResolveContext(call, isolate);
     Alka::ConvertCtx   cx{isolate, context};
     if (!mCollection) {
         return Alka::Value{cx, v8::Undefined(isolate)};
     }
-    const auto filterBv = optionalFilterToBridge(isolate, context, filter);
+    const auto filterBv = OptionalFilterToBridge(isolate, context, filter);
     auto       found    = mCollection->findOneRaw(filterBv);
     if (!found) {
         throw Alka::JsException(found.error().message);
@@ -292,19 +293,19 @@ auto StorageCollectionApi::findOne(const Alka::CallInfo& call, std::optional<Alk
     if (!found->has_value()) {
         return Alka::Value{cx, v8::Undefined(isolate)};
     }
-    return bridgeToAlkaValue(isolate, context, **found);
+    return BridgeToAlkaValue(isolate, context, **found);
 }
 
 auto StorageCollectionApi::find(const Alka::CallInfo&                call,
                                 std::optional<Alka::Value>           filter,
                                 std::optional<StorageFindOptionsDto> options) const -> std::vector<Alka::Value> {
-    v8::Isolate* const isolate = resolveIsolate(call);
-    const auto         context = resolveContext(call, isolate);
+    v8::Isolate* const isolate = ResolveIsolate(call);
+    const auto         context = ResolveContext(call, isolate);
     if (!mCollection) {
         return {};
     }
-    const auto filterBv = optionalFilterToBridge(isolate, context, filter);
-    const auto findOpts = parseFindOptions(options);
+    const auto filterBv = OptionalFilterToBridge(isolate, context, filter);
+    const auto findOpts = ParseFindOptions(options);
     auto       rows     = mCollection->findRaw(filterBv, findOpts);
     if (!rows) {
         throw Alka::JsException(rows.error().message);
@@ -312,7 +313,7 @@ auto StorageCollectionApi::find(const Alka::CallInfo&                call,
     std::vector<Alka::Value> out;
     out.reserve(rows->size());
     for (const auto& doc: *rows) {
-        out.push_back(bridgeToAlkaValue(isolate, context, doc));
+        out.push_back(BridgeToAlkaValue(isolate, context, doc));
     }
     return out;
 }
@@ -321,9 +322,9 @@ auto StorageCollectionApi::count(const Alka::CallInfo& call, std::optional<Alka:
     if (!mCollection) {
         return 0.0;
     }
-    v8::Isolate* const isolate  = resolveIsolate(call);
-    const auto         context  = resolveContext(call, isolate);
-    const auto         filterBv = optionalFilterToBridge(isolate, context, filter);
+    v8::Isolate* const isolate  = ResolveIsolate(call);
+    const auto         context  = ResolveContext(call, isolate);
+    const auto         filterBv = OptionalFilterToBridge(isolate, context, filter);
     auto               res      = mCollection->count(filterBv);
     if (!res) {
         throw Alka::JsException(res.error().message);
@@ -335,9 +336,9 @@ bool StorageCollectionApi::exists(const Alka::CallInfo& call, std::optional<Alka
     if (!mCollection) {
         return false;
     }
-    v8::Isolate* const isolate  = resolveIsolate(call);
-    const auto         context  = resolveContext(call, isolate);
-    const auto         filterBv = optionalFilterToBridge(isolate, context, filter);
+    v8::Isolate* const isolate  = ResolveIsolate(call);
+    const auto         context  = ResolveContext(call, isolate);
+    const auto         filterBv = OptionalFilterToBridge(isolate, context, filter);
     auto               res      = mCollection->exists(filterBv);
     if (!res) {
         throw Alka::JsException(res.error().message);
@@ -349,9 +350,9 @@ bool StorageCollectionApi::updateById(const Alka::CallInfo& call, std::string id
     if (!mCollection) {
         return false;
     }
-    v8::Isolate* const isolate = resolveIsolate(call);
-    const auto         context = resolveContext(call, isolate);
-    const auto         patchBv = alkaValueToBridge(isolate, context, patch);
+    v8::Isolate* const isolate = ResolveIsolate(call);
+    const auto         context = ResolveContext(call, isolate);
+    const auto         patchBv = AlkaValueToBridge(isolate, context, patch);
     auto               res     = mCollection->updateByIdRaw(id, patchBv);
     if (!res) {
         throw Alka::JsException(res.error().message);
@@ -364,10 +365,10 @@ auto StorageCollectionApi::updateOne(const Alka::CallInfo& call, Alka::Value fil
     if (!mCollection) {
         return {};
     }
-    v8::Isolate* const isolate  = resolveIsolate(call);
-    const auto         context  = resolveContext(call, isolate);
-    const auto         filterBv = optionalFilterToBridge(isolate, context, filter);
-    const auto         patchBv  = alkaValueToBridge(isolate, context, patch);
+    v8::Isolate* const isolate  = ResolveIsolate(call);
+    const auto         context  = ResolveContext(call, isolate);
+    const auto         filterBv = OptionalFilterToBridge(isolate, context, filter);
+    const auto         patchBv  = AlkaValueToBridge(isolate, context, patch);
     auto               res      = mCollection->updateOneRaw(filterBv, patchBv);
     if (!res) {
         throw Alka::JsException(res.error().message);
@@ -383,10 +384,10 @@ auto StorageCollectionApi::updateMany(const Alka::CallInfo& call, Alka::Value fi
     if (!mCollection) {
         return {};
     }
-    v8::Isolate* const isolate  = resolveIsolate(call);
-    const auto         context  = resolveContext(call, isolate);
-    const auto         filterBv = optionalFilterToBridge(isolate, context, filter);
-    const auto         patchBv  = alkaValueToBridge(isolate, context, patch);
+    v8::Isolate* const isolate  = ResolveIsolate(call);
+    const auto         context  = ResolveContext(call, isolate);
+    const auto         filterBv = OptionalFilterToBridge(isolate, context, filter);
+    const auto         patchBv  = AlkaValueToBridge(isolate, context, patch);
     auto               res      = mCollection->updateManyRaw(filterBv, patchBv);
     if (!res) {
         throw Alka::JsException(res.error().message);
@@ -401,9 +402,9 @@ bool StorageCollectionApi::replaceById(const Alka::CallInfo& call, std::string i
     if (!mCollection) {
         return false;
     }
-    v8::Isolate* const isolate = resolveIsolate(call);
-    const auto         context = resolveContext(call, isolate);
-    const auto         docBv   = alkaValueToBridge(isolate, context, doc);
+    v8::Isolate* const isolate = ResolveIsolate(call);
+    const auto         context = ResolveContext(call, isolate);
+    const auto         docBv   = AlkaValueToBridge(isolate, context, doc);
     auto               res     = mCollection->replaceByIdRaw(id, docBv);
     if (!res) {
         throw Alka::JsException(res.error().message);
@@ -426,9 +427,9 @@ bool StorageCollectionApi::deleteOne(const Alka::CallInfo& call, Alka::Value fil
     if (!mCollection) {
         return false;
     }
-    v8::Isolate* const isolate  = resolveIsolate(call);
-    const auto         context  = resolveContext(call, isolate);
-    const auto         filterBv = optionalFilterToBridge(isolate, context, filter);
+    v8::Isolate* const isolate  = ResolveIsolate(call);
+    const auto         context  = ResolveContext(call, isolate);
+    const auto         filterBv = OptionalFilterToBridge(isolate, context, filter);
     auto               res      = mCollection->deleteOne(filterBv);
     if (!res) {
         throw Alka::JsException(res.error().message);
@@ -440,9 +441,9 @@ auto StorageCollectionApi::deleteMany(const Alka::CallInfo& call, Alka::Value fi
     if (!mCollection) {
         return 0.0;
     }
-    v8::Isolate* const isolate  = resolveIsolate(call);
-    const auto         context  = resolveContext(call, isolate);
-    const auto         filterBv = optionalFilterToBridge(isolate, context, filter);
+    v8::Isolate* const isolate  = ResolveIsolate(call);
+    const auto         context  = ResolveContext(call, isolate);
+    const auto         filterBv = OptionalFilterToBridge(isolate, context, filter);
     auto               res      = mCollection->deleteMany(filterBv);
     if (!res) {
         throw Alka::JsException(res.error().message);
@@ -463,7 +464,7 @@ void StorageCollectionApi::ensureIndex(std::string field, std::optional<StorageI
     if (!mCollection) {
         return;
     }
-    const Storage::IndexOptions opts{
+    const CloverNT::Storage::IndexOptions opts{
             .unique = options.has_value() && options->unique.value_or(false),
     };
     if (auto res = mCollection->ensureIndex(field, opts); !res) {
@@ -504,7 +505,7 @@ auto StorageCollectionApi::indexes() const -> std::vector<StorageIndexInfoDto> {
 
 auto SqliteDatabaseApi::filePath() const -> std::string {
     const auto db = database();
-    return db ? Storage::Detail::pathToUtf8(db->filePath()) : std::string{};
+    return db ? Utils::PathToUtf8(db->filePath()) : std::string{};
 }
 
 bool SqliteDatabaseApi::isOpen() const {
@@ -533,9 +534,9 @@ auto SqliteDatabaseApi::run(const Alka::CallInfo& call, std::string sql, std::op
     if (!db) {
         throw Alka::JsException("SQLite database is closed");
     }
-    v8::Isolate* const isolate   = resolveIsolate(call);
-    const auto         context   = resolveContext(call, isolate);
-    const auto         sqlParams = parseSqlParams(isolate, context, params);
+    v8::Isolate* const isolate   = ResolveIsolate(call);
+    const auto         context   = ResolveContext(call, isolate);
+    const auto         sqlParams = ParseSqlParams(isolate, context, params);
     auto               res       = db->run(sql, sqlParams);
     if (!res) {
         throw Alka::JsException(res.error().message);
@@ -552,9 +553,9 @@ auto SqliteDatabaseApi::query(const Alka::CallInfo& call, std::string sql, std::
     if (!db) {
         throw Alka::JsException("SQLite database is closed");
     }
-    v8::Isolate* const isolate   = resolveIsolate(call);
-    const auto         context   = resolveContext(call, isolate);
-    const auto         sqlParams = parseSqlParams(isolate, context, params);
+    v8::Isolate* const isolate   = ResolveIsolate(call);
+    const auto         context   = ResolveContext(call, isolate);
+    const auto         sqlParams = ParseSqlParams(isolate, context, params);
     auto               rows      = db->queryRaw(sql, sqlParams);
     if (!rows) {
         throw Alka::JsException(rows.error().message);
@@ -562,7 +563,7 @@ auto SqliteDatabaseApi::query(const Alka::CallInfo& call, std::string sql, std::
     std::vector<Alka::Value> out;
     out.reserve(rows->size());
     for (const auto& row: *rows) {
-        out.push_back(bridgeToAlkaValue(isolate, context, row));
+        out.push_back(BridgeToAlkaValue(isolate, context, row));
     }
     return out;
 }
@@ -570,13 +571,13 @@ auto SqliteDatabaseApi::query(const Alka::CallInfo& call, std::string sql, std::
 auto SqliteDatabaseApi::queryOne(const Alka::CallInfo& call, std::string sql, std::optional<Alka::Value> params) const
         -> Alka::Value {
     const auto         db      = database();
-    v8::Isolate* const isolate = resolveIsolate(call);
-    const auto         context = resolveContext(call, isolate);
+    v8::Isolate* const isolate = ResolveIsolate(call);
+    const auto         context = ResolveContext(call, isolate);
     Alka::ConvertCtx   cx{isolate, context};
     if (!db) {
         throw Alka::JsException("SQLite database is closed");
     }
-    const auto sqlParams = parseSqlParams(isolate, context, params);
+    const auto sqlParams = ParseSqlParams(isolate, context, params);
     auto       row       = db->queryOneRaw(sql, sqlParams);
     if (!row) {
         throw Alka::JsException(row.error().message);
@@ -584,7 +585,7 @@ auto SqliteDatabaseApi::queryOne(const Alka::CallInfo& call, std::string sql, st
     if (!row->has_value()) {
         return Alka::Value{cx, v8::Undefined(isolate)};
     }
-    return bridgeToAlkaValue(isolate, context, **row);
+    return BridgeToAlkaValue(isolate, context, **row);
 }
 
 auto SqliteDatabaseApi::transaction(const Alka::CallInfo&            call,
@@ -594,10 +595,11 @@ auto SqliteDatabaseApi::transaction(const Alka::CallInfo&            call,
     if (!db) {
         throw Alka::JsException("SQLite database is closed");
     }
-    return executeJsTransaction(
-            call, fn, mode, [&](const std::function<Expected<void>()>& body, const Storage::TransactionMode m) {
-                return db->transaction(body, m);
-            });
+    return ExecuteJsTransaction(call,
+                                fn,
+                                mode,
+                                [&](const std::function<Expected<void>()>&   body,
+                                    const CloverNT::Storage::TransactionMode m) { return db->transaction(body, m); });
 }
 
 void SqliteDatabaseApi::checkpoint() {
@@ -621,11 +623,12 @@ void SqliteDatabaseApi::close() {
 }
 
 auto PluginStorageApi::filePath() const -> std::string {
-    return mStorage ? Storage::Detail::pathToUtf8(mStorage->filePath()) : std::string{};
+    return mStorage ? Utils::PathToUtf8(mStorage->filePath()) : std::string{};
 }
 
 auto PluginStorageApi::backend() const -> JsStorageBackend {
-    return mStorage ? JsStorageBackend{mStorage->backend()} : JsStorageBackend{Storage::StorageBackend::Sqlite};
+    return mStorage ? JsStorageBackend{mStorage->backend()}
+                    : JsStorageBackend{CloverNT::Storage::StorageBackend::Sqlite};
 }
 
 bool PluginStorageApi::isOpen() const {
@@ -642,13 +645,13 @@ auto PluginStorageApi::keys() const -> std::vector<std::string> {
 
 auto PluginStorageApi::get(const Alka::CallInfo& call, std::string key, std::optional<Alka::Value> fallback) const
         -> Alka::Value {
-    v8::Isolate* const isolate = resolveIsolate(call);
-    const auto         context = resolveContext(call, isolate);
+    v8::Isolate* const isolate = ResolveIsolate(call);
+    const auto         context = ResolveContext(call, isolate);
     Alka::ConvertCtx   cx{isolate, context};
 
     if (mStorage) {
         if (const auto raw = mStorage->getRaw(key); raw.has_value()) {
-            return bridgeToAlkaValue(isolate, context, *raw);
+            return BridgeToAlkaValue(isolate, context, *raw);
         }
     }
     if (fallback && fallback->valid() && fallback->belongsTo(isolate)) {
@@ -661,15 +664,16 @@ void PluginStorageApi::set(const Alka::CallInfo& call, std::string key, Alka::Va
     if (!mStorage) {
         return;
     }
-    v8::Isolate* const isolate = resolveIsolate(call);
-    const auto         context = resolveContext(call, isolate);
+    v8::Isolate* const isolate = ResolveIsolate(call);
+    const auto         context = ResolveContext(call, isolate);
     const auto         rawVal =
             value.valid() && value.belongsTo(isolate) ? value.local(isolate) : v8::Undefined(isolate).As<v8::Value>();
     if (rawVal->IsUndefined()) {
         (void) mStorage->remove(key);
         return;
     }
-    auto bv = bridgeValueFromV8WithSchema(isolate, context, rawVal, nullptr, nullptr, /*snapshotPlainObjects=*/true);
+    auto bv = JsHost::BridgeValueFromV8WithSchema(
+            isolate, context, rawVal, nullptr, nullptr, /*snapshotPlainObjects=*/true);
     if (!bv) {
         throw Alka::JsException(bv.error().message);
     }
@@ -731,7 +735,7 @@ auto PluginStorageApi::collection(std::string name) -> StorageCollectionApi& {
     if (!mStorage) {
         throw Alka::JsException("PluginStorage is unavailable");
     }
-    if (auto valid = Storage::Detail::validateCollectionName(name); !valid) {
+    if (auto valid = Core::Storage::ValidateCollectionName(name); !valid) {
         throw Alka::JsException(valid.error().message);
     }
     std::lock_guard lock(mSubApisMutex);
@@ -781,8 +785,11 @@ auto PluginStorageApi::transaction(const Alka::CallInfo&            call,
     if (!mStorage) {
         throw Alka::JsException("PluginStorage is unavailable");
     }
-    return executeJsTransaction(
-            call, fn, mode, [&](const std::function<Expected<void>()>& body, const Storage::TransactionMode m) {
+    return ExecuteJsTransaction(
+            call,
+            fn,
+            mode,
+            [&](const std::function<Expected<void>()>& body, const CloverNT::Storage::TransactionMode m) {
                 return mStorage->transaction(body, m);
             });
 }
@@ -815,29 +822,29 @@ void PluginConfigApi::setDefaults(Reflect::BridgeValue defaults) {
 }
 
 auto PluginConfigApi::filePath() const -> std::string {
-    return mConfig ? Storage::Detail::pathToUtf8(mConfig->filePath()) : std::string{};
+    return mConfig ? Utils::PathToUtf8(mConfig->filePath()) : std::string{};
 }
 
 auto PluginConfigApi::all(const Alka::CallInfo& call) const -> Alka::Value {
-    v8::Isolate* const isolate = resolveIsolate(call);
-    const auto         context = resolveContext(call, isolate);
+    v8::Isolate* const isolate = ResolveIsolate(call);
+    const auto         context = ResolveContext(call, isolate);
     Alka::ConvertCtx   cx{isolate, context};
     if (!mConfig) {
         return Alka::Value{cx, v8::Object::New(isolate)};
     }
     const auto merged = mConfig->getAll(mDefaults ? &*mDefaults : nullptr);
-    return bridgeToAlkaValue(isolate, context, merged);
+    return BridgeToAlkaValue(isolate, context, merged);
 }
 
 auto PluginConfigApi::get(const Alka::CallInfo& call, std::string key, std::optional<Alka::Value> fallback) const
         -> Alka::Value {
-    v8::Isolate* const isolate = resolveIsolate(call);
-    const auto         context = resolveContext(call, isolate);
+    v8::Isolate* const isolate = ResolveIsolate(call);
+    const auto         context = ResolveContext(call, isolate);
     Alka::ConvertCtx   cx{isolate, context};
 
     if (mConfig) {
         if (const auto field = mConfig->getField(key, mDefaults ? &*mDefaults : nullptr); field.has_value()) {
-            return bridgeToAlkaValue(isolate, context, *field);
+            return BridgeToAlkaValue(isolate, context, *field);
         }
     }
     if (fallback && fallback->valid() && fallback->belongsTo(isolate)) {
@@ -850,11 +857,12 @@ void PluginConfigApi::set(const Alka::CallInfo& call, std::string key, Alka::Val
     if (!mConfig) {
         return;
     }
-    v8::Isolate* const isolate = resolveIsolate(call);
-    const auto         context = resolveContext(call, isolate);
+    v8::Isolate* const isolate = ResolveIsolate(call);
+    const auto         context = ResolveContext(call, isolate);
     const auto         rawVal =
             value.valid() && value.belongsTo(isolate) ? value.local(isolate) : v8::Undefined(isolate).As<v8::Value>();
-    auto bv = bridgeValueFromV8WithSchema(isolate, context, rawVal, nullptr, nullptr, /*snapshotPlainObjects=*/true);
+    auto bv = JsHost::BridgeValueFromV8WithSchema(
+            isolate, context, rawVal, nullptr, nullptr, /*snapshotPlainObjects=*/true);
     if (!bv) {
         throw Alka::JsException(bv.error().message);
     }
@@ -867,11 +875,12 @@ void PluginConfigApi::patch(const Alka::CallInfo& call, Alka::Value partial) {
     if (!mConfig) {
         return;
     }
-    v8::Isolate* const isolate = resolveIsolate(call);
-    const auto         context = resolveContext(call, isolate);
+    v8::Isolate* const isolate = ResolveIsolate(call);
+    const auto         context = ResolveContext(call, isolate);
     const auto         rawVal  = partial.valid() && partial.belongsTo(isolate) ? partial.local(isolate)
                                                                                : v8::Undefined(isolate).As<v8::Value>();
-    auto bv = bridgeValueFromV8WithSchema(isolate, context, rawVal, nullptr, nullptr, /*snapshotPlainObjects=*/true);
+    auto               bv      = JsHost::BridgeValueFromV8WithSchema(
+            isolate, context, rawVal, nullptr, nullptr, /*snapshotPlainObjects=*/true);
     if (!bv) {
         throw Alka::JsException(bv.error().message);
     }
@@ -898,4 +907,4 @@ void PluginConfigApi::save() {
     }
 }
 
-} // namespace CloverNT::Core::Modules::bridge
+} // namespace CloverNT::Core::Bindings

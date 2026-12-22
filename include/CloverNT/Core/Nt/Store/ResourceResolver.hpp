@@ -1,4 +1,5 @@
 #pragma once
+
 #include <CloverNT/API/Expected.hpp>
 
 #include <cstdint>
@@ -8,7 +9,7 @@
 #include <string_view>
 #include <utility>
 
-namespace CloverNT::Core::NtEngine {
+namespace CloverNT::Core::Nt {
 
 struct ResolvedResource {
     std::filesystem::path localPath;
@@ -26,21 +27,21 @@ struct ResolvedResource {
     ResolvedResource& operator=(ResolvedResource&& other) noexcept;
 };
 
-[[nodiscard]] auto utf8ToPath(std::string_view utf8) -> std::filesystem::path;
-[[nodiscard]] auto pathToUtf8(const std::filesystem::path& path) -> std::string;
+[[nodiscard]] auto Utf8ToPath(std::string_view utf8) -> std::filesystem::path;
+[[nodiscard]] auto PathToUtf8(const std::filesystem::path& path) -> std::string;
 
-[[nodiscard]] auto makeFileUri(const std::filesystem::path& path) -> std::string;
-[[nodiscard]] auto stageTempFileForSend(ResolvedResource& res) -> Expected<std::filesystem::path>;
+[[nodiscard]] auto MakeFileUri(const std::filesystem::path& path) -> std::string;
+[[nodiscard]] auto StageTempFileForSend(ResolvedResource& res) -> Expected<std::filesystem::path>;
 
-[[nodiscard]] auto resolveMediaResource(std::string_view input, std::string_view defaultExt = "bin")
+[[nodiscard]] auto ResolveMediaResource(std::string_view input, std::string_view defaultExt = "bin")
         -> Expected<ResolvedResource>;
 
-[[nodiscard]] auto downloadHttpToFile(std::string_view url, const std::filesystem::path& destPath)
+[[nodiscard]] auto DownloadHttpToFile(std::string_view url, const std::filesystem::path& destPath)
         -> Expected<std::filesystem::path>;
 
-[[nodiscard]] auto httpRequestUtf8(std::string_view                                     url,
+[[nodiscard]] auto HttpRequestUtf8(std::string_view                                     url,
                                    std::string_view                                     method  = "GET",
                                    std::span<const std::pair<std::string, std::string>> headers = {},
                                    std::string_view body = {}) -> Expected<std::string>;
 
-} // namespace CloverNT::Core::NtEngine
+} // namespace CloverNT::Core::Nt

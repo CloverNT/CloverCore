@@ -20,7 +20,7 @@
         "skipLibCheck": true
     },
     "include": [
-        "src",
+        "packages",
         "tests",
         "tsdown.config.ts",
         "eslint.config.ts"

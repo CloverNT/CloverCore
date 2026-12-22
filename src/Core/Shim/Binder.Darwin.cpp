@@ -1,8 +1,8 @@
 #include <CloverNT/API/Logger.hpp>
 #include <CloverNT/API/Shim/Shim.hpp>
-#include <CloverNT/Core/Shim.hpp>
 #include <CloverNT/Core/Utils/CoreLogger.hpp>
 #include <CloverNT/Core/Utils/System.hpp>
+#include <CloverNT/Core/Shim/Internal.hpp>
 
 #include <Mortis/Process.hpp>
 
@@ -25,11 +25,11 @@ namespace CloverNT::Core::Shim {
 
 namespace {
 
-    auto logger() -> Logger& {
-        return coreLogger();
+    auto GetLogger() -> Logger& {
+        return CoreLogger();
     }
 
-    [[nodiscard]] bool isStrictEnvEnabled() noexcept {
+    [[nodiscard]] bool IsStrictEnvEnabled() noexcept {
         const char* const raw = std::getenv("CLOVERNT_SHIM_STRICT");
         if (raw == nullptr) {
             return false;
@@ -43,7 +43,7 @@ namespace {
         std::intptr_t         slide{};
     };
 
-    [[nodiscard]] auto findDyldViewByHeader(const void* const candidateHeader) noexcept
+    [[nodiscard]] auto FindDyldViewByHeader(const void* const candidateHeader) noexcept
             -> std::optional<MachOImageView> {
         if (candidateHeader == nullptr) {
             return std::nullopt;
@@ -61,7 +61,7 @@ namespace {
         return std::nullopt;
     }
 
-    [[nodiscard]] auto resolveMachOImage(ModuleHandle handle) noexcept -> std::optional<MachOImageView> {
+    [[nodiscard]] auto ResolveMachOImage(ModuleHandle handle) noexcept -> std::optional<MachOImageView> {
         if (handle == nullptr) {
             handle = Utils::System::GetCurrentModuleHandle();
         }
@@ -69,13 +69,13 @@ namespace {
             return std::nullopt;
         }
 
-        if (const auto direct = findDyldViewByHeader(handle)) {
+        if (const auto direct = FindDyldViewByHeader(handle)) {
             return direct;
         }
 
         Dl_info info{};
         if (::dladdr(handle, &info) != 0 && info.dli_fbase != nullptr) {
-            if (const auto byAddr = findDyldViewByHeader(info.dli_fbase)) {
+            if (const auto byAddr = FindDyldViewByHeader(info.dli_fbase)) {
                 return byAddr;
             }
         }
@@ -107,11 +107,11 @@ namespace {
         return std::nullopt;
     }
 
-    [[nodiscard]] bool writeGotSlot(void** const slot, void* const value) noexcept {
+    [[nodiscard]] bool WriteGotSlot(void** const slot, void* const value) noexcept {
         return Mortis::Process::Write(reinterpret_cast<std::uintptr_t>(slot), value).has_value();
     }
 
-    [[nodiscard]] bool isLikelyFunctionSymbol(const bool             isLazyPointer,
+    [[nodiscard]] bool IsLikelyFunctionSymbol(const bool             isLazyPointer,
                                               const std::string_view symName,
                                               const std::string_view demangled) noexcept {
         if (isLazyPointer) {
@@ -126,15 +126,15 @@ namespace {
 
 } // namespace
 
-auto bindPlatformModule(const ModuleHandle module, CloverNT::Shim::BindOptions const& options)
+auto BindPlatformModule(const ModuleHandle module, CloverNT::Shim::BindOptions const& options)
         -> Expected<CloverNT::Shim::BindReport> {
-    const auto view = resolveMachOImage(module);
+    const auto view = ResolveMachOImage(module);
     if (!view || view->header == nullptr) {
-        return unexpected(
+        return Unexpected(
                 ErrorCategory::DynamicLibrary, CommonErrorCode::ParseFailed, "failed to locate Mach-O 64 image header");
     }
 
-    CloverNT::Shim::refreshExports();
+    CloverNT::Shim::RefreshExports();
 
     struct PointerSection {
         const section_64* sec{};
@@ -173,15 +173,15 @@ auto bindPlatformModule(const ModuleHandle module, CloverNT::Shim::BindOptions c
                 }
             }
         } else if (lc->cmd == LC_SYMTAB) {
-            symCmd = reinterpret_cast<const struct symtab_command*>(lc);
+            symCmd = reinterpret_cast<const  symtab_command*>(lc);
         } else if (lc->cmd == LC_DYSYMTAB) {
-            dysymCmd = reinterpret_cast<const struct dysymtab_command*>(lc);
+            dysymCmd = reinterpret_cast<const  dysymtab_command*>(lc);
         }
         lc = reinterpret_cast<const load_command*>(reinterpret_cast<const std::uint8_t*>(lc) + lc->cmdsize);
     }
 
     if (!haveLinkedit || symCmd == nullptr) {
-        return unexpected(ErrorCategory::DynamicLibrary,
+        return Unexpected(ErrorCategory::DynamicLibrary,
                           CommonErrorCode::ParseFailed,
                           "Mach-O LC_SYMTAB or __LINKEDIT segment missing");
     }
@@ -231,15 +231,15 @@ auto bindPlatformModule(const ModuleHandle module, CloverNT::Shim::BindOptions c
             if (!symName.empty() && symName.front() == '_') {
                 symName.remove_prefix(1);
             }
-            if (!isManagedSymbol(symName)) {
+            if (!IsManagedSymbol(symName)) {
                 continue;
             }
 
             auto** const slot = &slots[k];
-            if (const auto res = CloverNT::Shim::lookup(symName); res) {
+            if (const auto res = CloverNT::Shim::Lookup(symName); res) {
                 if (*slot != res.address) {
-                    if (!writeGotSlot(slot, res.address)) {
-                        return unexpected(ErrorCategory::Memory,
+                    if (!WriteGotSlot(slot, res.address)) {
+                        return Unexpected(ErrorCategory::Memory,
                                           CommonErrorCode::OperationFailed,
                                           "failed to update Mach-O GOT slot for " + std::string(symName));
                     }
@@ -248,22 +248,22 @@ auto bindPlatformModule(const ModuleHandle module, CloverNT::Shim::BindOptions c
                     ++report.directCount;
                 } else {
                     ++report.shimmedCount;
-                    logger().info("CloverNT::Shim [{}]: shimmed {} -> {}",
-                                  label,
-                                  CloverNT::Shim::demangle(symName),
-                                  CloverNT::Shim::demangle(res.matchedSymbol));
+                    GetLogger().info("CloverNT::Shim [{}]: shimmed {} -> {}",
+                                     label,
+                                     CloverNT::Shim::Demangle(symName),
+                                     CloverNT::Shim::Demangle(res.matchedSymbol));
                 }
                 continue;
             }
 
-            std::string decoded = CloverNT::Shim::demangle(symName);
-            const bool  isFn    = isLikelyFunctionSymbol(isLazy, symName, decoded);
+            std::string decoded = CloverNT::Shim::Demangle(symName);
+            const bool  isFn    = IsLikelyFunctionSymbol(isLazy, symName, decoded);
 
             if (recordedUnresolved.emplace(symName).second) {
-                auto cands = findOverloadCandidates(symName);
-                logger().warn("CloverNT::Shim [{}]: unresolved symbol {} ({})", label, decoded, symName);
+                auto cands = FindOverloadCandidates(symName);
+                GetLogger().warn("CloverNT::Shim [{}]: unresolved symbol {} ({})", label, decoded, symName);
                 for (const auto& cand: cands) {
-                    logger().warn("    candidate in runtime: {}", cand);
+                    GetLogger().warn("    candidate in runtime: {}", cand);
                 }
                 report.unresolved.push_back(CloverNT::Shim::UnresolvedEntry{
                         .importModule = "QQNT",
@@ -274,14 +274,14 @@ auto bindPlatformModule(const ModuleHandle module, CloverNT::Shim::BindOptions c
             }
 
             if (options.installTripwire && isFn) {
-                void* const tripwire = allocateTripwire(label, "QQNT", symName);
-                (void) writeGotSlot(slot, tripwire);
+                void* const tripwire = AllocateTripwire(label, "QQNT", symName);
+                (void) WriteGotSlot(slot, tripwire);
             }
         }
     }
 
-    if ((options.strict || isStrictEnvEnabled()) && !report.ok()) {
-        return unexpected(ErrorCategory::DynamicLibrary,
+    if ((options.strict || IsStrictEnvEnabled()) && !report.ok()) {
+        return Unexpected(ErrorCategory::DynamicLibrary,
                           CommonErrorCode::NotFound,
                           std::string(label) + " has " + std::to_string(report.unresolved.size()) +
                                   " unresolved V8/Node symbol(s) under strict mode");

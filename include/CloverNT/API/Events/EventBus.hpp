@@ -1,5 +1,4 @@
 #pragma once
-#include <CloverNT/API/Events/BuiltInEvents.hpp>
 #include <CloverNT/API/Events/EventTopic.hpp>
 #include <CloverNT/API/Events/Listener.hpp>
 #include <CloverNT/API/Events/Subscription.hpp>
@@ -41,7 +40,7 @@ namespace Detail {
             std::is_lvalue_reference_v<T> && !std::is_const_v<std::remove_reference_t<T>>;
 
     template <class Tuple, std::size_t... Is>
-    consteval auto sliceTupleTypes(std::index_sequence<Is...>) -> std::tuple<std::tuple_element_t<Is, Tuple>...>;
+    consteval auto SliceTupleTypes(std::index_sequence<Is...>) -> std::tuple<std::tuple_element_t<Is, Tuple>...>;
 
     template <class ArgsTuple>
     struct SplitCallbackParams {
@@ -55,7 +54,7 @@ namespace Detail {
         }();
         static constexpr std::size_t kPayloadArity = kHasContext ? kTotalArity - 1 : kTotalArity;
 
-        using PayloadTuple = decltype(sliceTupleTypes<ArgsTuple>(std::make_index_sequence<kPayloadArity>{}));
+        using PayloadTuple = decltype(SliceTupleTypes<ArgsTuple>(std::make_index_sequence<kPayloadArity>{}));
         using ContextParam =
                 std::conditional_t<kHasContext,
                                    std::tuple_element_t<kHasContext ? (kTotalArity - 1) : 0,
@@ -64,21 +63,21 @@ namespace Detail {
     };
 
     template <class PayloadTuple>
-    consteval bool hasAnyMutablePayloadRef() {
+    consteval bool HasAnyMutablePayloadRef() {
         return []<std::size_t... Is>(std::index_sequence<Is...>) {
             return (kIsMutableRefParam<std::tuple_element_t<Is, PayloadTuple>> || ... || false);
         }(std::make_index_sequence<std::tuple_size_v<PayloadTuple>>{});
     }
 
     CloverNT_API void
-    reportListenerDispatchError(std::string_view topic, std::string_view ownerPlugin, const Error& error) noexcept;
+    ReportListenerDispatchError(std::string_view topic, std::string_view ownerPlugin, const Error& error) noexcept;
 
     template <class Fn, class PayloadTuple, class ContextParam>
     class CppCallbackSlot final : public ListenerSlot {
     public:
         static constexpr std::size_t kArity   = std::tuple_size_v<PayloadTuple>;
         static constexpr bool        kHasCtx  = !std::is_void_v<ContextParam>;
-        static constexpr bool        kMutates = hasAnyMutablePayloadRef<PayloadTuple>();
+        static constexpr bool        kMutates = HasAnyMutablePayloadRef<PayloadTuple>();
 
         CppCallbackSlot(const SubscriptionId                     id,
                         const EventPriority                      priority,
@@ -91,10 +90,10 @@ namespace Detail {
         void dispatch(EventInvocation& inv) override {
             if constexpr (kMutates) {
                 if (priority() == EventPriority::Monitor) {
-                    reportListenerDispatchError(
+                    ReportListenerDispatchError(
                             inv.topic(),
                             ownerPlugin(),
-                            Reflect::bridgeError(Reflect::BridgeErrorCode::ReadonlyViolation,
+                            Reflect::BridgeError(Reflect::BridgeErrorCode::ReadonlyViolation,
                                                  "monitor listeners cannot mutate event arguments on '" +
                                                          std::string(inv.topic()) + "'"));
                     return;
@@ -162,7 +161,7 @@ namespace Detail {
             if constexpr (Reflect::Detail::IsExpected<Ret>::value) {
                 auto res = call();
                 if (!res) {
-                    reportListenerDispatchError(inv.topic(), ownerPlugin(), res.error());
+                    ReportListenerDispatchError(inv.topic(), ownerPlugin(), res.error());
                 }
             } else {
                 (void) call();
@@ -191,10 +190,10 @@ namespace Detail {
         void invokeReflectedPath(EventInvocation& inv, std::index_sequence<Is...>) {
             if constexpr (kMutates) {
                 if (!inv.isMutablePayload()) {
-                    reportListenerDispatchError(
+                    ReportListenerDispatchError(
                             inv.topic(),
                             ownerPlugin(),
-                            Reflect::bridgeError(Reflect::BridgeErrorCode::ReadonlyViolation,
+                            Reflect::BridgeError(Reflect::BridgeErrorCode::ReadonlyViolation,
                                                  "mutable reference listener invoked on read-only event '" +
                                                          std::string(inv.topic()) + "'"));
                     return;
@@ -203,7 +202,7 @@ namespace Detail {
 
             auto bridgeSpan = inv.bridgeArgs();
             if (!bridgeSpan) {
-                reportListenerDispatchError(inv.topic(), ownerPlugin(), bridgeSpan.error());
+                ReportListenerDispatchError(inv.topic(), ownerPlugin(), bridgeSpan.error());
                 return;
             }
 
@@ -223,15 +222,15 @@ namespace Detail {
                                 std::get<Is>(unpacked).emplace(std::nullopt);
                                 return;
                             } else {
-                                err = Reflect::bridgeError(Reflect::BridgeErrorCode::ArityMismatch,
+                                err = Reflect::BridgeError(Reflect::BridgeErrorCode::ArityMismatch,
                                                            "arg[" + std::to_string(Is) + "]: missing argument on '" +
                                                                    std::string(inv.topic()) + "'");
                                 return;
                             }
                         }
-                        auto converted = Reflect::fromBridge<Clean>((*bridgeSpan)[Is], mctx);
+                        auto converted = Reflect::FromBridge<Clean>((*bridgeSpan)[Is], mctx);
                         if (!converted) {
-                            err = Reflect::prependErrorPath(std::move(converted).error(),
+                            err = Reflect::PrependErrorPath(std::move(converted).error(),
                                                             "arg[" + std::to_string(Is) + "]");
                             return;
                         }
@@ -240,7 +239,7 @@ namespace Detail {
                     ...);
 
             if (err) {
-                reportListenerDispatchError(inv.topic(), ownerPlugin(), *err);
+                ReportListenerDispatchError(inv.topic(), ownerPlugin(), *err);
                 return;
             }
 
@@ -260,9 +259,9 @@ namespace Detail {
                                 return;
                             }
                             if constexpr (kIsMutableRefParam<std::tuple_element_t<Is, PayloadTuple>>) {
-                                auto marshaled = Reflect::toBridge(*std::get<Is>(unpacked), outCtx);
+                                auto marshaled = Reflect::ToBridge(*std::get<Is>(unpacked), outCtx);
                                 if (!marshaled) {
-                                    err = Reflect::prependErrorPath(std::move(marshaled).error(),
+                                    err = Reflect::PrependErrorPath(std::move(marshaled).error(),
                                                                     "arg[" + std::to_string(Is) + "]");
                                     return;
                                 }
@@ -278,7 +277,7 @@ namespace Detail {
                     }
                 }
                 if (err) {
-                    reportListenerDispatchError(inv.topic(), ownerPlugin(), *err);
+                    ReportListenerDispatchError(inv.topic(), ownerPlugin(), *err);
                 }
             }
         }
@@ -287,7 +286,7 @@ namespace Detail {
     };
 
     template <class Arg>
-    [[nodiscard]] auto makeNativeArg(Arg&& arg) noexcept -> NativeArg {
+    [[nodiscard]] auto MakeNativeArg(Arg&& arg) noexcept -> NativeArg {
         using Unref           = std::remove_reference_t<Arg>;
         using Clean           = std::remove_cv_t<Unref>;
         constexpr bool kConst = std::is_const_v<Unref> || !std::is_lvalue_reference_v<Arg>;
@@ -329,7 +328,7 @@ public:
         } else {
             static_assert(Split::kPayloadArity <= 1, "EventTopic callbacks accept at most 1 payload parameter");
         }
-        static_assert(!Detail::hasAnyMutablePayloadRef<typename Split::PayloadTuple>(),
+        static_assert(!Detail::HasAnyMutablePayloadRef<typename Split::PayloadTuple>(),
                       "Monitor listeners are strictly read-only; take `const Payload&` or `Payload` by value");
         if constexpr (Split::kHasContext) {
             static_assert(std::same_as<std::remove_cvref_t<typename Split::ContextParam>, ReadOnlyEventContext>,
@@ -409,10 +408,10 @@ public:
         static_assert(Traits::valid, "EventBus::on callback must have an unambiguous call signature");
         if (priority == EventPriority::Monitor) {
             using Split = Detail::SplitCallbackParams<typename Traits::ArgsTuple>;
-            if constexpr (Detail::hasAnyMutablePayloadRef<typename Split::PayloadTuple>() ||
+            if constexpr (Detail::HasAnyMutablePayloadRef<typename Split::PayloadTuple>() ||
                           (Split::kHasContext &&
                            !std::same_as<std::remove_cvref_t<typename Split::ContextParam>, ReadOnlyEventContext>) ) {
-                return Reflect::bridgeUnexpected(Reflect::BridgeErrorCode::ReadonlyViolation,
+                return Reflect::BridgeUnexpected(Reflect::BridgeErrorCode::ReadonlyViolation,
                                                  "monitor listeners cannot mutate event arguments or cancel events");
             }
         }
@@ -435,10 +434,10 @@ public:
         static_assert(Traits::valid, "EventBus::once callback must have an unambiguous call signature");
         if (priority == EventPriority::Monitor) {
             using Split = Detail::SplitCallbackParams<typename Traits::ArgsTuple>;
-            if constexpr (Detail::hasAnyMutablePayloadRef<typename Split::PayloadTuple>() ||
+            if constexpr (Detail::HasAnyMutablePayloadRef<typename Split::PayloadTuple>() ||
                           (Split::kHasContext &&
                            !std::same_as<std::remove_cvref_t<typename Split::ContextParam>, ReadOnlyEventContext>) ) {
-                return Reflect::bridgeUnexpected(Reflect::BridgeErrorCode::ReadonlyViolation,
+                return Reflect::BridgeUnexpected(Reflect::BridgeErrorCode::ReadonlyViolation,
                                                  "monitor listeners cannot mutate event arguments or cancel events");
             }
         }
@@ -458,7 +457,7 @@ public:
         using Traits = Reflect::CallableTraits<std::decay_t<Callback>>;
         static_assert(Traits::valid, "EventBus::monitor callback must have an unambiguous call signature");
         using Split = Detail::SplitCallbackParams<typename Traits::ArgsTuple>;
-        static_assert(!Detail::hasAnyMutablePayloadRef<typename Split::PayloadTuple>(),
+        static_assert(!Detail::HasAnyMutablePayloadRef<typename Split::PayloadTuple>(),
                       "Monitor listeners are strictly read-only; take `const T&` or `T` by value");
         if constexpr (Split::kHasContext) {
             static_assert(std::same_as<std::remove_cvref_t<typename Split::ContextParam>, ReadOnlyEventContext>,
@@ -524,7 +523,7 @@ private:
             static_assert(Split::kPayloadArity <= 1, "EventTopic callbacks accept at most 1 payload parameter");
         }
         if constexpr (!Topic::isMutable) {
-            static_assert(!Detail::hasAnyMutablePayloadRef<typename Split::PayloadTuple>(),
+            static_assert(!Detail::HasAnyMutablePayloadRef<typename Split::PayloadTuple>(),
                           "This EventTopic is immutable; take `const Payload&` or `Payload` by value");
         }
         if constexpr (!Topic::isCancellable && Split::kHasContext) {
@@ -537,10 +536,10 @@ private:
                           "Callback payload type does not match Topic::Payload");
         }
         if (priority == EventPriority::Monitor) {
-            if constexpr (Detail::hasAnyMutablePayloadRef<typename Split::PayloadTuple>() ||
+            if constexpr (Detail::HasAnyMutablePayloadRef<typename Split::PayloadTuple>() ||
                           (Split::kHasContext &&
                            !std::same_as<std::remove_cvref_t<typename Split::ContextParam>, ReadOnlyEventContext>) ) {
-                return Reflect::bridgeUnexpected(Reflect::BridgeErrorCode::ReadonlyViolation,
+                return Reflect::BridgeUnexpected(Reflect::BridgeErrorCode::ReadonlyViolation,
                                                  "monitor listeners cannot mutate event arguments or cancel events");
             }
         }
@@ -564,33 +563,33 @@ private:
         using Traits  = Reflect::CallableTraits<Decayed>;
         using Split   = Detail::SplitCallbackParams<typename Traits::ArgsTuple>;
 
-        std::string owner = ownerOverride.empty() ? Reflect::currentOwnerPluginName() : std::string(ownerOverride);
+        std::string owner = ownerOverride.empty() ? Reflect::CurrentOwnerPluginName() : std::string(ownerOverride);
         auto        topic = normalizeSubscribeTopic(rawTopic, owner, normalizeBare);
         if (!topic) {
-            return unexpected(std::move(topic).error());
+            return Unexpected(std::move(topic).error());
         }
 
         const auto id       = allocateSubscriptionId();
-        auto       activity = Reflect::acquirePluginActivity(owner);
+        auto       activity = Reflect::AcquirePluginActivity(owner);
         auto       slot     = std::make_shared<
                 Detail::CppCallbackSlot<Decayed, typename Split::PayloadTuple, typename Split::ContextParam>>(
                 id, priority, once, std::move(owner), std::move(activity), std::forward<Callback>(callback));
 
         auto added = addSlot(*topic, std::move(slot));
         if (!added) {
-            return unexpected(std::move(added).error());
+            return Unexpected(std::move(added).error());
         }
         return ScopedSubscription{*added};
     }
 
     template <Detail::IsEventTopic Topic, class PayloadRef>
     static auto emitKernelPayload(PayloadRef&& payload, const KernelPublishToken token) -> Expected<bool> {
-        std::array<NativeArg, 1> nativeArgs{Detail::makeNativeArg(std::forward<PayloadRef>(payload))};
+        std::array<NativeArg, 1> nativeArgs{Detail::MakeNativeArg(std::forward<PayloadRef>(payload))};
 
         auto materialize = [&payload](Reflect::MarshalContext& ctx) -> Expected<std::vector<Reflect::BridgeValue>> {
-            auto val = Reflect::toBridge(payload, ctx);
+            auto val = Reflect::ToBridge(payload, ctx);
             if (!val) {
-                return unexpected(std::move(val).error());
+                return Unexpected(std::move(val).error());
             }
             std::vector<Reflect::BridgeValue> out;
             out.push_back(std::move(*val));
@@ -604,9 +603,9 @@ private:
                 if (updated.empty()) {
                     return {};
                 }
-                auto converted = Reflect::fromBridge<typename Topic::Payload>(updated[0], ctx);
+                auto converted = Reflect::FromBridge<typename Topic::Payload>(updated[0], ctx);
                 if (!converted) {
-                    return unexpected(std::move(converted).error());
+                    return Unexpected(std::move(converted).error());
                 }
                 payload = std::move(*converted);
                 return {};
@@ -627,17 +626,17 @@ private:
     static auto
     emitArgsImpl(std::string_view rawTopic, bool cancellable, bool mutablePayload, bool normalizeBare, Args&&... args)
             -> Expected<bool> {
-        const std::string owner = Reflect::currentOwnerPluginName();
+        const std::string owner = Reflect::CurrentOwnerPluginName();
         auto              topic = normalizeEmitTopic(rawTopic, owner, normalizeBare);
         if (!topic) {
-            return unexpected(std::move(topic).error());
+            return Unexpected(std::move(topic).error());
         }
 
-        std::array<NativeArg, sizeof...(Args)> nativeArgs{Detail::makeNativeArg(std::forward<Args>(args))...};
+        std::array<NativeArg, sizeof...(Args)> nativeArgs{Detail::MakeNativeArg(std::forward<Args>(args))...};
         auto                                   argRefs = std::forward_as_tuple(std::forward<Args>(args)...);
 
         auto materialize = [&argRefs](Reflect::MarshalContext& ctx) -> Expected<std::vector<Reflect::BridgeValue>> {
-            return std::apply([&ctx](const auto&... elems) { return Reflect::Detail::packBridgeArgs(ctx, elems...); },
+            return std::apply([&ctx](const auto&... elems) { return Reflect::Detail::PackBridgeArgs(ctx, elems...); },
                               argRefs);
         };
 
@@ -657,9 +656,9 @@ private:
                                     if constexpr (std::is_lvalue_reference_v<ElemRef> &&
                                                   !std::is_const_v<std::remove_reference_t<ElemRef>>) {
                                         using Clean    = std::remove_cvref_t<ElemRef>;
-                                        auto converted = Reflect::fromBridge<Clean>(updated[Is], ctx);
+                                        auto converted = Reflect::FromBridge<Clean>(updated[Is], ctx);
                                         if (!converted) {
-                                            err = Reflect::prependErrorPath(std::move(converted).error(),
+                                            err = Reflect::PrependErrorPath(std::move(converted).error(),
                                                                             "arg[" + std::to_string(Is) + "]");
                                             return;
                                         }
@@ -669,7 +668,7 @@ private:
                                 ...);
                     }(std::make_index_sequence<sizeof...(Args)>{});
                     if (err) {
-                        return unexpected(*err);
+                        return Unexpected(*err);
                     }
                     return {};
                 };

@@ -1,4 +1,5 @@
 #pragma once
+
 #include <cstddef>
 #include <memory>
 #include <optional>
@@ -27,10 +28,9 @@ class PluginLoader;
 
 class CloverNT_API PluginManager {
 public:
+    PluginManager()                                = delete;
     PluginManager(PluginManager const&)            = delete;
     PluginManager& operator=(PluginManager const&) = delete;
-
-    [[nodiscard]] static auto getInstance() -> PluginManager&;
 
     [[nodiscard]] static auto getPlugin(std::string_view name) -> std::shared_ptr<Plugin>;
     [[nodiscard]] static auto currentPlugin() -> std::shared_ptr<Plugin>;
@@ -50,10 +50,6 @@ public:
 
     [[nodiscard]] static auto registerLoader(std::shared_ptr<PluginLoader> loader) -> Expected<void>;
     [[nodiscard]] static auto unregisterLoader(std::string_view id) -> Expected<void>;
-
-private:
-    PluginManager();
-    ~PluginManager();
 };
 
 } // namespace CloverNT::Plugin

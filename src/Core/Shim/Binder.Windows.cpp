@@ -1,8 +1,8 @@
 #include <CloverNT/API/Logger.hpp>
 #include <CloverNT/API/Shim/Shim.hpp>
-#include <CloverNT/Core/Shim.hpp>
 #include <CloverNT/Core/Utils/CoreLogger.hpp>
 #include <CloverNT/Core/Utils/System.hpp>
+#include <CloverNT/Core/Shim/Internal.hpp>
 
 #include <Mortis/Process.hpp>
 
@@ -20,11 +20,11 @@ namespace CloverNT::Core::Shim {
 
 namespace {
 
-    auto logger() -> Logger& {
-        return coreLogger();
+    auto GetLogger() -> Logger& {
+        return CoreLogger();
     }
 
-    [[nodiscard]] bool isStrictEnvEnabled() noexcept {
+    [[nodiscard]] bool IsStrictEnvEnabled() noexcept {
         char*  value = nullptr;
         size_t len   = 0;
         if (_dupenv_s(&value, &len, "CLOVERNT_SHIM_STRICT") != 0 || value == nullptr) {
@@ -36,17 +36,17 @@ namespace {
         return strict;
     }
 
-    [[nodiscard]] bool writeSlotPointer(ULONG_PTR* const slot, void* const target) noexcept {
+    [[nodiscard]] bool WriteSlotPointer(ULONG_PTR* const slot, void* const target) noexcept {
         return Mortis::Process::Write(reinterpret_cast<std::uintptr_t>(slot), reinterpret_cast<ULONG_PTR>(target))
                 .has_value();
     }
 
-    FARPROC WINAPI delayFailureHook(const unsigned dliNotify, PDelayLoadInfo pdli) {
+    FARPROC WINAPI DelayFailureHook(const unsigned dliNotify, PDelayLoadInfo pdli) {
         if (pdli == nullptr) {
             return nullptr;
         }
         const char* const dll = pdli->szDll != nullptr ? pdli->szDll : "<unknown-dll>";
-        if (!isManagedImportModule(dll)) {
+        if (!IsManagedImportModule(dll)) {
             return nullptr;
         }
 
@@ -58,45 +58,45 @@ namespace {
         }
 
         if (const char* const sym = pdli->dlp.fImportByName ? pdli->dlp.szProcName : nullptr; sym != nullptr) {
-            CloverNT::Shim::refreshExports();
-            if (const auto res = CloverNT::Shim::lookup(sym); res) {
+            CloverNT::Shim::RefreshExports();
+            if (const auto res = CloverNT::Shim::Lookup(sym); res) {
                 if (res.kind != CloverNT::Shim::ResolutionKind::Direct) {
-                    logger().info("CloverNT::Shim resolved delay-import {} -> {}",
-                                  CloverNT::Shim::demangle(sym),
-                                  res.matchedSymbol);
+                    GetLogger().info("CloverNT::Shim resolved delay-import {} -> {}",
+                                     CloverNT::Shim::Demangle(sym),
+                                     res.matchedSymbol);
                 }
                 return reinterpret_cast<FARPROC>(res.address);
             }
-            return reinterpret_cast<FARPROC>(allocateTripwire("CloverCore", dll, sym));
+            return reinterpret_cast<FARPROC>(AllocateTripwire("CloverCore", dll, sym));
         }
-        return reinterpret_cast<FARPROC>(allocateTripwire("CloverCore", dll, "<ordinal-import>"));
+        return reinterpret_cast<FARPROC>(AllocateTripwire("CloverCore", dll, "<ordinal-import>"));
     }
 
 } // namespace
 
-extern "C" const PfnDliHook __pfnDliFailureHook2 = &delayFailureHook; // NOLINT
+extern "C" const PfnDliHook __pfnDliFailureHook2 = &DelayFailureHook; // NOLINT
 
-auto bindPlatformModule(ModuleHandle module, CloverNT::Shim::BindOptions const& options)
+auto BindPlatformModule(ModuleHandle module, CloverNT::Shim::BindOptions const& options)
         -> Expected<CloverNT::Shim::BindReport> {
     if (module == nullptr) {
         module = Utils::System::GetCurrentModuleHandle();
     }
     if (module == nullptr) {
-        return unexpected(
+        return Unexpected(
                 ErrorCategory::DynamicLibrary, CommonErrorCode::InvalidArgument, "target module handle is null");
     }
 
-    CloverNT::Shim::refreshExports();
+    CloverNT::Shim::RefreshExports();
 
     const auto  base = reinterpret_cast<std::uintptr_t>(module);
     const auto* dos  = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
     if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0) {
-        return unexpected(ErrorCategory::DynamicLibrary, CommonErrorCode::ParseFailed, "invalid PE DOS header");
+        return Unexpected(ErrorCategory::DynamicLibrary, CommonErrorCode::ParseFailed, "invalid PE DOS header");
     }
 
     const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + static_cast<std::uintptr_t>(dos->e_lfanew));
     if (nt->Signature != IMAGE_NT_SIGNATURE || nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR_MAGIC) {
-        return unexpected(ErrorCategory::DynamicLibrary, CommonErrorCode::ParseFailed, "invalid PE NT headers");
+        return Unexpected(ErrorCategory::DynamicLibrary, CommonErrorCode::ParseFailed, "invalid PE NT headers");
     }
 
     CloverNT::Shim::BindReport report{};
@@ -113,14 +113,14 @@ auto bindPlatformModule(ModuleHandle module, CloverNT::Shim::BindOptions const& 
             };
 
             const auto* dllName = reinterpret_cast<const char*>(toVa(desc->DllNameRVA));
-            if (dllName == nullptr || !isManagedImportModule(dllName)) {
+            if (dllName == nullptr || !IsManagedImportModule(dllName)) {
                 continue;
             }
 
             if (const HMODULE hostDll = GetModuleHandleA(dllName); hostDll != nullptr && desc->ModuleHandleRVA != 0) {
                 if (auto* const modSlot = reinterpret_cast<HMODULE*>(toVa(desc->ModuleHandleRVA));
                     modSlot != nullptr && *modSlot == nullptr) {
-                    (void) writeSlotPointer(reinterpret_cast<ULONG_PTR*>(modSlot), hostDll);
+                    (void) WriteSlotPointer(reinterpret_cast<ULONG_PTR*>(modSlot), hostDll);
                 }
             }
 
@@ -140,9 +140,9 @@ auto bindPlatformModule(ModuleHandle module, CloverNT::Shim::BindOptions const& 
                     continue;
                 }
                 const std::string_view symName(importByName->Name);
-                if (const auto res = CloverNT::Shim::lookup(symName); res) {
-                    if (!writeSlotPointer(&iatThunk->u1.Function, res.address)) {
-                        return unexpected(ErrorCategory::Memory,
+                if (const auto res = CloverNT::Shim::Lookup(symName); res) {
+                    if (!WriteSlotPointer(&iatThunk->u1.Function, res.address)) {
+                        return Unexpected(ErrorCategory::Memory,
                                           CommonErrorCode::OperationFailed,
                                           "failed to update delay-import IAT slot for " + std::string(symName));
                     }
@@ -150,19 +150,19 @@ auto bindPlatformModule(ModuleHandle module, CloverNT::Shim::BindOptions const& 
                         ++report.directCount;
                     } else {
                         ++report.shimmedCount;
-                        logger().info("CloverNT::Shim [{}]: shimmed {} -> {}",
-                                      label,
-                                      CloverNT::Shim::demangle(symName),
-                                      CloverNT::Shim::demangle(res.matchedSymbol));
+                        GetLogger().info("CloverNT::Shim [{}]: shimmed {} -> {}",
+                                         label,
+                                         CloverNT::Shim::Demangle(symName),
+                                         CloverNT::Shim::Demangle(res.matchedSymbol));
                     }
                     continue;
                 }
 
-                std::string decoded = CloverNT::Shim::demangle(symName);
-                auto        cands   = findOverloadCandidates(symName);
-                logger().warn("CloverNT::Shim [{}]: unresolved symbol {} ({})", label, decoded, symName);
+                std::string decoded = CloverNT::Shim::Demangle(symName);
+                auto        cands   = FindOverloadCandidates(symName);
+                GetLogger().warn("CloverNT::Shim [{}]: unresolved symbol {} ({})", label, decoded, symName);
                 for (const auto& cand: cands) {
-                    logger().warn("    candidate in runtime: {}", cand);
+                    GetLogger().warn("    candidate in runtime: {}", cand);
                 }
                 report.unresolved.push_back(CloverNT::Shim::UnresolvedEntry{
                         .importModule = dllName,
@@ -172,15 +172,15 @@ auto bindPlatformModule(ModuleHandle module, CloverNT::Shim::BindOptions const& 
                 });
 
                 if (options.installTripwire) {
-                    void* const tripwire = allocateTripwire(label, dllName, symName);
-                    (void) writeSlotPointer(&iatThunk->u1.Function, tripwire);
+                    void* const tripwire = AllocateTripwire(label, dllName, symName);
+                    (void) WriteSlotPointer(&iatThunk->u1.Function, tripwire);
                 }
             }
         }
     }
 
-    if ((options.strict || isStrictEnvEnabled()) && !report.ok()) {
-        return unexpected(ErrorCategory::DynamicLibrary,
+    if ((options.strict || IsStrictEnvEnabled()) && !report.ok()) {
+        return Unexpected(ErrorCategory::DynamicLibrary,
                           CommonErrorCode::NotFound,
                           std::string(label) + " has " + std::to_string(report.unresolved.size()) +
                                   " unresolved V8/Node symbol(s) under strict mode");

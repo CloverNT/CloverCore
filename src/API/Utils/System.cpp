@@ -7,7 +7,7 @@ namespace CloverNT::Utils::System {
 
 namespace {
 
-    auto normalizePath(std::filesystem::path const& path) -> std::filesystem::path {
+    auto NormalizePath(std::filesystem::path const& path) -> std::filesystem::path {
         std::error_code ec;
         const auto      canonical = std::filesystem::weakly_canonical(path, ec);
         if (!ec) {
@@ -21,8 +21,8 @@ namespace {
 } // namespace
 
 bool IsPathInside(std::filesystem::path const& child, std::filesystem::path const& parent) {
-    auto normalizedChild  = normalizePath(child);
-    auto normalizedParent = normalizePath(parent);
+    auto normalizedChild  = NormalizePath(child);
+    auto normalizedParent = NormalizePath(parent);
 
     if (normalizedChild.has_relative_path() && normalizedChild.filename().empty()) {
         normalizedChild = normalizedChild.parent_path();

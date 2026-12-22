@@ -1,5 +1,5 @@
-#include <CloverNT/API/Nt/Packet.hpp>
 #include <CloverNT/Core/Bindings/PacketBinding.hpp>
+#include <CloverNT/Nt/Packet.hpp>
 
 #include <chrono>
 #include <cstdint>
@@ -7,10 +7,10 @@
 #include <string>
 #include <vector>
 
-namespace CloverNT::Core::Modules::bridge {
+namespace CloverNT::Core::Bindings {
 namespace {
 
-    auto clampTimeout(const double timeoutMs) -> std::chrono::milliseconds {
+    auto ClampTimeout(const double timeoutMs) -> std::chrono::milliseconds {
         if (!(timeoutMs > 0.0)) {
             return Nt::kDefaultTimeout;
         }
@@ -20,60 +20,60 @@ namespace {
 } // namespace
 
 bool PacketApi::ready() const {
-    return Nt::ready();
+    return Nt::Ready();
 }
 
 bool PacketApi::guardAvailable() const {
-    return Nt::guardAvailable();
+    return Nt::GuardAvailable();
 }
 
 auto PacketApi::lockedFamilies() const -> std::uint32_t {
-    return Nt::lockedFamilies();
+    return Nt::LockedFamilies();
 }
 
 bool PacketApi::packetLocked() const {
-    return Nt::packetLocked();
+    return Nt::PacketLocked();
 }
 
 bool PacketApi::credentialLocked() const {
-    return Nt::credentialLocked();
+    return Nt::CredentialLocked();
 }
 
 auto PacketApi::patchGuardState() const -> std::uint32_t {
-    return Nt::patchGuardState();
+    return Nt::PatchGuardState();
 }
 
 bool PacketApi::patchGuardActive() const {
-    return Nt::patchGuardActive();
+    return Nt::PatchGuardActive();
 }
 
 bool PacketApi::patchGuardEnabledNext() const {
-    return Nt::patchGuardEnabledNext();
+    return Nt::PatchGuardEnabledNext();
 }
 
 bool PacketApi::patchGuardRestartPending() const {
-    return Nt::patchGuardRestartPending();
+    return Nt::PatchGuardRestartPending();
 }
 
 auto PacketApi::credential() const -> std::optional<Nt::Credential> {
-    return Nt::credential();
+    return Nt::GetCredential();
 }
 
 auto PacketApi::send(std::string command, std::vector<std::uint8_t> body) const -> std::optional<std::uint32_t> {
-    return Nt::send(command, body);
+    return Nt::Send(command, body);
 }
 
 auto PacketApi::call(std::string command, std::vector<std::uint8_t> body, const double timeoutMs) const
         -> std::optional<Nt::Packet> {
-    return Nt::call(command, body, clampTimeout(timeoutMs));
+    return Nt::Call(command, body, ClampTimeout(timeoutMs));
 }
 
 auto PacketApi::receive(std::string command, const double timeoutMs) const -> std::optional<Nt::Packet> {
-    return Nt::receive(command, clampTimeout(timeoutMs));
+    return Nt::Receive(command, ClampTimeout(timeoutMs));
 }
 
 auto PacketApi::receiveSeq(const double seq, const double timeoutMs) const -> std::optional<Nt::Packet> {
-    return Nt::receive(static_cast<std::uint32_t>(seq), clampTimeout(timeoutMs));
+    return Nt::Receive(static_cast<std::uint32_t>(seq), ClampTimeout(timeoutMs));
 }
 
-} // namespace CloverNT::Core::Modules::bridge
+} // namespace CloverNT::Core::Bindings

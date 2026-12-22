@@ -1,5 +1,5 @@
 import type { AddressInfo, Socket } from "node:net";
-import type { ActiveJsUnit, DebugBridgeNamespaceInfo, DebugLogRecord } from "../src/main/binding";
+import type { ActiveJsUnit, DebugBridgeNamespaceInfo, DebugLogRecord } from "../packages/main/src/binding";
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
 import { createHash, randomBytes } from "node:crypto";

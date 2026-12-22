@@ -1,5 +1,5 @@
-export { createBridgeStreamRouter } from "../../src/debug/bridge-stream-router";
-export * from "../../src/debug/codec";
-export * from "../../src/debug/config";
-export * from "../../src/debug/controller";
-export * from "../../src/shared/remote-debug";
+export * from "../../packages/debug/src/codec";
+export * from "../../packages/debug/src/config";
+export * from "../../packages/debug/src/controller";
+export { createBridgeStreamRouter } from "../../packages/main/src/bridge-stream-router";
+export * from "../../packages/protocol/src/remote-debug";

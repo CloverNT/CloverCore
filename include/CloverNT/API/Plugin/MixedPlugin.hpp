@@ -1,4 +1,5 @@
 #pragma once
+
 #include <filesystem>
 #include <memory>
 #include <span>
@@ -8,10 +9,6 @@
 #include <CloverNT/API/Plugin/JsPlugin.hpp>
 #include <CloverNT/API/Plugin/NativePlugin.hpp>
 #include <CloverNT/API/Plugin/Plugin.hpp>
-
-namespace CloverNT::Core::Modules {
-class PluginRuntime;
-} // namespace CloverNT::Core::Modules
 
 namespace CloverNT::Plugin {
 
@@ -30,7 +27,7 @@ private:
     std::vector<PluginPtr> mSubPlugins;
 
     friend class PluginManager;
-    friend class Core::Modules::PluginRuntime;
+    friend struct Detail::PluginAccess;
 };
 
 using MixedPluginPtr = std::shared_ptr<MixedPlugin>;

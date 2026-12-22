@@ -1,4 +1,5 @@
 #pragma once
+
 #include <CloverNT/Core/Bindings/Common.hpp>
 
 #include <optional>
@@ -6,7 +7,7 @@
 #include <utility>
 #include <variant>
 
-namespace CloverNT::Core::Modules::bridge {
+namespace CloverNT::Core::Bindings {
 
 struct BridgeExposeOptionsDto {
     std::optional<JsVisibility> visibility;
@@ -37,7 +38,7 @@ struct BridgeSharedMemoryOptionsDto {
 
 class BridgePeerApi : public Alka::Trackable {
 public:
-    BridgePeerApi(JsRuntime::State* state, std::string callerOwner, std::string targetPlugin) noexcept
+    BridgePeerApi(JsHost::JsRuntimeState* state, std::string callerOwner, std::string targetPlugin) noexcept
         : mState(state), mCallerOwner(std::move(callerOwner)), mTargetPlugin(std::move(targetPlugin)) {}
 
     [[nodiscard]] bool has(std::string name) const;
@@ -60,14 +61,14 @@ public:
             -> JsSharedArrayBuffer;
 
 private:
-    JsRuntime::State* mState;
-    std::string       mCallerOwner;
-    std::string       mTargetPlugin;
+    JsHost::JsRuntimeState* mState;
+    std::string             mCallerOwner;
+    std::string             mTargetPlugin;
 };
 
 class BridgeApi : public Alka::Trackable {
 public:
-    BridgeApi(JsRuntime::State* state, std::string ownerName) noexcept
+    BridgeApi(JsHost::JsRuntimeState* state, std::string ownerName) noexcept
         : mState(state), mOwnerName(std::move(ownerName)) {}
 
     void               expose(const Alka::CallInfo&                 call,
@@ -106,24 +107,24 @@ public:
     [[nodiscard]] auto peer(std::string pluginName) -> BridgePeerApi*;
 
 private:
-    JsRuntime::State* mState;
-    std::string       mOwnerName;
+    JsHost::JsRuntimeState* mState;
+    std::string             mOwnerName;
 };
 
-} // namespace CloverNT::Core::Modules::bridge
+} // namespace CloverNT::Core::Bindings
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::BridgeExposeOptionsDto>
-    : Record<CloverNT::Core::Modules::bridge::BridgeExposeOptionsDto, "BridgeExposeOptions"> {
-    using T                       = CloverNT::Core::Modules::bridge::BridgeExposeOptionsDto;
+struct Alka::Bind<CloverNT::Core::Bindings::BridgeExposeOptionsDto>
+    : Record<CloverNT::Core::Bindings::BridgeExposeOptionsDto, "BridgeExposeOptions"> {
+    using T                       = CloverNT::Core::Bindings::BridgeExposeOptionsDto;
     static constexpr auto doc     = "Options for exposing a value or service on CloverNT Bridge.";
     static constexpr auto members = Alka::members(Alka::prop<&T::visibility>(), Alka::prop<&T::overwrite>());
 };
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::BridgeHandleOptionsDto>
-    : Record<CloverNT::Core::Modules::bridge::BridgeHandleOptionsDto, "BridgeHandleOptions"> {
-    using T                       = CloverNT::Core::Modules::bridge::BridgeHandleOptionsDto;
+struct Alka::Bind<CloverNT::Core::Bindings::BridgeHandleOptionsDto>
+    : Record<CloverNT::Core::Bindings::BridgeHandleOptionsDto, "BridgeHandleOptions"> {
+    using T                       = CloverNT::Core::Bindings::BridgeHandleOptionsDto;
     static constexpr auto doc     = "Options for registering an RPC endpoint on CloverNT Bridge.";
     static constexpr auto members = Alka::members(Alka::prop<&T::visibility>(),
                                                   Alka::prop<&T::exposure>(),
@@ -133,9 +134,9 @@ struct Alka::Bind<CloverNT::Core::Modules::bridge::BridgeHandleOptionsDto>
 };
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::BridgeStreamOptionsDto>
-    : Record<CloverNT::Core::Modules::bridge::BridgeStreamOptionsDto, "BridgeStreamOptions"> {
-    using T                       = CloverNT::Core::Modules::bridge::BridgeStreamOptionsDto;
+struct Alka::Bind<CloverNT::Core::Bindings::BridgeStreamOptionsDto>
+    : Record<CloverNT::Core::Bindings::BridgeStreamOptionsDto, "BridgeStreamOptions"> {
+    using T                       = CloverNT::Core::Bindings::BridgeStreamOptionsDto;
     static constexpr auto doc     = "Options for creating a bounded MPSC stream on CloverNT Bridge.";
     static constexpr auto members = Alka::members(Alka::prop<&T::visibility>(),
                                                   Alka::prop<&T::exposure>(),
@@ -146,17 +147,17 @@ struct Alka::Bind<CloverNT::Core::Modules::bridge::BridgeStreamOptionsDto>
 };
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::BridgeSharedMemoryOptionsDto>
-    : Record<CloverNT::Core::Modules::bridge::BridgeSharedMemoryOptionsDto, "BridgeSharedMemoryOptions"> {
-    using T                       = CloverNT::Core::Modules::bridge::BridgeSharedMemoryOptionsDto;
+struct Alka::Bind<CloverNT::Core::Bindings::BridgeSharedMemoryOptionsDto>
+    : Record<CloverNT::Core::Bindings::BridgeSharedMemoryOptionsDto, "BridgeSharedMemoryOptions"> {
+    using T                       = CloverNT::Core::Bindings::BridgeSharedMemoryOptionsDto;
     static constexpr auto doc     = "Options for opening or creating named shared memory on CloverNT Bridge.";
     static constexpr auto members = Alka::members(Alka::prop<&T::visibility>(), Alka::prop<&T::create>());
 };
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::BridgePeerApi>
-    : Class<CloverNT::Core::Modules::bridge::BridgePeerApi, "BridgePeer"> {
-    using P                   = CloverNT::Core::Modules::bridge::BridgePeerApi;
+struct Alka::Bind<CloverNT::Core::Bindings::BridgePeerApi>
+    : Class<CloverNT::Core::Bindings::BridgePeerApi, "BridgePeer"> {
+    using P                   = CloverNT::Core::Bindings::BridgePeerApi;
     static constexpr auto doc = "Cross-plugin Bridge handle scoped to a target plugin's public namespace.";
     static constexpr auto members =
             Alka::members(Alka::method<&P::has>(arg("name")),
@@ -172,9 +173,8 @@ struct Alka::Bind<CloverNT::Core::Modules::bridge::BridgePeerApi>
 };
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::BridgeApi>
-    : Class<CloverNT::Core::Modules::bridge::BridgeApi, "Bridge"> {
-    using B = CloverNT::Core::Modules::bridge::BridgeApi;
+struct Alka::Bind<CloverNT::Core::Bindings::BridgeApi> : Class<CloverNT::Core::Bindings::BridgeApi, "Bridge"> {
+    using B = CloverNT::Core::Bindings::BridgeApi;
     static constexpr auto doc =
             "High-performance C++ <-> JS data transport, RPC, bounded MPSC streams, and SharedArrayBuffer bridge.";
     static constexpr auto members =

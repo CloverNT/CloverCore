@@ -1,28 +1,31 @@
 #include <CloverNT/API/Memory/Hook.hpp>
 #include <CloverNT/API/Memory/Memory.hpp>
-#include <CloverNT/Core/Modules/HookRuntime.hpp>
-#include <CloverNT/Core/Modules/Manager.hpp>
+#include <CloverNT/Core/Subsystems/HookRuntime.hpp>
+#include <CloverNT/Core/Subsystems/SubsystemManager.hpp>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
+#include <Mortis/Hook/ThreadFreezer.hpp>
 #include <Mortis/MemoryScanner.hpp>
 #include <Mortis/Process.hpp>
 
 namespace CloverNT::Memory {
 namespace {
 
-    [[nodiscard]] auto hookRuntime() -> Expected<Core::Modules::ModuleRef<Core::Modules::HookRuntime>> {
-        return Core::Modules::Manager::getInstance().requireModule<Core::Modules::HookRuntime>();
+    [[nodiscard]] auto RequireHookRuntime() -> Expected<Core::Subsystems::SubsystemRef<Core::Subsystems::HookRuntime>> {
+        return Core::Subsystems::SubsystemManager::getInstance().requireSubsystem<Core::Subsystems::HookRuntime>();
     }
 
-    [[nodiscard]] auto toErrorCode(const Mortis::ErrorCode code) noexcept -> ErrorCode {
+    [[nodiscard]] auto ToErrorCode(const Mortis::ErrorCode code) noexcept -> ErrorCode {
         switch (code) {
         case Mortis::ErrorCode::MemoryNotReadable:
             return ErrorCode::MemoryNotReadable;
@@ -48,49 +51,37 @@ namespace {
         }
     }
 
-    [[nodiscard]] auto fromMortis(Mortis::Result<void> const& result) -> Expected<void> {
+    [[nodiscard]] auto FromMortis(Mortis::Result<void> const& result) -> Expected<void> {
         if (result) {
             return {};
         }
-        return unexpected(makeMemoryError(toErrorCode(result.code()), result.error()));
+        return Unexpected(MakeMemoryError(ToErrorCode(result.code()), result.error()));
     }
 
-    [[nodiscard]] auto toMortis(MemoryProtection const protection) noexcept -> Mortis::MemoryProtection {
+    [[nodiscard]] auto ToMortis(MemoryProtection const protection) noexcept -> Mortis::MemoryProtection {
         return static_cast<Mortis::MemoryProtection>(std::to_underlying(protection));
     }
 
-    [[nodiscard]] auto fromMortis(Mortis::MemoryProtection const protection) noexcept -> MemoryProtection {
+    [[nodiscard]] auto FromMortis(Mortis::MemoryProtection const protection) noexcept -> MemoryProtection {
         return static_cast<MemoryProtection>(std::to_underlying(protection));
     }
 
-    [[nodiscard]] auto toMortis(ScanAlignment const alignment) noexcept -> Mortis::ScanAlignment {
+    [[nodiscard]] auto ToMortis(ScanAlignment const alignment) noexcept -> Mortis::ScanAlignment {
         return static_cast<Mortis::ScanAlignment>(std::to_underlying(alignment));
     }
 
-    [[nodiscard]] auto toMortis(ScanHint const hint) noexcept -> Mortis::ScanHint {
+    [[nodiscard]] auto ToMortis(ScanHint const hint) noexcept -> Mortis::ScanHint {
         return static_cast<Mortis::ScanHint>(std::to_underlying(hint));
     }
 
-    [[nodiscard]] auto toMortis(ScanOptions const options) noexcept -> Mortis::ScanOptions {
+    [[nodiscard]] auto ToMortis(ScanOptions const options) noexcept -> Mortis::ScanOptions {
         return Mortis::ScanOptions{
-                .alignment = toMortis(options.alignment),
-                .hints     = toMortis(options.hints),
+                .alignment = ToMortis(options.alignment),
+                .hints     = ToMortis(options.hints),
         };
     }
 
-    [[nodiscard]] auto toMortis(Signature const& signature) -> Mortis::Signature {
-        std::vector<Mortis::SignatureElement> elements;
-        elements.reserve(signature.size());
-        for (const auto& [value, mask]: signature.elements()) {
-            elements.push_back(Mortis::SignatureElement{
-                    .value = value,
-                    .mask  = mask,
-            });
-        }
-        return Mortis::Signature(std::move(elements));
-    }
-
-    [[nodiscard]] auto toMortis(SignatureView signature) -> std::vector<Mortis::SignatureElement> {
+    [[nodiscard]] auto ToMortis(SignatureView const signature) -> std::vector<Mortis::SignatureElement> {
         std::vector<Mortis::SignatureElement> elements;
         elements.reserve(signature.size());
         for (const auto& [value, mask]: signature) {
@@ -102,7 +93,7 @@ namespace {
         return elements;
     }
 
-    [[nodiscard]] auto fromMortis(Mortis::Signature const& signature) -> Signature {
+    [[nodiscard]] auto FromMortis(Mortis::Signature const& signature) -> Signature {
         std::vector<SignatureElement> elements;
         elements.reserve(signature.size());
         for (const auto& [value, mask]: signature) {
@@ -114,15 +105,24 @@ namespace {
         return Signature(std::move(elements));
     }
 
-    [[nodiscard]] auto fromMortis(const Mortis::ScanResult result) noexcept -> ScanResult {
+    [[nodiscard]] auto FromMortis(const Mortis::ScanResult result) noexcept -> ScanResult {
         return ScanResult(result.get());
     }
 
-    [[nodiscard]] auto fromMortis(Mortis::Module const& module) -> Module {
+    [[nodiscard]] auto FromMortis(std::vector<Mortis::ScanResult> const& mortisResults) -> std::vector<ScanResult> {
+        std::vector<ScanResult> results;
+        results.reserve(mortisResults.size());
+        for (const auto& result: mortisResults) {
+            results.emplace_back(FromMortis(result));
+        }
+        return results;
+    }
+
+    [[nodiscard]] auto FromMortis(Mortis::Module const& module) -> Module {
         return {module.name(), module.base(), module.size()};
     }
 
-    [[nodiscard]] auto toMortis(Module const& module) -> Mortis::Module {
+    [[nodiscard]] auto ToMortis(Module const& module) -> Mortis::Module {
         return {module.name(), module.base(), module.size()};
     }
 
@@ -148,25 +148,25 @@ bool Module::contains(const Address address) const noexcept {
 }
 
 auto Module::findExport(const std::string_view symbolName) const -> Expected<Address> {
-    auto result = toMortis(*this).findExport(symbolName);
+    auto result = ToMortis(*this).findExport(symbolName);
     if (!result) {
-        return unexpected(makeMemoryError(ErrorCode::ImportNotFound, "Export not found: " + std::string(symbolName)));
+        return Unexpected(MakeMemoryError(ErrorCode::ImportNotFound, "Export not found: " + std::string(symbolName)));
     }
     return *result;
 }
 
 auto Module::enumerateExports() const -> std::vector<std::pair<std::string, Address>> {
     std::vector<std::pair<std::string, Address>> result;
-    for (auto&& [name, address]: toMortis(*this).enumerateExports()) {
+    for (auto&& [name, address]: ToMortis(*this).enumerateExports()) {
         result.emplace_back(name, address);
     }
     return result;
 }
 
 auto Module::findSection(const std::string_view sectionName) const -> Expected<std::pair<Address, std::size_t>> {
-    auto result = toMortis(*this).findSection(sectionName);
+    auto result = ToMortis(*this).findSection(sectionName);
     if (!result) {
-        return unexpected(makeMemoryError(ErrorCode::ModuleNotFound, "Section not found: " + std::string(sectionName)));
+        return Unexpected(MakeMemoryError(ErrorCode::ModuleNotFound, "Section not found: " + std::string(sectionName)));
     }
     return *result;
 }
@@ -181,12 +181,12 @@ auto Signature::size() const noexcept -> std::size_t {
     return mElements.size();
 }
 
-auto Signature::elements() const noexcept -> std::span<SignatureElement const> {
+auto Signature::elements() const noexcept -> SignatureView {
     return mElements;
 }
 
 auto Signature::toString() const -> std::string {
-    return toMortis(*this).toString();
+    return Mortis::Signature(ToMortis(SignatureView{mElements})).toString();
 }
 
 PatchHandle::PatchHandle(const ResourceId id) noexcept : mId(id) {}
@@ -218,22 +218,22 @@ auto PatchHandle::id() const noexcept -> ResourceId {
 }
 
 bool PatchHandle::isApplied() const {
-    const auto runtime = hookRuntime();
+    const auto runtime = RequireHookRuntime();
     return runtime && runtime->get().isResourceEnabled(mId);
 }
 
 auto PatchHandle::apply() const -> Expected<void> {
-    const auto runtime = hookRuntime();
+    const auto runtime = RequireHookRuntime();
     if (!runtime) {
-        return unexpected(runtime.error());
+        return Unexpected(runtime.error());
     }
     return runtime->get().enableResource(mId);
 }
 
 auto PatchHandle::restore() const -> Expected<void> {
-    const auto runtime = hookRuntime();
+    const auto runtime = RequireHookRuntime();
     if (!runtime) {
-        return unexpected(runtime.error());
+        return Unexpected(runtime.error());
     }
     return runtime->get().disableResource(mId);
 }
@@ -243,257 +243,170 @@ auto PatchHandle::remove() -> Expected<void> {
         return {};
     }
 
-    auto runtime = hookRuntime();
+    auto runtime = RequireHookRuntime();
     if (!runtime) {
-        return unexpected(runtime.error());
+        return Unexpected(runtime.error());
     }
 
     if (auto removed = runtime->get().removeResource(mId); !removed) {
-        return unexpected(removed.error());
+        return Unexpected(removed.error());
     }
 
     mId = 0;
     return {};
 }
 
-auto findModule(const std::string_view moduleName) -> Expected<Module> {
+auto FindModule(const std::string_view moduleName) -> Expected<Module> {
     const auto module = Mortis::Process::FindModule(moduleName);
     if (!module) {
-        return unexpected(makeMemoryError(ErrorCode::ModuleNotFound, "Module not found: " + std::string(moduleName)));
+        return Unexpected(MakeMemoryError(ErrorCode::ModuleNotFound, "Module not found: " + std::string(moduleName)));
     }
-    return fromMortis(*module);
+    return FromMortis(*module);
 }
 
-auto enumerateModules() -> std::vector<Module> {
+auto EnumerateModules() -> std::vector<Module> {
     const auto          mortisModules = Mortis::Process::EnumerateModules();
     std::vector<Module> modules;
     modules.reserve(mortisModules.size());
     for (const auto& module: mortisModules) {
-        modules.emplace_back(fromMortis(module));
+        modules.emplace_back(FromMortis(module));
     }
     return modules;
 }
 
-auto readMemory(void* dest, const Address source, const std::size_t size) -> Expected<void> {
-    return fromMortis(Mortis::Process::ReadMemory(dest, source, size));
+auto ReadMemory(void* dest, const Address source, const std::size_t size) -> Expected<void> {
+    return FromMortis(Mortis::Process::ReadMemory(dest, source, size));
 }
 
-auto writeMemory(const Address dest, void const* source, const std::size_t size) -> Expected<void> {
-    return fromMortis(Mortis::Process::WriteMemory(dest, source, size));
+auto WriteMemory(const Address dest, void const* source, const std::size_t size) -> Expected<void> {
+    return FromMortis(Mortis::Process::WriteMemory(dest, source, size));
 }
 
-auto setProtection(const Address address, const std::size_t size, const MemoryProtection protection)
+auto SetProtection(const Address address, const std::size_t size, const MemoryProtection protection)
         -> Expected<MemoryProtection> {
-    const auto result = Mortis::Process::SetProtection(address, size, toMortis(protection));
+    const auto result = Mortis::Process::SetProtection(address, size, ToMortis(protection));
     if (!result) {
-        return unexpected(makeMemoryError(toErrorCode(result.code()), result.error()));
+        return Unexpected(MakeMemoryError(ToErrorCode(result.code()), result.error()));
     }
-    return fromMortis(result.value());
+    return FromMortis(result.value());
 }
 
-auto setProtectionRaw(const Address address, const std::size_t size, const MemoryProtection protection)
+auto SetProtectionRaw(const Address address, const std::size_t size, const MemoryProtection protection)
         -> Expected<void> {
-    return fromMortis(Mortis::Process::SetProtectionRaw(address, size, toMortis(protection)));
+    return FromMortis(Mortis::Process::SetProtectionRaw(address, size, ToMortis(protection)));
 }
 
-auto queryProtection(const Address address) -> Expected<MemoryProtection> {
+auto QueryProtection(const Address address) -> Expected<MemoryProtection> {
     const auto result = Mortis::Process::QueryProtection(address);
     if (!result) {
-        return unexpected(makeMemoryError(toErrorCode(result.code()), result.error()));
+        return Unexpected(MakeMemoryError(ToErrorCode(result.code()), result.error()));
     }
-    return fromMortis(result.value());
+    return FromMortis(result.value());
 }
 
-bool isReadable(const Address address, const std::size_t size) {
+bool IsReadable(const Address address, const std::size_t size) {
     return Mortis::Process::IsReadable(address, size);
 }
 
-bool isWritable(const Address address, const std::size_t size) {
+bool IsWritable(const Address address, const std::size_t size) {
     return Mortis::Process::IsWritable(address, size);
 }
 
-auto readBytes(const Address address, const std::size_t size) -> Expected<std::vector<std::uint8_t>> {
+auto ReadBytes(const Address address, const std::size_t size) -> Expected<std::vector<std::uint8_t>> {
     std::vector<std::uint8_t> bytes(size);
-    if (auto result = readMemory(bytes.data(), address, bytes.size()); !result) {
-        return unexpected(result.error());
+    if (auto result = ReadMemory(bytes.data(), address, bytes.size()); !result) {
+        return Unexpected(result.error());
     }
     return bytes;
 }
 
-auto writeBytes(const Address address, const std::span<std::uint8_t const> bytes) -> Expected<void> {
-    return writeMemory(address, bytes.data(), bytes.size());
+auto WriteBytes(const Address address, const std::span<std::uint8_t const> bytes) -> Expected<void> {
+    return WriteMemory(address, bytes.data(), bytes.size());
 }
 
-auto parseSignature(const std::string_view pattern) -> Expected<Signature> {
+auto ParseSignature(const std::string_view pattern) -> Expected<Signature> {
     const auto signature = Mortis::MemoryScanner::ParseSignature(pattern);
     if (!signature) {
-        return unexpected(
-                makeMemoryError(ErrorCode::InvalidArgument, "Invalid signature pattern: " + std::string(pattern)));
+        return Unexpected(
+                MakeMemoryError(ErrorCode::InvalidArgument, "Invalid signature pattern: " + std::string(pattern)));
     }
-    return fromMortis(*signature);
+    return FromMortis(*signature);
 }
 
-auto findFirst(const std::string_view moduleName, const std::string_view pattern, const ScanOptions options)
+auto FindFirst(const std::string_view moduleName, const std::string_view pattern, const ScanOptions options)
         -> ScanResult {
-    return fromMortis(Mortis::MemoryScanner::FindFirst(moduleName, pattern, toMortis(options)));
+    return FromMortis(Mortis::MemoryScanner::FindFirst(moduleName, pattern, ToMortis(options)));
 }
 
-auto findFirst(const Module& module, const std::string_view pattern, const ScanOptions options) -> ScanResult {
-    return fromMortis(Mortis::MemoryScanner::FindFirst(toMortis(module), pattern, toMortis(options)));
+auto FindFirst(const Module& module, const std::string_view pattern, const ScanOptions options) -> ScanResult {
+    return FromMortis(Mortis::MemoryScanner::FindFirst(ToMortis(module), pattern, ToMortis(options)));
 }
 
-auto findAll(const std::string_view moduleName, const std::string_view pattern, const ScanOptions options)
+auto FindAll(const std::string_view moduleName, const std::string_view pattern, const ScanOptions options)
         -> std::vector<ScanResult> {
-    const auto              mortisResults = Mortis::MemoryScanner::FindAll(moduleName, pattern, toMortis(options));
-    std::vector<ScanResult> results;
-    results.reserve(mortisResults.size());
-    for (const auto& result: mortisResults) {
-        results.emplace_back(fromMortis(result));
-    }
-    return results;
+    return FromMortis(Mortis::MemoryScanner::FindAll(moduleName, pattern, ToMortis(options)));
 }
 
-auto findAll(const Module& module, const std::string_view pattern, const ScanOptions options)
+auto FindAll(const Module& module, const std::string_view pattern, const ScanOptions options)
         -> std::vector<ScanResult> {
-    const auto mortisResults = Mortis::MemoryScanner::FindAll(toMortis(module), pattern, toMortis(options));
-    std::vector<ScanResult> results;
-    results.reserve(mortisResults.size());
-    for (const auto& result: mortisResults) {
-        results.emplace_back(fromMortis(result));
-    }
-    return results;
+    return FromMortis(Mortis::MemoryScanner::FindAll(ToMortis(module), pattern, ToMortis(options)));
 }
 
-auto findFirst(const std::string_view moduleName, const Signature& signature, const ScanOptions options) -> ScanResult {
-    auto mortisSignature = toMortis(signature);
-    return fromMortis(Mortis::MemoryScanner::FindFirst(moduleName, mortisSignature, toMortis(options)));
-}
-
-auto findFirst(const Module& module, const Signature& signature, const ScanOptions options) -> ScanResult {
-    auto mortisSignature = toMortis(signature);
-    return fromMortis(Mortis::MemoryScanner::FindFirst(toMortis(module), mortisSignature, toMortis(options)));
-}
-
-auto findAll(const std::string_view moduleName, Signature const& signature, const ScanOptions options)
-        -> std::vector<ScanResult> {
-    auto       mortisSignature = toMortis(signature);
-    const auto mortisResults   = Mortis::MemoryScanner::FindAll(moduleName, mortisSignature, toMortis(options));
-    std::vector<ScanResult> results;
-    results.reserve(mortisResults.size());
-    for (const auto& result: mortisResults) {
-        results.emplace_back(fromMortis(result));
-    }
-    return results;
-}
-
-auto findAll(Module const& module, Signature const& signature, const ScanOptions options) -> std::vector<ScanResult> {
-    auto       mortisSignature = toMortis(signature);
-    const auto mortisResults   = Mortis::MemoryScanner::FindAll(toMortis(module), mortisSignature, toMortis(options));
-    std::vector<ScanResult> results;
-    results.reserve(mortisResults.size());
-    for (const auto& result: mortisResults) {
-        results.emplace_back(fromMortis(result));
-    }
-    return results;
-}
-
-auto findFirstInSection(const std::string_view moduleName,
-                        const std::string_view sectionName,
-                        const Signature&       signature,
-                        const ScanOptions      options) -> ScanResult {
-    auto mortisSignature = toMortis(signature);
-    return fromMortis(
-            Mortis::MemoryScanner::FindInSection(moduleName, sectionName, mortisSignature, toMortis(options)));
-}
-
-auto findAllInSection(const std::string_view moduleName,
-                      const std::string_view sectionName,
-                      const Signature&       signature,
-                      const ScanOptions      options) -> std::vector<ScanResult> {
-    auto       mortisSignature = toMortis(signature);
-    const auto mortisResults =
-            Mortis::MemoryScanner::FindAllInSection(moduleName, sectionName, mortisSignature, toMortis(options));
-    std::vector<ScanResult> results;
-    results.reserve(mortisResults.size());
-    for (const auto result: mortisResults) {
-        results.emplace_back(fromMortis(result));
-    }
-    return results;
-}
-
-auto findFirst(const std::string_view moduleName, const SignatureView signature, const ScanOptions options)
+auto FindFirst(const std::string_view moduleName, const SignatureView signature, const ScanOptions options)
         -> ScanResult {
-    const auto mortisSignature = toMortis(signature);
-    return fromMortis(Mortis::MemoryScanner::FindFirst(moduleName, mortisSignature, toMortis(options)));
+    const auto mortisSignature = ToMortis(signature);
+    return FromMortis(Mortis::MemoryScanner::FindFirst(moduleName, mortisSignature, ToMortis(options)));
 }
 
-auto findFirst(const Module& module, const SignatureView signature, const ScanOptions options) -> ScanResult {
-    const auto mortisSignature = toMortis(signature);
-    return fromMortis(Mortis::MemoryScanner::FindFirst(toMortis(module), mortisSignature, toMortis(options)));
+auto FindFirst(const Module& module, const SignatureView signature, const ScanOptions options) -> ScanResult {
+    const auto mortisSignature = ToMortis(signature);
+    return FromMortis(Mortis::MemoryScanner::FindFirst(ToMortis(module), mortisSignature, ToMortis(options)));
 }
 
-auto findAll(const std::string_view moduleName, const SignatureView signature, const ScanOptions options)
+auto FindAll(const std::string_view moduleName, const SignatureView signature, const ScanOptions options)
         -> std::vector<ScanResult> {
-    const auto mortisSignature = toMortis(signature);
-    const auto mortisResults   = Mortis::MemoryScanner::FindAll(moduleName, mortisSignature, toMortis(options));
-    std::vector<ScanResult> results;
-    results.reserve(mortisResults.size());
-    for (const auto& result: mortisResults) {
-        results.emplace_back(fromMortis(result));
-    }
-    return results;
+    const auto mortisSignature = ToMortis(signature);
+    return FromMortis(Mortis::MemoryScanner::FindAll(moduleName, mortisSignature, ToMortis(options)));
 }
 
-auto findAll(const Module& module, const SignatureView signature, const ScanOptions options)
+auto FindAll(const Module& module, const SignatureView signature, const ScanOptions options)
         -> std::vector<ScanResult> {
-    const auto mortisSignature = toMortis(signature);
-    const auto mortisResults   = Mortis::MemoryScanner::FindAll(toMortis(module), mortisSignature, toMortis(options));
-    std::vector<ScanResult> results;
-    results.reserve(mortisResults.size());
-    for (const auto& result: mortisResults) {
-        results.emplace_back(fromMortis(result));
-    }
-    return results;
+    const auto mortisSignature = ToMortis(signature);
+    return FromMortis(Mortis::MemoryScanner::FindAll(ToMortis(module), mortisSignature, ToMortis(options)));
 }
 
-auto findFirstInSection(const std::string_view moduleName,
+auto FindFirstInSection(const std::string_view moduleName,
                         const std::string_view sectionName,
                         const SignatureView    signature,
                         const ScanOptions      options) -> ScanResult {
-    const auto mortisSignature = toMortis(signature);
-    return fromMortis(
-            Mortis::MemoryScanner::FindInSection(moduleName, sectionName, mortisSignature, toMortis(options)));
+    const auto mortisSignature = ToMortis(signature);
+    return FromMortis(
+            Mortis::MemoryScanner::FindInSection(moduleName, sectionName, mortisSignature, ToMortis(options)));
 }
 
-auto findAllInSection(const std::string_view moduleName,
+auto FindAllInSection(const std::string_view moduleName,
                       const std::string_view sectionName,
                       const SignatureView    signature,
                       const ScanOptions      options) -> std::vector<ScanResult> {
-    const auto mortisSignature = toMortis(signature);
-    const auto mortisResults =
-            Mortis::MemoryScanner::FindAllInSection(moduleName, sectionName, mortisSignature, toMortis(options));
-    std::vector<ScanResult> results;
-    results.reserve(mortisResults.size());
-    for (const auto result: mortisResults) {
-        results.emplace_back(fromMortis(result));
-    }
-    return results;
+    const auto mortisSignature = ToMortis(signature);
+    return FromMortis(
+            Mortis::MemoryScanner::FindAllInSection(moduleName, sectionName, mortisSignature, ToMortis(options)));
 }
 
-auto createPatch(const Address address, std::vector<std::uint8_t> bytes, const ResourceOptions& options)
+auto CreatePatch(const Address address, std::vector<std::uint8_t> bytes, const ResourceOptions& options)
         -> Expected<PatchHandle> {
-    auto runtime = hookRuntime();
+    auto runtime = RequireHookRuntime();
     if (!runtime) {
-        return unexpected(runtime.error());
+        return Unexpected(runtime.error());
     }
     return runtime->get().createPatch(address, std::move(bytes), options);
 }
 
-auto createNopPatch(const Address address, const std::size_t size, const ResourceOptions& options)
+auto CreateNopPatch(const Address address, const std::size_t size, const ResourceOptions& options)
         -> Expected<PatchHandle> {
-    auto runtime = hookRuntime();
+    auto runtime = RequireHookRuntime();
     if (!runtime) {
-        return unexpected(runtime.error());
+        return Unexpected(runtime.error());
     }
     return runtime->get().createNopPatch(address, size, options);
 }
@@ -502,20 +415,20 @@ namespace Detail {
 
     ResourcePayload::~ResourcePayload() = default;
 
-    auto createInlineHook(const Address                        target,
-                                             const Address                        detour,
-                                             const int                            priority,
-                                             void**                               originalSlot,
-                                             const std::weak_ptr<Plugin::Plugin>& owner,
-                                             std::shared_ptr<ResourcePayload>     payload) -> Expected<ResourceId> {
-        auto runtime = hookRuntime();
+    auto CreateInlineHook(const Address                        target,
+                          const Address                        detour,
+                          const int                            priority,
+                          void**                               originalSlot,
+                          const std::weak_ptr<Plugin::Plugin>& owner,
+                          std::shared_ptr<ResourcePayload>     payload) -> Expected<ResourceId> {
+        auto runtime = RequireHookRuntime();
         if (!runtime) {
-            return unexpected(runtime.error());
+            return Unexpected(runtime.error());
         }
         return runtime->get().createInlineHook(target, detour, priority, originalSlot, owner, std::move(payload));
     }
 
-    auto createImportHook(const std::string_view               moduleName,
+    auto CreateImportHook(const std::string_view               moduleName,
                           const std::string_view               importModule,
                           const std::string_view               functionName,
                           const Address                        detour,
@@ -523,41 +436,76 @@ namespace Detail {
                           void**                               originalSlot,
                           const std::weak_ptr<Plugin::Plugin>& owner,
                           std::shared_ptr<ResourcePayload>     payload) -> Expected<ResourceId> {
-        auto runtime = hookRuntime();
+        auto runtime = RequireHookRuntime();
         if (!runtime) {
-            return unexpected(runtime.error());
+            return Unexpected(runtime.error());
         }
         return runtime->get().createImportHook(
                 moduleName, importModule, functionName, detour, priority, originalSlot, owner, std::move(payload));
     }
 
-    auto enableResource(const ResourceId id) -> Expected<void> {
-        auto runtime = hookRuntime();
+    auto EnableResource(const ResourceId id) -> Expected<void> {
+        auto runtime = RequireHookRuntime();
         if (!runtime) {
-            return unexpected(runtime.error());
+            return Unexpected(runtime.error());
         }
         return runtime->get().enableResource(id);
     }
 
-    auto disableResource(const ResourceId id) -> Expected<void> {
-        auto runtime = hookRuntime();
+    auto DisableResource(const ResourceId id) -> Expected<void> {
+        auto runtime = RequireHookRuntime();
         if (!runtime) {
-            return unexpected(runtime.error());
+            return Unexpected(runtime.error());
         }
         return runtime->get().disableResource(id);
     }
 
-    auto removeResource(const ResourceId id) -> Expected<void> {
-        auto runtime = hookRuntime();
+    auto RemoveResource(const ResourceId id) -> Expected<void> {
+        auto runtime = RequireHookRuntime();
         if (!runtime) {
-            return unexpected(runtime.error());
+            return Unexpected(runtime.error());
         }
         return runtime->get().removeResource(id);
     }
 
-    bool isResourceEnabled(const ResourceId id) {
-        const auto runtime = hookRuntime();
+    bool IsResourceEnabled(const ResourceId id) {
+        const auto runtime = RequireHookRuntime();
         return runtime && runtime->get().isResourceEnabled(id);
+    }
+
+    void QuiesceHookTrampoline(const Address              entryAddress,
+                               const std::size_t          entrySpan,
+                               std::atomic<std::int32_t>& inFlight,
+                               const std::int32_t         selfDepth) noexcept {
+        while (inFlight.load(std::memory_order_acquire) > selfDepth) {
+            std::this_thread::yield();
+        }
+        if (selfDepth != 0 || entryAddress == 0 || entrySpan == 0) {
+            return;
+        }
+
+        const auto lo = static_cast<std::uint64_t>(entryAddress);
+        const auto hi = entryAddress + entrySpan;
+
+        for (int attempt = 0; attempt < 256; ++attempt) {
+            if (inFlight.load(std::memory_order_acquire) > 0) {
+                std::this_thread::yield();
+                continue;
+            }
+            if (const auto freezer = Mortis::HookEngine::ThreadFreezer::Create(); freezer) {
+                if (!freezer->anyThreadInRange(lo, hi) && inFlight.load(std::memory_order_acquire) == 0) {
+                    return;
+                }
+            } else {
+                for (int y = 0; y < 8; ++y) {
+                    std::this_thread::yield();
+                }
+                if (inFlight.load(std::memory_order_acquire) == 0) {
+                    return;
+                }
+            }
+            std::this_thread::yield();
+        }
     }
 
 } // namespace Detail
@@ -593,22 +541,22 @@ namespace Hook {
     }
 
     bool Handle::isEnabled() const {
-        const auto runtime = hookRuntime();
+        const auto runtime = RequireHookRuntime();
         return runtime && runtime->get().isResourceEnabled(mId);
     }
 
     auto Handle::enable() const -> Expected<void> {
-        const auto runtime = hookRuntime();
+        const auto runtime = RequireHookRuntime();
         if (!runtime) {
-            return unexpected(runtime.error());
+            return Unexpected(runtime.error());
         }
         return runtime->get().enableResource(mId);
     }
 
     auto Handle::disable() const -> Expected<void> {
-        auto runtime = hookRuntime();
+        auto runtime = RequireHookRuntime();
         if (!runtime) {
-            return unexpected(runtime.error());
+            return Unexpected(runtime.error());
         }
         return runtime->get().disableResource(mId);
     }
@@ -618,13 +566,13 @@ namespace Hook {
             return {};
         }
 
-        auto runtime = hookRuntime();
+        auto runtime = RequireHookRuntime();
         if (!runtime) {
-            return unexpected(runtime.error());
+            return Unexpected(runtime.error());
         }
 
         if (auto removed = runtime->get().removeResource(mId); !removed) {
-            return unexpected(removed.error());
+            return Unexpected(removed.error());
         }
 
         mId = 0;

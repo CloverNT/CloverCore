@@ -1,4 +1,5 @@
 #pragma once
+
 #include <CloverNT/API/Expected.hpp>
 #include <CloverNT/API/Reflect/Aggregate.hpp>
 #include <CloverNT/API/Reflect/BridgeValue.hpp>
@@ -6,6 +7,7 @@
 #include <CloverNT/API/Reflect/Marshal.hpp>
 #include <CloverNT/API/Reflect/TypeId.hpp>
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <concepts>
@@ -59,7 +61,7 @@ public:
         return mBytes.data();
     }
 
-    [[nodiscard]] auto span() const noexcept -> std::vector<std::byte> {
+    [[nodiscard]] auto span() const noexcept -> std::span<const std::byte> {
         return mBytes;
     }
 
@@ -130,17 +132,17 @@ public:
 
     [[nodiscard]] auto readHeader() -> Expected<WireHeader> {
         if (remaining() < kWireHeaderBytes) {
-            return bridgeUnexpected(BridgeErrorCode::WireCorrupted, "CloverWire frame truncated before 12-byte header");
+            return BridgeUnexpected(BridgeErrorCode::WireCorrupted, "CloverWire frame truncated before 12-byte header");
         }
         const auto m0 = readU8Unchecked();
         const auto m1 = readU8Unchecked();
         if (m0 != kWireMagic0 || m1 != kWireMagic1) {
-            return bridgeUnexpected(BridgeErrorCode::WireCorrupted, "invalid CloverWire magic bytes");
+            return BridgeUnexpected(BridgeErrorCode::WireCorrupted, "invalid CloverWire magic bytes");
         }
         WireHeader hdr{};
         hdr.version = readU8Unchecked();
         if (hdr.version != kWireVersion) {
-            return bridgeUnexpected(BridgeErrorCode::WireCorrupted,
+            return BridgeUnexpected(BridgeErrorCode::WireCorrupted,
                                     "unsupported CloverWire protocol version " + std::to_string(hdr.version));
         }
         hdr.flags = readU8Unchecked();
@@ -151,7 +153,7 @@ public:
 
     [[nodiscard]] auto readU8() -> Expected<std::uint8_t> {
         if (remaining() < 1) {
-            return bridgeUnexpected(BridgeErrorCode::WireCorrupted, "unexpected end of CloverWire stream");
+            return BridgeUnexpected(BridgeErrorCode::WireCorrupted, "unexpected end of CloverWire stream");
         }
         return readU8Unchecked();
     }
@@ -160,7 +162,7 @@ public:
         requires(std::is_trivially_copyable_v<T> && !std::same_as<T, bool>)
     [[nodiscard]] auto readPod() -> Expected<T> {
         if (remaining() < sizeof(T)) {
-            return bridgeUnexpected(BridgeErrorCode::WireCorrupted, "unexpected end of CloverWire stream");
+            return BridgeUnexpected(BridgeErrorCode::WireCorrupted, "unexpected end of CloverWire stream");
         }
         T out{};
         std::memcpy(&out, mBytes.data() + mOffset, sizeof(T));
@@ -174,7 +176,10 @@ public:
         for (int i = 0; i < 10; ++i) {
             auto byte = readU8();
             if (!byte) {
-                return unexpected(std::move(byte).error());
+                return Unexpected(std::move(byte).error());
+            }
+            if (i == 9 && (*byte & 0x7Eu) != 0) {
+                return BridgeUnexpected(BridgeErrorCode::WireCorrupted, "LEB128 varint overflow in CloverWire stream");
             }
             result |= static_cast<std::size_t>(*byte & 0x7Fu) << shift;
             if ((*byte & 0x80u) == 0) {
@@ -182,12 +187,12 @@ public:
             }
             shift += 7u;
         }
-        return bridgeUnexpected(BridgeErrorCode::WireCorrupted, "malformed LEB128 varint in CloverWire stream");
+        return BridgeUnexpected(BridgeErrorCode::WireCorrupted, "malformed LEB128 varint in CloverWire stream");
     }
 
     [[nodiscard]] auto readBytesSpan(const std::size_t len) -> Expected<std::span<const std::byte>> {
         if (remaining() < len) {
-            return bridgeUnexpected(BridgeErrorCode::WireCorrupted,
+            return BridgeUnexpected(BridgeErrorCode::WireCorrupted,
                                     "CloverWire payload truncated (wanted " + std::to_string(len) + " bytes, have " +
                                             std::to_string(remaining()) + ")");
         }
@@ -199,11 +204,11 @@ public:
     [[nodiscard]] auto readString() -> Expected<std::string> {
         auto len = readVarUint();
         if (!len) {
-            return unexpected(std::move(len).error());
+            return Unexpected(std::move(len).error());
         }
         auto span = readBytesSpan(*len);
         if (!span) {
-            return unexpected(std::move(span).error());
+            return Unexpected(std::move(span).error());
         }
         return std::string{reinterpret_cast<const char*>(span->data()), span->size()};
     }
@@ -225,7 +230,7 @@ struct WireCodec;
 namespace WireDetail {
 
     template <class T>
-    [[nodiscard]] auto canonicalWireSig() -> std::string;
+    [[nodiscard]] auto CanonicalWireSig() -> std::string;
 
     template <class T>
     inline constexpr bool kIsBulkNumericScalar =
@@ -234,7 +239,7 @@ namespace WireDetail {
             std::same_as<T, float> || std::same_as<T, double>;
 
     template <class T>
-    [[nodiscard]] constexpr auto scalarWireToken() noexcept -> std::string_view {
+    [[nodiscard]] constexpr auto ScalarWireToken() noexcept -> std::string_view {
         if constexpr (std::same_as<T, bool>) {
             return "bool";
         } else if constexpr (std::same_as<T, float>) {
@@ -319,15 +324,27 @@ namespace WireDetail {
     template <class... Ts>
     struct IsWireVariant<std::variant<Ts...>> : std::true_type {};
 
+} // namespace WireDetail
+
+template <class T>
+struct WireCodec;
+
+namespace WireDetail {
+
     template <class T>
-    [[nodiscard]] auto canonicalWireSig() -> std::string {
+    concept HasCustomWireSig = requires {
+        { WireCodec<T>::canonicalSig() } -> std::convertible_to<std::string>;
+    };
+
+    template <class T>
+    [[nodiscard]] auto CanonicalWireSig() -> std::string {
         using Clean = std::remove_cvref_t<T>;
         if constexpr (std::is_void_v<Clean>) {
             return "void";
-        } else if constexpr (!scalarWireToken<Clean>().empty()) {
-            return std::string(scalarWireToken<Clean>());
+        } else if constexpr (!ScalarWireToken<Clean>().empty()) {
+            return std::string(ScalarWireToken<Clean>());
         } else if constexpr (std::is_enum_v<Clean>) {
-            return canonicalWireSig<std::underlying_type_t<Clean>>();
+            return CanonicalWireSig<std::underlying_type_t<Clean>>();
         } else if constexpr (std::same_as<Clean, std::string> || std::same_as<Clean, std::string_view> ||
                              std::same_as<Clean, const char*>) {
             return "str";
@@ -337,19 +354,19 @@ namespace WireDetail {
             return "bytes";
         } else if constexpr (Detail::IsTypedBuffer<Clean>::value) {
             using Elem = Detail::IsTypedBuffer<Clean>::Element;
-            return "typed<" + std::string(scalarWireToken<Elem>()) + ">";
+            return "typed<" + std::string(ScalarWireToken<Elem>()) + ">";
         } else if constexpr (Detail::IsTypedView<Clean>::value) {
             using Elem = Detail::IsTypedView<Clean>::Element;
-            return "typed<" + std::string(scalarWireToken<Elem>()) + ">";
+            return "typed<" + std::string(ScalarWireToken<Elem>()) + ">";
         } else if constexpr (Detail::IsOptional<Clean>::value) {
-            return "opt<" + canonicalWireSig<typename Clean::value_type>() + ">";
+            return "opt<" + CanonicalWireSig<typename Clean::value_type>() + ">";
         } else if constexpr (IsWireVector<Clean>::value) {
-            return "vec<" + canonicalWireSig<typename IsWireVector<Clean>::ElementType>() + ">";
+            return "vec<" + CanonicalWireSig<typename IsWireVector<Clean>::ElementType>() + ">";
         } else if constexpr (IsWireStdArray<Clean>::value) {
-            return "arr<" + canonicalWireSig<typename IsWireStdArray<Clean>::ElementType>() + "," +
+            return "arr<" + CanonicalWireSig<typename IsWireStdArray<Clean>::ElementType>() + "," +
                    std::to_string(IsWireStdArray<Clean>::kLen) + ">";
         } else if constexpr (IsWireMap<Clean>::value) {
-            return "map<str," + canonicalWireSig<typename IsWireMap<Clean>::ValueType>() + ">";
+            return "map<str," + CanonicalWireSig<typename IsWireMap<Clean>::ValueType>() + ">";
         } else if constexpr (IsWireTuple<Clean>::value) {
             using Tup       = IsWireTuple<Clean>::TupleType;
             std::string out = "tup<";
@@ -359,7 +376,7 @@ namespace WireDetail {
                             if constexpr (Is > 0) {
                                 out += ',';
                             }
-                            out += canonicalWireSig<std::tuple_element_t<Is, Tup>>();
+                            out += CanonicalWireSig<std::tuple_element_t<Is, Tup>>();
                         }(),
                         ...);
             }(std::make_index_sequence<std::tuple_size_v<Tup>>{});
@@ -373,23 +390,26 @@ namespace WireDetail {
                             if constexpr (Is > 0) {
                                 out += ',';
                             }
-                            out += canonicalWireSig<std::variant_alternative_t<Is, Clean>>();
+                            out += CanonicalWireSig<std::variant_alternative_t<Is, Clean>>();
                         }(),
                         ...);
             }(std::make_index_sequence<std::variant_size_v<Clean>>{});
             out += '>';
             return out;
+        } else if constexpr (HasCustomWireSig<Clean>) {
+            return std::string(WireCodec<Clean>::canonicalSig());
         } else if constexpr (ReflectedAggregate<Clean>) {
-            using TieTuple  = decltype(tieAggregate(std::declval<Clean&>()));
             std::string out = "struct{";
             [&]<std::size_t... Is>(std::index_sequence<Is...>) {
                 (
                         [&] {
-                            using FT = std::remove_cvref_t<std::tuple_element_t<Is, TieTuple>>;
-                            out += aggregateFieldName<Clean, Is>;
-                            out += ':';
-                            out += canonicalWireSig<FT>();
-                            out += ';';
+                            if constexpr (!isAggregateFieldTransient<Clean, Is>) {
+                                using FT = AggregateFieldType<Clean, Is>;
+                                out += aggregateFieldName<Clean, Is>;
+                                out += ':';
+                                out += CanonicalWireSig<FT>();
+                                out += ';';
+                            }
                         }(),
                         ...);
             }(std::make_index_sequence<aggregateArity<Clean>>{});
@@ -403,14 +423,14 @@ namespace WireDetail {
 } // namespace WireDetail
 
 template <class T>
-[[nodiscard]] auto wireCanonicalSignatureOf() -> const std::string& {
-    static const std::string sig = WireDetail::canonicalWireSig<std::remove_cvref_t<T>>();
+[[nodiscard]] auto WireCanonicalSignatureOf() -> const std::string& {
+    static const std::string sig = WireDetail::CanonicalWireSig<std::remove_cvref_t<T>>();
     return sig;
 }
 
 template <class T>
-[[nodiscard]] auto wireSchemaHashOf() -> std::uint64_t {
-    static const std::uint64_t h = fnv1a64(wireCanonicalSignatureOf<T>());
+[[nodiscard]] auto WireSchemaHashOf() -> std::uint64_t {
+    static const std::uint64_t h = Fnv1a64(WireCanonicalSignatureOf<T>());
     return h;
 }
 
@@ -445,7 +465,7 @@ struct WireCodec<bool> {
     static auto decode(WireReader& r) -> Expected<bool> {
         auto b = r.readU8();
         if (!b) {
-            return unexpected(std::move(b).error());
+            return Unexpected(std::move(b).error());
         }
         return *b != 0u;
     }
@@ -477,7 +497,7 @@ struct WireCodec<Num> {
     static auto decode(WireReader& r) -> Expected<Num> {
         auto fixed = r.readPod<FixedType>();
         if (!fixed) {
-            return unexpected(std::move(fixed).error());
+            return Unexpected(std::move(fixed).error());
         }
         return static_cast<Num>(*fixed);
     }
@@ -495,7 +515,7 @@ struct WireCodec<E> {
     static auto decode(WireReader& r) -> Expected<E> {
         auto u = WireCodec<U>::decode(r);
         if (!u) {
-            return unexpected(std::move(u).error());
+            return Unexpected(std::move(u).error());
         }
         return static_cast<E>(*u);
     }
@@ -525,7 +545,7 @@ template <>
 struct WireCodec<ByteBuffer> {
     static auto encode(WireWriter& w, const ByteBuffer& v) -> Expected<void> {
         if (!v.alive()) {
-            return bridgeUnexpected(BridgeErrorCode::BufferDetached, "buffer has been detached or revoked");
+            return BridgeUnexpected(BridgeErrorCode::BufferDetached, "buffer has been detached or revoked");
         }
         const auto s = v.span();
         w.writeVarUint(s.size());
@@ -536,11 +556,11 @@ struct WireCodec<ByteBuffer> {
     static auto decode(WireReader& r) -> Expected<ByteBuffer> {
         auto len = r.readVarUint();
         if (!len) {
-            return unexpected(std::move(len).error());
+            return Unexpected(std::move(len).error());
         }
         auto s = r.readBytesSpan(*len);
         if (!s) {
-            return unexpected(std::move(s).error());
+            return Unexpected(std::move(s).error());
         }
         return ByteBuffer::copyOf(*s);
     }
@@ -551,7 +571,7 @@ struct WireCodec<ByteView> {
     static auto encode(WireWriter& w, const ByteView& v) -> Expected<void> {
         auto s = v.span();
         if (!s) {
-            return unexpected(std::move(s).error());
+            return Unexpected(std::move(s).error());
         }
         w.writeVarUint(s->size());
         w.writeBytes(s->data(), s->size());
@@ -570,11 +590,11 @@ struct WireCodec<std::vector<std::uint8_t>> {
     static auto decode(WireReader& r) -> Expected<std::vector<std::uint8_t>> {
         auto len = r.readVarUint();
         if (!len) {
-            return unexpected(std::move(len).error());
+            return Unexpected(std::move(len).error());
         }
         auto s = r.readBytesSpan(*len);
         if (!s) {
-            return unexpected(std::move(s).error());
+            return Unexpected(std::move(s).error());
         }
         const auto* p = reinterpret_cast<const std::uint8_t*>(s->data());
         return std::vector<std::uint8_t>{p, p + s->size()};
@@ -587,7 +607,7 @@ struct WireCodec<TypedBuffer<T>> {
 
     static auto encode(WireWriter& w, const TypedBuffer<T>& v) -> Expected<void> {
         if (!v.alive()) {
-            return bridgeUnexpected(BridgeErrorCode::BufferDetached, "buffer has been detached or revoked");
+            return BridgeUnexpected(BridgeErrorCode::BufferDetached, "buffer has been detached or revoked");
         }
         w.writeVarUint(v.size());
         w.writeBytes(v.data(), v.byteLength());
@@ -597,15 +617,15 @@ struct WireCodec<TypedBuffer<T>> {
     static auto decode(WireReader& r) -> Expected<TypedBuffer<T>> {
         auto count = r.readVarUint();
         if (!count) {
-            return unexpected(std::move(count).error());
+            return Unexpected(std::move(count).error());
         }
-        if (*count > WireReader::kMaxContainer) {
-            return bridgeUnexpected(BridgeErrorCode::WireCorrupted, "TypedBuffer count exceeds safety limit");
+        if (*count > WireReader::kMaxContainer || *count > r.remaining() / sizeof(Elem)) {
+            return BridgeUnexpected(BridgeErrorCode::WireCorrupted, "TypedBuffer count exceeds frame or safety limit");
         }
         const std::size_t byteLen = *count * sizeof(Elem);
         auto              s       = r.readBytesSpan(byteLen);
         if (!s) {
-            return unexpected(std::move(s).error());
+            return Unexpected(std::move(s).error());
         }
         auto buf = ByteBuffer::copyOf(*s);
         return TypedBuffer<T>::fromBytes(std::move(buf));
@@ -617,7 +637,7 @@ struct WireCodec<TypedView<T>> {
     static auto encode(WireWriter& w, const TypedView<T>& v) -> Expected<void> {
         auto s = v.span();
         if (!s) {
-            return unexpected(std::move(s).error());
+            return Unexpected(std::move(s).error());
         }
         w.writeVarUint(s->size());
         w.writeBytes(s->data(), s->size_bytes());
@@ -639,14 +659,14 @@ struct WireCodec<std::optional<T>> {
     static auto decode(WireReader& r) -> Expected<std::optional<T>> {
         auto present = r.readU8();
         if (!present) {
-            return unexpected(std::move(present).error());
+            return Unexpected(std::move(present).error());
         }
         if (*present == 0u) {
             return std::optional<T>{std::nullopt};
         }
         auto val = WireCodec<T>::decode(r);
         if (!val) {
-            return unexpected(std::move(val).error());
+            return Unexpected(std::move(val).error());
         }
         return std::optional<T>{std::move(*val)};
     }
@@ -663,7 +683,7 @@ struct WireCodec<std::vector<T>> {
         } else {
             for (std::size_t i = 0; i < v.size(); ++i) {
                 if (auto res = WireCodec<T>::encode(w, v[i]); !res) {
-                    return unexpected(prependErrorPath(std::move(res).error(), "[" + std::to_string(i) + "]"));
+                    return Unexpected(PrependErrorPath(std::move(res).error(), "[" + std::to_string(i) + "]"));
                 }
             }
             return {};
@@ -672,20 +692,23 @@ struct WireCodec<std::vector<T>> {
 
     static auto decode(WireReader& r) -> Expected<std::vector<T>> {
         if (r.depth >= WireReader::kMaxDepth) {
-            return bridgeUnexpected(BridgeErrorCode::DepthExceeded, "CloverWire nesting depth exceeded");
+            return BridgeUnexpected(BridgeErrorCode::DepthExceeded, "CloverWire nesting depth exceeded");
         }
         auto count = r.readVarUint();
         if (!count) {
-            return unexpected(std::move(count).error());
+            return Unexpected(std::move(count).error());
         }
         if (*count > WireReader::kMaxContainer) {
-            return bridgeUnexpected(BridgeErrorCode::WireCorrupted, "CloverWire vector length exceeds safety limit");
+            return BridgeUnexpected(BridgeErrorCode::WireCorrupted, "CloverWire vector length exceeds safety limit");
         }
         if constexpr (WireDetail::kIsBulkNumericScalar<T>) {
+            if (*count > r.remaining() / sizeof(T)) {
+                return BridgeUnexpected(BridgeErrorCode::WireCorrupted, "CloverWire vector payload truncated");
+            }
             const std::size_t byteLen = *count * sizeof(T);
             auto              span    = r.readBytesSpan(byteLen);
             if (!span) {
-                return unexpected(std::move(span).error());
+                return Unexpected(std::move(span).error());
             }
             std::vector<T> out(*count);
             if (!out.empty()) {
@@ -693,14 +716,19 @@ struct WireCodec<std::vector<T>> {
             }
             return out;
         } else {
+            // Cap initial reservation against remaining frame bytes to prevent OOM DoS on truncated frames!
+            if (*count > r.remaining() && sizeof(T) > 0) {
+                return BridgeUnexpected(BridgeErrorCode::WireCorrupted,
+                                        "CloverWire vector count exceeds remaining frame bytes");
+            }
             ++r.depth;
             std::vector<T> out;
-            out.reserve(*count);
+            out.reserve(std::min<std::size_t>(*count, std::min<std::size_t>(r.remaining(), 4096u)));
             for (std::size_t i = 0; i < *count; ++i) {
                 auto elem = WireCodec<T>::decode(r);
                 if (!elem) {
                     --r.depth;
-                    return unexpected(prependErrorPath(std::move(elem).error(), "[" + std::to_string(i) + "]"));
+                    return Unexpected(PrependErrorPath(std::move(elem).error(), "[" + std::to_string(i) + "]"));
                 }
                 out.push_back(std::move(*elem));
             }
@@ -720,7 +748,7 @@ struct WireCodec<std::array<T, N>> {
         } else {
             for (std::size_t i = 0; i < N; ++i) {
                 if (auto res = WireCodec<T>::encode(w, v[i]); !res) {
-                    return unexpected(prependErrorPath(std::move(res).error(), "[" + std::to_string(i) + "]"));
+                    return Unexpected(PrependErrorPath(std::move(res).error(), "[" + std::to_string(i) + "]"));
                 }
             }
             return {};
@@ -732,7 +760,7 @@ struct WireCodec<std::array<T, N>> {
         if constexpr (WireDetail::kIsBulkNumericScalar<T>) {
             auto span = r.readBytesSpan(N * sizeof(T));
             if (!span) {
-                return unexpected(std::move(span).error());
+                return Unexpected(std::move(span).error());
             }
             if constexpr (N > 0) {
                 std::memcpy(out.data(), span->data(), N * sizeof(T));
@@ -742,7 +770,7 @@ struct WireCodec<std::array<T, N>> {
             for (std::size_t i = 0; i < N; ++i) {
                 auto elem = WireCodec<T>::decode(r);
                 if (!elem) {
-                    return unexpected(prependErrorPath(std::move(elem).error(), "[" + std::to_string(i) + "]"));
+                    return Unexpected(PrependErrorPath(std::move(elem).error(), "[" + std::to_string(i) + "]"));
                 }
                 out[i] = std::move(*elem);
             }
@@ -761,7 +789,7 @@ struct WireCodec<MapT> {
         for (const auto& [k, v]: m) {
             w.writeString(k);
             if (auto res = WireCodec<V>::encode(w, v); !res) {
-                return unexpected(prependErrorPath(std::move(res).error(), "." + k));
+                return Unexpected(PrependErrorPath(std::move(res).error(), "." + k));
             }
         }
         return {};
@@ -769,14 +797,15 @@ struct WireCodec<MapT> {
 
     static auto decode(WireReader& r) -> Expected<MapT> {
         if (r.depth >= WireReader::kMaxDepth) {
-            return bridgeUnexpected(BridgeErrorCode::DepthExceeded, "CloverWire nesting depth exceeded");
+            return BridgeUnexpected(BridgeErrorCode::DepthExceeded, "CloverWire nesting depth exceeded");
         }
         auto count = r.readVarUint();
         if (!count) {
-            return unexpected(std::move(count).error());
+            return Unexpected(std::move(count).error());
         }
-        if (*count > WireReader::kMaxContainer) {
-            return bridgeUnexpected(BridgeErrorCode::WireCorrupted, "CloverWire map size exceeds safety limit");
+        if (*count > WireReader::kMaxContainer || *count > r.remaining()) {
+            return BridgeUnexpected(BridgeErrorCode::WireCorrupted,
+                                    "CloverWire map size exceeds frame or safety limit");
         }
         ++r.depth;
         MapT out;
@@ -784,12 +813,12 @@ struct WireCodec<MapT> {
             auto k = r.readString();
             if (!k) {
                 --r.depth;
-                return unexpected(std::move(k).error());
+                return Unexpected(std::move(k).error());
             }
             auto v = WireCodec<V>::decode(r);
             if (!v) {
                 --r.depth;
-                return unexpected(prependErrorPath(std::move(v).error(), "." + *k));
+                return Unexpected(PrependErrorPath(std::move(v).error(), "." + *k));
             }
             out.emplace(std::move(*k), std::move(*v));
         }
@@ -802,10 +831,10 @@ template <class A, class B>
 struct WireCodec<std::pair<A, B>> {
     static auto encode(WireWriter& w, const std::pair<A, B>& v) -> Expected<void> {
         if (auto r0 = WireCodec<A>::encode(w, v.first); !r0) {
-            return unexpected(prependErrorPath(std::move(r0).error(), "[0]"));
+            return Unexpected(PrependErrorPath(std::move(r0).error(), "[0]"));
         }
         if (auto r1 = WireCodec<B>::encode(w, v.second); !r1) {
-            return unexpected(prependErrorPath(std::move(r1).error(), "[1]"));
+            return Unexpected(PrependErrorPath(std::move(r1).error(), "[1]"));
         }
         return {};
     }
@@ -813,11 +842,11 @@ struct WireCodec<std::pair<A, B>> {
     static auto decode(WireReader& r) -> Expected<std::pair<A, B>> {
         auto v0 = WireCodec<A>::decode(r);
         if (!v0) {
-            return unexpected(prependErrorPath(std::move(v0).error(), "[0]"));
+            return Unexpected(PrependErrorPath(std::move(v0).error(), "[0]"));
         }
         auto v1 = WireCodec<B>::decode(r);
         if (!v1) {
-            return unexpected(prependErrorPath(std::move(v1).error(), "[1]"));
+            return Unexpected(PrependErrorPath(std::move(v1).error(), "[1]"));
         }
         return std::pair<A, B>{std::move(*v0), std::move(*v1)};
     }
@@ -835,13 +864,13 @@ struct WireCodec<std::tuple<Ts...>> {
                         }
                         using Elem = std::remove_cvref_t<std::tuple_element_t<Is, std::tuple<Ts...>>>;
                         if (auto res = WireCodec<Elem>::encode(w, std::get<Is>(v)); !res) {
-                            err = prependErrorPath(std::move(res).error(), "[" + std::to_string(Is) + "]");
+                            err = PrependErrorPath(std::move(res).error(), "[" + std::to_string(Is) + "]");
                         }
                     }(),
                     ...);
         }(std::index_sequence_for<Ts...>{});
         if (err) {
-            return unexpected(*err);
+            return Unexpected(*err);
         }
         return {};
     }
@@ -858,7 +887,7 @@ struct WireCodec<std::tuple<Ts...>> {
                         using Elem = std::remove_cvref_t<std::tuple_element_t<Is, std::tuple<Ts...>>>;
                         auto res   = WireCodec<Elem>::decode(r);
                         if (!res) {
-                            err = prependErrorPath(std::move(res).error(), "[" + std::to_string(Is) + "]");
+                            err = PrependErrorPath(std::move(res).error(), "[" + std::to_string(Is) + "]");
                             return;
                         }
                         std::get<Is>(out) = std::move(*res);
@@ -866,7 +895,7 @@ struct WireCodec<std::tuple<Ts...>> {
                     ...);
         }(std::index_sequence_for<Ts...>{});
         if (err) {
-            return unexpected(*err);
+            return Unexpected(*err);
         }
         return out;
     }
@@ -886,10 +915,10 @@ struct WireCodec<std::variant<Ts...>> {
     static auto decode(WireReader& r) -> Expected<std::variant<Ts...>> {
         auto idx = r.readVarUint();
         if (!idx) {
-            return unexpected(std::move(idx).error());
+            return Unexpected(std::move(idx).error());
         }
         if (*idx >= sizeof...(Ts)) {
-            return bridgeUnexpected(BridgeErrorCode::WireCorrupted,
+            return BridgeUnexpected(BridgeErrorCode::WireCorrupted,
                                     "variant index " + std::to_string(*idx) + " out of bounds");
         }
         std::optional<Expected<std::variant<Ts...>>> result;
@@ -900,7 +929,7 @@ struct WireCodec<std::variant<Ts...>> {
                             using Alt = std::variant_alternative_t<Is, std::variant<Ts...>>;
                             auto v    = WireCodec<Alt>::decode(r);
                             if (!v) {
-                                result.emplace(unexpected(std::move(v).error()));
+                                result.emplace(Unexpected(std::move(v).error()));
                             } else {
                                 result.emplace(std::variant<Ts...>{std::in_place_index<Is>, std::move(*v)});
                             }
@@ -917,10 +946,10 @@ struct WireCodec<T> {
     static constexpr std::size_t kArity = aggregateArity<T>;
 
     static consteval auto countOptionals() noexcept -> std::size_t {
-        using TieTuple    = decltype(tieAggregate(std::declval<T&>()));
         std::size_t count = 0;
         [&]<std::size_t... Is>(std::index_sequence<Is...>) {
-            ((count += Detail::IsOptional<std::remove_cvref_t<std::tuple_element_t<Is, TieTuple>>>::value ? 1u : 0u),
+            ((count +=
+              (!isAggregateFieldTransient<T, Is> && Detail::IsOptional<AggregateFieldType<T, Is>>::value) ? 1u : 0u),
              ...);
         }(std::make_index_sequence<kArity>{});
         return count;
@@ -930,19 +959,21 @@ struct WireCodec<T> {
     static constexpr std::size_t kBitmaskBytes  = (kOptionalCount + 7u) / 8u;
 
     static auto encode(WireWriter& w, const T& v) -> Expected<void> {
-        const auto refs = tieAggregate(v);
+        const auto refs = TieAggregate(v);
         if constexpr (kBitmaskBytes > 0) {
             std::array<std::uint8_t, kBitmaskBytes> mask{};
             std::size_t                             optIdx = 0;
             [&]<std::size_t... Is>(std::index_sequence<Is...>) {
                 (
                         [&] {
-                            using FT = std::remove_cvref_t<decltype(std::get<Is>(refs))>;
-                            if constexpr (Detail::IsOptional<FT>::value) {
-                                if (std::get<Is>(refs).has_value()) {
-                                    mask[optIdx / 8u] |= static_cast<std::uint8_t>(1u << (optIdx % 8u));
+                            if constexpr (!isAggregateFieldTransient<T, Is>) {
+                                using FT = std::remove_cvref_t<decltype(std::get<Is>(refs))>;
+                                if constexpr (Detail::IsOptional<FT>::value) {
+                                    if (std::get<Is>(refs).has_value()) {
+                                        mask[optIdx / 8u] |= static_cast<std::uint8_t>(1u << (optIdx % 8u));
+                                    }
+                                    ++optIdx;
                                 }
-                                ++optIdx;
                             }
                         }(),
                         ...);
@@ -954,22 +985,24 @@ struct WireCodec<T> {
         [&]<std::size_t... Is>(std::index_sequence<Is...>) {
             (
                     [&] {
-                        if (err) {
-                            return;
-                        }
-                        using FT                  = std::remove_cvref_t<decltype(std::get<Is>(refs))>;
-                        constexpr auto kFieldName = aggregateFieldName<T, Is>;
-                        if constexpr (Detail::IsOptional<FT>::value) {
-                            if (!std::get<Is>(refs).has_value()) {
+                        if constexpr (!isAggregateFieldTransient<T, Is>) {
+                            if (err) {
                                 return;
                             }
-                            using Inner = FT::value_type;
-                            if (auto res = WireCodec<Inner>::encode(w, *std::get<Is>(refs)); !res) {
-                                err = prependErrorPath(std::move(res).error(), "." + std::string(kFieldName));
-                            }
-                        } else {
-                            if (auto res = WireCodec<FT>::encode(w, std::get<Is>(refs)); !res) {
-                                err = prependErrorPath(std::move(res).error(), "." + std::string(kFieldName));
+                            using FT                  = std::remove_cvref_t<decltype(std::get<Is>(refs))>;
+                            constexpr auto kFieldName = aggregateFieldName<T, Is>;
+                            if constexpr (Detail::IsOptional<FT>::value) {
+                                if (!std::get<Is>(refs).has_value()) {
+                                    return;
+                                }
+                                using Inner = FT::value_type;
+                                if (auto res = WireCodec<Inner>::encode(w, *std::get<Is>(refs)); !res) {
+                                    err = PrependErrorPath(std::move(res).error(), "." + std::string(kFieldName));
+                                }
+                            } else {
+                                if (auto res = WireCodec<FT>::encode(w, std::get<Is>(refs)); !res) {
+                                    err = PrependErrorPath(std::move(res).error(), "." + std::string(kFieldName));
+                                }
                             }
                         }
                     }(),
@@ -977,61 +1010,65 @@ struct WireCodec<T> {
         }(std::make_index_sequence<kArity>{});
 
         if (err) {
-            return unexpected(*err);
+            return Unexpected(*err);
         }
         return {};
     }
 
-    static auto decode(WireReader& r) -> Expected<T> {
+    static auto decode(WireReader& r) -> Expected<T>
+        requires std::default_initializable<T>
+    {
         if (r.depth >= WireReader::kMaxDepth) {
-            return bridgeUnexpected(BridgeErrorCode::DepthExceeded, "CloverWire nesting depth exceeded");
+            return BridgeUnexpected(BridgeErrorCode::DepthExceeded, "CloverWire nesting depth exceeded");
         }
         std::array<std::uint8_t, (kBitmaskBytes > 0 ? kBitmaskBytes : 1)> mask{};
         if constexpr (kBitmaskBytes > 0) {
             auto maskSpan = r.readBytesSpan(kBitmaskBytes);
             if (!maskSpan) {
-                return unexpected(std::move(maskSpan).error());
+                return Unexpected(std::move(maskSpan).error());
             }
             std::memcpy(mask.data(), maskSpan->data(), kBitmaskBytes);
         }
 
         ++r.depth;
         T                    out{};
-        auto                 refs   = tieAggregate(out);
+        auto                 refs   = TieAggregate(out);
         std::size_t          optIdx = 0;
         std::optional<Error> err;
         [&]<std::size_t... Is>(std::index_sequence<Is...>) {
             (
                     [&] {
-                        using FT                  = std::remove_cvref_t<decltype(std::get<Is>(refs))>;
-                        constexpr auto kFieldName = aggregateFieldName<T, Is>;
-                        if constexpr (Detail::IsOptional<FT>::value) {
-                            const bool present = (mask[optIdx / 8u] & (1u << (optIdx % 8u))) != 0u;
-                            ++optIdx;
-                            if (err) {
-                                return;
+                        if constexpr (!isAggregateFieldTransient<T, Is>) {
+                            using FT                  = std::remove_cvref_t<decltype(std::get<Is>(refs))>;
+                            constexpr auto kFieldName = aggregateFieldName<T, Is>;
+                            if constexpr (Detail::IsOptional<FT>::value) {
+                                const bool present = (mask[optIdx / 8u] & (1u << (optIdx % 8u))) != 0u;
+                                ++optIdx;
+                                if (err) {
+                                    return;
+                                }
+                                if (!present) {
+                                    std::get<Is>(refs) = std::nullopt;
+                                    return;
+                                }
+                                using Inner = FT::value_type;
+                                auto res    = WireCodec<Inner>::decode(r);
+                                if (!res) {
+                                    err = PrependErrorPath(std::move(res).error(), "." + std::string(kFieldName));
+                                    return;
+                                }
+                                std::get<Is>(refs) = std::move(*res);
+                            } else {
+                                if (err) {
+                                    return;
+                                }
+                                auto res = WireCodec<FT>::decode(r);
+                                if (!res) {
+                                    err = PrependErrorPath(std::move(res).error(), "." + std::string(kFieldName));
+                                    return;
+                                }
+                                std::get<Is>(refs) = std::move(*res);
                             }
-                            if (!present) {
-                                std::get<Is>(refs) = std::nullopt;
-                                return;
-                            }
-                            using Inner = FT::value_type;
-                            auto res    = WireCodec<Inner>::decode(r);
-                            if (!res) {
-                                err = prependErrorPath(std::move(res).error(), "." + std::string(kFieldName));
-                                return;
-                            }
-                            std::get<Is>(refs) = std::move(*res);
-                        } else {
-                            if (err) {
-                                return;
-                            }
-                            auto res = WireCodec<FT>::decode(r);
-                            if (!res) {
-                                err = prependErrorPath(std::move(res).error(), "." + std::string(kFieldName));
-                                return;
-                            }
-                            std::get<Is>(refs) = std::move(*res);
                         }
                     }(),
                     ...);
@@ -1039,32 +1076,30 @@ struct WireCodec<T> {
         --r.depth;
 
         if (err) {
-            return unexpected(*err);
+            return Unexpected(*err);
         }
         return out;
     }
 };
 
 template <class T>
-    requires(std::is_void_v<T> || WireEncodable<T>)
-[[nodiscard]] auto encodeWire(const T& value) -> Expected<ByteBuffer>
-    requires(!std::is_void_v<T>)
-{
+    requires(!std::is_void_v<T> && WireEncodable<T>)
+[[nodiscard]] auto EncodeWire(const T& value) -> Expected<ByteBuffer> {
     WireWriter w{128};
-    w.writeHeader(static_cast<std::uint8_t>(WireFrameFlags::None), wireSchemaHashOf<T>());
+    w.writeHeader(static_cast<std::uint8_t>(WireFrameFlags::None), WireSchemaHashOf<T>());
     if (auto res = WireCodec<std::remove_cvref_t<T>>::encode(w, value); !res) {
-        return unexpected(std::move(res).error());
+        return Unexpected(std::move(res).error());
     }
     return w.finishBuffer();
 }
 
-[[nodiscard]] inline auto encodeWireVoid() -> ByteBuffer {
+[[nodiscard]] inline auto EncodeWireVoid() -> ByteBuffer {
     WireWriter w{kWireHeaderBytes};
-    w.writeHeader(static_cast<std::uint8_t>(WireFrameFlags::None), wireSchemaHashOf<void>());
+    w.writeHeader(static_cast<std::uint8_t>(WireFrameFlags::None), WireSchemaHashOf<void>());
     return w.finishBuffer();
 }
 
-[[nodiscard]] inline auto encodeWireError(const Error& err) -> ByteBuffer {
+[[nodiscard]] inline auto EncodeWireError(const Error& err) -> ByteBuffer {
     WireWriter w{64 + err.message.size()};
     w.writeHeader(static_cast<std::uint8_t>(WireFrameFlags::ErrorFrame), 0);
     w.writePod(err.code);
@@ -1073,27 +1108,27 @@ template <class T>
     return w.finishBuffer();
 }
 
-[[nodiscard]] inline auto decodeWireErrorPayload(WireReader& r) -> Error {
+[[nodiscard]] inline auto DecodeWireErrorPayload(WireReader& r) -> Error {
     const auto code     = r.readPod<std::int32_t>().value_or(static_cast<std::int32_t>(CommonErrorCode::Unknown));
     const auto category = static_cast<ErrorCategory>(r.readU8().value_or(0));
     const auto msg      = r.readString().value_or("CloverWire error");
-    return makeError(category, msg, code);
+    return MakeError(category, msg, code);
 }
 
 template <class T>
     requires(std::is_void_v<T> || WireDecodable<T>)
-[[nodiscard]] auto decodeWire(const std::span<const std::byte> frame) -> Expected<std::remove_cvref_t<T>> {
+[[nodiscard]] auto DecodeWire(const std::span<const std::byte> frame) -> Expected<std::remove_cvref_t<T>> {
     WireReader r{frame};
     auto       hdr = r.readHeader();
     if (!hdr) {
-        return unexpected(std::move(hdr).error());
+        return Unexpected(std::move(hdr).error());
     }
     if ((hdr->flags & static_cast<std::uint8_t>(WireFrameFlags::ErrorFrame)) != 0u) {
-        return unexpected(decodeWireErrorPayload(r));
+        return Unexpected(DecodeWireErrorPayload(r));
     }
-    if (const std::uint64_t expectedHash = wireSchemaHashOf<T>();
+    if (const std::uint64_t expectedHash = WireSchemaHashOf<T>();
         hdr->schemaHash != 0 && hdr->schemaHash != expectedHash) {
-        return bridgeUnexpected(BridgeErrorCode::SchemaMismatch,
+        return BridgeUnexpected(BridgeErrorCode::SchemaMismatch,
                                 "CloverWire schema hash mismatch for '" + std::string(shortTypeNameOf<T>.view()) + "'");
     }
     if constexpr (std::is_void_v<T>) {
@@ -1105,10 +1140,10 @@ template <class T>
 
 template <class... Args>
     requires(WireEncodable<Args> && ...)
-[[nodiscard]] auto encodeWireArgs(const Args&... args) -> Expected<ByteBuffer> {
+[[nodiscard]] auto EncodeWireArgs(const Args&... args) -> Expected<ByteBuffer> {
     using Tup = std::tuple<std::remove_cvref_t<Args>...>;
     WireWriter w{128};
-    w.writeHeader(static_cast<std::uint8_t>(WireFrameFlags::TupleArgs), wireSchemaHashOf<Tup>());
+    w.writeHeader(static_cast<std::uint8_t>(WireFrameFlags::TupleArgs), WireSchemaHashOf<Tup>());
     std::optional<Error> err;
     std::size_t          idx = 0;
     (
@@ -1117,13 +1152,13 @@ template <class... Args>
                     return;
                 }
                 if (auto res = WireCodec<std::remove_cvref_t<Args>>::encode(w, args); !res) {
-                    err = prependErrorPath(std::move(res).error(), "arg[" + std::to_string(idx) + "]");
+                    err = PrependErrorPath(std::move(res).error(), "arg[" + std::to_string(idx) + "]");
                 }
                 ++idx;
             }(),
             ...);
     if (err) {
-        return unexpected(*err);
+        return Unexpected(*err);
     }
     return w.finishBuffer();
 }
@@ -1139,7 +1174,7 @@ namespace WireDetail {
 } // namespace WireDetail
 
 template <class ArgsTuple>
-[[nodiscard]] auto decodeWireArgs(const std::span<const std::byte> frame)
+[[nodiscard]] auto DecodeWireArgs(const std::span<const std::byte> frame)
         -> Expected<typename WireDetail::DecayTupleElements<ArgsTuple>::Type> {
     using ValueTuple = WireDetail::DecayTupleElements<ArgsTuple>::Type;
     if constexpr (std::tuple_size_v<ValueTuple> == 0) {
@@ -1149,24 +1184,24 @@ template <class ArgsTuple>
         WireReader r{frame};
         auto       hdr = r.readHeader();
         if (!hdr) {
-            return unexpected(std::move(hdr).error());
+            return Unexpected(std::move(hdr).error());
         }
         if ((hdr->flags & static_cast<std::uint8_t>(WireFrameFlags::ErrorFrame)) != 0u) {
-            return unexpected(decodeWireErrorPayload(r));
+            return Unexpected(DecodeWireErrorPayload(r));
         }
         return ValueTuple{};
     } else {
         WireReader r{frame};
         auto       hdr = r.readHeader();
         if (!hdr) {
-            return unexpected(std::move(hdr).error());
+            return Unexpected(std::move(hdr).error());
         }
         if ((hdr->flags & static_cast<std::uint8_t>(WireFrameFlags::ErrorFrame)) != 0u) {
-            return unexpected(decodeWireErrorPayload(r));
+            return Unexpected(DecodeWireErrorPayload(r));
         }
-        if (const std::uint64_t expectedHash = wireSchemaHashOf<ValueTuple>();
+        if (const std::uint64_t expectedHash = WireSchemaHashOf<ValueTuple>();
             hdr->schemaHash != 0 && hdr->schemaHash != expectedHash) {
-            return bridgeUnexpected(BridgeErrorCode::SchemaMismatch, "CloverWire argument tuple schema hash mismatch");
+            return BridgeUnexpected(BridgeErrorCode::SchemaMismatch, "CloverWire argument tuple schema hash mismatch");
         }
         return WireCodec<ValueTuple>::decode(r);
     }

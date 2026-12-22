@@ -1,5 +1,5 @@
-import type { RendererCloverApi } from "../src/sdk/runtime";
-import type { RendererEntry, RendererPluginUpdateEvent } from "../src/shared/ipc";
+import type { RendererEntry, RendererPluginUpdateEvent } from "../packages/protocol/src/ipc";
+import type { RendererCloverApi } from "../packages/sdk/src/runtime";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
@@ -167,7 +167,7 @@ let bootstrapSource: string;
 before(async () => {
     scratch = fs.mkdtempSync(join(tmpdir(), "clover-hooks-renderer-"));
     bootstrapSource = await bundleIife({
-        entry: join(import.meta.dirname, "..", "src", "renderer", "runtime", "main-world.ts"),
+        entry: join(import.meta.dirname, "..", "packages", "renderer", "src", "runtime", "main-world.ts"),
         target: "chrome128",
     });
 });
@@ -644,6 +644,7 @@ void test("webpack & stores probe captures modules at Frame 0 and supports out-o
                 return mod.exports;
             }
             req.m = modules;
+            req.c = cache;
             req.o = (obj, prop) => Object.prototype.hasOwnProperty.call(obj, prop);
             req.d = (exports, def) => {
                 for (const key in def) {
@@ -717,10 +718,6 @@ void test("webpack & stores probe captures modules at Frame 0 and supports out-o
         "synthetic probe chunk is spliced back out so QQ freeCode() stays safe",
     );
 
-    const mod95739 = env.ctx.__testReq__!(95739);
-    const mod72389 = env.ctx.__testReq__!(72389);
-    const svc = new mod72389.ReactionService();
-
     const offExpA = webpack.patchExport(
         {
             code: ["faceIdList"],
@@ -751,6 +748,10 @@ void test("webpack & stores probe captures modules at Frame 0 and supports out-o
             });
         },
     );
+
+    const mod95739 = env.ctx.__testReq__!(95739);
+    const mod72389 = env.ctx.__testReq__!(72389);
+    const svc = new mod72389.ReactionService();
 
     assert.deepEqual(structuredClone(mod95739.Xl()), { faceIdList: [], extraB: true });
     offExpA();
@@ -963,12 +964,41 @@ void test("webpack hook preserves all pre-pushed vendor chunks during QQNT Webpa
     offPatch();
 });
 
-void test("vue probe sets __VUE_PROD_DEVTOOLS__ and tracks component lifecycle, beforeRender, getInstance, and plugin hot-unload", async () => {
+void test("vue probe activates lazily on first subscription and tracks component lifecycle, beforeRender, getInstance, and plugin hot-unload", async () => {
     const env = createDomSandbox("#/main/message", "MainWindow");
-    assert.equal(env.ctx.__VUE_PROD_DEVTOOLS__, true);
-    assert.equal(typeof env.ctx.__VUE_DEVTOOLS_GLOBAL_HOOK__?.emit, "function");
-
     const { vue, chat } = env.ctx.clovernt;
+    const readDevtools = (): { enabled?: boolean; hook?: VueDevtoolsHook } => ({
+        enabled: env.ctx.__VUE_PROD_DEVTOOLS__,
+        hook: env.ctx.__VUE_DEVTOOLS_GLOBAL_HOOK__,
+    });
+    assert.equal(readDevtools().enabled, undefined, "vue devtools hook stays unmounted with zero subscribers");
+    assert.equal(readDevtools().hook, undefined);
+    assert.equal(Object.getOwnPropertyDescriptor(env.ctx, "webpackChunkqq_chat"), undefined, "webpack chunk trap stays unmounted with zero subscribers");
+
+    const hookLog: string[] = [];
+    const offVue = vue.onComponent(
+        {
+            name: "ReactionPanel",
+            props: ["msgRecord"],
+        },
+        {
+            beforeRender(inst) {
+                inst.props.limit = 99;
+                hookLog.push("beforeRender");
+            },
+            mounted(inst) {
+                hookLog.push(`mounted:${inst.uid}`);
+                return () => hookLog.push(`cleanup:${inst.uid}`);
+            },
+            unmounted(inst) {
+                hookLog.push(`unmounted:${inst.uid}`);
+            },
+        },
+    );
+
+    const afterSubscribe = readDevtools();
+    assert.equal(afterSubscribe.enabled, true);
+    assert.equal(typeof afterSubscribe.hook?.emit, "function");
 
     const mixins: VueMixin[] = [];
     const fakeApp = {
@@ -979,7 +1009,7 @@ void test("vue probe sets __VUE_PROD_DEVTOOLS__ and tracks component lifecycle, 
         },
         provide() {},
     };
-    env.ctx.__VUE_DEVTOOLS_GLOBAL_HOOK__!.emit("app:init", fakeApp, "3.4.21");
+    afterSubscribe.hook!.emit("app:init", fakeApp, "3.4.21");
     assert.equal(mixins.length, 1, "CloverCore global mixin installed once");
 
     const msgEl = new env.FakeHTMLElement("div");
@@ -1014,27 +1044,6 @@ void test("vue probe sets __VUE_PROD_DEVTOOLS__ and tracks component lifecycle, 
     };
     const vmProxy = { $: rawComp };
     rawComp.proxy = vmProxy;
-
-    const hookLog: string[] = [];
-    const offVue = vue.onComponent(
-        {
-            name: "ReactionPanel",
-            props: ["msgRecord"],
-        },
-        {
-            beforeRender(inst) {
-                inst.props.limit = 99;
-                hookLog.push("beforeRender");
-            },
-            mounted(inst) {
-                hookLog.push(`mounted:${inst.uid}`);
-                return () => hookLog.push(`cleanup:${inst.uid}`);
-            },
-            unmounted(inst) {
-                hookLog.push(`unmounted:${inst.uid}`);
-            },
-        },
-    );
 
     mixins[0].created.call(vmProxy);
     mixins[0].mounted.call(vmProxy);

@@ -1,27 +1,17 @@
 #include <CloverNT/API/HostEnv.hpp>
-#include <CloverNT/Core/Modules/BridgeRuntime.hpp>
-#include <CloverNT/Core/Modules/Manager.hpp>
-#include <CloverNT/Core/Nt/Protocol/KernelPacketFallback.hpp>
+#include <CloverNT/Core/Nt/NtSubsystem.hpp>
 #include <CloverNT/Core/Nt/Protocol/MediaInspector.hpp>
-#include <CloverNT/Core/Nt/Services/NtEngineServiceBackend.hpp>
-#include <CloverNT/Core/Nt/Session/NtEventRouter.hpp>
+#include <CloverNT/Core/Nt/Protocol/OidbClient.hpp>
 #include <CloverNT/Core/Nt/Session/NtKernelDispatcher.hpp>
+#include <CloverNT/Core/Nt/Session/NtSessionBridge.hpp>
 #include <CloverNT/Core/Nt/Store/NtStore.hpp>
 #include <CloverNT/Core/Nt/Store/ResourceResolver.hpp>
+#include <CloverNT/Nt/Services/NtClient.hpp>
+#include <CloverNT/Nt/Services/SystemService.hpp>
 #include <CloverNT/Runtime/Host.h>
 
-#include <algorithm>
-#include <array>
-#include <atomic>
-#include <charconv>
-#include <cmath>
 #include <filesystem>
 #include <format>
-#include <fstream>
-#include <stdexcept>
-#include <system_error>
-#include <unordered_map>
-#include <unordered_set>
 #include <utility>
 
 #if defined(CloverNT_SYSTEM_WINDOWS)
@@ -34,11 +24,13 @@
     #include <unistd.h>
 #endif
 
-namespace CloverNT::Core::NtEngine {
+namespace CloverNT::Nt {
 
-auto NtEngineServiceBackend::getVersionInfo() const -> Nt::VersionInfo {
-    const auto env = Host::environment();
-    return Nt::VersionInfo{
+using namespace Core::Nt;
+
+auto SystemService::getVersionInfo() const -> VersionInfo {
+    const auto env = Host::GetEnvironment();
+    return VersionInfo{
             .appName         = "CloverNT",
             .appVersion      = CLOVERNT_VERSION_FULL,
             .protocolVersion = CloverQQVersion(),
@@ -48,14 +40,14 @@ auto NtEngineServiceBackend::getVersionInfo() const -> Nt::VersionInfo {
     };
 }
 
-auto NtEngineServiceBackend::getStatus() const -> Nt::RuntimeStatusInfo {
+auto SystemService::getStatus() const -> RuntimeStatusInfo {
     const auto self = NtStore::instance().getSelfAccount();
-    const auto env  = Host::environment();
-    return Nt::RuntimeStatusInfo{
-            .online           = isOnline(),
-            .good             = isReady(),
+    const auto env  = Host::GetEnvironment();
+    return RuntimeStatusInfo{
+            .online           = Client().auth().isOnline(),
+            .good             = Client().isReady(),
             .mode             = env.mode,
-            .phase            = Host::phase(),
+            .phase            = Host::GetPhase(),
             .selfUin          = self.uin,
             .selfUid          = self.uid,
             .messagesReceived = NtStore::instance().messagesReceived(),
@@ -65,12 +57,12 @@ auto NtEngineServiceBackend::getStatus() const -> Nt::RuntimeStatusInfo {
     };
 }
 
-auto NtEngineServiceBackend::getDeviceInfo() const -> Nt::DeviceInfo {
-    const auto  env = Host::environment();
+auto SystemService::getDeviceInfo() const -> DeviceInfo {
+    const auto  env = Host::GetEnvironment();
     std::string devName;
     std::string osVer;
     using GetCfgFn = CloverBool(CloverNT_KERNEL_CALL*)(CloverHeadlessConfigSnapshot*);
-    if (const auto fn = reinterpret_cast<GetCfgFn>(Host::resolveHostSymbol("CloverHostGetHeadlessConfig"))) {
+    if (const auto fn = reinterpret_cast<GetCfgFn>(Host::ResolveHostSymbol("CloverHostGetHeadlessConfig"))) {
         CloverHeadlessConfigSnapshot snap{};
         if (fn(&snap) != 0) {
             if (snap.hostName != nullptr && snap.hostName[0] != '\0') {
@@ -140,7 +132,7 @@ auto NtEngineServiceBackend::getDeviceInfo() const -> Nt::DeviceInfo {
         osVer = env.platform;
     }
 
-    return Nt::DeviceInfo{
+    return DeviceInfo{
             .platform      = env.platform,
             .arch          = env.arch,
             .deviceName    = std::move(devName),
@@ -149,13 +141,21 @@ auto NtEngineServiceBackend::getDeviceInfo() const -> Nt::DeviceInfo {
     };
 }
 
-auto NtEngineServiceBackend::getServerTimeMs() -> Async::Future<std::int64_t> {
-    auto res = co_await callKernel<std::int64_t>(
+bool SystemService::canSendImage() const noexcept {
+    return Client().isReady();
+}
+
+bool SystemService::canSendRecord() const noexcept {
+    return Client().isReady();
+}
+
+auto SystemService::getServerTimeMs() const -> Async::Future<std::int64_t> {
+    auto res = co_await CallKernel<std::int64_t>(
             "MSFService",
             "getServerTime",
             [](v8::Isolate*, v8::Local<v8::Context>, std::vector<v8::Local<v8::Value>>&) {},
             [](v8::Isolate*, const v8::Local<v8::Context> ctx, const v8::Local<v8::Value> val) {
-                auto t = toInt64(ctx, val, 0);
+                auto t = ToInt64(ctx, val, 0);
                 if (t > 0 && t < 10'000'000'000LL) {
                     t *= 1000LL;
                 }
@@ -165,11 +165,11 @@ auto NtEngineServiceBackend::getServerTimeMs() -> Async::Future<std::int64_t> {
     if (res && *res > 0) {
         co_return *res;
     }
-    co_return nowEpochMillis();
+    co_return NowEpochMillis();
 }
 
-auto NtEngineServiceBackend::getMsfStatus() -> Async::Future<std::int32_t> {
-    const auto res = co_await callKernel<std::int32_t>(
+auto SystemService::getMsfStatus() const -> Async::Future<std::int32_t> {
+    const auto res = co_await CallKernel<std::int32_t>(
             "MSFService",
             "getMsfStatus",
             [](v8::Isolate*, v8::Local<v8::Context>, std::vector<v8::Local<v8::Value>>&) {},
@@ -177,47 +177,53 @@ auto NtEngineServiceBackend::getMsfStatus() -> Async::Future<std::int32_t> {
                 if (val.IsEmpty() || (!val->IsNumber() && !val->IsBigInt())) {
                     return std::int32_t{-1};
                 }
-                return toInt32(ctx, val, -1);
+                return ToInt32(ctx, val, -1);
             },
             false);
     if (res && *res >= 0) {
         co_return *res;
     }
     // 0=kConnecting, 1=kConnected, 2=kDisconnected, 3=kClosed
-    co_return isOnline() ? 1 : 2;
+    co_return Client().auth().isOnline() ? 1 : 2;
 }
 
-auto NtEngineServiceBackend::computeFileMd5(std::string filePath) -> Async::Future<std::string> {
-    if (!filePath.empty() && !filePath.starts_with("http://") && !filePath.starts_with("https://") &&
-        !filePath.starts_with("base64://") && !filePath.starts_with("data:") && !filePath.starts_with("file://")) {
-        const auto direct = utf8ToPath(filePath);
-        if (std::error_code ec; std::filesystem::exists(direct, ec) && std::filesystem::is_regular_file(direct, ec)) {
-            co_return md5FileHex(direct);
+auto SystemService::computeFileMd5(std::string filePath) const -> Async::Future<std::string> {
+    return NtSubsystem::IoPool().submit([filePath = std::move(filePath)]() -> Expected<std::string> {
+        if (!filePath.empty() && !filePath.starts_with("http://") && !filePath.starts_with("https://") &&
+            !filePath.starts_with("base64://") && !filePath.starts_with("data:") && !filePath.starts_with("file://")) {
+            const auto direct = Utf8ToPath(filePath);
+            if (std::error_code ec;
+                std::filesystem::exists(direct, ec) && std::filesystem::is_regular_file(direct, ec)) {
+                return Md5FileHex(direct);
+            }
         }
-    }
-    auto resolved = resolveMediaResource(filePath, "bin");
-    if (!resolved) {
-        co_return unexpected(resolved.error());
-    }
-    co_return std::move(resolved->md5Hex);
-}
-
-auto NtEngineServiceBackend::computeFileSha1(std::string filePath) -> Async::Future<std::string> {
-    if (!filePath.empty() && !filePath.starts_with("http://") && !filePath.starts_with("https://") &&
-        !filePath.starts_with("base64://") && !filePath.starts_with("data:") && !filePath.starts_with("file://")) {
-        const auto direct = utf8ToPath(filePath);
-        if (std::error_code ec; std::filesystem::exists(direct, ec) && std::filesystem::is_regular_file(direct, ec)) {
-            co_return sha1FileHex(direct);
+        auto resolved = ResolveMediaResource(filePath, "bin");
+        if (!resolved) {
+            return Unexpected(resolved.error());
         }
-    }
-    auto resolved = resolveMediaResource(filePath, "bin");
-    if (!resolved) {
-        co_return unexpected(resolved.error());
-    }
-    co_return std::move(resolved->sha1Hex);
+        return std::move(resolved->md5Hex);
+    });
 }
 
-auto NtEngineServiceBackend::trimWorkingSet() -> Async::Future<void> {
+auto SystemService::computeFileSha1(std::string filePath) const -> Async::Future<std::string> {
+    return NtSubsystem::IoPool().submit([filePath = std::move(filePath)]() -> Expected<std::string> {
+        if (!filePath.empty() && !filePath.starts_with("http://") && !filePath.starts_with("https://") &&
+            !filePath.starts_with("base64://") && !filePath.starts_with("data:") && !filePath.starts_with("file://")) {
+            const auto direct = Utf8ToPath(filePath);
+            if (std::error_code ec;
+                std::filesystem::exists(direct, ec) && std::filesystem::is_regular_file(direct, ec)) {
+                return Sha1FileHex(direct);
+            }
+        }
+        auto resolved = ResolveMediaResource(filePath, "bin");
+        if (!resolved) {
+            return Unexpected(resolved.error());
+        }
+        return std::move(resolved->sha1Hex);
+    });
+}
+
+auto SystemService::trimWorkingSet() const -> Async::Future<void> {
     return NtSessionBridge::instance().runAsync<void>(
             [](v8::Isolate* iso, const v8::Local<v8::Context> ctx, const Async::Promise<>& p) {
                 if (const auto util = NtSessionBridge::instance().wrapperUtil(iso, ctx); !util.IsEmpty()) {
@@ -227,28 +233,23 @@ auto NtEngineServiceBackend::trimWorkingSet() -> Async::Future<void> {
                     const auto pid = static_cast<std::uint32_t>(getpid());
 #endif
                     v8::Local<v8::Value> args[1] = {v8::Integer::NewFromUnsigned(iso, pid)};
-                    (void) callMethod(ctx, util, "emptyWorkingSet", args);
+                    (void) CallMethod(ctx, util, "emptyWorkingSet", args);
                 }
                 p.resolve();
             });
 }
 
-auto NtEngineServiceBackend::callOidb(const std::uint32_t       cmd,
-                                      const std::uint32_t       serviceType,
-                                      std::vector<std::uint8_t> body,
-                                      const std::uint32_t       timeoutMs) -> Async::Future<std::vector<std::uint8_t>> {
-    return PacketFallback::callOidb(cmd, serviceType, std::move(body), timeoutMs);
+auto SystemService::callOidb(const std::uint32_t       cmd,
+                             const std::uint32_t       serviceType,
+                             std::vector<std::uint8_t> body,
+                             const std::uint32_t       timeoutMs) const -> Async::Future<std::vector<std::uint8_t>> {
+    return Protocol::CallOidb(cmd, serviceType, std::move(body), timeoutMs);
 }
 
-auto NtEngineServiceBackend::sendMsfRequest(std::string               command,
-                                            std::vector<std::uint8_t> body,
-                                            const std::uint32_t timeoutMs) -> Async::Future<std::vector<std::uint8_t>> {
-    return PacketFallback::sendRawSso(std::move(command), std::move(body), timeoutMs);
+auto SystemService::sendMsfRequest(std::string               command,
+                                   std::vector<std::uint8_t> body,
+                                   const std::uint32_t timeoutMs) const -> Async::Future<std::vector<std::uint8_t>> {
+    return Protocol::SendRawSso(std::move(command), std::move(body), timeoutMs);
 }
 
-auto NtEngineServiceBackend::instance() noexcept -> NtEngineServiceBackend& {
-    static auto* const sInstance = new NtEngineServiceBackend{};
-    return *sInstance;
-}
-
-} // namespace CloverNT::Core::NtEngine
+} // namespace CloverNT::Nt

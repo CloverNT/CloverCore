@@ -1,4 +1,6 @@
 #pragma once
+
+#include <CloverNT/API/Exception.hpp>
 #include <CloverNT/API/Expected.hpp>
 #include <CloverNT/API/Macros.hpp>
 #include <CloverNT/API/Reflect/BridgeValue.hpp>
@@ -27,11 +29,11 @@ enum class StorageBackend : std::uint8_t {
     Json   = 1,
 };
 
-[[nodiscard]] constexpr auto storageBackendName(const StorageBackend backend) noexcept -> std::string_view {
+[[nodiscard]] constexpr auto StorageBackendName(const StorageBackend backend) noexcept -> std::string_view {
     return backend == StorageBackend::Json ? "json" : "sqlite";
 }
 
-[[nodiscard]] constexpr auto parseStorageBackend(const std::string_view text) noexcept
+[[nodiscard]] constexpr auto ParseStorageBackend(const std::string_view text) noexcept
         -> std::optional<StorageBackend> {
     if (text == "sqlite") {
         return StorageBackend::Sqlite;
@@ -180,19 +182,20 @@ struct SqlParams {
 };
 
 namespace Detail {
-    template <class T>
-    [[nodiscard]] auto toBridgeOrNull(const T& value) -> Reflect::BridgeValue {
+    template <Reflect::ToBridgeConvertible T>
+    [[nodiscard]] auto ToBridgeOperand(const T& value) -> Reflect::BridgeValue {
         if constexpr (std::same_as<std::remove_cvref_t<T>, Reflect::BridgeValue>) {
             return value;
         } else {
-            if (auto bv = Reflect::toBridge(value); bv) {
-                return std::move(*bv);
+            auto bv = Reflect::ToBridge(value);
+            if (!bv) {
+                throw Exception(std::move(bv).error());
             }
-            return Reflect::BridgeValue{nullptr};
+            return std::move(*bv);
         }
     }
 
-    [[nodiscard]] inline auto makeFieldOp(const std::string_view field,
+    [[nodiscard]] inline auto MakeFieldOp(const std::string_view field,
                                           const std::string_view op,
                                           Reflect::BridgeValue   operand) -> Reflect::BridgeValue {
         Reflect::BridgeValue::Object inner;
@@ -204,92 +207,92 @@ namespace Detail {
 } // namespace Detail
 
 namespace Filter {
-    [[nodiscard]] inline auto all() -> Reflect::BridgeValue {
+    [[nodiscard]] inline auto All() -> Reflect::BridgeValue {
         return Reflect::BridgeValue{Reflect::BridgeValue::Object{}};
     }
 
-    template <class T>
-    [[nodiscard]] auto eq(const std::string_view field, const T& value) -> Reflect::BridgeValue {
-        return Detail::makeFieldOp(field, "$eq", Detail::toBridgeOrNull(value));
+    template <Reflect::ToBridgeConvertible T>
+    [[nodiscard]] auto Eq(const std::string_view field, const T& value) -> Reflect::BridgeValue {
+        return Detail::MakeFieldOp(field, "$eq", Detail::ToBridgeOperand(value));
     }
 
-    template <class T>
-    [[nodiscard]] auto ne(const std::string_view field, const T& value) -> Reflect::BridgeValue {
-        return Detail::makeFieldOp(field, "$ne", Detail::toBridgeOrNull(value));
+    template <Reflect::ToBridgeConvertible T>
+    [[nodiscard]] auto Ne(const std::string_view field, const T& value) -> Reflect::BridgeValue {
+        return Detail::MakeFieldOp(field, "$ne", Detail::ToBridgeOperand(value));
     }
 
-    template <class T>
-    [[nodiscard]] auto gt(const std::string_view field, const T& value) -> Reflect::BridgeValue {
-        return Detail::makeFieldOp(field, "$gt", Detail::toBridgeOrNull(value));
+    template <Reflect::ToBridgeConvertible T>
+    [[nodiscard]] auto Gt(const std::string_view field, const T& value) -> Reflect::BridgeValue {
+        return Detail::MakeFieldOp(field, "$gt", Detail::ToBridgeOperand(value));
     }
 
-    template <class T>
-    [[nodiscard]] auto gte(const std::string_view field, const T& value) -> Reflect::BridgeValue {
-        return Detail::makeFieldOp(field, "$gte", Detail::toBridgeOrNull(value));
+    template <Reflect::ToBridgeConvertible T>
+    [[nodiscard]] auto Gte(const std::string_view field, const T& value) -> Reflect::BridgeValue {
+        return Detail::MakeFieldOp(field, "$gte", Detail::ToBridgeOperand(value));
     }
 
-    template <class T>
-    [[nodiscard]] auto lt(const std::string_view field, const T& value) -> Reflect::BridgeValue {
-        return Detail::makeFieldOp(field, "$lt", Detail::toBridgeOrNull(value));
+    template <Reflect::ToBridgeConvertible T>
+    [[nodiscard]] auto Lt(const std::string_view field, const T& value) -> Reflect::BridgeValue {
+        return Detail::MakeFieldOp(field, "$lt", Detail::ToBridgeOperand(value));
     }
 
-    template <class T>
-    [[nodiscard]] auto lte(const std::string_view field, const T& value) -> Reflect::BridgeValue {
-        return Detail::makeFieldOp(field, "$lte", Detail::toBridgeOrNull(value));
+    template <Reflect::ToBridgeConvertible T>
+    [[nodiscard]] auto Lte(const std::string_view field, const T& value) -> Reflect::BridgeValue {
+        return Detail::MakeFieldOp(field, "$lte", Detail::ToBridgeOperand(value));
     }
 
-    template <class T>
-    [[nodiscard]] auto in(const std::string_view field, const std::vector<T>& values) -> Reflect::BridgeValue {
+    template <Reflect::ToBridgeConvertible T>
+    [[nodiscard]] auto In(const std::string_view field, const std::vector<T>& values) -> Reflect::BridgeValue {
         Reflect::BridgeValue::Array arr;
         arr.reserve(values.size());
         for (const auto& item: values) {
-            arr.push_back(Detail::toBridgeOrNull(item));
+            arr.push_back(Detail::ToBridgeOperand(item));
         }
-        return Detail::makeFieldOp(field, "$in", Reflect::BridgeValue{std::move(arr)});
+        return Detail::MakeFieldOp(field, "$in", Reflect::BridgeValue{std::move(arr)});
     }
 
-    template <class T>
-    [[nodiscard]] auto nin(const std::string_view field, const std::vector<T>& values) -> Reflect::BridgeValue {
+    template <Reflect::ToBridgeConvertible T>
+    [[nodiscard]] auto Nin(const std::string_view field, const std::vector<T>& values) -> Reflect::BridgeValue {
         Reflect::BridgeValue::Array arr;
         arr.reserve(values.size());
         for (const auto& item: values) {
-            arr.push_back(Detail::toBridgeOrNull(item));
+            arr.push_back(Detail::ToBridgeOperand(item));
         }
-        return Detail::makeFieldOp(field, "$nin", Reflect::BridgeValue{std::move(arr)});
+        return Detail::MakeFieldOp(field, "$nin", Reflect::BridgeValue{std::move(arr)});
     }
 
-    [[nodiscard]] inline auto exists(const std::string_view field, const bool present = true) -> Reflect::BridgeValue {
-        return Detail::makeFieldOp(field, "$exists", Reflect::BridgeValue{present});
+    [[nodiscard]] inline auto Exists(const std::string_view field, const bool present = true) -> Reflect::BridgeValue {
+        return Detail::MakeFieldOp(field, "$exists", Reflect::BridgeValue{present});
     }
 
-    template <class T>
-    [[nodiscard]] auto contains(const std::string_view field, const T& value) -> Reflect::BridgeValue {
-        return Detail::makeFieldOp(field, "$contains", Detail::toBridgeOrNull(value));
+    template <Reflect::ToBridgeConvertible T>
+    [[nodiscard]] auto Contains(const std::string_view field, const T& value) -> Reflect::BridgeValue {
+        return Detail::MakeFieldOp(field, "$contains", Detail::ToBridgeOperand(value));
     }
 
-    [[nodiscard]] inline auto startsWith(const std::string_view field, const std::string_view prefix)
+    [[nodiscard]] inline auto StartsWith(const std::string_view field, const std::string_view prefix)
             -> Reflect::BridgeValue {
-        return Detail::makeFieldOp(field, "$startsWith", Reflect::BridgeValue{std::string{prefix}});
+        return Detail::MakeFieldOp(field, "$startsWith", Reflect::BridgeValue{std::string{prefix}});
     }
 
-    [[nodiscard]] inline auto endsWith(const std::string_view field, const std::string_view suffix)
+    [[nodiscard]] inline auto EndsWith(const std::string_view field, const std::string_view suffix)
             -> Reflect::BridgeValue {
-        return Detail::makeFieldOp(field, "$endsWith", Reflect::BridgeValue{std::string{suffix}});
+        return Detail::MakeFieldOp(field, "$endsWith", Reflect::BridgeValue{std::string{suffix}});
     }
 
-    [[nodiscard]] inline auto and_(std::initializer_list<Reflect::BridgeValue> clauses) -> Reflect::BridgeValue {
+    [[nodiscard]] inline auto And(std::initializer_list<Reflect::BridgeValue> clauses) -> Reflect::BridgeValue {
         Reflect::BridgeValue::Object obj;
         obj.emplace_back("$and", Reflect::BridgeValue{Reflect::BridgeValue::Array{clauses}});
         return Reflect::BridgeValue{std::move(obj)};
     }
 
-    [[nodiscard]] inline auto or_(std::initializer_list<Reflect::BridgeValue> clauses) -> Reflect::BridgeValue {
+    [[nodiscard]] inline auto Or(std::initializer_list<Reflect::BridgeValue> clauses) -> Reflect::BridgeValue {
         Reflect::BridgeValue::Object obj;
         obj.emplace_back("$or", Reflect::BridgeValue{Reflect::BridgeValue::Array{clauses}});
         return Reflect::BridgeValue{std::move(obj)};
     }
 
-    [[nodiscard]] inline auto not_(Reflect::BridgeValue clause) -> Reflect::BridgeValue {
+    [[nodiscard]] inline auto Not(Reflect::BridgeValue clause) -> Reflect::BridgeValue {
         Reflect::BridgeValue::Object obj;
         obj.emplace_back("$not", std::move(clause));
         return Reflect::BridgeValue{std::move(obj)};
@@ -297,16 +300,16 @@ namespace Filter {
 } // namespace Filter
 
 namespace Patch {
-    template <class T>
-    [[nodiscard]] auto set(const std::string_view field, const T& value) -> Reflect::BridgeValue {
+    template <Reflect::ToBridgeConvertible T>
+    [[nodiscard]] auto Set(const std::string_view field, const T& value) -> Reflect::BridgeValue {
         Reflect::BridgeValue::Object inner;
-        inner.emplace_back(std::string{field}, Detail::toBridgeOrNull(value));
+        inner.emplace_back(std::string{field}, Detail::ToBridgeOperand(value));
         Reflect::BridgeValue::Object outer;
         outer.emplace_back("$set", Reflect::BridgeValue{std::move(inner)});
         return Reflect::BridgeValue{std::move(outer)};
     }
 
-    [[nodiscard]] inline auto unset(const std::string_view field) -> Reflect::BridgeValue {
+    [[nodiscard]] inline auto Unset(const std::string_view field) -> Reflect::BridgeValue {
         Reflect::BridgeValue::Array fields;
         fields.emplace_back(std::string{field});
         Reflect::BridgeValue::Object outer;
@@ -316,33 +319,33 @@ namespace Patch {
 
     template <class NumT>
         requires(std::is_arithmetic_v<NumT> && !std::same_as<NumT, bool>)
-    [[nodiscard]] auto inc(const std::string_view field, const NumT delta) -> Reflect::BridgeValue {
+    [[nodiscard]] auto Inc(const std::string_view field, const NumT delta) -> Reflect::BridgeValue {
         Reflect::BridgeValue::Object inner;
-        inner.emplace_back(std::string{field}, Detail::toBridgeOrNull(delta));
+        inner.emplace_back(std::string{field}, Detail::ToBridgeOperand(delta));
         Reflect::BridgeValue::Object outer;
         outer.emplace_back("$inc", Reflect::BridgeValue{std::move(inner)});
         return Reflect::BridgeValue{std::move(outer)};
     }
 
-    template <class T>
-    [[nodiscard]] auto push(const std::string_view field, const T& item) -> Reflect::BridgeValue {
+    template <Reflect::ToBridgeConvertible T>
+    [[nodiscard]] auto Push(const std::string_view field, const T& item) -> Reflect::BridgeValue {
         Reflect::BridgeValue::Object inner;
-        inner.emplace_back(std::string{field}, Detail::toBridgeOrNull(item));
+        inner.emplace_back(std::string{field}, Detail::ToBridgeOperand(item));
         Reflect::BridgeValue::Object outer;
         outer.emplace_back("$push", Reflect::BridgeValue{std::move(inner)});
         return Reflect::BridgeValue{std::move(outer)};
     }
 
-    template <class T>
-    [[nodiscard]] auto pull(const std::string_view field, const T& item) -> Reflect::BridgeValue {
+    template <Reflect::ToBridgeConvertible T>
+    [[nodiscard]] auto Pull(const std::string_view field, const T& item) -> Reflect::BridgeValue {
         Reflect::BridgeValue::Object inner;
-        inner.emplace_back(std::string{field}, Detail::toBridgeOrNull(item));
+        inner.emplace_back(std::string{field}, Detail::ToBridgeOperand(item));
         Reflect::BridgeValue::Object outer;
         outer.emplace_back("$pull", Reflect::BridgeValue{std::move(inner)});
         return Reflect::BridgeValue{std::move(outer)};
     }
 
-    [[nodiscard]] inline auto combine(const std::initializer_list<Reflect::BridgeValue> ops) -> Reflect::BridgeValue {
+    [[nodiscard]] inline auto Combine(const std::initializer_list<Reflect::BridgeValue> ops) -> Reflect::BridgeValue {
         Reflect::BridgeValue::Object merged;
         for (const auto& op: ops) {
             if (!op.isObject()) {

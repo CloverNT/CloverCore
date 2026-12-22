@@ -1,5 +1,6 @@
 #include <CloverNT/API/Utils/System.hpp>
 
+#include <atomic>
 #include <cstddef>
 #include <cwchar>
 #include <filesystem>
@@ -8,18 +9,79 @@
 #include <string_view>
 #include <utility>
 
+#ifndef WIN32_LEAN_AND_MEAN
+    #define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+    #define NOMINMAX
+#endif
 #include <Windows.h>
 
+// __ImageBase is a linker-provided pseudo-symbol; its name is fixed by the toolchain.
+// NOLINTNEXTLINE(bugprone-reserved-identifier,cert-dcl37-c,cert-dcl51-cpp)
+extern "C" char                               __ImageBase;
 extern "C" __declspec(dllimport) DWORD WINAPI K32GetMappedFileNameW(HANDLE, LPVOID, LPWSTR, DWORD);
+
+namespace CloverNT::Detail {
+
+void DisableThreadLibraryCalls(const ModuleHandle module) noexcept {
+    if (module != nullptr) {
+        (void) ::DisableThreadLibraryCalls(static_cast<HMODULE>(module));
+    }
+}
+
+} // namespace CloverNT::Detail
+
+namespace CloverNT::Utils::System::Detail {
+
+namespace {
+
+    std::atomic gProcessTerminating{false};
+
+    using RtlDllShutdownInProgressFn = BOOLEAN(NTAPI*)();
+
+    auto GetRtlDllShutdownInProgressFn() noexcept -> RtlDllShutdownInProgressFn {
+        static const RtlDllShutdownInProgressFn fn = []() noexcept -> RtlDllShutdownInProgressFn {
+            if (const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll")) {
+                if (auto* const proc = ::GetProcAddress(ntdll, "RtlDllShutdownInProgress")) {
+                    return reinterpret_cast<RtlDllShutdownInProgressFn>(reinterpret_cast<void*>(proc));
+                }
+            }
+            return nullptr;
+        }();
+        return fn;
+    }
+
+} // namespace
+
+void InitializeProcessShutdownProbe() noexcept {
+    (void) GetRtlDllShutdownInProgressFn();
+}
+
+void MarkProcessTerminating() noexcept {
+    gProcessTerminating.store(true, std::memory_order_release);
+}
+
+bool IsProcessShuttingDown() noexcept {
+    if (gProcessTerminating.load(std::memory_order_acquire)) {
+        return true;
+    }
+    if (const auto fn = GetRtlDllShutdownInProgressFn(); fn != nullptr && fn() != 0) {
+        return true;
+    }
+    return false;
+}
+
+} // namespace CloverNT::Utils::System::Detail
 
 namespace CloverNT::Utils::System {
 
 namespace {
 
-    constexpr std::size_t kNtPathCeiling = 0x8000; // ~32767 wide chars: the real NT path limit
+    constexpr std::size_t kNtPathCeiling = 0x8000; // ~32767 wide chars
 
     template <typename Fill>
-    std::wstring growToFit(Fill&& fill) {
+    auto GrowToFit(Fill&& fill) -> std::wstring {
         std::wstring buffer(MAX_PATH, L'\0');
         for (;;) {
             const DWORD len = fill(buffer.data(), static_cast<DWORD>(buffer.size()));
@@ -34,9 +96,10 @@ namespace {
         }
     }
 
-    std::wstring deviceToDrive(const std::wstring& devicePath) {
-        wchar_t     drives[512]{};
-        if (const DWORD count = GetLogicalDriveStringsW(std::size(drives) - 1, drives); count == 0) {
+    auto DeviceToDrive(const std::wstring& devicePath) -> std::wstring {
+        wchar_t drives[512]{};
+        if (const DWORD count = ::GetLogicalDriveStringsW(std::size(drives) - 1, drives);
+            count == 0) {
             return {};
         }
         for (const wchar_t* p = drives; *p != L'\0'; p += std::wcslen(p) + 1) {
@@ -44,8 +107,8 @@ namespace {
             std::wstring  target(MAX_PATH, L'\0');
             DWORD         n = 0;
             for (;;) {
-                n = QueryDosDeviceW(letter, target.data(), static_cast<DWORD>(target.size()));
-                if (n != 0 || GetLastError() != ERROR_INSUFFICIENT_BUFFER || target.size() >= kNtPathCeiling) {
+                n = ::QueryDosDeviceW(letter, target.data(), static_cast<DWORD>(target.size()));
+                if (n != 0 || ::GetLastError() != ERROR_INSUFFICIENT_BUFFER || target.size() >= kNtPathCeiling) {
                     break;
                 }
                 target.resize(target.size() * 2);
@@ -53,7 +116,7 @@ namespace {
             if (n == 0) {
                 continue;
             }
-            const std::wstring device(target); // first of the double-null-terminated list
+            const std::wstring device(target.c_str());
             if (devicePath.size() > device.size() &&
                 _wcsnicmp(devicePath.c_str(), device.c_str(), device.size()) == 0 &&
                 devicePath[device.size()] == L'\\') {
@@ -75,7 +138,7 @@ auto GetCurrentPlatformName() noexcept -> std::string_view {
 
 auto GetCurrentTimeWithMs() noexcept -> TimeWithMs {
     SYSTEMTIME localTime{};
-    GetLocalTime(&localTime);
+    ::GetLocalTime(&localTime);
     return TimeWithMs{
             .hour        = localTime.wHour,
             .minute      = localTime.wMinute,
@@ -84,18 +147,35 @@ auto GetCurrentTimeWithMs() noexcept -> TimeWithMs {
     };
 }
 
+auto GetCurrentModuleHandle() noexcept -> ModuleHandle {
+    return &__ImageBase;
+}
+
+auto GetModuleHandleOf(const void* address) noexcept -> ModuleHandle {
+    if (address == nullptr) {
+        return nullptr;
+    }
+    HMODULE module = nullptr;
+    return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                static_cast<LPCWSTR>(address),
+                                &module) != 0
+                   ? static_cast<ModuleHandle>(module)
+                   : nullptr;
+}
+
 auto GetModuleFilePath(const ModuleHandle module) -> std::filesystem::path {
-    if (auto name = growToFit([module](wchar_t* buf, const DWORD cap) { return GetModuleFileNameW(module, buf, cap); });
+    const auto hMod = static_cast<HMODULE>(module);
+    if (auto name = GrowToFit([hMod](wchar_t* buf, const DWORD cap) { return ::GetModuleFileNameW(hMod, buf, cap); });
         !name.empty()) {
         return {std::move(name)};
     }
 
     if (module != nullptr) {
-        if (auto mapped = growToFit([module](wchar_t* buf, DWORD cap) {
-                return K32GetMappedFileNameW(GetCurrentProcess(), module, buf, cap);
+        if (auto mapped = GrowToFit([module](wchar_t* buf, const DWORD cap) {
+                return K32GetMappedFileNameW(::GetCurrentProcess(), module, buf, cap);
             });
             !mapped.empty()) {
-            if (auto dos = deviceToDrive(mapped); !dos.empty()) {
+            if (auto dos = DeviceToDrive(mapped); !dos.empty()) {
                 return {std::move(dos)};
             }
         }

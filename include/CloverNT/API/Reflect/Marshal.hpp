@@ -1,7 +1,11 @@
 #pragma once
+
 #include <CloverNT/API/Reflect/Aggregate.hpp>
+#include <CloverNT/API/Reflect/Attribute.hpp>
 #include <CloverNT/API/Reflect/BridgeValue.hpp>
 #include <CloverNT/API/Reflect/Class.hpp>
+#include <CloverNT/API/Reflect/ClassDescriptor.hpp>
+#include <CloverNT/API/Reflect/Enum.hpp>
 
 #include <algorithm>
 #include <array>
@@ -16,6 +20,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -37,7 +42,7 @@ struct MarshalContext {
     static constexpr std::size_t kMaxDepth = 64;
 };
 
-[[nodiscard]] inline auto prependErrorPath(Error err, const std::string_view segment) -> Error {
+[[nodiscard]] inline auto PrependErrorPath(Error err, const std::string_view segment) -> Error {
     if (segment.empty()) {
         return err;
     }
@@ -64,9 +69,9 @@ concept FromBridgeConvertible = requires(const BridgeValue& val, MarshalContext&
 };
 
 template <class T>
-[[nodiscard]] auto toBridge(const T& value, MarshalContext& ctx) -> Expected<BridgeValue> {
+[[nodiscard]] auto ToBridge(const T& value, MarshalContext& ctx) -> Expected<BridgeValue> {
     if (ctx.depth >= MarshalContext::kMaxDepth) {
-        return bridgeUnexpected(BridgeErrorCode::DepthExceeded, "maximum object nesting depth (64) exceeded");
+        return BridgeUnexpected(BridgeErrorCode::DepthExceeded, "maximum object nesting depth (64) exceeded");
     }
     ++ctx.depth;
     auto res = MarshalTraits<std::remove_cvref_t<T>>::toBridge(value, ctx);
@@ -75,15 +80,15 @@ template <class T>
 }
 
 template <class T>
-[[nodiscard]] auto toBridge(const T& value) -> Expected<BridgeValue> {
+[[nodiscard]] auto ToBridge(const T& value) -> Expected<BridgeValue> {
     MarshalContext ctx{};
-    return toBridge(value, ctx);
+    return ToBridge(value, ctx);
 }
 
 template <class T>
-[[nodiscard]] auto fromBridge(const BridgeValue& value, MarshalContext& ctx) -> Expected<std::remove_cvref_t<T>> {
+[[nodiscard]] auto FromBridge(const BridgeValue& value, MarshalContext& ctx) -> Expected<std::remove_cvref_t<T>> {
     if (ctx.depth >= MarshalContext::kMaxDepth) {
-        return bridgeUnexpected(BridgeErrorCode::DepthExceeded, "maximum object nesting depth (64) exceeded");
+        return BridgeUnexpected(BridgeErrorCode::DepthExceeded, "maximum object nesting depth (64) exceeded");
     }
     ++ctx.depth;
     auto res = MarshalTraits<std::remove_cvref_t<T>>::fromBridge(value, ctx);
@@ -92,13 +97,13 @@ template <class T>
 }
 
 template <class T>
-[[nodiscard]] auto fromBridge(const BridgeValue& value) -> Expected<std::remove_cvref_t<T>> {
+[[nodiscard]] auto FromBridge(const BridgeValue& value) -> Expected<std::remove_cvref_t<T>> {
     MarshalContext ctx{};
-    return fromBridge<T>(value, ctx);
+    return FromBridge<T>(value, ctx);
 }
 
 template <class T>
-[[nodiscard]] auto schemaOf() -> const TypeSchema*;
+[[nodiscard]] auto SchemaOf() -> const TypeSchema*;
 
 template <class T = void>
 class Async;
@@ -116,7 +121,7 @@ public:
         if (!mState) {
             return;
         }
-        if (auto converted = toBridge(value); converted) {
+        if (auto converted = ToBridge(value); converted) {
             mState->resolve(std::move(*converted));
         } else {
             mState->reject(std::move(converted).error());
@@ -142,6 +147,22 @@ private:
 };
 
 namespace Detail {
+    template <class T>
+    struct IsExpected : std::false_type {
+        using ValueType = T;
+    };
+
+    template <class U>
+    struct IsExpected<Expected<U>> : std::true_type {
+        using ValueType = U;
+    };
+
+    template <class T>
+    struct IsStdUnexpected : std::false_type {};
+
+    template <class E>
+    struct IsStdUnexpected<std::unexpected<E>> : std::true_type {};
+
     template <class CoroT>
     struct AsyncPromiseBase {
         BridgeAsync state = BridgeAsyncState::create();
@@ -159,23 +180,19 @@ namespace Detail {
         }
 
         void unhandled_exception() noexcept {
-            try {
-                std::rethrow_exception(std::current_exception());
-            } catch (const std::exception& ex) {
-                state->reject(bridgeError(BridgeErrorCode::ExecutionFailed, ex.what()));
-            } catch (...) {
-                state->reject(bridgeError(BridgeErrorCode::ExecutionFailed, "unhandled exception in async task"));
-            }
+            state->reject(FromCurrentException(ErrorCategory::Bridge,
+                                               static_cast<std::int32_t>(BridgeErrorCode::ExecutionFailed)));
         }
     };
 
     template <class CoroT>
     struct AsyncPromise : AsyncPromiseBase<CoroT> {
         template <class V>
-            requires std::convertible_to<V, CoroT>
+            requires(!IsExpected<std::remove_cvref_t<V>>::value && !IsStdUnexpected<std::remove_cvref_t<V>>::value &&
+                     std::convertible_to<V, CoroT>)
         void return_value(V&& value) {
             const CoroT typed = std::forward<V>(value);
-            if (auto converted = toBridge(typed); converted) {
+            if (auto converted = ToBridge(typed); converted) {
                 this->state->resolve(std::move(*converted));
             } else {
                 this->state->reject(std::move(converted).error());
@@ -187,7 +204,7 @@ namespace Detail {
                 this->state->reject(std::move(result).error());
                 return;
             }
-            if (auto converted = toBridge(*result); converted) {
+            if (auto converted = ToBridge(*result); converted) {
                 this->state->resolve(std::move(*converted));
             } else {
                 this->state->reject(std::move(converted).error());
@@ -201,8 +218,16 @@ namespace Detail {
 
     template <>
     struct AsyncPromise<void> : AsyncPromiseBase<void> {
-        void return_void() noexcept {
+        void return_value(Expected<void> result = {}) noexcept {
+            if (!result) {
+                this->state->reject(std::move(result).error());
+                return;
+            }
             this->state->resolve(BridgeValue{nullptr});
+        }
+
+        void return_value(std::unexpected<Error> err) noexcept {
+            this->state->reject(std::move(err).error());
         }
     };
 } // namespace Detail
@@ -210,6 +235,7 @@ namespace Detail {
 template <class T>
 class Async {
 public:
+    using ValueType    = T;
     using promise_type = Detail::AsyncPromise<T>;
 
     Async() : mState(BridgeAsyncState::create()) {}
@@ -220,7 +246,7 @@ public:
         requires(!std::is_void_v<U>)
     [[nodiscard]] static auto resolved(const U& value) -> Async {
         auto state = BridgeAsyncState::create();
-        if (auto converted = toBridge(value); converted) {
+        if (auto converted = ToBridge(value); converted) {
             state->resolve(std::move(*converted));
         } else {
             state->reject(std::move(converted).error());
@@ -256,16 +282,16 @@ public:
 
     [[nodiscard]] auto get() const -> Expected<T> {
         if (!mState) {
-            return bridgeUnexpected(BridgeErrorCode::ExecutionFailed, "async operation is empty");
+            return BridgeUnexpected(BridgeErrorCode::ExecutionFailed, "async operation is empty");
         }
         const auto& raw = mState->wait();
         if (!raw) {
-            return unexpected(raw.error());
+            return Unexpected(raw.error());
         }
         if constexpr (std::is_void_v<T>) {
             return {};
         } else {
-            return fromBridge<T>(*raw);
+            return FromBridge<T>(*raw);
         }
     }
 
@@ -277,15 +303,15 @@ public:
         mState->then([cb = std::forward<Fn>(callback)](const Expected<BridgeValue>& raw) mutable {
             if constexpr (std::is_void_v<T>) {
                 if (!raw) {
-                    cb(Expected<void>{unexpected(raw.error())});
+                    cb(Expected<void>{Unexpected(raw.error())});
                 } else {
                     cb(Expected<void>{});
                 }
             } else {
                 if (!raw) {
-                    cb(Expected<T>{unexpected(raw.error())});
+                    cb(Expected<T>{Unexpected(raw.error())});
                 } else {
-                    cb(fromBridge<T>(*raw));
+                    cb(FromBridge<T>(*raw));
                 }
             }
         });
@@ -319,22 +345,12 @@ template <class T>
 struct DisableAggregate<Async<T>> : std::true_type {};
 
 template <class T = void>
-[[nodiscard]] auto makeAsync() -> std::pair<Async<T>, AsyncResolver<T>> {
+[[nodiscard]] auto MakeAsync() -> std::pair<Async<T>, AsyncResolver<T>> {
     auto state = BridgeAsyncState::create();
     return {Async<T>{state}, AsyncResolver<T>{state}};
 }
 
 namespace Detail {
-
-    template <class T>
-    struct IsExpected : std::false_type {
-        using ValueType = T;
-    };
-
-    template <class U>
-    struct IsExpected<Expected<U>> : std::true_type {
-        using ValueType = U;
-    };
 
     template <class T>
     struct IsAsync : std::false_type {
@@ -353,7 +369,7 @@ namespace Detail {
     struct IsOptional<std::optional<U>> : std::true_type {};
 
     template <class... T>
-    [[nodiscard]] auto packBridgeArgs([[maybe_unused]] MarshalContext& ctx, const T&... args)
+    [[nodiscard]] auto PackBridgeArgs([[maybe_unused]] MarshalContext& ctx, const T&... args)
             -> Expected<std::vector<BridgeValue>> {
         std::vector<BridgeValue> packed;
         packed.reserve(sizeof...(T));
@@ -364,9 +380,9 @@ namespace Detail {
                     if (err) {
                         return;
                     }
-                    auto v = toBridge(args, ctx);
+                    auto v = ToBridge(args, ctx);
                     if (!v) {
-                        err = prependErrorPath(std::move(v).error(), "arg[" + std::to_string(idx) + "]");
+                        err = PrependErrorPath(std::move(v).error(), "arg[" + std::to_string(idx) + "]");
                         return;
                     }
                     packed.push_back(std::move(*v));
@@ -374,13 +390,13 @@ namespace Detail {
                 }(),
                 ...);
         if (err) {
-            return unexpected(*err);
+            return Unexpected(*err);
         }
         return packed;
     }
 
     template <class Tuple, std::size_t... Is>
-    [[nodiscard]] constexpr auto countMinArgs(std::index_sequence<Is...>) noexcept -> std::size_t {
+    [[nodiscard]] constexpr auto CountMinArgs(std::index_sequence<Is...>) noexcept -> std::size_t {
         std::size_t minCount = sizeof...(Is);
         auto        scan     = [&]<std::size_t I>() {
             using Elem = std::remove_cvref_t<std::tuple_element_t<I, Tuple>>;
@@ -399,16 +415,14 @@ namespace Detail {
 
     template <class Tuple, std::size_t... Is>
     [[nodiscard]] auto
-    unpackBridgeArgs(std::span<const BridgeValue> args, MarshalContext& ctx, std::index_sequence<Is...>)
+    UnpackBridgeArgs(std::span<const BridgeValue> args, MarshalContext& ctx, std::index_sequence<Is...>)
             -> Expected<std::tuple<std::remove_cvref_t<std::tuple_element_t<Is, Tuple>>...>> {
-        constexpr std::size_t kMax = sizeof...(Is);
-        constexpr std::size_t kMin = countMinArgs<Tuple>(std::index_sequence<Is...>{});
+        constexpr std::size_t kMin = CountMinArgs<Tuple>(std::index_sequence<Is...>{});
         if (args.size() < kMin) {
-            return bridgeUnexpected(BridgeErrorCode::ArityMismatch,
+            return BridgeUnexpected(BridgeErrorCode::ArityMismatch,
                                     "expected at least " + std::to_string(kMin) + " argument(s), got " +
                                             std::to_string(args.size()));
         }
-        (void) kMax;
         std::tuple<std::remove_cvref_t<std::tuple_element_t<Is, Tuple>>...> out{};
         std::optional<Error>                                                firstErr;
         (
@@ -418,24 +432,24 @@ namespace Detail {
                     }
                     using Param = std::remove_cvref_t<std::tuple_element_t<Is, Tuple>>;
                     if (Is >= args.size()) {
-                        return; // Trailing optional left as std::nullopt
+                        return;
                     }
-                    auto converted = fromBridge<Param>(args[Is], ctx);
+                    auto converted = FromBridge<Param>(args[Is], ctx);
                     if (!converted) {
-                        firstErr = prependErrorPath(std::move(converted).error(), "arg[" + std::to_string(Is) + "]");
+                        firstErr = PrependErrorPath(std::move(converted).error(), "arg[" + std::to_string(Is) + "]");
                         return;
                     }
                     std::get<Is>(out) = std::move(*converted);
                 }(),
                 ...);
         if (firstErr) {
-            return unexpected(*firstErr);
+            return Unexpected(*firstErr);
         }
         return out;
     }
 
     template <class R, class InvokeFn>
-    [[nodiscard]] auto invokeAndMarshalReturn(MarshalContext& ctx, InvokeFn&& fn) -> Expected<BridgeValue> {
+    [[nodiscard]] auto InvokeAndMarshalReturn(MarshalContext& ctx, InvokeFn&& fn) -> Expected<BridgeValue> {
         try {
             if constexpr (std::is_void_v<R>) {
                 fn();
@@ -443,50 +457,48 @@ namespace Detail {
             } else if constexpr (IsExpected<R>::value) {
                 auto result = fn();
                 if (!result) {
-                    return unexpected(std::move(result).error());
+                    return Unexpected(std::move(result).error());
                 }
                 if constexpr (std::is_void_v<typename IsExpected<R>::ValueType>) {
                     return BridgeValue{nullptr};
                 } else {
-                    return toBridge(*result, ctx);
+                    return ToBridge(*result, ctx);
                 }
             } else {
                 auto result = fn();
-                return toBridge(result, ctx);
+                return ToBridge(result, ctx);
             }
-        } catch (const std::exception& ex) {
-            return bridgeUnexpected(BridgeErrorCode::ExecutionFailed, ex.what());
         } catch (...) {
-            return bridgeUnexpected(BridgeErrorCode::ExecutionFailed, "callback threw an unknown exception");
+            return Unexpected(FromCurrentException(ErrorCategory::Bridge,
+                                                   static_cast<std::int32_t>(BridgeErrorCode::ExecutionFailed)));
         }
     }
 
     template <class Fn, class R, class... Args>
-    [[nodiscard]] auto makeCppBridgeCallable(Fn fn, std::string ownerPlugin = currentOwnerPluginName())
+    [[nodiscard]] auto MakeCppBridgeCallable(Fn fn, std::string ownerPlugin = CurrentOwnerPluginName())
             -> BridgeCallable {
         using DecayedFn = std::decay_t<Fn>;
         auto holder     = std::make_shared<DecayedFn>(std::move(fn));
-        auto activity   = acquirePluginActivity(ownerPlugin);
+        auto activity   = AcquirePluginActivity(ownerPlugin);
         auto cell       = RevocableObjectCell::create(holder,
                                                       holder.get(),
                                                       nullptr,
-                                                      /*isConst=*/
-                                                      false,
+                                                      /*isConst=*/false,
                                                       ownerPlugin,
                                                       std::move(activity),
                                                       "Callable");
-        registerPluginObjectCell(ownerPlugin, cell);
+        RegisterPluginObjectCell(ownerPlugin, cell);
 
         const CoreBridgeCallable::InvokeFn invokeFn =
                 +[](void* rawFn, const std::span<const BridgeValue> args) -> Expected<BridgeValue> {
             const BorrowScopeGuard borrowScope;
             MarshalContext         ctx{.activeLease = borrowScope.lease().get()};
-            auto unpacked = unpackBridgeArgs<std::tuple<Args...>>(args, ctx, std::index_sequence_for<Args...>{});
+            auto unpacked = UnpackBridgeArgs<std::tuple<Args...>>(args, ctx, std::index_sequence_for<Args...>{});
             if (!unpacked) {
-                return unexpected(std::move(unpacked).error());
+                return Unexpected(std::move(unpacked).error());
             }
             auto& callable = *static_cast<DecayedFn*>(rawFn);
-            return invokeAndMarshalReturn<R>(ctx, [&]() -> decltype(auto) {
+            return InvokeAndMarshalReturn<R>(ctx, [&]() -> decltype(auto) {
                 return std::apply([&](auto&... callArgs) -> decltype(auto) { return callable(std::move(callArgs)...); },
                                   *unpacked);
             });
@@ -513,7 +525,7 @@ public:
         requires(!std::same_as<std::remove_cvref_t<Fn>, Callable> && std::invocable<Fn&, Args...>)
     // ReSharper disable once CppNonExplicitConvertingConstructor
     Callable(Fn&& fn)
-        : mImpl(Detail::makeCppBridgeCallable<std::decay_t<Fn>, std::invoke_result_t<Fn&, Args...>, Args...>(
+        : mImpl(Detail::MakeCppBridgeCallable<std::decay_t<Fn>, std::invoke_result_t<Fn&, Args...>, Args...>(
                   std::forward<Fn>(fn))) {}
 
     [[nodiscard]] bool valid() const noexcept {
@@ -534,12 +546,12 @@ public:
 
     [[nodiscard]] auto post(const Args&... args) const -> Expected<void> {
         if (!mImpl) {
-            return bridgeUnexpected(BridgeErrorCode::ExecutionFailed, "callback is empty");
+            return BridgeUnexpected(BridgeErrorCode::ExecutionFailed, "callback is empty");
         }
         MarshalContext ctx{};
-        auto           packed = Detail::packBridgeArgs(ctx, args...);
+        auto           packed = Detail::PackBridgeArgs(ctx, args...);
         if (!packed) {
-            return unexpected(std::move(packed).error());
+            return Unexpected(std::move(packed).error());
         }
         return mImpl->post(std::move(*packed));
     }
@@ -547,10 +559,10 @@ public:
     [[nodiscard]] auto invokeAsync(const Args&... args) const -> Async<UnwrappedAsyncReturn> {
         if (!mImpl) {
             return Async<UnwrappedAsyncReturn>::rejected(
-                    bridgeError(BridgeErrorCode::ExecutionFailed, "callback is empty"));
+                    BridgeError(BridgeErrorCode::ExecutionFailed, "callback is empty"));
         }
         MarshalContext ctx{};
-        auto           packed = Detail::packBridgeArgs(ctx, args...);
+        auto           packed = Detail::PackBridgeArgs(ctx, args...);
         if (!packed) {
             return Async<UnwrappedAsyncReturn>::rejected(std::move(packed).error());
         }
@@ -559,42 +571,51 @@ public:
 
     [[nodiscard]] auto tryInvoke(const Args&... args) const -> Expected<R> {
         if (!mImpl) {
-            return bridgeUnexpected(BridgeErrorCode::ExecutionFailed, "callback is empty");
+            return BridgeUnexpected(BridgeErrorCode::ExecutionFailed, "callback is empty");
         }
         if constexpr (Detail::IsAsync<R>::value) {
-            return invokeAsync(args...);
+            if constexpr (std::same_as<R, Async<UnwrappedAsyncReturn>>) {
+                return invokeAsync(args...);
+            } else {
+                MarshalContext ctx{};
+                auto           packed = Detail::PackBridgeArgs(ctx, args...);
+                if (!packed) {
+                    return Unexpected(std::move(packed).error());
+                }
+                return FromBridge<R>(BridgeValue{mImpl->invokeAsync(std::move(*packed))});
+            }
         } else {
             if (!mImpl->alive()) {
-                return bridgeUnexpected(BridgeErrorCode::ObjectRevoked, "callback is no longer available");
+                return BridgeUnexpected(BridgeErrorCode::ObjectRevoked, "callback is no longer available");
             }
             if (!mImpl->canInvokeSyncHere()) {
                 if constexpr (std::is_void_v<R>) {
                     return post(args...);
                 } else {
-                    return bridgeUnexpected(
+                    return BridgeUnexpected(
                             BridgeErrorCode::CrossThreadSyncCallForbidden,
                             "cannot synchronously call non-void JavaScript function from a background thread");
                 }
             }
             const BorrowScopeGuard borrowScope;
             MarshalContext         ctx{.activeLease = borrowScope.lease().get()};
-            auto                   packed = Detail::packBridgeArgs(ctx, args...);
+            auto                   packed = Detail::PackBridgeArgs(ctx, args...);
             if (!packed) {
-                return unexpected(std::move(packed).error());
+                return Unexpected(std::move(packed).error());
             }
             auto rawRet = mImpl->invoke(*packed);
             if (!rawRet) {
-                return unexpected(std::move(rawRet).error());
+                return Unexpected(std::move(rawRet).error());
             }
             if constexpr (std::is_void_v<R>) {
                 return {};
             } else {
                 if (std::holds_alternative<BridgeAsync>(rawRet->data)) {
-                    return bridgeUnexpected(
+                    return BridgeUnexpected(
                             BridgeErrorCode::PromiseReturnedToSyncCaller,
                             "function returned a Promise where a synchronous return value was expected");
                 }
-                return fromBridge<R>(*rawRet, ctx);
+                return FromBridge<R>(*rawRet, ctx);
             }
         }
     }
@@ -644,7 +665,7 @@ public:
 
     [[nodiscard]] auto has(const std::string_view key) const -> Expected<bool> {
         if (!mImpl) {
-            return bridgeUnexpected(BridgeErrorCode::ExecutionFailed, "object reference is empty");
+            return BridgeUnexpected(BridgeErrorCode::ExecutionFailed, "object reference is empty");
         }
         return mImpl->hasProperty(key);
     }
@@ -652,19 +673,19 @@ public:
     template <class T = BridgeValue>
     [[nodiscard]] auto get(const std::string_view key) const -> Expected<T> {
         if (!mImpl) {
-            return bridgeUnexpected(BridgeErrorCode::ExecutionFailed, "object reference is empty");
+            return BridgeUnexpected(BridgeErrorCode::ExecutionFailed, "object reference is empty");
         }
         auto rawVal = mImpl->getProperty(key);
         if (!rawVal) {
-            return unexpected(std::move(rawVal).error());
+            return Unexpected(std::move(rawVal).error());
         }
-        return fromBridge<T>(*rawVal);
+        return FromBridge<T>(*rawVal);
     }
 
     template <class T = BridgeValue>
     [[nodiscard]] auto getAsync(const std::string_view key) const -> Async<T> {
         if (!mImpl) {
-            return Async<T>::rejected(bridgeError(BridgeErrorCode::ExecutionFailed, "object reference is empty"));
+            return Async<T>::rejected(BridgeError(BridgeErrorCode::ExecutionFailed, "object reference is empty"));
         }
         return Async<T>{mImpl->getPropertyAsync(key)};
     }
@@ -672,11 +693,11 @@ public:
     template <class T>
     [[nodiscard]] auto set(const std::string_view key, const T& value) const -> Expected<void> {
         if (!mImpl) {
-            return bridgeUnexpected(BridgeErrorCode::ExecutionFailed, "object reference is empty");
+            return BridgeUnexpected(BridgeErrorCode::ExecutionFailed, "object reference is empty");
         }
-        auto bridged = toBridge(value);
+        auto bridged = ToBridge(value);
         if (!bridged) {
-            return unexpected(prependErrorPath(std::move(bridged).error(), key));
+            return Unexpected(PrependErrorPath(std::move(bridged).error(), key));
         }
         return mImpl->setProperty(key, std::move(*bridged));
     }
@@ -684,40 +705,50 @@ public:
     template <class R = void, class... Args>
     [[nodiscard]] auto call(const std::string_view method, const Args&... args) const -> Expected<R> {
         if (!mImpl) {
-            return bridgeUnexpected(BridgeErrorCode::ExecutionFailed, "object reference is empty");
+            return BridgeUnexpected(BridgeErrorCode::ExecutionFailed, "object reference is empty");
         }
         if constexpr (Detail::IsAsync<R>::value) {
-            return callAsync<typename Detail::IsAsync<R>::ValueType>(method, args...);
+            using ValT = Detail::IsAsync<R>::ValueType;
+            if constexpr (std::same_as<R, Async<ValT>>) {
+                return callAsync<ValT>(method, args...);
+            } else {
+                MarshalContext ctx{};
+                auto           packed = Detail::PackBridgeArgs(ctx, args...);
+                if (!packed) {
+                    return Unexpected(PrependErrorPath(std::move(packed).error(), method));
+                }
+                return FromBridge<R>(BridgeValue{mImpl->invokeMethodAsync(method, std::move(*packed))});
+            }
         } else {
             if (!mImpl->canAccessSyncHere()) {
                 if constexpr (std::is_void_v<R>) {
                     return post(method, args...);
                 } else {
-                    return bridgeUnexpected(BridgeErrorCode::CrossThreadSyncCallForbidden,
+                    return BridgeUnexpected(BridgeErrorCode::CrossThreadSyncCallForbidden,
                                             "cannot synchronously call JavaScript method '" + std::string(method) +
                                                     "' from a background thread");
                 }
             }
             BorrowScopeGuard borrowScope;
             MarshalContext   ctx{.activeLease = borrowScope.lease().get()};
-            auto             packed = Detail::packBridgeArgs(ctx, args...);
+            auto             packed = Detail::PackBridgeArgs(ctx, args...);
             if (!packed) {
-                return unexpected(prependErrorPath(std::move(packed).error(), method));
+                return Unexpected(PrependErrorPath(std::move(packed).error(), method));
             }
             auto rawRet = mImpl->invokeMethod(method, *packed);
             if (!rawRet) {
-                return unexpected(std::move(rawRet).error());
+                return Unexpected(std::move(rawRet).error());
             }
             if constexpr (std::is_void_v<R>) {
                 return {};
             } else {
                 if (std::holds_alternative<BridgeAsync>(rawRet->data)) {
-                    return bridgeUnexpected(
+                    return BridgeUnexpected(
                             BridgeErrorCode::PromiseReturnedToSyncCaller,
                             "method '" + std::string(method) +
                                     "' returned a Promise where a synchronous return value was expected");
                 }
-                return fromBridge<R>(*rawRet, ctx);
+                return FromBridge<R>(*rawRet, ctx);
             }
         }
     }
@@ -725,12 +756,12 @@ public:
     template <class... Args>
     [[nodiscard]] auto post(const std::string_view method, const Args&... args) const -> Expected<void> {
         if (!mImpl) {
-            return bridgeUnexpected(BridgeErrorCode::ExecutionFailed, "object reference is empty");
+            return BridgeUnexpected(BridgeErrorCode::ExecutionFailed, "object reference is empty");
         }
         MarshalContext ctx{};
-        auto           packed = Detail::packBridgeArgs(ctx, args...);
+        auto           packed = Detail::PackBridgeArgs(ctx, args...);
         if (!packed) {
-            return unexpected(prependErrorPath(std::move(packed).error(), method));
+            return Unexpected(PrependErrorPath(std::move(packed).error(), method));
         }
         return mImpl->postMethod(method, std::move(*packed));
     }
@@ -738,12 +769,12 @@ public:
     template <class R = void, class... Args>
     [[nodiscard]] auto callAsync(const std::string_view method, const Args&... args) const -> Async<R> {
         if (!mImpl) {
-            return Async<R>::rejected(bridgeError(BridgeErrorCode::ExecutionFailed, "object reference is empty"));
+            return Async<R>::rejected(BridgeError(BridgeErrorCode::ExecutionFailed, "object reference is empty"));
         }
         MarshalContext ctx{};
-        auto           packed = Detail::packBridgeArgs(ctx, args...);
+        auto           packed = Detail::PackBridgeArgs(ctx, args...);
         if (!packed) {
-            return Async<R>::rejected(prependErrorPath(std::move(packed).error(), method));
+            return Async<R>::rejected(PrependErrorPath(std::move(packed).error(), method));
         }
         return Async<R>{mImpl->invokeMethodAsync(method, std::move(*packed))};
     }
@@ -758,7 +789,7 @@ struct DisableAggregate<ObjectRef> : std::true_type {};
 namespace Detail {
 
     template <class I, auto MemberPtr>
-    [[nodiscard]] consteval auto resolveInterfaceMemberName() noexcept -> std::string_view {
+    [[nodiscard]] consteval auto ResolveInterfaceMemberName() noexcept -> std::string_view {
         if constexpr (ReflectedInterfaceType<I>) {
             std::string_view matched{};
             const auto       tup = Interface<I>::members;
@@ -812,7 +843,7 @@ public:
     [[nodiscard]] auto call(const CallArgs&... args) const {
         using Traits         = MemberFunctionPointerTraits<std::remove_cvref_t<decltype(MethodPtr)>>;
         using R              = Traits::ReturnType;
-        constexpr auto kName = Detail::resolveInterfaceMemberName<InterfaceType, MethodPtr>();
+        constexpr auto kName = Detail::ResolveInterfaceMemberName<InterfaceType, MethodPtr>();
         return mObject.call<R>(kName, args...);
     }
 
@@ -821,14 +852,14 @@ public:
     [[nodiscard]] auto callAsync(const CallArgs&... args) const {
         using Traits         = MemberFunctionPointerTraits<std::remove_cvref_t<decltype(MethodPtr)>>;
         using R              = Detail::IsAsync<typename Traits::ReturnType>::ValueType;
-        constexpr auto kName = Detail::resolveInterfaceMemberName<InterfaceType, MethodPtr>();
+        constexpr auto kName = Detail::ResolveInterfaceMemberName<InterfaceType, MethodPtr>();
         return mObject.callAsync<R>(kName, args...);
     }
 
     template <auto MethodPtr, class... CallArgs>
         requires(MemberFunctionPointerTraits<std::remove_cvref_t<decltype(MethodPtr)>>::isMemberFn)
     [[nodiscard]] auto post(const CallArgs&... args) const -> Expected<void> {
-        constexpr auto kName = Detail::resolveInterfaceMemberName<InterfaceType, MethodPtr>();
+        constexpr auto kName = Detail::ResolveInterfaceMemberName<InterfaceType, MethodPtr>();
         return mObject.post(kName, args...);
     }
 
@@ -836,7 +867,7 @@ public:
         requires(FieldPointerTraits<std::remove_cvref_t<decltype(FieldPtr)>>::isFieldPointer)
     [[nodiscard]] auto get() const {
         using F = std::remove_cv_t<typename FieldPointerTraits<std::remove_cvref_t<decltype(FieldPtr)>>::FieldType>;
-        constexpr auto kName = Detail::resolveInterfaceMemberName<InterfaceType, FieldPtr>();
+        constexpr auto kName = Detail::ResolveInterfaceMemberName<InterfaceType, FieldPtr>();
         return mObject.get<F>(kName);
     }
 
@@ -845,7 +876,7 @@ public:
                  !FieldPointerTraits<std::remove_cvref_t<decltype(FieldPtr)>>::isConst)
     [[nodiscard]] auto set(const Val& value) const -> Expected<void> {
         using F              = FieldPointerTraits<std::remove_cvref_t<decltype(FieldPtr)>>::FieldType;
-        constexpr auto kName = Detail::resolveInterfaceMemberName<InterfaceType, FieldPtr>();
+        constexpr auto kName = Detail::ResolveInterfaceMemberName<InterfaceType, FieldPtr>();
         return mObject.set<F>(kName, static_cast<const F&>(value));
     }
 
@@ -857,12 +888,12 @@ template <class I>
 struct DisableAggregate<Proxy<I>> : std::true_type {};
 
 template <ReflectedClassType T>
-[[nodiscard]] auto classDescriptorOf() -> const ClassDescriptor*;
+[[nodiscard]] auto ClassDescriptorOf() -> const ClassDescriptor*;
 
 namespace Detail {
 
     template <class T>
-    [[nodiscard]] consteval auto reflectedClassName() noexcept -> std::string_view {
+    [[nodiscard]] consteval auto ReflectedClassName() noexcept -> std::string_view {
         if constexpr (requires {
                           { Class<T>::name } -> std::convertible_to<std::string_view>;
                       }) {
@@ -873,25 +904,10 @@ namespace Detail {
     }
 
     template <class T>
-    struct BaseClassOf {
-        using Type = void;
-    };
-
-    template <class T>
-        requires requires { typename Class<T>::Base; }
-    struct BaseClassOf<T> {
-        using Type = Class<T>::Base;
-    };
-
-    template <class T>
-        requires(
-                !requires { typename Class<T>::Base; } && requires { typename decltype(Class<T>::base)::BaseType; })
-    struct BaseClassOf<T> {
-        using Type = decltype(Class<T>::base)::BaseType;
-    };
+    using BaseClassOf = ReflectedBaseOf<T>;
 
     template <class Derived, class CurrentBase>
-    void collectBaseChain(std::vector<BaseCastEntry>& out) {
+    void CollectBaseChain(std::vector<BaseCastEntry>& out) {
         if constexpr (!std::is_void_v<CurrentBase>) {
             static_assert(std::derived_from<Derived, CurrentBase>,
                           "CloverNT::Reflect: Class<Derived>::base must be an accessible base of Derived");
@@ -901,36 +917,36 @@ namespace Detail {
                         return static_cast<CurrentBase*>(static_cast<Derived*>(ptr));
                     },
             });
-            collectBaseChain<Derived, typename BaseClassOf<CurrentBase>::Type>(out);
+            CollectBaseChain<Derived, typename BaseClassOf<CurrentBase>::Type>(out);
         }
     }
 
     template <class Tuple>
-    [[nodiscard]] auto paramSchemasOf() -> std::span<const TypeSchema* const> {
+    [[nodiscard]] auto ParamSchemasOf() -> std::span<const TypeSchema* const> {
         if constexpr (std::tuple_size_v<Tuple> == 0) {
             return {};
         } else {
             static const auto storage = []<std::size_t... Is>(std::index_sequence<Is...>) {
                 return std::array<const TypeSchema*, sizeof...(Is)>{
-                        schemaOf<std::remove_cvref_t<std::tuple_element_t<Is, Tuple>>>()...};
+                        SchemaOf<std::remove_cvref_t<std::tuple_element_t<Is, Tuple>>>()...};
             }(std::make_index_sequence<std::tuple_size_v<Tuple>>{});
             return storage;
         }
     }
 
     template <class Ret, class ArgsTuple>
-    [[nodiscard]] auto callableSchemaOf() -> const CallableSchema* {
+    [[nodiscard]] auto CallableSchemaOf() -> const CallableSchema* {
         using EffectiveRet = IsExpected<Ret>::ValueType;
         static const CallableSchema schema{
-                .returnType = schemaOf<EffectiveRet>(),
-                .paramTypes = paramSchemasOf<ArgsTuple>(),
-                .minArgs    = countMinArgs<ArgsTuple>(std::make_index_sequence<std::tuple_size_v<ArgsTuple>>{}),
+                .returnType = SchemaOf<EffectiveRet>(),
+                .paramTypes = ParamSchemasOf<ArgsTuple>(),
+                .minArgs    = CountMinArgs<ArgsTuple>(std::make_index_sequence<std::tuple_size_v<ArgsTuple>>{}),
         };
         return &schema;
     }
 
     template <class C, auto MethodPtr>
-    [[nodiscard]] auto invokeSingleMemberMethod(void*                        self,
+    [[nodiscard]] auto InvokeSingleMemberMethod(void*                        self,
                                                 const bool                   isConstReceiver,
                                                 std::span<const BridgeValue> args,
                                                 BorrowLease*                 activeLease) -> Expected<BridgeValue> {
@@ -940,17 +956,17 @@ namespace Detail {
 
         if constexpr (!Traits::isConst) {
             if (isConstReceiver) {
-                return bridgeUnexpected(BridgeErrorCode::ReadonlyViolation,
+                return BridgeUnexpected(BridgeErrorCode::ReadonlyViolation,
                                         "cannot call mutating method on read-only object");
             }
         }
         MarshalContext ctx{.activeLease = activeLease};
         auto           unpacked =
-                unpackBridgeArgs<ArgsTuple>(args, ctx, std::make_index_sequence<std::tuple_size_v<ArgsTuple>>{});
+                UnpackBridgeArgs<ArgsTuple>(args, ctx, std::make_index_sequence<std::tuple_size_v<ArgsTuple>>{});
         if (!unpacked) {
-            return unexpected(std::move(unpacked).error());
+            return Unexpected(std::move(unpacked).error());
         }
-        return invokeAndMarshalReturn<R>(ctx, [&]() -> decltype(auto) {
+        return InvokeAndMarshalReturn<R>(ctx, [&]() -> decltype(auto) {
             if constexpr (Traits::isConst) {
                 const auto* obj = static_cast<const C*>(self);
                 return std::apply([&](auto&... a) -> decltype(auto) { return (obj->*MethodPtr)(std::move(a)...); },
@@ -964,7 +980,7 @@ namespace Detail {
     }
 
     template <class S>
-    [[nodiscard]] consteval auto fastScalarKindOf() noexcept -> FastScalarKind {
+    [[nodiscard]] consteval auto FastScalarKindOf() noexcept -> FastScalarKind {
         using CleanS = std::remove_cvref_t<S>;
         if constexpr (std::is_void_v<CleanS>) {
             return FastScalarKind::Void;
@@ -980,16 +996,16 @@ namespace Detail {
     }
 
     template <class ArgsTuple, std::size_t... Is>
-    [[nodiscard]] consteval bool fastParamsCompatibleImpl(std::index_sequence<Is...>) noexcept {
+    [[nodiscard]] consteval bool FastParamsCompatibleImpl(std::index_sequence<Is...>) noexcept {
         return ((!(std::is_reference_v<std::tuple_element_t<Is, ArgsTuple>> &&
                    !std::is_const_v<std::remove_reference_t<std::tuple_element_t<Is, ArgsTuple>>>) &&
-                 fastScalarKindOf<std::tuple_element_t<Is, ArgsTuple>>() != FastScalarKind::None &&
-                 fastScalarKindOf<std::tuple_element_t<Is, ArgsTuple>>() != FastScalarKind::Void) &&
+                 FastScalarKindOf<std::tuple_element_t<Is, ArgsTuple>>() != FastScalarKind::None &&
+                 FastScalarKindOf<std::tuple_element_t<Is, ArgsTuple>>() != FastScalarKind::Void) &&
                 ... && true);
     }
 
     template <class C, class Desc>
-    void appendClassMemberDesc(std::vector<PropertyDescriptor>& props,
+    void AppendClassMemberDesc(std::vector<PropertyDescriptor>& props,
                                std::vector<MethodDescriptor>&   methods,
                                std::vector<CtorDescriptor>&     ctors,
                                const Desc&) {
@@ -998,24 +1014,31 @@ namespace Detail {
             using Traits        = FieldPointerTraits<std::remove_cvref_t<decltype(kPtr)>>;
             using F             = std::remove_cv_t<typename Traits::FieldType>;
             PropertyDescriptor p{
-                    .name     = Desc::name,
-                    .schema   = schemaOf<F>(),
-                    .readonly = Desc::isReadonly,
-                    .get      = +[](const void* self, BorrowLease* activeLease) -> Expected<BridgeValue> {
+                    .name        = Desc::name,
+                    .schema      = SchemaOf<F>(),
+                    .readonly    = Desc::isReadonly,
+                    .transient   = Desc::isTransient,
+                    .description = Desc::description,
+                    .get         = +[](const void* self, BorrowLease* activeLease) -> Expected<BridgeValue> {
                         MarshalContext ctx{.activeLease = activeLease};
-                        return toBridge(static_cast<const C*>(self)->*kPtr, ctx);
+                        return ToBridge(static_cast<const C*>(self)->*kPtr, ctx);
                     },
-                    .set = nullptr,
+                    .set      = nullptr,
+                    .rawConst = +[](const void* self) noexcept -> AnyConstRef {
+                        return MakeAnyConstRef(static_cast<const C*>(self)->*kPtr);
+                    },
+                    .rawMut = nullptr,
             };
             if constexpr (!Desc::isReadonly) {
                 p.set = +[](void* self, const BridgeValue& val) -> Expected<void> {
-                    auto converted = fromBridge<F>(val);
+                    auto converted = FromBridge<F>(val);
                     if (!converted) {
-                        return unexpected(prependErrorPath(std::move(converted).error(), Desc::name));
+                        return Unexpected(PrependErrorPath(std::move(converted).error(), Desc::name));
                     }
                     static_cast<C*>(self)->*kPtr = std::move(*converted);
                     return {};
                 };
+                p.rawMut = +[](void* self) noexcept -> AnyRef { return MakeAnyRef(static_cast<C*>(self)->*kPtr); };
             }
             props.push_back(p);
         } else if constexpr (Desc::kind == MemberDescKind::Accessor) {
@@ -1023,11 +1046,13 @@ namespace Detail {
             using GetTraits     = MemberFunctionPointerTraits<std::remove_cvref_t<decltype(kGet)>>;
             using ValType       = std::remove_cvref_t<typename IsExpected<typename GetTraits::ReturnType>::ValueType>;
             PropertyDescriptor p{
-                    .name     = Desc::name,
-                    .schema   = schemaOf<ValType>(),
-                    .readonly = Desc::isReadonly,
-                    .get      = +[](const void* self, BorrowLease* activeLease) -> Expected<BridgeValue> {
-                        return invokeSingleMemberMethod<C, kGet>(const_cast<void*>(self), true, {}, activeLease);
+                    .name        = Desc::name,
+                    .schema      = SchemaOf<ValType>(),
+                    .readonly    = Desc::isReadonly,
+                    .transient   = Desc::isTransient,
+                    .description = Desc::description,
+                    .get         = +[](const void* self, BorrowLease* activeLease) -> Expected<BridgeValue> {
+                        return InvokeSingleMemberMethod<C, kGet>(const_cast<void*>(self), true, {}, activeLease);
                     },
                     .set = nullptr,
             };
@@ -1035,9 +1060,9 @@ namespace Detail {
                 constexpr auto kSet = Desc::setter;
                 p.set               = +[](void* self, const BridgeValue& val) -> Expected<void> {
                     const BridgeValue single[1]{val};
-                    auto              res = invokeSingleMemberMethod<C, kSet>(self, false, single, nullptr);
+                    auto              res = InvokeSingleMemberMethod<C, kSet>(self, false, single, nullptr);
                     if (!res) {
-                        return unexpected(prependErrorPath(std::move(res).error(), Desc::name));
+                        return Unexpected(PrependErrorPath(std::move(res).error(), Desc::name));
                     }
                     return {};
                 };
@@ -1051,13 +1076,13 @@ namespace Detail {
 
             auto fastDesc = []() -> FastMethodDescriptor {
                 constexpr FastScalarKind kRetKind = !std::is_reference_v<typename Traits::ReturnType>
-                                                            ? fastScalarKindOf<RetT>()
+                                                            ? FastScalarKindOf<RetT>()
                                                             : FastScalarKind::None;
                 if constexpr (constexpr std::size_t kArity = std::tuple_size_v<ArgsTuple>;
                               kRetKind == FastScalarKind::None || kArity > 4) {
                     return {};
                 } else {
-                    constexpr bool kParamsOk = fastParamsCompatibleImpl<ArgsTuple>(std::make_index_sequence<kArity>{});
+                    constexpr bool kParamsOk = FastParamsCompatibleImpl<ArgsTuple>(std::make_index_sequence<kArity>{});
                     if constexpr (!kParamsOk) {
                         return {};
                     } else {
@@ -1065,14 +1090,14 @@ namespace Detail {
                         fd.returnKind = kRetKind;
                         fd.arity      = static_cast<std::uint8_t>(kArity);
                         [&]<std::size_t... Is>(std::index_sequence<Is...>) {
-                            ((fd.paramKinds[Is] = fastScalarKindOf<std::tuple_element_t<Is, ArgsTuple>>()), ...);
+                            ((fd.paramKinds[Is] = FastScalarKindOf<std::tuple_element_t<Is, ArgsTuple>>()), ...);
                         }(std::make_index_sequence<kArity>{});
                         fd.invoke = +[](void*                 self,
                                         const bool            isConstReceiver,
                                         const FastScalarSlot* rawArgs) -> Expected<FastScalarSlot> {
                             if constexpr (!Traits::isConst) {
                                 if (isConstReceiver) {
-                                    return bridgeUnexpected(BridgeErrorCode::ReadonlyViolation,
+                                    return BridgeUnexpected(BridgeErrorCode::ReadonlyViolation,
                                                             "cannot call mutating method on read-only object");
                                 }
                             }
@@ -1087,7 +1112,7 @@ namespace Detail {
                                     if (!std::isfinite(d) || std::trunc(d) != d ||
                                         d < static_cast<double>((std::numeric_limits<CleanP>::min)()) ||
                                         d > static_cast<double>((std::numeric_limits<CleanP>::max)())) {
-                                        return bridgeUnexpected(BridgeErrorCode::IntegerOverflow,
+                                        return BridgeUnexpected(BridgeErrorCode::IntegerOverflow,
                                                                 "fast call integer argument out of range");
                                     }
                                     return static_cast<CleanP>(d);
@@ -1108,7 +1133,7 @@ namespace Detail {
                                             }(),
                                             ...);
                                     if (argErr) {
-                                        return unexpected(*argErr);
+                                        return Unexpected(*argErr);
                                     }
                                     FastScalarSlot out{};
                                     if constexpr (std::is_void_v<RetT>) {
@@ -1128,7 +1153,7 @@ namespace Detail {
                                                         *std::get<Is>(converted)...);
                                             }
                                         }();
-                                        if constexpr (constexpr FastScalarKind kInnerRet = fastScalarKindOf<RetT>();
+                                        if constexpr (constexpr FastScalarKind kInnerRet = FastScalarKindOf<RetT>();
                                                       kInnerRet == FastScalarKind::Bool) {
                                             out.b = static_cast<bool>(r);
                                         } else if constexpr (kInnerRet == FastScalarKind::Int32) {
@@ -1141,10 +1166,10 @@ namespace Detail {
                                     }
                                     return out;
                                 }(std::make_index_sequence<kArity>{});
-                            } catch (const std::exception& ex) {
-                                return bridgeUnexpected(BridgeErrorCode::ExecutionFailed, ex.what());
                             } catch (...) {
-                                return bridgeUnexpected(BridgeErrorCode::ExecutionFailed, "unhandled C++ exception");
+                                return Unexpected(FromCurrentException(
+                                        ErrorCategory::Bridge,
+                                        static_cast<std::int32_t>(BridgeErrorCode::ExecutionFailed)));
                             }
                         };
                         return fd;
@@ -1153,19 +1178,20 @@ namespace Detail {
             }();
 
             methods.push_back(MethodDescriptor{
-                    .name      = Desc::name,
-                    .isConst   = Traits::isConst,
-                    .minArity  = countMinArgs<ArgsTuple>(std::make_index_sequence<std::tuple_size_v<ArgsTuple>>{}),
-                    .maxArity  = std::tuple_size_v<ArgsTuple>,
-                    .signature = callableSchemaOf<typename Traits::ReturnType, ArgsTuple>(),
-                    .invoke    = &invokeSingleMemberMethod<C, kFn>,
-                    .fast      = fastDesc,
+                    .name        = Desc::name,
+                    .isConst     = Traits::isConst,
+                    .minArity    = CountMinArgs<ArgsTuple>(std::make_index_sequence<std::tuple_size_v<ArgsTuple>>{}),
+                    .maxArity    = std::tuple_size_v<ArgsTuple>,
+                    .signature   = CallableSchemaOf<typename Traits::ReturnType, ArgsTuple>(),
+                    .invoke      = &InvokeSingleMemberMethod<C, kFn>,
+                    .fast        = fastDesc,
+                    .description = Desc::description,
             });
         } else if constexpr (Desc::kind == MemberDescKind::Overload) {
             [&]<FixedString Name, auto... Ptrs>(const OverloadDesc<Name, Ptrs...>&) {
                 constexpr bool kAllConst =
                         (MemberFunctionPointerTraits<std::remove_cvref_t<decltype(Ptrs)>>::isConst && ...);
-                constexpr std::size_t kMin = (std::min) ({countMinArgs<
+                constexpr std::size_t kMin = (std::min) ({CountMinArgs<
                         typename MemberFunctionPointerTraits<std::remove_cvref_t<decltype(Ptrs)>>::ArgsTuple>(
                         std::make_index_sequence<std::tuple_size_v<typename MemberFunctionPointerTraits<
                                 std::remove_cvref_t<decltype(Ptrs)>>::ArgsTuple>>{})...});
@@ -1187,11 +1213,11 @@ namespace Detail {
                                         using T = MemberFunctionPointerTraits<std::remove_cvref_t<decltype(Ptrs)>>;
                                         using A = T::ArgsTuple;
                                         constexpr auto minA =
-                                                countMinArgs<A>(std::make_index_sequence<std::tuple_size_v<A>>{});
+                                                CountMinArgs<A>(std::make_index_sequence<std::tuple_size_v<A>>{});
                                         if (args.size() < minA || args.size() > std::tuple_size_v<A>) {
                                             return false;
                                         }
-                                        auto res = invokeSingleMemberMethod<C, Ptrs>(
+                                        auto res = InvokeSingleMemberMethod<C, Ptrs>(
                                                 self, isConstReceiver, args, activeLease);
                                         if (res) {
                                             matched.emplace(std::move(res));
@@ -1205,9 +1231,9 @@ namespace Detail {
                                 return std::move(*matched);
                             }
                             if (lastErr) {
-                                return unexpected(*lastErr);
+                                return Unexpected(*lastErr);
                             }
-                            return bridgeUnexpected(BridgeErrorCode::ArityMismatch,
+                            return BridgeUnexpected(BridgeErrorCode::ArityMismatch,
                                                     "no overload of '" + std::string(Desc::name) + "' accepts " +
                                                             std::to_string(args.size()) + " argument(s)");
                         },
@@ -1216,31 +1242,33 @@ namespace Detail {
         } else if constexpr (Desc::kind == MemberDescKind::Ctor) {
             using ArgsTuple = Desc::ArgsTuple;
             ctors.push_back(CtorDescriptor{
-                    .minArity   = countMinArgs<ArgsTuple>(std::make_index_sequence<std::tuple_size_v<ArgsTuple>>{}),
+                    .minArity   = CountMinArgs<ArgsTuple>(std::make_index_sequence<std::tuple_size_v<ArgsTuple>>{}),
                     .maxArity   = std::tuple_size_v<ArgsTuple>,
-                    .paramTypes = paramSchemasOf<ArgsTuple>(),
+                    .paramTypes = ParamSchemasOf<ArgsTuple>(),
                     .construct =
                             +[](std::span<const BridgeValue> args) -> Expected<std::shared_ptr<RevocableObjectCell>> {
                         MarshalContext ctx{};
-                        auto           unpacked = unpackBridgeArgs<ArgsTuple>(
+                        auto           unpacked = UnpackBridgeArgs<ArgsTuple>(
                                 args, ctx, std::make_index_sequence<std::tuple_size_v<ArgsTuple>>{});
                         if (!unpacked) {
-                            return unexpected(std::move(unpacked).error());
+                            return Unexpected(std::move(unpacked).error());
                         }
                         try {
                             auto instance = std::apply([](auto&... a) { return std::make_shared<C>(std::move(a)...); },
                                                        *unpacked);
-                            auto owner    = currentOwnerPluginName();
+                            auto owner    = CurrentOwnerPluginName();
                             auto cell     = RevocableObjectCell::create(instance,
                                                                         instance.get(),
-                                                                        classDescriptorOf<C>(),
+                                                                        ClassDescriptorOf<C>(),
                                                                         false,
                                                                         owner,
-                                                                        acquirePluginActivity(owner));
-                            registerPluginObjectCell(owner, cell);
+                                                                        AcquirePluginActivity(owner));
+                            RegisterPluginObjectCell(owner, cell);
                             return cell;
-                        } catch (const std::exception& ex) {
-                            return bridgeUnexpected(BridgeErrorCode::ExecutionFailed, ex.what());
+                        } catch (...) {
+                            return Unexpected(
+                                    FromCurrentException(ErrorCategory::Bridge,
+                                                         static_cast<std::int32_t>(BridgeErrorCode::ExecutionFailed)));
                         }
                     },
             });
@@ -1250,79 +1278,105 @@ namespace Detail {
 } // namespace Detail
 
 template <ReflectedClassType T>
-[[nodiscard]] auto classDescriptorOf() -> const ClassDescriptor* {
+[[nodiscard]] auto ClassDescriptorOf() -> const ClassDescriptor* {
     using Clean = std::remove_cvref_t<T>;
     using Base  = Detail::BaseClassOf<Clean>::Type;
 
     struct Holder {
-        ClassDescriptor                 desc{};
+        ClassDescriptor                 desc{.name = Detail::ReflectedClassName<Clean>(), .typeId = typeIdOf<Clean>};
         std::vector<BaseCastEntry>      bases;
         std::vector<PropertyDescriptor> props;
         std::vector<MethodDescriptor>   methods;
         std::vector<CtorDescriptor>     ctors;
     };
 
-    static const Holder* instance = [] {
-        auto* h        = new Holder{};
-        h->desc.name   = Detail::reflectedClassName<Clean>();
-        h->desc.typeId = typeIdOf<Clean>;
-        if constexpr (!std::is_void_v<Base>) {
-            h->desc.base = classDescriptorOf<Base>();
-            Detail::collectBaseChain<Clean, Base>(h->bases);
-            h->desc.baseChain = h->bases;
-        }
-        static const ClassDescriptor* earlyPtr = &h->desc;
-        (void) earlyPtr;
-        std::apply(
-                [&](const auto&... m) {
-                    (Detail::appendClassMemberDesc<Clean>(h->props, h->methods, h->ctors, m), ...);
-                },
-                Class<Clean>::members);
-        h->desc.properties = h->props;
-        h->desc.methods    = h->methods;
-        h->desc.ctors      = h->ctors;
-        return h;
-    }();
-    return &instance->desc;
+    static Holder         holder{};
+    static std::once_flag initFlag;
+    thread_local bool     initializing = false;
+    if (!initializing) {
+        std::call_once(initFlag, [] {
+            initializing = true;
+            struct ResetGuard {
+                bool& flag;
+                ~ResetGuard() {
+                    flag = false;
+                }
+            } guard{initializing};
+
+            if constexpr (!std::is_void_v<Base>) {
+                holder.desc.base = ClassDescriptorOf<Base>();
+                Detail::CollectBaseChain<Clean, Base>(holder.bases);
+                holder.desc.baseChain = holder.bases;
+            }
+            if constexpr (requires { Class<Clean>::members; }) {
+                std::apply(
+                        [&](const auto&... m) {
+                            (Detail::AppendClassMemberDesc<Clean>(holder.props, holder.methods, holder.ctors, m), ...);
+                        },
+                        Class<Clean>::members);
+            }
+            holder.desc.properties = holder.props;
+            holder.desc.methods    = holder.methods;
+            holder.desc.ctors      = holder.ctors;
+        });
+    }
+    return &holder.desc;
 }
 
 template <ReflectedInterfaceType I>
-[[nodiscard]] auto interfaceDescriptorOf() -> const InterfaceDescriptor* {
+[[nodiscard]] auto InterfaceDescriptorOf() -> const InterfaceDescriptor* {
     using Clean = std::remove_cvref_t<I>;
+
     struct Holder {
         InterfaceDescriptor                     desc{};
         std::vector<InterfaceMemberRequirement> reqs;
     };
-    static const Holder* instance = [] {
-        auto* h = new Holder{};
-        if constexpr (requires {
-                          { Interface<Clean>::name } -> std::convertible_to<std::string_view>;
-                      }) {
-            h->desc.name = Interface<Clean>::name;
-        } else {
-            h->desc.name = shortTypeNameOf<Clean>.view();
-        }
-        h->desc.typeId = typeIdOf<Clean>;
-        std::apply(
-                [&](const auto&... m) {
-                    (
-                            [&]<typename T0>([[maybe_unused]] const T0& d) {
-                                using D = std::remove_cvref_t<T0>;
-                                if constexpr (D::kind == MemberDescKind::Method ||
-                                              D::kind == MemberDescKind::Overload) {
-                                    h->reqs.push_back({.name = D::name, .isMethod = true, .readonly = true});
-                                } else if constexpr (D::kind == MemberDescKind::Field ||
-                                                     D::kind == MemberDescKind::Accessor) {
-                                    h->reqs.push_back({.name = D::name, .isMethod = false, .readonly = D::isReadonly});
-                                }
-                            }(m),
-                            ...);
-                },
-                Interface<Clean>::members);
-        h->desc.requirements = h->reqs;
-        return h;
-    }();
-    return &instance->desc;
+
+    static Holder            holder{};
+    static std::once_flag    initFlag;
+    static thread_local bool initializing = false;
+    if (!initializing) {
+        std::call_once(initFlag, [] {
+            initializing = true;
+            struct ResetGuard {
+                bool& flag;
+                ~ResetGuard() {
+                    flag = false;
+                }
+            } guard{initializing};
+
+            if constexpr (requires {
+                              { Interface<Clean>::name } -> std::convertible_to<std::string_view>;
+                          }) {
+                holder.desc.name = Interface<Clean>::name;
+            } else {
+                holder.desc.name = shortTypeNameOf<Clean>.view();
+            }
+            holder.desc.typeId = typeIdOf<Clean>;
+            if constexpr (requires { Interface<Clean>::members; }) {
+                std::apply(
+                        [&](const auto&... m) {
+                            (
+                                    [&]<typename T0>([[maybe_unused]] const T0& d) {
+                                        using D = std::remove_cvref_t<T0>;
+                                        if constexpr (D::kind == MemberDescKind::Method ||
+                                                      D::kind == MemberDescKind::Overload) {
+                                            holder.reqs.push_back(
+                                                    {.name = D::name, .isMethod = true, .readonly = true});
+                                        } else if constexpr (D::kind == MemberDescKind::Field ||
+                                                             D::kind == MemberDescKind::Accessor) {
+                                            holder.reqs.push_back(
+                                                    {.name = D::name, .isMethod = false, .readonly = D::isReadonly});
+                                        }
+                                    }(m),
+                                    ...);
+                        },
+                        Interface<Clean>::members);
+            }
+            holder.desc.requirements = holder.reqs;
+        });
+    }
+    return &holder.desc;
 }
 
 template <>
@@ -1344,7 +1398,7 @@ struct MarshalTraits<std::nullptr_t> {
 
     static auto fromBridge(const BridgeValue& v, MarshalContext&) -> Expected<std::nullptr_t> {
         if (!v.isNull()) {
-            return bridgeUnexpected(BridgeErrorCode::TypeMismatch, "expected null, got " + std::string(v.kindName()));
+            return BridgeUnexpected(BridgeErrorCode::TypeMismatch, "expected null, got " + std::string(v.kindName()));
         }
         return nullptr;
     }
@@ -1358,7 +1412,7 @@ struct MarshalTraits<std::nullopt_t> {
 
     static auto fromBridge(const BridgeValue& v, MarshalContext&) -> Expected<std::nullopt_t> {
         if (!v.isNull()) {
-            return bridgeUnexpected(BridgeErrorCode::TypeMismatch, "expected null, got " + std::string(v.kindName()));
+            return BridgeUnexpected(BridgeErrorCode::TypeMismatch, "expected null, got " + std::string(v.kindName()));
         }
         return std::nullopt;
     }
@@ -1374,7 +1428,7 @@ struct MarshalTraits<bool> {
         if (const auto* b = std::get_if<bool>(&v.data)) {
             return *b;
         }
-        return bridgeUnexpected(BridgeErrorCode::TypeMismatch, "expected boolean, got " + std::string(v.kindName()));
+        return BridgeUnexpected(BridgeErrorCode::TypeMismatch, "expected boolean, got " + std::string(v.kindName()));
     }
 };
 
@@ -1399,14 +1453,14 @@ struct MarshalTraits<Int> {
         if (const auto* i = std::get_if<std::int64_t>(&v.data)) {
             if constexpr (std::is_signed_v<Int>) {
                 if (*i < static_cast<std::int64_t>(lo) || *i > static_cast<std::int64_t>(hi)) {
-                    return bridgeUnexpected(BridgeErrorCode::IntegerOverflow,
+                    return BridgeUnexpected(BridgeErrorCode::IntegerOverflow,
                                             "integer " + std::to_string(*i) + " out of range for " +
                                                     std::string(shortTypeNameOf<Int>.view()));
                 }
                 return static_cast<Int>(*i);
             } else {
                 if (*i < 0 || static_cast<std::uint64_t>(*i) > static_cast<std::uint64_t>(hi)) {
-                    return bridgeUnexpected(BridgeErrorCode::IntegerOverflow,
+                    return BridgeUnexpected(BridgeErrorCode::IntegerOverflow,
                                             "integer " + std::to_string(*i) + " out of range for unsigned " +
                                                     std::string(shortTypeNameOf<Int>.view()));
                 }
@@ -1415,7 +1469,7 @@ struct MarshalTraits<Int> {
         }
         if (const auto* u = std::get_if<std::uint64_t>(&v.data)) {
             if (*u > static_cast<std::uint64_t>(hi)) {
-                return bridgeUnexpected(BridgeErrorCode::IntegerOverflow,
+                return BridgeUnexpected(BridgeErrorCode::IntegerOverflow,
                                         "unsigned integer " + std::to_string(*u) + " out of range for " +
                                                 std::string(shortTypeNameOf<Int>.view()));
             }
@@ -1423,35 +1477,35 @@ struct MarshalTraits<Int> {
         }
         if (const auto* d = std::get_if<double>(&v.data)) {
             if (!std::isfinite(*d) || std::trunc(*d) != *d) {
-                return bridgeUnexpected(BridgeErrorCode::TypeMismatch,
+                return BridgeUnexpected(BridgeErrorCode::TypeMismatch,
                                         "expected an exact integer, got non-integer number");
             }
             if constexpr (std::is_signed_v<Int>) {
                 if (*d < -static_cast<double>(kMaxSafeJsInt) || *d > static_cast<double>(kMaxSafeJsInt)) {
-                    return bridgeUnexpected(
+                    return BridgeUnexpected(
                             BridgeErrorCode::IntegerOverflow,
                             "number exceeds 53-bit safe integer precision; use BigInt for 64-bit integers");
                 }
                 const auto iv = static_cast<std::int64_t>(*d);
                 if (iv < static_cast<std::int64_t>(lo) || iv > static_cast<std::int64_t>(hi)) {
-                    return bridgeUnexpected(BridgeErrorCode::IntegerOverflow,
+                    return BridgeUnexpected(BridgeErrorCode::IntegerOverflow,
                                             "integer out of range for " + std::string(shortTypeNameOf<Int>.view()));
                 }
                 return static_cast<Int>(iv);
             } else {
                 if (*d < 0.0 || *d > static_cast<double>(kMaxSafeJsUInt)) {
-                    return bridgeUnexpected(BridgeErrorCode::IntegerOverflow,
+                    return BridgeUnexpected(BridgeErrorCode::IntegerOverflow,
                                             "number out of unsigned safe integer range");
                 }
                 const auto uv = static_cast<std::uint64_t>(*d);
                 if (uv > static_cast<std::uint64_t>(hi)) {
-                    return bridgeUnexpected(BridgeErrorCode::IntegerOverflow,
+                    return BridgeUnexpected(BridgeErrorCode::IntegerOverflow,
                                             "integer out of range for " + std::string(shortTypeNameOf<Int>.view()));
                 }
                 return static_cast<Int>(uv);
             }
         }
-        return bridgeUnexpected(BridgeErrorCode::TypeMismatch,
+        return BridgeUnexpected(BridgeErrorCode::TypeMismatch,
                                 "expected integer (" + std::string(shortTypeNameOf<Int>.view()) + "), got " +
                                         std::string(v.kindName()));
     }
@@ -1473,7 +1527,7 @@ struct MarshalTraits<Float> {
         if (const auto* u = std::get_if<std::uint64_t>(&v.data)) {
             return static_cast<Float>(*u);
         }
-        return bridgeUnexpected(BridgeErrorCode::TypeMismatch, "expected number, got " + std::string(v.kindName()));
+        return BridgeUnexpected(BridgeErrorCode::TypeMismatch, "expected number, got " + std::string(v.kindName()));
     }
 };
 
@@ -1487,9 +1541,16 @@ struct MarshalTraits<E> {
     }
 
     static auto fromBridge(const BridgeValue& v, MarshalContext& ctx) -> Expected<E> {
+        if (const auto* str = std::get_if<std::string>(&v.data)) {
+            if (const auto byName = EnumFromName<E>(*str)) {
+                return *byName;
+            }
+            return BridgeUnexpected(BridgeErrorCode::EnumOutOfRange,
+                                    "unknown enumerator '" + *str + "' for " + std::string(shortTypeNameOf<E>.view()));
+        }
         auto raw = MarshalTraits<Underlying>::fromBridge(v, ctx);
         if (!raw) {
-            return unexpected(std::move(raw).error());
+            return Unexpected(std::move(raw).error());
         }
         return static_cast<E>(*raw);
     }
@@ -1505,7 +1566,7 @@ struct MarshalTraits<std::string> {
         if (const auto* s = std::get_if<std::string>(&v.data)) {
             return *s;
         }
-        return bridgeUnexpected(BridgeErrorCode::TypeMismatch, "expected string, got " + std::string(v.kindName()));
+        return BridgeUnexpected(BridgeErrorCode::TypeMismatch, "expected string, got " + std::string(v.kindName()));
     }
 };
 
@@ -1542,12 +1603,12 @@ struct MarshalTraits<std::vector<std::uint8_t>> {
         }
         if (const auto* typed = std::get_if<BridgeTypedBytes>(&v.data)) {
             if (!typed->buffer.alive()) {
-                return bridgeUnexpected(BridgeErrorCode::BufferDetached, "buffer has been detached or revoked");
+                return BridgeUnexpected(BridgeErrorCode::BufferDetached, "buffer has been detached or revoked");
             }
             const auto span = typed->buffer.u8Span();
             return std::vector<std::uint8_t>{span.begin(), span.end()};
         }
-        return bridgeUnexpected(BridgeErrorCode::TypeMismatch, "expected Uint8Array, got " + std::string(v.kindName()));
+        return BridgeUnexpected(BridgeErrorCode::TypeMismatch, "expected bytes, got " + std::string(v.kindName()));
     }
 };
 
@@ -1570,16 +1631,16 @@ struct MarshalTraits<std::array<std::uint8_t, N>> {
             span = *bytes;
         } else if (const auto* typed = std::get_if<BridgeTypedBytes>(&v.data)) {
             if (!typed->buffer.alive()) {
-                return bridgeUnexpected(BridgeErrorCode::BufferDetached, "buffer has been detached or revoked");
+                return BridgeUnexpected(BridgeErrorCode::BufferDetached, "buffer has been detached or revoked");
             }
             span = typed->buffer.u8Span();
         } else {
-            return bridgeUnexpected(BridgeErrorCode::TypeMismatch,
-                                    "expected Uint8Array[" + std::to_string(N) + "], got " + std::string(v.kindName()));
+            return BridgeUnexpected(BridgeErrorCode::TypeMismatch,
+                                    "expected bytes[" + std::to_string(N) + "], got " + std::string(v.kindName()));
         }
         if (span.size() != N) {
-            return bridgeUnexpected(BridgeErrorCode::ArityMismatch,
-                                    "expected Uint8Array of length " + std::to_string(N) + ", got length " +
+            return BridgeUnexpected(BridgeErrorCode::ArityMismatch,
+                                    "expected bytes of length " + std::to_string(N) + ", got length " +
                                             std::to_string(span.size()));
         }
         std::array<std::uint8_t, N> out{};
@@ -1594,7 +1655,7 @@ template <>
 struct MarshalTraits<ByteBuffer> {
     static auto toBridge(const ByteBuffer& v, MarshalContext&) -> Expected<BridgeValue> {
         if (!v.alive()) {
-            return bridgeUnexpected(BridgeErrorCode::BufferDetached, "buffer has been detached or revoked");
+            return BridgeUnexpected(BridgeErrorCode::BufferDetached, "buffer has been detached or revoked");
         }
         return BridgeValue{BridgeTypedBytes{
                 .buffer        = v,
@@ -1606,15 +1667,15 @@ struct MarshalTraits<ByteBuffer> {
     static auto fromBridge(const BridgeValue& v, MarshalContext&) -> Expected<ByteBuffer> {
         if (const auto* typed = std::get_if<BridgeTypedBytes>(&v.data)) {
             if (!typed->buffer.alive()) {
-                return bridgeUnexpected(BridgeErrorCode::BufferDetached, "buffer has been detached or revoked");
+                return BridgeUnexpected(BridgeErrorCode::BufferDetached, "buffer has been detached or revoked");
             }
             return typed->buffer;
         }
         if (const auto* bytes = std::get_if<BridgeValue::Bytes>(&v.data)) {
             return ByteBuffer::copyOf(std::span{bytes->data(), bytes->size()});
         }
-        return bridgeUnexpected(BridgeErrorCode::TypeMismatch,
-                                "expected Uint8Array or ArrayBuffer, got " + std::string(v.kindName()));
+        return BridgeUnexpected(BridgeErrorCode::TypeMismatch,
+                                "expected bytes or buffer, got " + std::string(v.kindName()));
     }
 };
 
@@ -1623,7 +1684,7 @@ struct MarshalTraits<ByteView> {
     static auto toBridge(const ByteView& v, MarshalContext&) -> Expected<BridgeValue> {
         auto s = v.span();
         if (!s) {
-            return unexpected(std::move(s).error());
+            return Unexpected(std::move(s).error());
         }
         return BridgeValue{BridgeTypedBytes{
                 .buffer        = ByteBuffer::copyOf(*s),
@@ -1635,11 +1696,11 @@ struct MarshalTraits<ByteView> {
     static auto fromBridge(const BridgeValue& v, const MarshalContext& ctx) -> Expected<ByteView> {
         if (const auto* typed = std::get_if<BridgeTypedBytes>(&v.data)) {
             if (!typed->buffer.alive()) {
-                return bridgeUnexpected(BridgeErrorCode::BufferDetached, "buffer has been detached or revoked");
+                return BridgeUnexpected(BridgeErrorCode::BufferDetached, "buffer has been detached or revoked");
             }
             if (typed->buffer.block() && typed->buffer.block()->isUserResizable() && !typed->buffer.isShared()) {
-                return bridgeUnexpected(BridgeErrorCode::TypeMismatch,
-                                        "resizable ArrayBuffer cannot be borrowed as zero-copy ByteView");
+                return BridgeUnexpected(BridgeErrorCode::TypeMismatch,
+                                        "resizable buffer cannot be borrowed as zero-copy ByteView");
             }
             std::shared_ptr<BorrowLease> subLease;
             if (ctx.activeLease != nullptr) {
@@ -1661,8 +1722,8 @@ struct MarshalTraits<ByteView> {
             }
             return ByteView{reinterpret_cast<const std::byte*>(bytes->data()), bytes->size(), std::move(subLease)};
         }
-        return bridgeUnexpected(BridgeErrorCode::TypeMismatch,
-                                "expected Uint8Array or ArrayBuffer, got " + std::string(v.kindName()));
+        return BridgeUnexpected(BridgeErrorCode::TypeMismatch,
+                                "expected bytes or buffer, got " + std::string(v.kindName()));
     }
 };
 
@@ -1670,7 +1731,7 @@ template <TypedScalarElement T>
 struct MarshalTraits<TypedBuffer<T>> {
     static auto toBridge(const TypedBuffer<T>& v, MarshalContext&) -> Expected<BridgeValue> {
         if (!v.alive()) {
-            return bridgeUnexpected(BridgeErrorCode::BufferDetached, "buffer has been detached or revoked");
+            return BridgeUnexpected(BridgeErrorCode::BufferDetached, "buffer has been detached or revoked");
         }
         return BridgeValue{BridgeTypedBytes{
                 .buffer        = v.bytes(),
@@ -1684,8 +1745,8 @@ struct MarshalTraits<TypedBuffer<T>> {
             if (!typed->asArrayBuffer && typed->elementKind != TypedBuffer<T>::kElementKind &&
                 !(TypedBuffer<T>::kElementKind == ScalarElementKind::Uint8 &&
                   typed->elementKind == ScalarElementKind::Uint8)) {
-                return bridgeUnexpected(BridgeErrorCode::TypeMismatch,
-                                        "expected " + std::string(TypedBuffer<T>::kTsTypeName) + ", got " +
+                return BridgeUnexpected(BridgeErrorCode::TypeMismatch,
+                                        "expected " + std::string(TypedBuffer<T>::kElementName) + " buffer, got " +
                                                 std::string(v.kindName()));
             }
             return TypedBuffer<T>::fromBytes(typed->buffer);
@@ -1695,8 +1756,8 @@ struct MarshalTraits<TypedBuffer<T>> {
                 return TypedBuffer<T>::fromBytes(ByteBuffer::copyOf(std::span{bytes->data(), bytes->size()}));
             }
         }
-        return bridgeUnexpected(BridgeErrorCode::TypeMismatch,
-                                "expected " + std::string(TypedBuffer<T>::kTsTypeName) + ", got " +
+        return BridgeUnexpected(BridgeErrorCode::TypeMismatch,
+                                "expected " + std::string(TypedBuffer<T>::kElementName) + " buffer, got " +
                                         std::string(v.kindName()));
     }
 };
@@ -1706,7 +1767,7 @@ struct MarshalTraits<TypedView<T>> {
     static auto toBridge(const TypedView<T>& v, MarshalContext&) -> Expected<BridgeValue> {
         auto s = v.span();
         if (!s) {
-            return unexpected(std::move(s).error());
+            return Unexpected(std::move(s).error());
         }
         auto copied = TypedBuffer<std::remove_cv_t<T>>::copyOf(*s);
         return BridgeValue{BridgeTypedBytes{
@@ -1719,20 +1780,20 @@ struct MarshalTraits<TypedView<T>> {
     static auto fromBridge(const BridgeValue& v, MarshalContext& ctx) -> Expected<TypedView<T>> {
         if (const auto* typed = std::get_if<BridgeTypedBytes>(&v.data)) {
             if (!typed->buffer.alive()) {
-                return bridgeUnexpected(BridgeErrorCode::BufferDetached, "buffer has been detached or revoked");
+                return BridgeUnexpected(BridgeErrorCode::BufferDetached, "buffer has been detached or revoked");
             }
             if (typed->buffer.block() && typed->buffer.block()->isUserResizable() && !typed->buffer.isShared()) {
-                return bridgeUnexpected(BridgeErrorCode::TypeMismatch,
-                                        "resizable ArrayBuffer cannot be borrowed as zero-copy TypedView");
+                return BridgeUnexpected(BridgeErrorCode::TypeMismatch,
+                                        "resizable buffer cannot be borrowed as zero-copy TypedView");
             }
             if (!typed->asArrayBuffer && typed->elementKind != TypedView<T>::kElementKind) {
-                return bridgeUnexpected(BridgeErrorCode::TypeMismatch,
-                                        "expected " + std::string(TypedView<T>::kTsTypeName) + ", got " +
+                return BridgeUnexpected(BridgeErrorCode::TypeMismatch,
+                                        "expected " + std::string(TypedView<T>::kElementName) + " view, got " +
                                                 std::string(v.kindName()));
             }
             auto checked = TypedBuffer<const std::remove_cv_t<T>>::fromBytes(typed->buffer);
             if (!checked) {
-                return unexpected(std::move(checked).error());
+                return Unexpected(std::move(checked).error());
             }
             std::shared_ptr<BorrowLease> subLease;
             if (ctx.activeLease != nullptr) {
@@ -1758,8 +1819,8 @@ struct MarshalTraits<TypedView<T>> {
                                     std::move(subLease)};
             }
         }
-        return bridgeUnexpected(BridgeErrorCode::TypeMismatch,
-                                "expected " + std::string(TypedView<T>::kTsTypeName) + ", got " +
+        return BridgeUnexpected(BridgeErrorCode::TypeMismatch,
+                                "expected " + std::string(TypedView<T>::kElementName) + " view, got " +
                                         std::string(v.kindName()));
     }
 };
@@ -1770,16 +1831,16 @@ struct MarshalTraits<std::optional<T>> {
         if (!v.has_value()) {
             return BridgeValue{nullptr};
         }
-        return Reflect::toBridge(*v, ctx);
+        return Reflect::ToBridge(*v, ctx);
     }
 
     static auto fromBridge(const BridgeValue& v, MarshalContext& ctx) -> Expected<std::optional<T>> {
         if (v.isNull()) {
             return std::optional<T>{std::nullopt};
         }
-        auto inner = Reflect::fromBridge<T>(v, ctx);
+        auto inner = Reflect::FromBridge<T>(v, ctx);
         if (!inner) {
-            return unexpected(std::move(inner).error());
+            return Unexpected(std::move(inner).error());
         }
         return std::optional<T>{std::move(*inner)};
     }
@@ -1788,13 +1849,13 @@ struct MarshalTraits<std::optional<T>> {
 template <class... Ts>
 struct MarshalTraits<std::variant<Ts...>> {
     static auto toBridge(const std::variant<Ts...>& v, MarshalContext& ctx) -> Expected<BridgeValue> {
-        return std::visit([&](const auto& alt) { return Reflect::toBridge(alt, ctx); }, v);
+        return std::visit([&](const auto& alt) { return Reflect::ToBridge(alt, ctx); }, v);
     }
 
     static auto fromBridge(const BridgeValue& v, MarshalContext& ctx) -> Expected<std::variant<Ts...>> {
         std::optional<std::variant<Ts...>> matched;
         (void) (([&]<class Alt>(std::type_identity<Alt>) {
-                    auto res = Reflect::fromBridge<Alt>(v, ctx);
+                    auto res = Reflect::FromBridge<Alt>(v, ctx);
                     if (res) {
                         matched.emplace(std::in_place_type<Alt>, std::move(*res));
                         return true;
@@ -1803,7 +1864,7 @@ struct MarshalTraits<std::variant<Ts...>> {
                 }(std::type_identity<Ts>{})) ||
                 ...);
         if (!matched) {
-            return bridgeUnexpected(BridgeErrorCode::TypeMismatch,
+            return BridgeUnexpected(BridgeErrorCode::TypeMismatch,
                                     "value of type " + std::string(v.kindName()) +
                                             " did not match any variant alternative");
         }
@@ -1814,13 +1875,13 @@ struct MarshalTraits<std::variant<Ts...>> {
 template <class A, class B>
 struct MarshalTraits<std::pair<A, B>> {
     static auto toBridge(const std::pair<A, B>& v, MarshalContext& ctx) -> Expected<BridgeValue> {
-        auto first = Reflect::toBridge(v.first, ctx);
+        auto first = Reflect::ToBridge(v.first, ctx);
         if (!first) {
-            return unexpected(prependErrorPath(std::move(first).error(), "[0]"));
+            return Unexpected(PrependErrorPath(std::move(first).error(), "[0]"));
         }
-        auto second = Reflect::toBridge(v.second, ctx);
+        auto second = Reflect::ToBridge(v.second, ctx);
         if (!second) {
-            return unexpected(prependErrorPath(std::move(second).error(), "[1]"));
+            return Unexpected(PrependErrorPath(std::move(second).error(), "[1]"));
         }
         BridgeValue::Array arr;
         arr.reserve(2);
@@ -1832,15 +1893,15 @@ struct MarshalTraits<std::pair<A, B>> {
     static auto fromBridge(const BridgeValue& v, MarshalContext& ctx) -> Expected<std::pair<A, B>> {
         const auto* arr = std::get_if<BridgeValue::Array>(&v.data);
         if (arr == nullptr || arr->size() != 2) {
-            return bridgeUnexpected(BridgeErrorCode::TypeMismatch, "expected 2-element tuple array");
+            return BridgeUnexpected(BridgeErrorCode::TypeMismatch, "expected 2-element tuple array");
         }
-        auto first = Reflect::fromBridge<A>((*arr)[0], ctx);
+        auto first = Reflect::FromBridge<A>((*arr)[0], ctx);
         if (!first) {
-            return unexpected(prependErrorPath(std::move(first).error(), "[0]"));
+            return Unexpected(PrependErrorPath(std::move(first).error(), "[0]"));
         }
-        auto second = Reflect::fromBridge<B>((*arr)[1], ctx);
+        auto second = Reflect::FromBridge<B>((*arr)[1], ctx);
         if (!second) {
-            return unexpected(prependErrorPath(std::move(second).error(), "[1]"));
+            return Unexpected(PrependErrorPath(std::move(second).error(), "[1]"));
         }
         return std::pair<A, B>{std::move(*first), std::move(*second)};
     }
@@ -1858,9 +1919,9 @@ struct MarshalTraits<std::tuple<Ts...>> {
                         if (err) {
                             return;
                         }
-                        auto elem = Reflect::toBridge(std::get<Is>(v), ctx);
+                        auto elem = Reflect::ToBridge(std::get<Is>(v), ctx);
                         if (!elem) {
-                            err = prependErrorPath(std::move(elem).error(), "[" + std::to_string(Is) + "]");
+                            err = PrependErrorPath(std::move(elem).error(), "[" + std::to_string(Is) + "]");
                             return;
                         }
                         arr.push_back(std::move(*elem));
@@ -1868,7 +1929,7 @@ struct MarshalTraits<std::tuple<Ts...>> {
                     ...);
         }(std::index_sequence_for<Ts...>{});
         if (err) {
-            return unexpected(*err);
+            return Unexpected(*err);
         }
         return BridgeValue{std::move(arr)};
     }
@@ -1876,7 +1937,7 @@ struct MarshalTraits<std::tuple<Ts...>> {
     static auto fromBridge(const BridgeValue& v, MarshalContext& ctx) -> Expected<std::tuple<Ts...>> {
         const auto* arr = std::get_if<BridgeValue::Array>(&v.data);
         if (arr == nullptr || arr->size() != sizeof...(Ts)) {
-            return bridgeUnexpected(BridgeErrorCode::TypeMismatch,
+            return BridgeUnexpected(BridgeErrorCode::TypeMismatch,
                                     "expected " + std::to_string(sizeof...(Ts)) + "-element tuple array");
         }
         std::tuple<Ts...>    out{};
@@ -1887,9 +1948,9 @@ struct MarshalTraits<std::tuple<Ts...>> {
                         if (err) {
                             return;
                         }
-                        auto elem = Reflect::fromBridge<Ts>((*arr)[Is], ctx);
+                        auto elem = Reflect::FromBridge<Ts>((*arr)[Is], ctx);
                         if (!elem) {
-                            err = prependErrorPath(std::move(elem).error(), "[" + std::to_string(Is) + "]");
+                            err = PrependErrorPath(std::move(elem).error(), "[" + std::to_string(Is) + "]");
                             return;
                         }
                         std::get<Is>(out) = std::move(*elem);
@@ -1897,7 +1958,7 @@ struct MarshalTraits<std::tuple<Ts...>> {
                     ...);
         }(std::index_sequence_for<Ts...>{});
         if (err) {
-            return unexpected(*err);
+            return Unexpected(*err);
         }
         return out;
     }
@@ -1910,9 +1971,9 @@ struct MarshalTraits<std::vector<T>> {
         BridgeValue::Array arr;
         arr.reserve(v.size());
         for (std::size_t i = 0; i < v.size(); ++i) {
-            auto elem = Reflect::toBridge(v[i], ctx);
+            auto elem = Reflect::ToBridge(v[i], ctx);
             if (!elem) {
-                return unexpected(prependErrorPath(std::move(elem).error(), "[" + std::to_string(i) + "]"));
+                return Unexpected(PrependErrorPath(std::move(elem).error(), "[" + std::to_string(i) + "]"));
             }
             arr.push_back(std::move(*elem));
         }
@@ -1923,7 +1984,7 @@ struct MarshalTraits<std::vector<T>> {
         if constexpr (TypedScalarElement<T>) {
             if (const auto* typed = std::get_if<BridgeTypedBytes>(&v.data)) {
                 if (!typed->buffer.alive()) {
-                    return bridgeUnexpected(BridgeErrorCode::BufferDetached, "buffer has been detached or revoked");
+                    return BridgeUnexpected(BridgeErrorCode::BufferDetached, "buffer has been detached or revoked");
                 }
                 if (typed->elementKind == ScalarElementTraits<std::remove_cv_t<T>>::kind) {
                     if (const std::size_t byteLen = typed->buffer.size(); byteLen % sizeof(T) == 0) {
@@ -1938,14 +1999,14 @@ struct MarshalTraits<std::vector<T>> {
         }
         const auto* arr = std::get_if<BridgeValue::Array>(&v.data);
         if (arr == nullptr) {
-            return bridgeUnexpected(BridgeErrorCode::TypeMismatch, "expected array, got " + std::string(v.kindName()));
+            return BridgeUnexpected(BridgeErrorCode::TypeMismatch, "expected array, got " + std::string(v.kindName()));
         }
         std::vector<T> out;
         out.reserve(arr->size());
         for (std::size_t i = 0; i < arr->size(); ++i) {
-            auto elem = Reflect::fromBridge<T>((*arr)[i], ctx);
+            auto elem = Reflect::FromBridge<T>((*arr)[i], ctx);
             if (!elem) {
-                return unexpected(prependErrorPath(std::move(elem).error(), "[" + std::to_string(i) + "]"));
+                return Unexpected(PrependErrorPath(std::move(elem).error(), "[" + std::to_string(i) + "]"));
             }
             out.push_back(std::move(*elem));
         }
@@ -1960,9 +2021,9 @@ struct MarshalTraits<std::array<T, N>> {
         BridgeValue::Array arr;
         arr.reserve(N);
         for (std::size_t i = 0; i < N; ++i) {
-            auto elem = Reflect::toBridge(v[i], ctx);
+            auto elem = Reflect::ToBridge(v[i], ctx);
             if (!elem) {
-                return unexpected(prependErrorPath(std::move(elem).error(), "[" + std::to_string(i) + "]"));
+                return Unexpected(PrependErrorPath(std::move(elem).error(), "[" + std::to_string(i) + "]"));
             }
             arr.push_back(std::move(*elem));
         }
@@ -1972,13 +2033,13 @@ struct MarshalTraits<std::array<T, N>> {
     static auto fromBridge(const BridgeValue& v, MarshalContext& ctx) -> Expected<std::array<T, N>> {
         const auto* arr = std::get_if<BridgeValue::Array>(&v.data);
         if (arr == nullptr || arr->size() != N) {
-            return bridgeUnexpected(BridgeErrorCode::TypeMismatch, "expected array of length " + std::to_string(N));
+            return BridgeUnexpected(BridgeErrorCode::TypeMismatch, "expected array of length " + std::to_string(N));
         }
         std::array<T, N> out{};
         for (std::size_t i = 0; i < N; ++i) {
-            auto elem = Reflect::fromBridge<T>((*arr)[i], ctx);
+            auto elem = Reflect::FromBridge<T>((*arr)[i], ctx);
             if (!elem) {
-                return unexpected(prependErrorPath(std::move(elem).error(), "[" + std::to_string(i) + "]"));
+                return Unexpected(PrependErrorPath(std::move(elem).error(), "[" + std::to_string(i) + "]"));
             }
             out[i] = std::move(*elem);
         }
@@ -1994,9 +2055,9 @@ struct MarshalTraits<std::map<std::string, V, Compare, Alloc>> {
         BridgeValue::Object obj;
         obj.reserve(v.size());
         for (const auto& [k, val]: v) {
-            auto elem = Reflect::toBridge(val, ctx);
+            auto elem = Reflect::ToBridge(val, ctx);
             if (!elem) {
-                return unexpected(prependErrorPath(std::move(elem).error(), "." + k));
+                return Unexpected(PrependErrorPath(std::move(elem).error(), "." + k));
             }
             obj.emplace_back(k, std::move(*elem));
         }
@@ -2007,9 +2068,9 @@ struct MarshalTraits<std::map<std::string, V, Compare, Alloc>> {
         if (const auto* obj = std::get_if<BridgeValue::Object>(&v.data)) {
             MapType out;
             for (const auto& [k, val]: *obj) {
-                auto elem = Reflect::fromBridge<V>(val, ctx);
+                auto elem = Reflect::FromBridge<V>(val, ctx);
                 if (!elem) {
-                    return unexpected(prependErrorPath(std::move(elem).error(), "." + k));
+                    return Unexpected(PrependErrorPath(std::move(elem).error(), "." + k));
                 }
                 out.insert_or_assign(k, std::move(*elem));
             }
@@ -2018,23 +2079,23 @@ struct MarshalTraits<std::map<std::string, V, Compare, Alloc>> {
         if (const auto* remote = std::get_if<RemoteObject>(&v.data); remote != nullptr && *remote) {
             auto keys = (*remote)->propertyNames();
             if (!keys) {
-                return unexpected(std::move(keys).error());
+                return Unexpected(std::move(keys).error());
             }
             MapType out;
             for (const auto& k: *keys) {
                 auto rawProp = (*remote)->getProperty(k);
                 if (!rawProp) {
-                    return unexpected(prependErrorPath(std::move(rawProp).error(), "." + k));
+                    return Unexpected(PrependErrorPath(std::move(rawProp).error(), "." + k));
                 }
-                auto elem = Reflect::fromBridge<V>(*rawProp, ctx);
+                auto elem = Reflect::FromBridge<V>(*rawProp, ctx);
                 if (!elem) {
-                    return unexpected(prependErrorPath(std::move(elem).error(), "." + k));
+                    return Unexpected(PrependErrorPath(std::move(elem).error(), "." + k));
                 }
                 out.insert_or_assign(k, std::move(*elem));
             }
             return out;
         }
-        return bridgeUnexpected(BridgeErrorCode::TypeMismatch, "expected object map, got " + std::string(v.kindName()));
+        return BridgeUnexpected(BridgeErrorCode::TypeMismatch, "expected object map, got " + std::string(v.kindName()));
     }
 };
 
@@ -2046,9 +2107,9 @@ struct MarshalTraits<std::unordered_map<std::string, V, Hash, Eq, Alloc>> {
         BridgeValue::Object obj;
         obj.reserve(v.size());
         for (const auto& [k, val]: v) {
-            auto elem = Reflect::toBridge(val, ctx);
+            auto elem = Reflect::ToBridge(val, ctx);
             if (!elem) {
-                return unexpected(prependErrorPath(std::move(elem).error(), "." + k));
+                return Unexpected(PrependErrorPath(std::move(elem).error(), "." + k));
             }
             obj.emplace_back(k, std::move(*elem));
         }
@@ -2058,7 +2119,7 @@ struct MarshalTraits<std::unordered_map<std::string, V, Hash, Eq, Alloc>> {
     static auto fromBridge(const BridgeValue& v, MarshalContext& ctx) -> Expected<MapType> {
         auto ordered = MarshalTraits<std::map<std::string, V>>::fromBridge(v, ctx);
         if (!ordered) {
-            return unexpected(std::move(ordered).error());
+            return Unexpected(std::move(ordered).error());
         }
         return MapType{ordered->begin(), ordered->end()};
     }
@@ -2077,9 +2138,9 @@ struct MarshalTraits<Async<T>> {
         if constexpr (std::is_void_v<T>) {
             return Async<>::resolved();
         } else {
-            auto direct = Reflect::fromBridge<T>(v, ctx);
+            auto direct = Reflect::FromBridge<T>(v, ctx);
             if (!direct) {
-                return unexpected(std::move(direct).error());
+                return Unexpected(std::move(direct).error());
             }
             return Async<T>::resolved(*direct);
         }
@@ -2099,7 +2160,7 @@ struct MarshalTraits<Callable<R(Args...)>> {
         if (const auto* fn = std::get_if<BridgeCallable>(&v.data); fn != nullptr && *fn) {
             return Callable<R(Args...)>{*fn};
         }
-        return bridgeUnexpected(BridgeErrorCode::TypeMismatch, "expected function, got " + std::string(v.kindName()));
+        return BridgeUnexpected(BridgeErrorCode::TypeMismatch, "expected function, got " + std::string(v.kindName()));
     }
 };
 
@@ -2109,7 +2170,7 @@ struct MarshalTraits<std::function<R(Args...)>> {
         if (!v) {
             return BridgeValue{nullptr};
         }
-        return BridgeValue{Detail::makeCppBridgeCallable<std::function<R(Args...)>, R, Args...>(v)};
+        return BridgeValue{Detail::MakeCppBridgeCallable<std::function<R(Args...)>, R, Args...>(v)};
     }
 
     static auto fromBridge(const BridgeValue& v, MarshalContext& ctx) -> Expected<std::function<R(Args...)>> {
@@ -2118,7 +2179,7 @@ struct MarshalTraits<std::function<R(Args...)>> {
         }
         auto callable = MarshalTraits<Callable<R(Args...)>>::fromBridge(v, ctx);
         if (!callable) {
-            return unexpected(std::move(callable).error());
+            return Unexpected(std::move(callable).error());
         }
         return std::function<R(Args...)>{
                 [c = std::move(*callable)](Args... args) -> R { return c(std::forward<Args>(args)...); }};
@@ -2133,7 +2194,7 @@ struct MarshalTraits<Fn> {
 
     static auto toBridge(const Fn& fn, MarshalContext&) -> Expected<BridgeValue> {
         return [&]<class... Args>(std::type_identity<std::tuple<Args...>>) -> Expected<BridgeValue> {
-            return BridgeValue{Detail::makeCppBridgeCallable<Fn, typename Traits::ReturnType, Args...>(fn)};
+            return BridgeValue{Detail::MakeCppBridgeCallable<Fn, typename Traits::ReturnType, Args...>(fn)};
         }(std::type_identity<typename Traits::ArgsTuple>{});
     }
 };
@@ -2151,7 +2212,7 @@ struct MarshalTraits<ObjectRef> {
         if (const auto* remote = std::get_if<RemoteObject>(&v.data); remote != nullptr && *remote) {
             return ObjectRef{*remote};
         }
-        return bridgeUnexpected(BridgeErrorCode::TypeMismatch,
+        return BridgeUnexpected(BridgeErrorCode::TypeMismatch,
                                 "expected object reference, got " + std::string(v.kindName()));
     }
 };
@@ -2165,21 +2226,21 @@ struct MarshalTraits<Proxy<I>> {
     static auto fromBridge(const BridgeValue& v, MarshalContext& ctx) -> Expected<Proxy<I>> {
         auto obj = MarshalTraits<ObjectRef>::fromBridge(v, ctx);
         if (!obj) {
-            return unexpected(std::move(obj).error());
+            return Unexpected(std::move(obj).error());
         }
         if constexpr (ReflectedInterfaceType<I>) {
             if (obj->canAccessSync()) {
-                for (const auto* desc = interfaceDescriptorOf<I>(); const auto& req: desc->requirements) {
+                for (const auto* desc = InterfaceDescriptorOf<I>(); const auto& req: desc->requirements) {
                     auto exists = obj->has(req.name);
                     if (!exists || !*exists) {
-                        return bridgeUnexpected(BridgeErrorCode::MissingField,
+                        return BridgeUnexpected(BridgeErrorCode::MissingField,
                                                 "object does not implement required member '" + std::string(req.name) +
                                                         "' of interface '" + std::string(desc->name) + "'");
                     }
                     if (req.isMethod) {
                         auto prop = obj->raw()->getProperty(req.name);
                         if (!prop || !std::holds_alternative<BridgeCallable>(prop->data)) {
-                            return bridgeUnexpected(BridgeErrorCode::TypeMismatch,
+                            return BridgeUnexpected(BridgeErrorCode::TypeMismatch,
                                                     "member '" + std::string(req.name) + "' of interface '" +
                                                             std::string(desc->name) + "' must be a function");
                         }
@@ -2200,14 +2261,14 @@ struct MarshalTraits<std::shared_ptr<T>> {
         if (!v) {
             return BridgeValue{nullptr};
         }
-        auto owner = currentOwnerPluginName();
+        auto owner = CurrentOwnerPluginName();
         auto cell  = RevocableObjectCell::create(std::const_pointer_cast<Clean>(v),
                                                  const_cast<Clean*>(v.get()),
-                                                 classDescriptorOf<Clean>(),
+                                                 ClassDescriptorOf<Clean>(),
                                                  std::is_const_v<T>,
                                                  owner,
-                                                 acquirePluginActivity(owner));
-        registerPluginObjectCell(owner, cell);
+                                                 AcquirePluginActivity(owner));
+        RegisterPluginObjectCell(owner, cell);
         return BridgeValue{std::move(cell)};
     }
 
@@ -2217,25 +2278,25 @@ struct MarshalTraits<std::shared_ptr<T>> {
         }
         const auto* cellPtr = std::get_if<std::shared_ptr<RevocableObjectCell>>(&v.data);
         if (cellPtr == nullptr || !*cellPtr) {
-            return bridgeUnexpected(BridgeErrorCode::TypeMismatch,
+            return BridgeUnexpected(BridgeErrorCode::TypeMismatch,
                                     "expected object '" + std::string(shortTypeNameOf<Clean>.view()) + "', got " +
                                             std::string(v.kindName()));
         }
         const auto& cell = *cellPtr;
         if (!std::is_const_v<T> && cell->isConst()) {
-            return bridgeUnexpected(BridgeErrorCode::ReadonlyViolation,
+            return BridgeUnexpected(BridgeErrorCode::ReadonlyViolation,
                                     "cannot pass read-only object '" + std::string(cell->typeName()) +
                                             "' as mutable reference");
         }
         auto [sharedVoid, rawPtr] = cell->shareRaw();
         const auto* desc          = cell->descriptor();
         if (!sharedVoid || rawPtr == nullptr || desc == nullptr) {
-            return bridgeUnexpected(BridgeErrorCode::ObjectRevoked,
+            return BridgeUnexpected(BridgeErrorCode::ObjectRevoked,
                                     "object '" + std::string(cell->typeName()) + "' is no longer available");
         }
         void* casted = desc->castTo(rawPtr, typeIdOf<Clean>);
         if (casted == nullptr) {
-            return bridgeUnexpected(BridgeErrorCode::TypeMismatch,
+            return BridgeUnexpected(BridgeErrorCode::TypeMismatch,
                                     "expected object '" + std::string(shortTypeNameOf<Clean>.view()) +
                                             "', got incompatible '" + std::string(desc->name) + "'");
         }
@@ -2253,7 +2314,7 @@ struct MarshalTraits<std::weak_ptr<T>> {
     static auto fromBridge(const BridgeValue& v, MarshalContext& ctx) -> Expected<std::weak_ptr<T>> {
         auto sp = MarshalTraits<std::shared_ptr<T>>::fromBridge(v, ctx);
         if (!sp) {
-            return unexpected(std::move(sp).error());
+            return Unexpected(std::move(sp).error());
         }
         return std::weak_ptr<T>{*sp};
     }
@@ -2269,14 +2330,14 @@ struct MarshalTraits<Borrowed<T>> {
             return BridgeValue{nullptr};
         }
         if (ctx.activeLease == nullptr) {
-            return bridgeUnexpected(BridgeErrorCode::BorrowExpired,
+            return BridgeUnexpected(BridgeErrorCode::BorrowExpired,
                                     "borrowed object is only valid during synchronous calls");
         }
         BorrowedObjectHandle handle{
                 .rawPtr      = const_cast<Clean*>(v.ptr),
-                .descriptor  = classDescriptorOf<Clean>(),
+                .descriptor  = ClassDescriptorOf<Clean>(),
                 .isConst     = std::is_const_v<T>,
-                .ownerPlugin = currentOwnerPluginName(),
+                .ownerPlugin = CurrentOwnerPluginName(),
                 .lease       = nullptr,
         };
         auto subLease = std::make_shared<BorrowLease>();
@@ -2291,14 +2352,14 @@ struct MarshalTraits<Borrowed<T>> {
         }
         if (const auto* borrowed = std::get_if<BorrowedObjectHandle>(&v.data)) {
             if (!borrowed->alive()) {
-                return bridgeUnexpected(BridgeErrorCode::BorrowExpired, "borrowed object has expired");
+                return BridgeUnexpected(BridgeErrorCode::BorrowExpired, "borrowed object has expired");
             }
             if (!std::is_const_v<T> && borrowed->isConst) {
-                return bridgeUnexpected(BridgeErrorCode::ReadonlyViolation, "cannot mutably borrow a read-only object");
+                return BridgeUnexpected(BridgeErrorCode::ReadonlyViolation, "cannot mutably borrow a read-only object");
             }
             void* casted = borrowed->descriptor->castTo(borrowed->rawPtr, typeIdOf<Clean>);
             if (casted == nullptr) {
-                return bridgeUnexpected(BridgeErrorCode::TypeMismatch,
+                return BridgeUnexpected(BridgeErrorCode::TypeMismatch,
                                         "expected borrowed '" + std::string(shortTypeNameOf<Clean>.view()) +
                                                 "', got '" + std::string(borrowed->descriptor->name) + "'");
             }
@@ -2308,22 +2369,22 @@ struct MarshalTraits<Borrowed<T>> {
             cellPtr != nullptr && *cellPtr) {
             const auto& cell = *cellPtr;
             if (!std::is_const_v<T> && cell->isConst()) {
-                return bridgeUnexpected(BridgeErrorCode::ReadonlyViolation, "cannot mutably borrow a read-only object");
+                return BridgeUnexpected(BridgeErrorCode::ReadonlyViolation, "cannot mutably borrow a read-only object");
             }
             auto [sharedVoid, rawPtr] = cell->shareRaw();
             const auto* desc          = cell->descriptor();
             if (!sharedVoid || rawPtr == nullptr || desc == nullptr || !cell->alive()) {
-                return bridgeUnexpected(BridgeErrorCode::ObjectRevoked, "object is no longer available");
+                return BridgeUnexpected(BridgeErrorCode::ObjectRevoked, "object is no longer available");
             }
             void* casted = desc->castTo(rawPtr, typeIdOf<Clean>);
             if (casted == nullptr) {
-                return bridgeUnexpected(BridgeErrorCode::TypeMismatch,
+                return BridgeUnexpected(BridgeErrorCode::TypeMismatch,
                                         "expected '" + std::string(shortTypeNameOf<Clean>.view()) + "', got '" +
                                                 std::string(desc->name) + "'");
             }
             return Borrowed<T>{static_cast<T*>(casted)};
         }
-        return bridgeUnexpected(BridgeErrorCode::TypeMismatch,
+        return BridgeUnexpected(BridgeErrorCode::TypeMismatch,
                                 "expected object '" + std::string(shortTypeNameOf<Clean>.view()) + "'");
     }
 };
@@ -2335,98 +2396,105 @@ struct MarshalTraits<T> {
     static auto toBridge(const T& v, MarshalContext& ctx) -> Expected<BridgeValue> {
         BridgeValue::Object obj;
         obj.reserve(kArity);
-        const auto           refs = tieAggregate(v);
+        const auto           refs = TieAggregate(v);
         std::optional<Error> err;
         [&]<std::size_t... Is>(std::index_sequence<Is...>) {
             (
                     [&] {
-                        if (err) {
-                            return;
+                        if constexpr (!isAggregateFieldTransient<T, Is>) {
+                            if (err) {
+                                return;
+                            }
+                            constexpr auto kFieldName = aggregateFieldName<T, Is>;
+                            auto           fieldVal   = Reflect::ToBridge(std::get<Is>(refs), ctx);
+                            if (!fieldVal) {
+                                err = PrependErrorPath(std::move(fieldVal).error(), "." + std::string(kFieldName));
+                                return;
+                            }
+                            obj.emplace_back(std::string(kFieldName), std::move(*fieldVal));
                         }
-                        constexpr auto kFieldName = aggregateFieldName<T, Is>;
-                        auto           fieldVal   = Reflect::toBridge(std::get<Is>(refs), ctx);
-                        if (!fieldVal) {
-                            err = prependErrorPath(std::move(fieldVal).error(), "." + std::string(kFieldName));
-                            return;
-                        }
-                        obj.emplace_back(std::string(kFieldName), std::move(*fieldVal));
                     }(),
                     ...);
         }(std::make_index_sequence<kArity>{});
         if (err) {
-            return unexpected(*err);
+            return Unexpected(*err);
         }
         return BridgeValue{std::move(obj)};
     }
 
-    static auto fromBridge(const BridgeValue& v, MarshalContext& ctx) -> Expected<T> {
+    static auto fromBridge(const BridgeValue& v, MarshalContext& ctx) -> Expected<T>
+        requires std::default_initializable<T>
+    {
         const auto* obj    = std::get_if<BridgeValue::Object>(&v.data);
         const auto* remote = std::get_if<RemoteObject>(&v.data);
         if (obj == nullptr && (remote == nullptr || !*remote)) {
-            return bridgeUnexpected(BridgeErrorCode::TypeMismatch,
+            return BridgeUnexpected(BridgeErrorCode::TypeMismatch,
                                     "expected object for struct '" + std::string(shortTypeNameOf<T>.view()) +
                                             "', got " + std::string(v.kindName()));
         }
 
         T                    out{};
-        auto                 refs = tieAggregate(out);
+        auto                 refs = TieAggregate(out);
         std::optional<Error> err;
 
         [&]<std::size_t... Is>(std::index_sequence<Is...>) {
             (
                     [&] {
-                        if (err) {
-                            return;
-                        }
-                        constexpr auto kFieldName = aggregateFieldName<T, Is>;
-                        using FieldT              = std::remove_cvref_t<decltype(std::get<Is>(refs))>;
-
-                        const BridgeValue* fieldPtr = nullptr;
-
-                        if (obj != nullptr) {
-                            fieldPtr = v.findField(kFieldName);
-                        } else {
-                            auto hasProp = (*remote)->hasProperty(kFieldName);
-                            if (!hasProp) {
-                                err = prependErrorPath(std::move(hasProp).error(), "." + std::string(kFieldName));
+                        if constexpr (!isAggregateFieldTransient<T, Is>) {
+                            if (err) {
                                 return;
                             }
-                            if (*hasProp) {
-                                std::optional<BridgeValue> fetched;
-                                auto                       rawProp = (*remote)->getProperty(kFieldName);
-                                if (!rawProp) {
-                                    err = prependErrorPath(std::move(rawProp).error(), "." + std::string(kFieldName));
+                            constexpr auto kFieldName = aggregateFieldName<T, Is>;
+                            using FieldT              = std::remove_cvref_t<decltype(std::get<Is>(refs))>;
+
+                            std::optional<BridgeValue> fetched;
+                            const BridgeValue*         fieldPtr = nullptr;
+
+                            if (obj != nullptr) {
+                                fieldPtr = v.findField(kFieldName);
+                            } else {
+                                auto hasProp = (*remote)->hasProperty(kFieldName);
+                                if (!hasProp) {
+                                    err = PrependErrorPath(std::move(hasProp).error(), "." + std::string(kFieldName));
                                     return;
                                 }
-                                fetched.emplace(std::move(*rawProp));
-                                fieldPtr = &*fetched;
+                                if (*hasProp) {
+                                    auto rawProp = (*remote)->getProperty(kFieldName);
+                                    if (!rawProp) {
+                                        err = PrependErrorPath(std::move(rawProp).error(),
+                                                               "." + std::string(kFieldName));
+                                        return;
+                                    }
+                                    fetched.emplace(std::move(*rawProp));
+                                    fieldPtr = &*fetched;
+                                }
                             }
-                        }
 
-                        if (fieldPtr == nullptr) {
-                            if constexpr (Detail::IsOptional<FieldT>::value) {
-                                std::get<Is>(refs) = std::nullopt;
-                                return;
-                            } else {
-                                err = bridgeError(BridgeErrorCode::MissingField,
-                                                  "." + std::string(kFieldName) + ": missing required field in '" +
-                                                          std::string(shortTypeNameOf<T>.view()) + "'");
+                            if (fieldPtr == nullptr) {
+                                if constexpr (Detail::IsOptional<FieldT>::value) {
+                                    std::get<Is>(refs) = std::nullopt;
+                                    return;
+                                } else {
+                                    err = BridgeError(BridgeErrorCode::MissingField,
+                                                      "." + std::string(kFieldName) + ": missing required field in '" +
+                                                              std::string(shortTypeNameOf<T>.view()) + "'");
+                                    return;
+                                }
+                            }
+
+                            auto converted = Reflect::FromBridge<FieldT>(*fieldPtr, ctx);
+                            if (!converted) {
+                                err = PrependErrorPath(std::move(converted).error(), "." + std::string(kFieldName));
                                 return;
                             }
+                            std::get<Is>(refs) = std::move(*converted);
                         }
-
-                        auto converted = Reflect::fromBridge<FieldT>(*fieldPtr, ctx);
-                        if (!converted) {
-                            err = prependErrorPath(std::move(converted).error(), "." + std::string(kFieldName));
-                            return;
-                        }
-                        std::get<Is>(refs) = std::move(*converted);
                     }(),
                     ...);
         }(std::make_index_sequence<kArity>{});
 
         if (err) {
-            return unexpected(*err);
+            return Unexpected(*err);
         }
         return out;
     }
@@ -2438,8 +2506,8 @@ namespace Detail {
 
     template <TypedScalarElement U>
     struct IsTypedBuffer<TypedBuffer<U>> : std::true_type {
-        using Element                     = std::remove_cv_t<U>;
-        static constexpr auto kTsTypeName = TypedBuffer<U>::kTsTypeName;
+        using Element                      = std::remove_cv_t<U>;
+        static constexpr auto kElementName = TypedBuffer<U>::kElementName;
     };
 
     template <class T>
@@ -2447,14 +2515,54 @@ namespace Detail {
 
     template <TypedScalarElement U>
     struct IsTypedView<TypedView<U>> : std::true_type {
-        using Element                     = std::remove_cv_t<U>;
-        static constexpr auto kTsTypeName = TypedView<U>::kTsTypeName;
+        using Element                      = std::remove_cv_t<U>;
+        static constexpr auto kElementName = TypedView<U>::kElementName;
     };
+
     template <class T>
     struct IsProxy : std::false_type {};
 
     template <class I>
     struct IsProxy<Proxy<I>> : std::true_type {};
+
+    template <class T>
+    struct IsReflectedClassPtr : std::false_type {};
+
+    template <class U>
+        requires ReflectedClassType<std::remove_const_t<U>>
+    struct IsReflectedClassPtr<std::shared_ptr<U>> : std::true_type {
+        using ClassType = std::remove_const_t<U>;
+    };
+
+    template <class U>
+        requires ReflectedClassType<std::remove_const_t<U>>
+    struct IsReflectedClassPtr<std::weak_ptr<U>> : std::true_type {
+        using ClassType = std::remove_const_t<U>;
+    };
+
+    template <class T>
+    struct IsBorrowedClass : std::false_type {};
+
+    template <class U>
+        requires ReflectedClassType<std::remove_const_t<U>>
+    struct IsBorrowedClass<Borrowed<U>> : std::true_type {
+        using ClassType = std::remove_const_t<U>;
+    };
+
+    template <class T>
+    struct IsSchemaCallable : std::false_type {};
+
+    template <class R, class... Args>
+    struct IsSchemaCallable<Callable<R(Args...)>> : std::true_type {
+        using ReturnType = R;
+        using ArgsTuple  = std::tuple<Args...>;
+    };
+
+    template <class R, class... Args>
+    struct IsSchemaCallable<std::function<R(Args...)>> : std::true_type {
+        using ReturnType = R;
+        using ArgsTuple  = std::tuple<Args...>;
+    };
 
     template <class T>
     struct IsArrayContainer : std::false_type {};
@@ -2513,7 +2621,7 @@ namespace Detail {
 } // namespace Detail
 
 template <class T>
-[[nodiscard]] auto schemaOf() -> const TypeSchema* {
+[[nodiscard]] auto SchemaOf() -> const TypeSchema* {
     using Clean = std::remove_cvref_t<T>;
     if constexpr (std::is_void_v<Clean>) {
         static constexpr TypeSchema s{.kind = SchemaKind::Void, .name = "void", .typeId = typeIdOf<void>};
@@ -2537,7 +2645,11 @@ template <class T>
         return &s;
     } else if constexpr (std::is_enum_v<Clean>) {
         static constexpr TypeSchema s{
-                .kind = SchemaKind::Enum, .name = shortTypeNameOf<Clean>.view(), .typeId = typeIdOf<Clean>};
+                .kind        = SchemaKind::Enum,
+                .name        = shortTypeNameOf<Clean>.view(),
+                .typeId      = typeIdOf<Clean>,
+                .enumEntries = EnumDescriptorsOf<Clean>(),
+        };
         return &s;
     } else if constexpr (std::same_as<Clean, std::string> || std::same_as<Clean, std::string_view> ||
                          std::same_as<Clean, const char*>) {
@@ -2546,22 +2658,22 @@ template <class T>
     } else if constexpr (std::same_as<Clean, std::vector<std::uint8_t>> ||
                          std::same_as<Clean, std::span<const std::uint8_t>> || std::same_as<Clean, ByteBuffer> ||
                          std::same_as<Clean, ByteView>) {
-        static constexpr TypeSchema s{.kind = SchemaKind::Bytes, .name = "Uint8Array", .typeId = typeIdOf<Clean>};
+        static constexpr TypeSchema s{.kind = SchemaKind::Bytes, .name = "bytes", .typeId = typeIdOf<Clean>};
         return &s;
     } else if constexpr (Detail::IsTypedBuffer<Clean>::value) {
         static const TypeSchema s{
                 .kind        = SchemaKind::TypedBytes,
-                .name        = Detail::IsTypedBuffer<Clean>::kTsTypeName,
+                .name        = Detail::IsTypedBuffer<Clean>::kElementName,
                 .typeId      = typeIdOf<Clean>,
-                .elementType = schemaOf<typename Detail::IsTypedBuffer<Clean>::Element>(),
+                .elementType = SchemaOf<typename Detail::IsTypedBuffer<Clean>::Element>(),
         };
         return &s;
     } else if constexpr (Detail::IsTypedView<Clean>::value) {
         static const TypeSchema s{
                 .kind        = SchemaKind::TypedBytes,
-                .name        = Detail::IsTypedView<Clean>::kTsTypeName,
+                .name        = Detail::IsTypedView<Clean>::kElementName,
                 .typeId      = typeIdOf<Clean>,
-                .elementType = schemaOf<typename Detail::IsTypedView<Clean>::Element>(),
+                .elementType = SchemaOf<typename Detail::IsTypedView<Clean>::Element>(),
         };
         return &s;
     } else if constexpr (Detail::IsOptional<Clean>::value) {
@@ -2569,15 +2681,75 @@ template <class T>
                 .kind        = SchemaKind::Optional,
                 .name        = shortTypeNameOf<Clean>.view(),
                 .typeId      = typeIdOf<Clean>,
-                .elementType = schemaOf<typename Clean::value_type>(),
+                .elementType = SchemaOf<typename Clean::value_type>(),
         };
         return &s;
     } else if constexpr (Detail::IsAsync<Clean>::value) {
         static const TypeSchema s{
                 .kind        = SchemaKind::Async,
-                .name        = "Promise",
+                .name        = "Async",
                 .typeId      = typeIdOf<Clean>,
-                .elementType = schemaOf<typename Detail::IsAsync<Clean>::ValueType>(),
+                .elementType = SchemaOf<typename Detail::IsAsync<Clean>::ValueType>(),
+        };
+        return &s;
+    } else if constexpr (Detail::IsReflectedClassPtr<Clean>::value) {
+        using C = Detail::IsReflectedClassPtr<Clean>::ClassType;
+        static TypeSchema s{
+                .kind   = SchemaKind::Class,
+                .name   = Detail::ReflectedClassName<C>(),
+                .typeId = typeIdOf<C>,
+        };
+        static std::once_flag initFlag;
+        thread_local bool     initializing = false;
+        if (!initializing) {
+            std::call_once(initFlag, [] {
+                initializing = true;
+                s.classDesc  = ClassDescriptorOf<C>();
+                initializing = false;
+            });
+        }
+        return &s;
+    } else if constexpr (ReflectedClassType<Clean>) {
+        static TypeSchema s{
+                .kind   = SchemaKind::Class,
+                .name   = Detail::ReflectedClassName<Clean>(),
+                .typeId = typeIdOf<Clean>,
+        };
+        static std::once_flag initFlag;
+        thread_local bool     initializing = false;
+        if (!initializing) {
+            std::call_once(initFlag, [] {
+                initializing = true;
+                s.classDesc  = ClassDescriptorOf<Clean>();
+                initializing = false;
+            });
+        }
+        return &s;
+    } else if constexpr (Detail::IsBorrowedClass<Clean>::value) {
+        using C = Detail::IsBorrowedClass<Clean>::ClassType;
+        static TypeSchema s{
+                .kind   = SchemaKind::BorrowedClass,
+                .name   = Detail::ReflectedClassName<C>(),
+                .typeId = typeIdOf<Clean>,
+        };
+        static std::once_flag initFlag;
+        thread_local bool     initializing = false;
+        if (!initializing) {
+            std::call_once(initFlag, [] {
+                initializing = true;
+                s.classDesc  = ClassDescriptorOf<C>();
+                initializing = false;
+            });
+        }
+        return &s;
+    } else if constexpr (Detail::IsSchemaCallable<Clean>::value) {
+        using Ret  = Detail::IsSchemaCallable<Clean>::ReturnType;
+        using Args = Detail::IsSchemaCallable<Clean>::ArgsTuple;
+        static const TypeSchema s{
+                .kind     = SchemaKind::Callable,
+                .name     = "Function",
+                .typeId   = typeIdOf<Clean>,
+                .callable = Detail::CallableSchemaOf<Ret, Args>(),
         };
         return &s;
     } else if constexpr (std::same_as<Clean, ObjectRef> || Detail::IsProxy<Clean>::value) {
@@ -2588,7 +2760,7 @@ template <class T>
                 .kind        = SchemaKind::Array,
                 .name        = shortTypeNameOf<Clean>.view(),
                 .typeId      = typeIdOf<Clean>,
-                .elementType = schemaOf<typename Detail::IsArrayContainer<Clean>::Element>(),
+                .elementType = SchemaOf<typename Detail::IsArrayContainer<Clean>::Element>(),
         };
         return &s;
     } else if constexpr (Detail::IsStringMapContainer<Clean>::value) {
@@ -2596,7 +2768,7 @@ template <class T>
                 .kind      = SchemaKind::Map,
                 .name      = shortTypeNameOf<Clean>.view(),
                 .typeId    = typeIdOf<Clean>,
-                .valueType = schemaOf<typename Detail::IsStringMapContainer<Clean>::Value>(),
+                .valueType = SchemaOf<typename Detail::IsStringMapContainer<Clean>::Value>(),
         };
         return &s;
     } else if constexpr (Detail::IsTupleLike<Clean>::value) {
@@ -2605,7 +2777,7 @@ template <class T>
                 .kind      = SchemaKind::Tuple,
                 .name      = shortTypeNameOf<Clean>.view(),
                 .typeId    = typeIdOf<Clean>,
-                .itemTypes = Detail::paramSchemasOf<Tup>(),
+                .itemTypes = Detail::ParamSchemasOf<Tup>(),
         };
         return &s;
     } else if constexpr (Detail::IsVariantContainer<Clean>::value) {
@@ -2614,38 +2786,52 @@ template <class T>
                 .kind      = SchemaKind::Variant,
                 .name      = shortTypeNameOf<Clean>.view(),
                 .typeId    = typeIdOf<Clean>,
-                .itemTypes = Detail::paramSchemasOf<Tup>(),
+                .itemTypes = Detail::ParamSchemasOf<Tup>(),
         };
         return &s;
+    } else if constexpr (requires {
+                             { MarshalTraits<Clean>::schema() } -> std::same_as<const TypeSchema*>;
+                         }) {
+        return MarshalTraits<Clean>::schema();
     } else if constexpr (ReflectedAggregate<Clean>) {
+        static constexpr std::size_t kArity = aggregateArity<Clean>;
         struct AggHolder {
-            TypeSchema               schema{};
-            std::vector<FieldSchema> fields;
+            TypeSchema schema{
+                    .kind = SchemaKind::Aggregate, .name = shortTypeNameOf<Clean>.view(), .typeId = typeIdOf<Clean>};
+            std::array<FieldSchema, kArity> fields{};
         };
-        static const AggHolder* holder = [] {
-            auto* h          = new AggHolder{};
-            h->schema.kind   = SchemaKind::Aggregate;
-            h->schema.name   = shortTypeNameOf<Clean>.view();
-            h->schema.typeId = typeIdOf<Clean>;
-            Clean                 dummy{};
-            [[maybe_unused]] auto refs = tieAggregate(dummy);
-            [&]<std::size_t... Is>(std::index_sequence<Is...>) {
-                (
-                        [&] {
-                            using FT = std::remove_cvref_t<decltype(std::get<Is>(refs))>;
-                            h->fields.push_back(FieldSchema{
-                                    .name     = aggregateFieldName<Clean, Is>,
-                                    .type     = schemaOf<FT>(),
-                                    .readonly = false,
-                                    .optional = Detail::IsOptional<FT>::value,
-                            });
-                        }(),
-                        ...);
-            }(std::make_index_sequence<aggregateArity<Clean>>{});
-            h->schema.fields = h->fields;
-            return h;
-        }();
-        return &holder->schema;
+        static AggHolder      holder{};
+        static std::once_flag initFlag;
+        thread_local bool     initializing = false;
+        if (!initializing) {
+            std::call_once(initFlag, [] {
+                initializing = true;
+                struct ResetGuard {
+                    bool& flag;
+                    ~ResetGuard() {
+                        flag = false;
+                    }
+                } guard{initializing};
+
+                [&]<std::size_t... Is>(std::index_sequence<Is...>) {
+                    (
+                            [&] {
+                                using FT          = AggregateFieldType<Clean, Is>;
+                                holder.fields[Is] = FieldSchema{
+                                        .name        = aggregateFieldName<Clean, Is>,
+                                        .type        = SchemaOf<FT>(),
+                                        .readonly    = isAggregateFieldReadonly<Clean, Is>,
+                                        .optional    = Detail::IsOptional<FT>::value,
+                                        .transient   = isAggregateFieldTransient<Clean, Is>,
+                                        .description = aggregateFieldDescription<Clean, Is>,
+                                };
+                            }(),
+                            ...);
+                }(std::make_index_sequence<kArity>{});
+                holder.schema.fields = holder.fields;
+            });
+        }
+        return &holder.schema;
     } else {
         static constexpr TypeSchema s{
                 .kind = SchemaKind::Any, .name = shortTypeNameOf<Clean>.view(), .typeId = typeIdOf<Clean>};

@@ -1,4 +1,5 @@
 #pragma once
+
 #include <CloverNT/API/Events/EventTopic.hpp>
 #include <CloverNT/API/Events/Subscription.hpp>
 #include <CloverNT/API/Expected.hpp>
@@ -54,6 +55,12 @@ public:
     EventInvocation(const EventInvocation&)            = delete;
     EventInvocation& operator=(const EventInvocation&) = delete;
 
+    ~EventInvocation() noexcept {
+        if (mBorrowLease) {
+            mBorrowLease->revoke();
+        }
+    }
+
     [[nodiscard]] auto topic() const noexcept -> std::string_view {
         return mTopic;
     }
@@ -98,8 +105,11 @@ public:
         return mJsFastArgCount;
     }
 
-    [[nodiscard]] auto borrowLease() const noexcept -> const std::shared_ptr<Reflect::BorrowLease>& {
-        return mBorrowScope.lease();
+    [[nodiscard]] auto borrowLease() const -> const std::shared_ptr<Reflect::BorrowLease>& {
+        if (!mBorrowLease) {
+            mBorrowLease = std::make_shared<Reflect::BorrowLease>();
+        }
+        return mBorrowLease;
     }
 
     [[nodiscard]] auto makeReadOnlyContext(const EventPriority priority,
@@ -131,12 +141,12 @@ public:
             if (!mMaterializer) {
                 mCachedBridgeArgs.emplace(std::vector<Reflect::BridgeValue>{});
             } else {
-                Reflect::MarshalContext ctx{.activeLease = mBorrowScope.lease().get()};
+                Reflect::MarshalContext ctx{.activeLease = borrowLease().get()};
                 mCachedBridgeArgs.emplace(mMaterializer(ctx));
             }
         }
         if (!*mCachedBridgeArgs) {
-            return unexpected(mCachedBridgeArgs->error());
+            return Unexpected(mCachedBridgeArgs->error());
         }
         return std::span<const Reflect::BridgeValue>{**mCachedBridgeArgs};
     }
@@ -148,13 +158,13 @@ public:
 
     [[nodiscard]] auto commitBridgeMutation(std::span<const Reflect::BridgeValue> updated) -> Expected<void> {
         if (!mMutablePayload) {
-            return Reflect::bridgeUnexpected(Reflect::BridgeErrorCode::ReadonlyViolation,
+            return Reflect::BridgeUnexpected(Reflect::BridgeErrorCode::ReadonlyViolation,
                                              "cannot mutate immutable event topic '" + std::string(mTopic) + "'");
         }
         mCachedBridgeArgs.emplace(std::vector(updated.begin(), updated.end()));
         mJsFastArgs = nullptr;
         if (mWriteBack) {
-            Reflect::MarshalContext ctx{.activeLease = mBorrowScope.lease().get()};
+            Reflect::MarshalContext ctx{.activeLease = borrowLease().get()};
             return mWriteBack(updated, ctx);
         }
         return {};
@@ -172,7 +182,7 @@ private:
     void*                                                      mJsIsolate{nullptr};
     const void*                                                mJsFastArgs{nullptr};
     std::size_t                                                mJsFastArgCount{0};
-    Reflect::BorrowScopeGuard                                  mBorrowScope;
+    mutable std::shared_ptr<Reflect::BorrowLease>              mBorrowLease;
     std::optional<Expected<std::vector<Reflect::BridgeValue>>> mCachedBridgeArgs;
 };
 

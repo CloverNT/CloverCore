@@ -7,16 +7,13 @@
 #include <CloverNT/API/HostEnv.hpp>
 #include <CloverNT/API/Macros.hpp>
 #include <CloverNT/API/Plugin/NativePlugin.hpp>
+#include <CloverNT/API/Plugin/PluginContext.hpp>
 #include <CloverNT/API/Storage/PluginConfig.hpp>
 #include <CloverNT/API/Storage/PluginStorage.hpp>
 
 namespace CloverNT {
 
 class Logger;
-namespace Nt {
-    class NtClient;
-    [[nodiscard]] CloverNT_API auto client() noexcept -> NtClient&;
-} // namespace Nt
 
 namespace Plugin {
 
@@ -60,17 +57,16 @@ namespace Plugin {
         [[nodiscard]] auto manifest() const -> Manifest const&;
         [[nodiscard]] auto directory() const -> std::filesystem::path const&;
         [[nodiscard]] auto dataDir() const
-                -> std::filesystem::path; // Host::pluginDataDirectory(name())   -> <root>/data/<name>
+                -> std::filesystem::path; // Host::GetPluginDataDirectory(name())   -> <root>/data/<name>
         [[nodiscard]] auto configDir() const
-                -> std::filesystem::path; // Host::pluginConfigDirectory(name()) -> <root>/config/<name>
+                -> std::filesystem::path; // Host::GetPluginConfigDirectory(name()) -> <root>/config/<name>
         [[nodiscard]] auto env() const -> Host::EnvironmentInfo;
         [[nodiscard]] auto storage() const -> Storage::PluginStorage&;
         [[nodiscard]] auto storage(Storage::StorageBackend backend) const -> Storage::PluginStorage&;
         [[nodiscard]] auto sqlite(std::string_view filename = {}) const
                 -> Expected<std::shared_ptr<Storage::SqliteDatabase>>;
-        template <class NtClientT = Nt::NtClient>
-        [[nodiscard]] auto nt() const noexcept -> NtClientT& {
-            return Nt::client();
+        [[nodiscard]] auto context() const -> PluginContext {
+            return PluginContext{self()};
         }
 
         template <class T>

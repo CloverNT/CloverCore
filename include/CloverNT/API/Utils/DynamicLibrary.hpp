@@ -6,11 +6,11 @@
 #include <CloverNT/API/Expected.hpp>
 #include <CloverNT/API/Macros.hpp>
 
-namespace CloverNT::Core::Modules {
-class PluginRuntime;
-}
-
 namespace CloverNT::Utils {
+
+namespace Detail {
+    struct DynamicLibraryAccess;
+} // namespace Detail
 
 class CloverNT_API DynamicLibrary {
 public:
@@ -36,13 +36,13 @@ public:
     [[nodiscard]] auto getSymbol(const std::string_view name) const -> Expected<T> {
         auto address = getSymbolAddress(name);
         if (!address) {
-            return unexpected(address.error());
+            return Unexpected(address.error());
         }
         return reinterpret_cast<T>(address.value());
     }
 
 private:
-    friend class Core::Modules::PluginRuntime;
+    friend struct Detail::DynamicLibraryAccess;
 
     void releaseWithoutClose() noexcept;
 

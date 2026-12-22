@@ -2,6 +2,7 @@
 
 #include <concepts>
 
+#include <CloverNT/API/LibraryEntrypoint.hpp>
 #include <CloverNT/API/Macros.hpp>
 #include <CloverNT/API/Plugin/NativePlugin.hpp>
 #include <CloverNT/API/Plugin/PluginBase.hpp>
@@ -19,7 +20,7 @@ concept UnloadablePlugin = requires(T value) {
 };
 
 template <class T>
-void bindPlugin(T& plugin, NativePlugin& self) {
+void BindPlugin(T& plugin, NativePlugin& self) {
     if constexpr (std::derived_from<T, PluginBase>) {
         plugin.bindSelf(self);
     } else {
@@ -28,7 +29,7 @@ void bindPlugin(T& plugin, NativePlugin& self) {
 }
 
 template <class T>
-void unbindPlugin(T& plugin) {
+void UnbindPlugin(T& plugin) {
     if constexpr (std::derived_from<T, PluginBase>) {
         plugin.clearSelf();
     } else {
@@ -37,7 +38,7 @@ void unbindPlugin(T& plugin) {
 }
 
 template <class T>
-bool invokeUnload(T& plugin) {
+bool InvokeUnload(T& plugin) {
     if constexpr (UnloadablePlugin<T>) {
         return plugin.unload();
     } else {
@@ -50,15 +51,15 @@ bool invokeUnload(T& plugin) {
 
 #define CloverNT_REGISTER_PLUGIN(TYPE)                                                                                 \
     CloverNT_PLUGIN_DSO_ATEXIT() namespace {                                                                           \
-        TYPE& clovernt_plugin_instance() {                                                                             \
+        TYPE& CloverNtPluginInstance() {                                                                               \
             static TYPE instance{};                                                                                    \
             return instance;                                                                                           \
         }                                                                                                              \
-        [[maybe_unused]] bool clovernt_plugin_unload_thunk() {                                                         \
-            auto&      instance = clovernt_plugin_instance();                                                          \
-            const bool ok       = ::CloverNT::Plugin::Detail::invokeUnload(instance);                                  \
+        [[maybe_unused]] bool CloverNtPluginUnloadThunk() {                                                            \
+            auto&      instance = CloverNtPluginInstance();                                                            \
+            const bool ok       = ::CloverNT::Plugin::Detail::InvokeUnload(instance);                                  \
             if (ok) {                                                                                                  \
-                ::CloverNT::Plugin::Detail::unbindPlugin(instance);                                                    \
+                ::CloverNT::Plugin::Detail::UnbindPlugin(instance);                                                    \
             }                                                                                                          \
             return ok;                                                                                                 \
         }                                                                                                              \
@@ -66,21 +67,21 @@ bool invokeUnload(T& plugin) {
     extern "C" CloverNT_EXPORT bool clovernt_plugin_load(::CloverNT::Plugin::NativePlugin& self) {                     \
         static_assert(::CloverNT::Plugin::Detail::LoadablePlugin<TYPE>,                                                \
                       "CloverNT_REGISTER_PLUGIN requires the plugin type to define `bool load()`");                    \
-        auto& instance = clovernt_plugin_instance();                                                                   \
-        ::CloverNT::Plugin::Detail::bindPlugin(instance, self);                                                        \
+        auto& instance = CloverNtPluginInstance();                                                                     \
+        ::CloverNT::Plugin::Detail::BindPlugin(instance, self);                                                        \
         bool clovernt_plugin_loaded = false;                                                                           \
         try {                                                                                                          \
             clovernt_plugin_loaded = instance.load();                                                                  \
         } catch (...) {                                                                                                \
-            ::CloverNT::Plugin::Detail::unbindPlugin(instance);                                                        \
+            ::CloverNT::Plugin::Detail::UnbindPlugin(instance);                                                        \
             throw;                                                                                                     \
         }                                                                                                              \
         if (!clovernt_plugin_loaded) {                                                                                 \
-            ::CloverNT::Plugin::Detail::unbindPlugin(instance);                                                        \
+            ::CloverNT::Plugin::Detail::UnbindPlugin(instance);                                                        \
             return false;                                                                                              \
         }                                                                                                              \
         if constexpr (::CloverNT::Plugin::Detail::UnloadablePlugin<TYPE>) {                                            \
-            ::CloverNT::Plugin::setUnloadHandler(self, &clovernt_plugin_unload_thunk);                                 \
+            ::CloverNT::Plugin::Detail::SetUnloadHandler(self, &CloverNtPluginUnloadThunk);                            \
         }                                                                                                              \
         return true;                                                                                                   \
     }

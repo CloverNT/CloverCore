@@ -23,6 +23,8 @@ public:
     RawPluginConfig& operator=(const RawPluginConfig&) = delete;
 
     [[nodiscard]] static auto forPlugin(std::string_view pluginName) -> std::shared_ptr<RawPluginConfig>;
+    static void               evictForPlugin(std::string_view pluginName) noexcept;
+    static void               clearAll() noexcept;
 
     [[nodiscard]] auto pluginName() const noexcept -> std::string_view;
     [[nodiscard]] auto filePath() const noexcept -> const std::filesystem::path&;
@@ -45,9 +47,21 @@ template <class T>
 class PluginConfig {
 public:
     explicit PluginConfig(std::string_view pluginName, T defaults = {})
-        : mRaw(RawPluginConfig::forPlugin(pluginName)), mDefaults(std::move(defaults)) {
+        : mRaw(RawPluginConfig::forPlugin(pluginName)), mDefaults(defaults), mValue(std::move(defaults)) {
         if (mRaw) {
-            if (auto defBv = Reflect::toBridge(mDefaults); defBv) {
+            if (auto defBv = Reflect::ToBridge(mDefaults); defBv) {
+                (void) mRaw->ensureDefaults(*defBv);
+            }
+        }
+        (void) reload();
+    }
+
+    PluginConfig(std::string_view pluginName, std::filesystem::path filePath, T defaults = {})
+        : mRaw(std::make_shared<RawPluginConfig>(std::string(pluginName), std::move(filePath))),
+          mDefaults(defaults),
+          mValue(std::move(defaults)) {
+        if (mRaw) {
+            if (auto defBv = Reflect::ToBridge(mDefaults); defBv) {
                 (void) mRaw->ensureDefaults(*defBv);
             }
         }
@@ -68,33 +82,33 @@ public:
 
     auto reload() -> Expected<void> {
         if (!mRaw) {
-            return unexpected(
-                    makeError(ErrorCategory::Filesystem, CommonErrorCode::InvalidState, "config unavailable"));
+            return Unexpected(
+                    MakeError(ErrorCategory::Filesystem, CommonErrorCode::InvalidState, "config unavailable"));
         }
         if (auto reloaded = mRaw->reload(); !reloaded) {
             return reloaded;
         }
         std::optional<Reflect::BridgeValue> defBv;
-        if (auto conv = Reflect::toBridge(mDefaults); conv) {
+        if (auto conv = Reflect::ToBridge(mDefaults); conv) {
             defBv = std::move(*conv);
         }
         const auto merged = mRaw->getAll(defBv ? &*defBv : nullptr);
-        if (auto parsed = Reflect::fromBridge<T>(merged); parsed) {
-            mValue = std::move(*parsed);
-            return {};
+        auto       parsed = Reflect::FromBridge<T>(merged);
+        if (!parsed) {
+            return Unexpected(std::move(parsed).error());
         }
-        mValue = mDefaults;
+        mValue = std::move(*parsed);
         return {};
     }
 
     auto save(const T& nextValue) -> Expected<void> {
         if (!mRaw) {
-            return unexpected(
-                    makeError(ErrorCategory::Filesystem, CommonErrorCode::InvalidState, "config unavailable"));
+            return Unexpected(
+                    MakeError(ErrorCategory::Filesystem, CommonErrorCode::InvalidState, "config unavailable"));
         }
-        auto bv = Reflect::toBridge(nextValue);
+        auto bv = Reflect::ToBridge(nextValue);
         if (!bv) {
-            return unexpected(std::move(bv).error());
+            return Unexpected(std::move(bv).error());
         }
         if (auto patched = mRaw->patch(*bv); !patched) {
             return patched;

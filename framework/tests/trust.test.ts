@@ -1,7 +1,7 @@
 import type { IpcMainInvokeEvent, WebFrameMain } from "electron";
 
-import type { CloverBinding } from "../src/main/binding";
-import type { Handler } from "../src/main/ipc";
+import type { CloverBinding } from "../packages/main/src/binding";
+import type { Handler } from "../packages/main/src/ipc";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -129,7 +129,7 @@ before(async () => {
     main = require(bundle) as TrustEntry;
     electron = require(fake) as FakeElectron;
     const preload = await bundleCjs({
-        entry: resolve(import.meta.dirname, "../src/preload/index.ts"),
+        entry: resolve(import.meta.dirname, "../packages/preload/src/index.ts"),
         outDir: scratch,
         name: "preload",
         define: {
@@ -193,7 +193,7 @@ function emptyChoice(family = "") {
 let bootstrapSource: string;
 before(async () => {
     bootstrapSource = await bundleIife({
-        entry: resolve(import.meta.dirname, "../src/renderer/runtime/main-world.ts"),
+        entry: resolve(import.meta.dirname, "../packages/renderer/src/runtime/main-world.ts"),
         target: "chrome128",
     });
 });
@@ -507,7 +507,13 @@ void test("broadcasts reach QQ's pages, and font changes reach every page", () =
 
 void test("built framework bundles match native runtime expected filenames and inline MAIN_WORLD_BOOTSTRAP", () => {
     const fwDir = resolve(import.meta.dirname, "../dist/framework");
-    for (const expected of ["clovernt-main.cjs", "clovernt-preload.cjs", "clovernt-renderer.js"]) {
+    for (const expected of [
+        "clovernt-main.cjs",
+        "clovernt-debug.cjs",
+        "electron-headless.js",
+        "clovernt-preload.cjs",
+        "clovernt-renderer.js",
+    ]) {
         assert.ok(fs.existsSync(join(fwDir, expected)), `dist/framework/${expected} exists`);
     }
     const builtPreload = join(fwDir, "clovernt-preload.cjs");

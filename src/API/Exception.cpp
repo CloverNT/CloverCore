@@ -13,7 +13,7 @@ namespace CloverNT {
 
 namespace {
 
-    [[nodiscard]] std::string formatFrame(std::size_t index, const StackTrace::Frame& frame) {
+    [[nodiscard]] auto FormatFrame(const std::size_t index, const StackTrace::Frame& frame) -> std::string {
         return std::format("#{:<2} {} ({}:{}) [{}]",
                            index,
                            frame.function.empty() ? "<unknown>" : frame.function.c_str(),
@@ -22,7 +22,7 @@ namespace {
                            frame.module.empty() ? "?" : frame.module.c_str());
     }
 
-    [[nodiscard]] std::string_view accessVerb(FaultAccess::Type type) noexcept {
+    [[nodiscard]] auto AccessVerb(const FaultAccess::Type type) noexcept -> std::string_view {
         switch (type) {
         case FaultAccess::Type::Read:
             return "reading";
@@ -36,16 +36,16 @@ namespace {
         return "accessing";
     }
 
-    [[nodiscard]] std::string formatStructuredMessage(const FaultKind                   kind,
-                                                      const void*                       address,
-                                                      const std::optional<FaultAccess>& access,
-                                                      std::uint32_t                     nativeCode) {
-        const std::string_view name        = faultKindName(kind);
+    [[nodiscard]] auto FormatStructuredMessage(const FaultKind                   kind,
+                                               const void*                       address,
+                                               const std::optional<FaultAccess>& access,
+                                               const std::uint32_t               nativeCode) -> std::string {
+        const std::string_view name        = FaultKindName(kind);
         const auto             instruction = reinterpret_cast<std::uintptr_t>(address);
         if (access.has_value()) {
             return std::format("{} {} 0x{:016X} at 0x{:016X} (native 0x{:08X})",
                                name,
-                               accessVerb(access->type),
+                               AccessVerb(access->type),
                                access->address,
                                instruction,
                                nativeCode);
@@ -55,7 +55,7 @@ namespace {
 
 } // namespace
 
-StackTrace StackTrace::fromAddresses(const void* const* addresses, const std::size_t count) {
+auto StackTrace::fromAddresses(const void* const* addresses, const std::size_t count) -> StackTrace {
     StackTrace trace;
     if (addresses != nullptr && count > 0) {
         trace.mAddresses.assign(addresses, addresses + count);
@@ -63,7 +63,7 @@ StackTrace StackTrace::fromAddresses(const void* const* addresses, const std::si
     return trace;
 }
 
-std::string StackTrace::toString(const std::size_t maxFrames) const {
+auto StackTrace::toString(const std::size_t maxFrames) const -> std::string {
     const auto resolved = frames();
     if (resolved.empty()) {
         return "<no stack trace>";
@@ -71,7 +71,7 @@ std::string StackTrace::toString(const std::size_t maxFrames) const {
     const std::size_t shown = std::min(resolved.size(), maxFrames);
     std::string       out;
     for (std::size_t i = 0; i < shown; ++i) {
-        out += formatFrame(i, resolved[i]);
+        out += FormatFrame(i, resolved[i]);
         out.push_back('\n');
     }
     if (resolved.size() > shown) {
@@ -81,17 +81,17 @@ std::string StackTrace::toString(const std::size_t maxFrames) const {
 }
 
 Exception::Exception(const std::string& message, const ErrorCategory category, const std::int32_t code)
-    : mError(makeError(category, message, code)), mStackTrace(StackTrace::capture(1)) {}
+    : mError(MakeError(category, message, code)), mStackTrace(StackTrace::capture(1)) {}
 
 Exception::Exception(Error error) : mError(std::move(error)), mStackTrace(StackTrace::capture(1)) {}
 
 Exception::Exception(Error error, StackTrace trace) : mError(std::move(error)), mStackTrace(std::move(trace)) {}
 
-const char* Exception::what() const noexcept {
+auto Exception::what() const noexcept -> const char* {
     return mError.message.c_str();
 }
 
-std::string Exception::describe(const std::size_t maxFrames) const {
+auto Exception::describe(const std::size_t maxFrames) const -> std::string {
     std::string out = mError.message;
     if (!mStackTrace.empty()) {
         out += "\nstack trace:\n";
@@ -109,39 +109,39 @@ void Exception::log(const Logger& logger, const LogLevel level, const std::size_
     const std::size_t shown = std::min(resolved.size(), maxFrames);
     logger.log(level, "stack trace ({} frames):", resolved.size());
     for (std::size_t i = 0; i < shown; ++i) {
-        logger.log(level, "  {}", formatFrame(i, resolved[i]));
+        logger.log(level, "  {}", FormatFrame(i, resolved[i]));
     }
     if (resolved.size() > shown) {
         logger.log(level, "  ... {} more frames", resolved.size() - shown);
     }
 }
 
-OperationFailedException::OperationFailedException(std::string_view detail)
+OperationFailedException::OperationFailedException(const std::string_view detail)
     : Exception(std::format("operation failed: {}", detail),
                 ErrorCategory::General,
                 static_cast<std::int32_t>(CommonErrorCode::OperationFailed)) {}
 
-InvalidArgumentException::InvalidArgumentException(std::string_view detail)
+InvalidArgumentException::InvalidArgumentException(const std::string_view detail)
     : Exception(std::format("invalid argument: {}", detail),
                 ErrorCategory::Argument,
                 static_cast<std::int32_t>(CommonErrorCode::InvalidArgument)) {}
 
-NotFoundException::NotFoundException(std::string_view detail)
+NotFoundException::NotFoundException(const std::string_view detail)
     : Exception(std::format("not found: {}", detail),
                 ErrorCategory::General,
                 static_cast<std::int32_t>(CommonErrorCode::NotFound)) {}
 
-InvalidStateException::InvalidStateException(std::string_view detail)
+InvalidStateException::InvalidStateException(const std::string_view detail)
     : Exception(std::format("invalid state: {}", detail),
                 ErrorCategory::General,
                 static_cast<std::int32_t>(CommonErrorCode::InvalidState)) {}
 
-UnsupportedException::UnsupportedException(std::string_view detail)
+UnsupportedException::UnsupportedException(const std::string_view detail)
     : Exception(std::format("unsupported: {}", detail),
                 ErrorCategory::General,
                 static_cast<std::int32_t>(CommonErrorCode::Unsupported)) {}
 
-std::string_view faultKindName(const FaultKind kind) noexcept {
+auto FaultKindName(const FaultKind kind) noexcept -> std::string_view {
     switch (kind) {
     case FaultKind::AccessViolation:
         return "access violation";
@@ -168,12 +168,12 @@ std::string_view faultKindName(const FaultKind kind) noexcept {
 }
 
 StructuredException::StructuredException(const FaultKind                   kind,
-                                         std::uint32_t                     nativeCode,
+                                         const std::uint32_t               nativeCode,
                                          const void*                       faultingInstruction,
                                          const std::optional<FaultAccess>& access,
                                          StackTrace                        trace)
-    : Exception(makeError(ErrorCategory::System,
-                          formatStructuredMessage(kind, faultingInstruction, access, nativeCode),
+    : Exception(MakeError(ErrorCategory::System,
+                          FormatStructuredMessage(kind, faultingInstruction, access, nativeCode),
                           static_cast<std::int32_t>(CommonErrorCode::OperationFailed),
                           nativeCode),
                 std::move(trace)),
@@ -182,21 +182,21 @@ StructuredException::StructuredException(const FaultKind                   kind,
       mFaultingInstruction(faultingInstruction),
       mAccess(access) {}
 
-std::optional<FaultAccess::Type> StructuredException::accessType() const noexcept {
+auto StructuredException::accessType() const noexcept -> std::optional<FaultAccess::Type> {
     if (mAccess.has_value()) {
         return mAccess->type;
     }
     return std::nullopt;
 }
 
-std::optional<std::uintptr_t> StructuredException::faultAddress() const noexcept {
+auto StructuredException::faultAddress() const noexcept -> std::optional<std::uintptr_t> {
     if (mAccess.has_value()) {
         return mAccess->address;
     }
     return std::nullopt;
 }
 
-void detail::throwStructured(const FaultRecord& record) {
+void Detail::ThrowStructured(const FaultRecord& record) {
     StackTrace                 trace = StackTrace::fromAddresses(record.frames, record.frameCount);
     std::optional<FaultAccess> access;
     if (record.hasAccess) {

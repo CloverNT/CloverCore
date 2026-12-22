@@ -1,4 +1,5 @@
 #pragma once
+
 #include <CloverNT/API/Expected.hpp>
 #include <CloverNT/API/Macros.hpp>
 #include <CloverNT/API/Reflect/BridgeValue.hpp>
@@ -16,11 +17,11 @@
 #include <utility>
 #include <vector>
 
-namespace CloverNT::Storage {
+namespace CloverNT::Core::Storage {
+class IStorageBackend;
+} // namespace CloverNT::Core::Storage
 
-namespace Detail {
-    class IStorageBackend;
-}
+namespace CloverNT::Storage {
 
 class PluginStorage;
 
@@ -38,13 +39,13 @@ public:
     auto upsertRaw(const Reflect::BridgeValue& doc) -> Expected<std::string>;
 
     [[nodiscard]] auto findByIdRaw(std::string_view id) const -> Expected<std::optional<Reflect::BridgeValue>>;
-    [[nodiscard]] auto findOneRaw(const Reflect::BridgeValue& filter = Filter::all()) const
+    [[nodiscard]] auto findOneRaw(const Reflect::BridgeValue& filter = Filter::All()) const
             -> Expected<std::optional<Reflect::BridgeValue>>;
-    [[nodiscard]] auto findRaw(const Reflect::BridgeValue& filter = Filter::all(),
+    [[nodiscard]] auto findRaw(const Reflect::BridgeValue& filter = Filter::All(),
                                const FindOptions& options = {}) const -> Expected<std::vector<Reflect::BridgeValue>>;
 
-    [[nodiscard]] auto count(const Reflect::BridgeValue& filter = Filter::all()) const -> Expected<std::uint64_t>;
-    [[nodiscard]] auto exists(const Reflect::BridgeValue& filter = Filter::all()) const -> Expected<bool>;
+    [[nodiscard]] auto count(const Reflect::BridgeValue& filter = Filter::All()) const -> Expected<std::uint64_t>;
+    [[nodiscard]] auto exists(const Reflect::BridgeValue& filter = Filter::All()) const -> Expected<bool>;
 
     auto updateByIdRaw(std::string_view id, const Reflect::BridgeValue& patch) -> Expected<bool>;
     auto updateOneRaw(const Reflect::BridgeValue& filter, const Reflect::BridgeValue& patch) -> Expected<UpdateResult>;
@@ -64,7 +65,8 @@ private:
     struct Impl;
     explicit RawCollection(std::unique_ptr<Impl> impl) noexcept;
 
-    static auto create(std::string collectionName, std::function<Expected<Detail::IStorageBackend*>()> acquireBackend)
+    static auto create(std::string                                        collectionName,
+                       std::function<Expected<Core::Storage::IStorageBackend*>()> acquireBackend)
             -> std::shared_ptr<RawCollection>;
 
     std::unique_ptr<Impl> mImpl;
@@ -91,15 +93,15 @@ public:
 
     auto insert(const T& doc) -> Expected<std::string> {
         if (!mRaw) {
-            return unexpected(
-                    makeError(ErrorCategory::Storage, CommonErrorCode::InvalidState, "collection unavailable"));
+            return Unexpected(
+                    MakeError(ErrorCategory::Storage, CommonErrorCode::InvalidState, "collection unavailable"));
         }
         if constexpr (std::same_as<std::remove_cvref_t<T>, Reflect::BridgeValue>) {
             return mRaw->insertRaw(doc);
         } else {
-            auto bv = Reflect::toBridge(doc);
+            auto bv = Reflect::ToBridge(doc);
             if (!bv) {
-                return unexpected(std::move(bv).error());
+                return Unexpected(std::move(bv).error());
             }
             return mRaw->insertRaw(*bv);
         }
@@ -107,8 +109,8 @@ public:
 
     auto insertMany(const std::span<const T> docs) -> Expected<std::vector<std::string>> {
         if (!mRaw) {
-            return unexpected(
-                    makeError(ErrorCategory::Storage, CommonErrorCode::InvalidState, "collection unavailable"));
+            return Unexpected(
+                    MakeError(ErrorCategory::Storage, CommonErrorCode::InvalidState, "collection unavailable"));
         }
         if constexpr (std::same_as<std::remove_cvref_t<T>, Reflect::BridgeValue>) {
             return mRaw->insertManyRaw(docs);
@@ -116,9 +118,9 @@ public:
             std::vector<Reflect::BridgeValue> converted;
             converted.reserve(docs.size());
             for (const auto& item: docs) {
-                auto bv = Reflect::toBridge(item);
+                auto bv = Reflect::ToBridge(item);
                 if (!bv) {
-                    return unexpected(std::move(bv).error());
+                    return Unexpected(std::move(bv).error());
                 }
                 converted.push_back(std::move(*bv));
             }
@@ -128,15 +130,15 @@ public:
 
     auto upsert(const T& doc) -> Expected<std::string> {
         if (!mRaw) {
-            return unexpected(
-                    makeError(ErrorCategory::Storage, CommonErrorCode::InvalidState, "collection unavailable"));
+            return Unexpected(
+                    MakeError(ErrorCategory::Storage, CommonErrorCode::InvalidState, "collection unavailable"));
         }
         if constexpr (std::same_as<std::remove_cvref_t<T>, Reflect::BridgeValue>) {
             return mRaw->upsertRaw(doc);
         } else {
-            auto bv = Reflect::toBridge(doc);
+            auto bv = Reflect::ToBridge(doc);
             if (!bv) {
-                return unexpected(std::move(bv).error());
+                return Unexpected(std::move(bv).error());
             }
             return mRaw->upsertRaw(*bv);
         }
@@ -144,12 +146,12 @@ public:
 
     [[nodiscard]] auto findById(const std::string_view id) const -> Expected<std::optional<T>> {
         if (!mRaw) {
-            return unexpected(
-                    makeError(ErrorCategory::Storage, CommonErrorCode::InvalidState, "collection unavailable"));
+            return Unexpected(
+                    MakeError(ErrorCategory::Storage, CommonErrorCode::InvalidState, "collection unavailable"));
         }
         auto found = mRaw->findByIdRaw(id);
         if (!found) {
-            return unexpected(std::move(found).error());
+            return Unexpected(std::move(found).error());
         }
         if (!found->has_value()) {
             return std::optional<T>{std::nullopt};
@@ -157,22 +159,22 @@ public:
         if constexpr (std::same_as<std::remove_cvref_t<T>, Reflect::BridgeValue>) {
             return std::move(*found);
         } else {
-            auto parsed = Reflect::fromBridge<T>(**found);
+            auto parsed = Reflect::FromBridge<T>(**found);
             if (!parsed) {
-                return unexpected(std::move(parsed).error());
+                return Unexpected(std::move(parsed).error());
             }
             return std::optional<T>{std::move(*parsed)};
         }
     }
 
-    [[nodiscard]] auto findOne(const Reflect::BridgeValue& filter = Filter::all()) const -> Expected<std::optional<T>> {
+    [[nodiscard]] auto findOne(const Reflect::BridgeValue& filter = Filter::All()) const -> Expected<std::optional<T>> {
         if (!mRaw) {
-            return unexpected(
-                    makeError(ErrorCategory::Storage, CommonErrorCode::InvalidState, "collection unavailable"));
+            return Unexpected(
+                    MakeError(ErrorCategory::Storage, CommonErrorCode::InvalidState, "collection unavailable"));
         }
         auto found = mRaw->findOneRaw(filter);
         if (!found) {
-            return unexpected(std::move(found).error());
+            return Unexpected(std::move(found).error());
         }
         if (!found->has_value()) {
             return std::optional<T>{std::nullopt};
@@ -180,23 +182,23 @@ public:
         if constexpr (std::same_as<std::remove_cvref_t<T>, Reflect::BridgeValue>) {
             return std::move(*found);
         } else {
-            auto parsed = Reflect::fromBridge<T>(**found);
+            auto parsed = Reflect::FromBridge<T>(**found);
             if (!parsed) {
-                return unexpected(std::move(parsed).error());
+                return Unexpected(std::move(parsed).error());
             }
             return std::optional<T>{std::move(*parsed)};
         }
     }
 
-    [[nodiscard]] auto find(const Reflect::BridgeValue& filter = Filter::all(), const FindOptions& options = {}) const
+    [[nodiscard]] auto find(const Reflect::BridgeValue& filter = Filter::All(), const FindOptions& options = {}) const
             -> Expected<std::vector<T>> {
         if (!mRaw) {
-            return unexpected(
-                    makeError(ErrorCategory::Storage, CommonErrorCode::InvalidState, "collection unavailable"));
+            return Unexpected(
+                    MakeError(ErrorCategory::Storage, CommonErrorCode::InvalidState, "collection unavailable"));
         }
         auto rows = mRaw->findRaw(filter, options);
         if (!rows) {
-            return unexpected(std::move(rows).error());
+            return Unexpected(std::move(rows).error());
         }
         if constexpr (std::same_as<std::remove_cvref_t<T>, Reflect::BridgeValue>) {
             return std::move(*rows);
@@ -204,9 +206,9 @@ public:
             std::vector<T> out;
             out.reserve(rows->size());
             for (const auto& item: *rows) {
-                auto parsed = Reflect::fromBridge<T>(item);
+                auto parsed = Reflect::FromBridge<T>(item);
                 if (!parsed) {
-                    return unexpected(std::move(parsed).error());
+                    return Unexpected(std::move(parsed).error());
                 }
                 out.push_back(std::move(*parsed));
             }
@@ -214,57 +216,57 @@ public:
         }
     }
 
-    [[nodiscard]] auto count(const Reflect::BridgeValue& filter = Filter::all()) const -> Expected<std::uint64_t> {
+    [[nodiscard]] auto count(const Reflect::BridgeValue& filter = Filter::All()) const -> Expected<std::uint64_t> {
         if (!mRaw) {
-            return unexpected(
-                    makeError(ErrorCategory::Storage, CommonErrorCode::InvalidState, "collection unavailable"));
+            return Unexpected(
+                    MakeError(ErrorCategory::Storage, CommonErrorCode::InvalidState, "collection unavailable"));
         }
         return mRaw->count(filter);
     }
 
-    [[nodiscard]] auto exists(const Reflect::BridgeValue& filter = Filter::all()) const -> Expected<bool> {
+    [[nodiscard]] auto exists(const Reflect::BridgeValue& filter = Filter::All()) const -> Expected<bool> {
         if (!mRaw) {
-            return unexpected(
-                    makeError(ErrorCategory::Storage, CommonErrorCode::InvalidState, "collection unavailable"));
+            return Unexpected(
+                    MakeError(ErrorCategory::Storage, CommonErrorCode::InvalidState, "collection unavailable"));
         }
         return mRaw->exists(filter);
     }
 
     auto updateById(const std::string_view id, const Reflect::BridgeValue& patch) -> Expected<bool> {
         if (!mRaw) {
-            return unexpected(
-                    makeError(ErrorCategory::Storage, CommonErrorCode::InvalidState, "collection unavailable"));
+            return Unexpected(
+                    MakeError(ErrorCategory::Storage, CommonErrorCode::InvalidState, "collection unavailable"));
         }
         return mRaw->updateByIdRaw(id, patch);
     }
 
     auto updateOne(const Reflect::BridgeValue& filter, const Reflect::BridgeValue& patch) -> Expected<UpdateResult> {
         if (!mRaw) {
-            return unexpected(
-                    makeError(ErrorCategory::Storage, CommonErrorCode::InvalidState, "collection unavailable"));
+            return Unexpected(
+                    MakeError(ErrorCategory::Storage, CommonErrorCode::InvalidState, "collection unavailable"));
         }
         return mRaw->updateOneRaw(filter, patch);
     }
 
     auto updateMany(const Reflect::BridgeValue& filter, const Reflect::BridgeValue& patch) -> Expected<UpdateResult> {
         if (!mRaw) {
-            return unexpected(
-                    makeError(ErrorCategory::Storage, CommonErrorCode::InvalidState, "collection unavailable"));
+            return Unexpected(
+                    MakeError(ErrorCategory::Storage, CommonErrorCode::InvalidState, "collection unavailable"));
         }
         return mRaw->updateManyRaw(filter, patch);
     }
 
     auto replaceById(const std::string_view id, const T& doc) -> Expected<bool> {
         if (!mRaw) {
-            return unexpected(
-                    makeError(ErrorCategory::Storage, CommonErrorCode::InvalidState, "collection unavailable"));
+            return Unexpected(
+                    MakeError(ErrorCategory::Storage, CommonErrorCode::InvalidState, "collection unavailable"));
         }
         if constexpr (std::same_as<std::remove_cvref_t<T>, Reflect::BridgeValue>) {
             return mRaw->replaceByIdRaw(id, doc);
         } else {
-            auto bv = Reflect::toBridge(doc);
+            auto bv = Reflect::ToBridge(doc);
             if (!bv) {
-                return unexpected(std::move(bv).error());
+                return Unexpected(std::move(bv).error());
             }
             return mRaw->replaceByIdRaw(id, *bv);
         }
@@ -272,56 +274,56 @@ public:
 
     auto deleteById(const std::string_view id) -> Expected<bool> {
         if (!mRaw) {
-            return unexpected(
-                    makeError(ErrorCategory::Storage, CommonErrorCode::InvalidState, "collection unavailable"));
+            return Unexpected(
+                    MakeError(ErrorCategory::Storage, CommonErrorCode::InvalidState, "collection unavailable"));
         }
         return mRaw->deleteById(id);
     }
 
     auto deleteOne(const Reflect::BridgeValue& filter) -> Expected<bool> {
         if (!mRaw) {
-            return unexpected(
-                    makeError(ErrorCategory::Storage, CommonErrorCode::InvalidState, "collection unavailable"));
+            return Unexpected(
+                    MakeError(ErrorCategory::Storage, CommonErrorCode::InvalidState, "collection unavailable"));
         }
         return mRaw->deleteOne(filter);
     }
 
     auto deleteMany(const Reflect::BridgeValue& filter) -> Expected<std::uint64_t> {
         if (!mRaw) {
-            return unexpected(
-                    makeError(ErrorCategory::Storage, CommonErrorCode::InvalidState, "collection unavailable"));
+            return Unexpected(
+                    MakeError(ErrorCategory::Storage, CommonErrorCode::InvalidState, "collection unavailable"));
         }
         return mRaw->deleteMany(filter);
     }
 
     auto clear() -> Expected<void> {
         if (!mRaw) {
-            return unexpected(
-                    makeError(ErrorCategory::Storage, CommonErrorCode::InvalidState, "collection unavailable"));
+            return Unexpected(
+                    MakeError(ErrorCategory::Storage, CommonErrorCode::InvalidState, "collection unavailable"));
         }
         return mRaw->clear();
     }
 
     auto ensureIndex(const std::string_view field, const IndexOptions& options = {}) -> Expected<void> {
         if (!mRaw) {
-            return unexpected(
-                    makeError(ErrorCategory::Storage, CommonErrorCode::InvalidState, "collection unavailable"));
+            return Unexpected(
+                    MakeError(ErrorCategory::Storage, CommonErrorCode::InvalidState, "collection unavailable"));
         }
         return mRaw->ensureIndex(field, options);
     }
 
     auto dropIndex(const std::string_view field) -> Expected<bool> {
         if (!mRaw) {
-            return unexpected(
-                    makeError(ErrorCategory::Storage, CommonErrorCode::InvalidState, "collection unavailable"));
+            return Unexpected(
+                    MakeError(ErrorCategory::Storage, CommonErrorCode::InvalidState, "collection unavailable"));
         }
         return mRaw->dropIndex(field);
     }
 
     [[nodiscard]] auto indexes() const -> Expected<std::vector<IndexInfo>> {
         if (!mRaw) {
-            return unexpected(
-                    makeError(ErrorCategory::Storage, CommonErrorCode::InvalidState, "collection unavailable"));
+            return Unexpected(
+                    MakeError(ErrorCategory::Storage, CommonErrorCode::InvalidState, "collection unavailable"));
         }
         return mRaw->indexes();
     }

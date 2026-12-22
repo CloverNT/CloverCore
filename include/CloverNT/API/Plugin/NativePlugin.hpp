@@ -21,16 +21,15 @@ namespace Event {
 namespace Bridge {
     class Bridge;
 } // namespace Bridge
-namespace Nt {
-    class NtClient;
-    [[nodiscard]] CloverNT_API auto client() noexcept -> NtClient&;
-} // namespace Nt
-namespace Core::Modules {
-    class PluginRuntime;
-} // namespace Core::Modules
 } // namespace CloverNT
 
 namespace CloverNT::Plugin {
+
+class NativePlugin;
+
+namespace Detail {
+    void SetUnloadHandler(NativePlugin& plugin, bool (*fn)()) noexcept;
+} // namespace Detail
 
 template <class EventBusT>
 class ScopedEventsFacade {
@@ -40,7 +39,7 @@ public:
     template <Event::Detail::IsEventTopic Topic, class Callback>
     [[nodiscard]] auto on(Callback&&                 callback,
                           const Event::EventPriority priority = Event::EventPriority::Normal) const {
-        const Reflect::ScopedOwnerPlugin guard(mOwnerKey);
+        const ScopedOwnerPlugin guard(mOwnerKey);
         return EventBusT::template on<Topic>(std::forward<Callback>(callback), priority, mOwnerKey);
     }
 
@@ -49,35 +48,35 @@ public:
             -> Expected<std::uint64_t> {
         auto sub = on<Topic>(std::forward<Callback>(callback), priority);
         if (!sub) {
-            return unexpected(std::move(sub).error());
+            return Unexpected(std::move(sub).error());
         }
-        return sub->detachToPlugin();
+        return sub->release();
     }
 
     template <class Callback>
     [[nodiscard]] auto on(const std::string_view     topic,
                           Callback&&                 callback,
                           const Event::EventPriority priority = Event::EventPriority::Normal) const {
-        const Reflect::ScopedOwnerPlugin guard(mOwnerKey);
+        const ScopedOwnerPlugin guard(mOwnerKey);
         return EventBusT::on(topic, std::forward<Callback>(callback), priority, mOwnerKey);
     }
 
     template <Event::Detail::IsEventTopic Topic, class Callback>
     [[nodiscard]] auto once(Callback&&                 callback,
                             const Event::EventPriority priority = Event::EventPriority::Normal) const {
-        const Reflect::ScopedOwnerPlugin guard(mOwnerKey);
+        const ScopedOwnerPlugin guard(mOwnerKey);
         return EventBusT::template once<Topic>(std::forward<Callback>(callback), priority, mOwnerKey);
     }
 
     template <Event::Detail::IsEventTopic Topic, class Callback>
     [[nodiscard]] auto monitor(Callback&& callback) const {
-        const Reflect::ScopedOwnerPlugin guard(mOwnerKey);
+        const ScopedOwnerPlugin guard(mOwnerKey);
         return EventBusT::template monitor<Topic>(std::forward<Callback>(callback), mOwnerKey);
     }
 
     template <class... Args>
     auto emit(const std::string_view topic, Args&&... args) const {
-        const Reflect::ScopedOwnerPlugin guard(mOwnerKey);
+        const ScopedOwnerPlugin guard(mOwnerKey);
         return EventBusT::emit(topic, std::forward<Args>(args)...);
     }
 
@@ -92,30 +91,30 @@ public:
 
     template <class T, class Opts>
     auto expose(const std::string_view name, T&& value, const Opts& options) const {
-        const Reflect::ScopedOwnerPlugin guard(mOwnerKey);
+        const ScopedOwnerPlugin guard(mOwnerKey);
         return BridgeT::expose(name, std::forward<T>(value), options);
     }
 
     template <class T>
     auto expose(const std::string_view name, T&& value) const {
-        const Reflect::ScopedOwnerPlugin guard(mOwnerKey);
+        const ScopedOwnerPlugin guard(mOwnerKey);
         return BridgeT::expose(name, std::forward<T>(value));
     }
 
     template <class Fn, class Opts>
     [[nodiscard]] auto handle(const std::string_view name, Fn&& fn, const Opts& options) const {
-        const Reflect::ScopedOwnerPlugin guard(mOwnerKey);
+        const ScopedOwnerPlugin guard(mOwnerKey);
         return BridgeT::handle(name, std::forward<Fn>(fn), options);
     }
 
     template <class Fn>
     [[nodiscard]] auto handle(const std::string_view name, Fn&& fn) const {
-        const Reflect::ScopedOwnerPlugin guard(mOwnerKey);
+        const ScopedOwnerPlugin guard(mOwnerKey);
         return BridgeT::handle(name, std::forward<Fn>(fn));
     }
 
     [[nodiscard]] auto peer(const std::string_view targetPlugin) const {
-        const Reflect::ScopedOwnerPlugin guard(mOwnerKey);
+        const ScopedOwnerPlugin guard(mOwnerKey);
         return BridgeT::peer(targetPlugin);
     }
 
@@ -142,10 +141,6 @@ public:
     [[nodiscard]] auto storage(Storage::StorageBackend backend) const -> Storage::PluginStorage&;
     [[nodiscard]] auto sqlite(std::string_view filename = {}) const
             -> Expected<std::shared_ptr<Storage::SqliteDatabase>>;
-    template <class NtClientT = Nt::NtClient>
-    [[nodiscard]] auto nt() const noexcept -> NtClientT& {
-        return Nt::client();
-    }
 
     template <class T>
     [[nodiscard]] auto config(T defaults = {}) const -> Storage::PluginConfig<T> {
@@ -170,21 +165,29 @@ public:
     }
 
 private:
-    std::filesystem::path mDirectory;
-    std::filesystem::path mEntryPath;
-    Utils::DynamicLibrary mLibrary;
-    Callback              mLoadCallback{};
-    UnloadFn              mUnloadFn{};
-    std::filesystem::path mImageDirectory;
+    std::filesystem::path   mDirectory;
+    std::filesystem::path   mEntryPath;
+    Utils::DynamicLibrary   mLibrary;
+    Callback                mLoadCallback{};
+    UnloadFn                mUnloadFn{};
+    bool                    mRegistrationOpen{false};
+    std::filesystem::path   mImageDirectory;
+    std::shared_ptr<Logger> mLogger;
 
-    friend void setUnloadHandler(NativePlugin& plugin, UnloadFn fn) noexcept;
+    friend void Detail::SetUnloadHandler(NativePlugin& plugin, UnloadFn fn) noexcept;
     friend class PluginManager;
-    friend class Core::Modules::PluginRuntime;
+    friend struct Detail::PluginAccess;
 };
 
-inline void setUnloadHandler(NativePlugin& plugin, const NativePlugin::UnloadFn fn) noexcept {
-    plugin.mUnloadFn = fn;
-}
+namespace Detail {
+
+    inline void SetUnloadHandler(NativePlugin& plugin, const NativePlugin::UnloadFn fn) noexcept {
+        if (plugin.mRegistrationOpen && plugin.mUnloadFn == nullptr && fn != nullptr) {
+            plugin.mUnloadFn = fn;
+        }
+    }
+
+} // namespace Detail
 
 using NativePluginPtr = std::shared_ptr<NativePlugin>;
 

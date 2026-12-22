@@ -1,4 +1,5 @@
 #pragma once
+
 #include <CloverNT/API/Expected.hpp>
 #include <CloverNT/API/Future.hpp>
 #include <CloverNT/Core/Nt/Session/NtSessionBridge.hpp>
@@ -11,33 +12,33 @@
 #include <type_traits>
 #include <vector>
 
-namespace CloverNT::Core::NtEngine {
+namespace CloverNT::Core::Nt {
 
-void forEachV8MapOrObject(v8::Isolate*                                                  isolate,
+void ForEachV8MapOrObject(v8::Isolate*                                                  isolate,
                           v8::Local<v8::Context>                                        ctx,
                           v8::Local<v8::Value>                                          mapOrObj,
                           const std::function<void(std::string, v8::Local<v8::Value>)>& visitor);
 
-[[nodiscard]] auto lookupV8MapOrObject(v8::Isolate*           isolate,
+[[nodiscard]] auto LookupV8MapOrObject(v8::Isolate*           isolate,
                                        v8::Local<v8::Context> ctx,
                                        v8::Local<v8::Value>   mapOrObj,
                                        std::string_view       key) -> v8::Local<v8::Value>;
 
-[[nodiscard]] auto v8ToJson(v8::Isolate* isolate, v8::Local<v8::Context> ctx, v8::Local<v8::Value> val, int depth = 0)
+[[nodiscard]] auto V8ToJson(v8::Isolate* isolate, v8::Local<v8::Context> ctx, v8::Local<v8::Value> val, int depth = 0)
         -> nlohmann::json;
 
-[[nodiscard]] auto jsonToV8(v8::Isolate* isolate, v8::Local<v8::Context> ctx, const nlohmann::json& j)
+[[nodiscard]] auto JsonToV8(v8::Isolate* isolate, v8::Local<v8::Context> ctx, const nlohmann::json& j)
         -> v8::Local<v8::Value>;
 
-[[nodiscard]] auto resolveKernelService(v8::Isolate* isolate, v8::Local<v8::Context> ctx, std::string_view serviceName)
+[[nodiscard]] auto ResolveKernelService(v8::Isolate* isolate, v8::Local<v8::Context> ctx, std::string_view serviceName)
         -> v8::Local<v8::Object>;
 
-[[nodiscard]] auto invokeKernelJson(std::string_view serviceName,
+[[nodiscard]] auto InvokeKernelJson(std::string_view serviceName,
                                     std::string_view methodName,
                                     std::string_view argsJson = "[]") -> Async::Future<std::string>;
 
 template <class BuildArgsFn>
-[[nodiscard]] auto callKernelVoid(const std::string_view serviceName,
+[[nodiscard]] auto CallKernelVoid(const std::string_view serviceName,
                                   const std::string_view methodName,
                                   BuildArgsFn&&          buildArgs,
                                   bool                   checkResultEnvelope = true) -> Async::Future<void> {
@@ -46,9 +47,9 @@ template <class BuildArgsFn>
              method    = std::string{methodName},
              buildArgs = std::forward<BuildArgsFn>(buildArgs),
              checkResultEnvelope](v8::Isolate* iso, v8::Local<v8::Context> ctx, const Async::Promise<>& p) mutable {
-                const auto svc = resolveKernelService(iso, ctx, svcName);
+                const auto svc = ResolveKernelService(iso, ctx, svcName);
                 if (svc.IsEmpty()) {
-                    p.reject(makeError(ErrorCategory::Plugin, CommonErrorCode::InvalidState, svcName + " unavailable"));
+                    p.reject(MakeError(ErrorCategory::Plugin, CommonErrorCode::InvalidState, svcName + " unavailable"));
                     return;
                 }
                 std::vector<v8::Local<v8::Value>> args;
@@ -63,19 +64,19 @@ template <class BuildArgsFn>
                         return;
                     }
                 }
-                auto res = callMethod(ctx, svc, method, args);
+                auto res = CallMethod(ctx, svc, method, args);
                 if (!res) {
                     p.reject(res.error());
                     return;
                 }
-                attachV8PromiseContinuation(
+                AttachV8PromiseContinuation(
                         iso,
                         ctx,
                         *res,
                         [iso, method, checkResultEnvelope, p](const v8::Local<v8::Context> c,
                                                               const v8::Local<v8::Value>   v) mutable {
                             if (checkResultEnvelope) {
-                                if (auto ok = checkNtCallResult(iso, c, v, method); !ok) {
+                                if (auto ok = CheckNtCallResult(iso, c, v, method); !ok) {
                                     p.reject(ok.error());
                                     return;
                                 }
@@ -83,13 +84,13 @@ template <class BuildArgsFn>
                             p.resolve();
                         },
                         [p](const std::string& err) mutable {
-                            p.reject(makeError(ErrorCategory::General, CommonErrorCode::OperationFailed, err));
+                            p.reject(MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, err));
                         });
             });
 }
 
 template <class T, class BuildArgsFn, class ParseFn>
-[[nodiscard]] auto callKernel(const std::string_view serviceName,
+[[nodiscard]] auto CallKernel(const std::string_view serviceName,
                               const std::string_view methodName,
                               BuildArgsFn&&          buildArgs,
                               ParseFn&&              parseResult,
@@ -100,9 +101,9 @@ template <class T, class BuildArgsFn, class ParseFn>
              buildArgs   = std::forward<BuildArgsFn>(buildArgs),
              parseResult = std::forward<ParseFn>(parseResult),
              checkResultEnvelope](v8::Isolate* iso, v8::Local<v8::Context> ctx, Async::Promise<T> p) mutable {
-                const auto svc = resolveKernelService(iso, ctx, svcName);
+                const auto svc = ResolveKernelService(iso, ctx, svcName);
                 if (svc.IsEmpty()) {
-                    p.reject(makeError(ErrorCategory::Plugin, CommonErrorCode::InvalidState, svcName + " unavailable"));
+                    p.reject(MakeError(ErrorCategory::Plugin, CommonErrorCode::InvalidState, svcName + " unavailable"));
                     return;
                 }
                 std::vector<v8::Local<v8::Value>> args;
@@ -117,19 +118,19 @@ template <class T, class BuildArgsFn, class ParseFn>
                         return;
                     }
                 }
-                auto res = callMethod(ctx, svc, method, args);
+                auto res = CallMethod(ctx, svc, method, args);
                 if (!res) {
                     p.reject(res.error());
                     return;
                 }
-                attachV8PromiseContinuation(
+                AttachV8PromiseContinuation(
                         iso,
                         ctx,
                         *res,
                         [iso, method, p, checkResultEnvelope, parseResult = std::move(parseResult)](
                                 v8::Local<v8::Context> c, v8::Local<v8::Value> v) mutable {
                             if (checkResultEnvelope) {
-                                if (auto ok = checkNtCallResult(iso, c, v, method); !ok) {
+                                if (auto ok = CheckNtCallResult(iso, c, v, method); !ok) {
                                     p.reject(ok.error());
                                     return;
                                 }
@@ -150,9 +151,9 @@ template <class T, class BuildArgsFn, class ParseFn>
                             }
                         },
                         [p](const std::string& err) mutable {
-                            p.reject(makeError(ErrorCategory::General, CommonErrorCode::OperationFailed, err));
+                            p.reject(MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, err));
                         });
             });
 }
 
-} // namespace CloverNT::Core::NtEngine
+} // namespace CloverNT::Core::Nt

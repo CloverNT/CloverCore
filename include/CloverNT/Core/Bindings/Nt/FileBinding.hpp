@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-namespace CloverNT::Core::Modules::bridge {
+namespace CloverNT::Core::Bindings {
 
 class NtFileApi : public Alka::Trackable {
 public:
@@ -54,8 +54,7 @@ public:
     [[nodiscard]] auto getImageInfo(std::string fileIdOrMd5) const -> Alka::Promise<Nt::MediaResourceInfo>;
     [[nodiscard]] auto getImageUrl(std::string fileIdOrMd5, std::optional<bool> isGroup) const
             -> Alka::Promise<std::string>;
-    [[nodiscard]] auto getRecordInfo(std::string fileId, std::optional<std::string> outFormat) const
-            -> Alka::Promise<Nt::MediaResourceInfo>;
+    [[nodiscard]] auto getRecordInfo(std::string fileId) const -> Alka::Promise<Nt::MediaResourceInfo>;
     [[nodiscard]] auto getVideoUrl(Nt::Peer peer, std::string msgId) const -> Alka::Promise<std::string>;
     [[nodiscard]] auto downloadUrl(std::string url, std::optional<std::string> destPath) const
             -> Alka::Promise<std::string>;
@@ -108,12 +107,11 @@ public:
     [[nodiscard]] auto getTempDir(std::optional<std::string> kind) const -> Alka::Promise<std::string>;
 };
 
-} // namespace CloverNT::Core::Modules::bridge
+} // namespace CloverNT::Core::Bindings
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::NtFileApi>
-    : Class<CloverNT::Core::Modules::bridge::NtFileApi, "NtFileApi"> {
-    using F                       = CloverNT::Core::Modules::bridge::NtFileApi;
+struct Alka::Bind<CloverNT::Core::Bindings::NtFileApi> : Class<CloverNT::Core::Bindings::NtFileApi, "NtFileApi"> {
+    using F                       = CloverNT::Core::Bindings::NtFileApi;
     static constexpr auto doc     = "QQNT group/private file transfer and rich-media resource service.";
     static constexpr auto members = Alka::members(
             Alka::method<&F::uploadGroupFile>(arg("groupId"), arg("file"), arg("name"), arg("parentFolderId")),
@@ -134,16 +132,16 @@ struct Alka::Bind<CloverNT::Core::Modules::bridge::NtFileApi>
             Alka::method<&F::getPrivateFileUrl>(arg("userUin"), arg("fileUuid"), arg("fileHash")),
             Alka::method<&F::getImageInfo>(arg("fileIdOrMd5")),
             Alka::method<&F::getImageUrl>(arg("fileIdOrMd5"), arg("isGroup")),
-            Alka::method<&F::getRecordInfo>(arg("fileId"), arg("outFormat")),
+            Alka::method<&F::getRecordInfo>(arg("fileId")),
             Alka::method<&F::getVideoUrl>(arg("peer"), arg("msgId")),
             Alka::method<&F::downloadUrl>(arg("url"), arg("destPath")),
             Alka::method<&F::cleanCache>());
 };
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::NtRichMediaApi>
-    : Class<CloverNT::Core::Modules::bridge::NtRichMediaApi, "NtRichMediaApi"> {
-    using R                       = CloverNT::Core::Modules::bridge::NtRichMediaApi;
+struct Alka::Bind<CloverNT::Core::Bindings::NtRichMediaApi>
+    : Class<CloverNT::Core::Bindings::NtRichMediaApi, "NtRichMediaApi"> {
+    using R                       = CloverNT::Core::Bindings::NtRichMediaApi;
     static constexpr auto doc     = "QQNT native RichMedia download, upload, video URL, and image translation service.";
     static constexpr auto members = Alka::members(
             Alka::method<&R::downloadMessageMedia>(arg("peer"),

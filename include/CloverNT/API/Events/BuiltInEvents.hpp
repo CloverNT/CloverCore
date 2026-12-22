@@ -1,32 +1,15 @@
 #pragma once
+
 #include <CloverNT/API/Events/EventTopic.hpp>
 #include <CloverNT/API/Events/NtEvents.hpp>
-#include <CloverNT/API/Nt/Packet.hpp>
+#include <CloverNT/API/Events/PlatformEvents.hpp>
+#include <CloverNT/Nt/Packet.hpp>
 
-#include <cstdint>
-#include <string>
 #include <tuple>
 
 namespace CloverNT::Event {
 
-struct DllLoadInfo {
-    std::string   baseName;
-    std::string   fullPath;
-    std::uint64_t baseAddress{};
-    std::uint64_t imageSize{};
-
-    [[nodiscard]] auto moduleHandle() const noexcept -> void* {
-        return reinterpret_cast<void*>(static_cast<std::uintptr_t>(baseAddress));
-    }
-};
-
 namespace Events {
-
-    using DllLoad = EventTopic<"clovernt:dll-load",
-                               DllLoadInfo,
-                               /*Mutable=*/false,
-                               /*Cancellable=*/false,
-                               /*KernelOnly=*/true>;
 
     using PacketSend = EventTopic<"clovernt:packet-send",
                                   Nt::Packet,

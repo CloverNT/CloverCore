@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-namespace CloverNT::Core::Modules::bridge {
+namespace CloverNT::Core::Bindings {
 
 class NtAuthApi : public Alka::Trackable {
 public:
@@ -57,12 +57,12 @@ public:
     [[nodiscard]] auto getCsrfToken(std::optional<std::string> domain) const -> Alka::Promise<std::int64_t>;
 };
 
-} // namespace CloverNT::Core::Modules::bridge
+} // namespace CloverNT::Core::Bindings
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::NtAuthApi>
-    : Class<CloverNT::Core::Modules::bridge::NtAuthApi, "NtAuthApi"> {
-    using A                   = CloverNT::Core::Modules::bridge::NtAuthApi;
+struct Alka::Bind<CloverNT::Core::Bindings::NtAuthApi>
+    : Class<CloverNT::Core::Bindings::NtAuthApi, "NtAuthApi"> {
+    using A                   = CloverNT::Core::Bindings::NtAuthApi;
     static constexpr auto doc = "QQNT authentication, login, and web credentials service.";
     static constexpr auto members =
             Alka::members(Alka::method<&A::getSelfInfo>(),
@@ -90,9 +90,9 @@ struct Alka::Bind<CloverNT::Core::Modules::bridge::NtAuthApi>
 };
 
 template <>
-struct Alka::Bind<CloverNT::Core::Modules::bridge::NtTicketApi>
-    : Class<CloverNT::Core::Modules::bridge::NtTicketApi, "NtTicketApi"> {
-    using T                       = CloverNT::Core::Modules::bridge::NtTicketApi;
+struct Alka::Bind<CloverNT::Core::Bindings::NtTicketApi>
+    : Class<CloverNT::Core::Bindings::NtTicketApi, "NtTicketApi"> {
+    using T                       = CloverNT::Core::Bindings::NtTicketApi;
     static constexpr auto doc     = "QQNT ticket, pskey, pt4token, openid, and third-party signature service.";
     static constexpr auto members = Alka::members(Alka::method<&T::forceFetchClientKey>(),
                                                   Alka::method<&T::getPskey>(arg("domain")),

@@ -5,12 +5,12 @@
 
 namespace CloverNT::Core::Bootstrap {
 
-[[nodiscard]] auto initializeCoreRuntime() -> Expected<void>;
+[[nodiscard]] auto InitializeCoreRuntime() -> Expected<void>;
 
-[[nodiscard]] auto attachNodeEnvironment(const Platform::EnvironmentContext& environment) -> Expected<void>;
+[[nodiscard]] auto AttachNodeEnvironment(const Platform::EnvironmentContext& environment) -> Expected<void>;
 
-void stopNodeBridge() noexcept;
+void StopNodeBridge() noexcept;
 
-[[nodiscard]] auto shutdownCoreRuntime() -> Expected<void>;
+[[nodiscard]] auto ShutdownCoreRuntime() -> Expected<void>;
 
 } // namespace CloverNT::Core::Bootstrap
