@@ -12,13 +12,14 @@ const require = createRequire(import.meta.url);
 interface BuiltMessage {
     type?: string;
     uin?: number;
-    messageId?: number;
+    msgId?: string;
+    msgSeq?: number;
     id?: number;
     text?: string;
 }
 
 interface MessageBuilderInstance {
-    reply: (id: number) => MessageBuilderInstance;
+    reply: (msgId: string, msgSeq?: number | bigint) => MessageBuilderInstance;
     at: (uin: number, name?: string) => MessageBuilderInstance;
     text: (text: string) => MessageBuilderInstance;
     face: (id: number) => MessageBuilderInstance;
@@ -134,7 +135,7 @@ void test("published SDK resolves in a downstream plugin without exposing framew
     assert.ok(sdk.EventPriority.High < sdk.EventPriority.Highest);
 
     const built = new sdk.MessageBuilder()
-        .reply(42)
+        .reply("7400000042", 88)
         .at(10001, "Alice")
         .text(" hello ")
         .face(14)
@@ -142,7 +143,8 @@ void test("published SDK resolves in a downstream plugin without exposing framew
         .build();
     assert.equal(built.length, 5);
     assert.equal(built[0].type, "reply");
-    assert.equal(built[0].messageId, 42);
+    assert.equal(built[0].msgId, "7400000042");
+    assert.equal(built[0].msgSeq, 88);
     assert.equal(built[1].type, "at");
     assert.equal(built[1].uin, 10001);
     assert.equal(built[2].text, " hello ");

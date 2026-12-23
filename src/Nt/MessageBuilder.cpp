@@ -131,20 +131,27 @@ namespace {
 
 auto EncodeForwardNodesJson(const std::span<const ForwardNode> nodes) -> std::string {
     nlohmann::json arr = nlohmann::json::array();
-    for (const auto& [senderUin, senderUid, senderName, timestamp, messageId, msgId, segments]: nodes) {
+    for (const auto& [senderUin, senderUid, senderName, timestamp, peer, msgId, segments]: nodes) {
         nlohmann::json segs = nlohmann::json::array();
         for (const auto& seg: segments) {
             segs.push_back(SegmentToJson(seg));
         }
-        arr.push_back(nlohmann::json{
+        nlohmann::json entry{
                 {"senderUin", senderUin},
                 {"senderUid", senderUid},
                 {"senderName", senderName},
                 {"timestamp", timestamp},
-                {"messageId", messageId},
                 {"msgId", msgId},
                 {"segments", std::move(segs)},
-        });
+        };
+        if (peer) {
+            entry["peer"] = nlohmann::json{
+                    {"chatType", peer->chatType},
+                    {"peerUid", peer->peerUid},
+                    {"guildId", peer->guildId},
+            };
+        }
+        arr.push_back(std::move(entry));
     }
     return arr.dump();
 }
@@ -171,8 +178,19 @@ auto DecodeForwardNodesJson(const std::string_view jsonText) -> std::vector<Forw
         if (item.contains("timestamp")) {
             n.timestamp = JsonToInt64Opt(item["timestamp"]).value_or(0);
         }
-        n.messageId = item.value("messageId", std::int32_t{0});
-        n.msgId     = item.value("msgId", std::string{});
+        if (item.contains("peer") && item["peer"].is_object()) {
+            const auto& pObj = item["peer"];
+            Peer        p{};
+            if (pObj.contains("chatType")) {
+                p.chatType = static_cast<std::int32_t>(JsonToInt64Opt(pObj["chatType"]).value_or(0));
+            }
+            p.peerUid = pObj.value("peerUid", std::string{});
+            p.guildId = pObj.value("guildId", std::string{});
+            if (p.chatType != 0 || !p.peerUid.empty()) {
+                n.peer = std::move(p);
+            }
+        }
+        n.msgId = item.value("msgId", std::string{});
         if (item.contains("segments") && item["segments"].is_array()) {
             for (const auto& s: item["segments"]) {
                 n.segments.push_back(SegmentFromJson(s));

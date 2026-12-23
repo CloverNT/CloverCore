@@ -41,7 +41,6 @@ struct MarketFaceSeg {
 };
 
 struct ReplySeg {
-    std::int32_t messageId{};
     std::string  msgId;
     std::int64_t msgSeq{};
     std::int64_t senderUin{};

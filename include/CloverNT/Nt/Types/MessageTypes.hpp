@@ -10,7 +10,6 @@
 namespace CloverNT::Nt {
 
 struct SendMessageResult {
-    std::int32_t messageId{};
     std::string  msgId;
     std::int64_t msgSeq{};
     std::int64_t timestamp{};
@@ -20,7 +19,6 @@ struct SendMessageResult {
 };
 
 struct QuotedMessage {
-    std::int32_t messageId{};
     std::string  msgId;
     std::int64_t msgSeq{};
     std::int64_t senderUin{};

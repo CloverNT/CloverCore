@@ -151,46 +151,15 @@ namespace {
         };
     }
 
-    [[nodiscard]] auto SetGroupEssenceMessageImpl(const std::int64_t groupId,
-                                                  const std::int32_t messageId,
-                                                  const bool         add) -> Async::Future<> {
-        if (groupId <= 0 || messageId <= 0) {
+    [[nodiscard]] auto SetGroupEssenceMessageBySeqImpl(const std::int64_t groupId,
+                                                       const std::int64_t msgSeq,
+                                                       const std::int64_t msgRandom,
+                                                       const bool         add) -> Async::Future<> {
+        if (groupId <= 0 || msgSeq <= 0) {
             co_return Unexpected(ErrorCategory::Nt,
                                  CommonErrorCode::InvalidArgument,
-                                 "Invalid groupId or messageId for setGroupEssenceMessage");
+                                 "Invalid groupId or msgSeq for setGroupEssenceMessage");
         }
-        std::int64_t msgSeq    = 0;
-        std::int64_t msgRandom = 0;
-
-        if (const auto stored = NtStore::instance().lookupMessageById(messageId)) {
-            msgSeq    = stored->msgSeq;
-            msgRandom = stored->msgRandom;
-            if ((msgSeq == 0 || msgRandom == 0) && !stored->msgId.empty()) {
-                if (auto rec = co_await Client().message().getMessage(
-                            Peer{.chatType = stored->chatType, .peerUid = stored->peerUid}, stored->msgId);
-                    rec && *rec) {
-                    msgSeq    = (*rec)->msgSeq;
-                    msgRandom = (*rec)->msgRandom;
-                }
-            }
-        }
-        if (msgSeq == 0 && !add) {
-            if (auto essList = co_await Client().group().getEssenceMessages(groupId); essList) {
-                for (const auto& e: *essList) {
-                    if (e.messageId == messageId) {
-                        msgSeq    = e.msgSeq;
-                        msgRandom = e.msgRandom;
-                        break;
-                    }
-                }
-            }
-        }
-        if (msgSeq == 0) {
-            co_return Unexpected(ErrorCategory::Nt,
-                                 CommonErrorCode::NotFound,
-                                 std::format("messageId {} not found for group {}", messageId, groupId));
-        }
-
         co_return co_await CallKernelVoid("GroupService",
                                           add ? "addGroupEssence" : "removeGroupEssence",
                                           [groupId, msgSeq, msgRandom](v8::Isolate*                       iso,
@@ -202,6 +171,48 @@ namespace {
                                               SetPropertyInt(ctx, param, "msgRandom", msgRandom);
                                               args.emplace_back(param);
                                           });
+    }
+
+    [[nodiscard]] auto SetGroupEssenceMessageImpl(const std::int64_t groupId,
+                                                  const std::string& msgId,
+                                                  const bool         add) -> Async::Future<> {
+        if (groupId <= 0 || msgId.empty() || msgId == "0") {
+            co_return Unexpected(ErrorCategory::Nt,
+                                 CommonErrorCode::InvalidArgument,
+                                 "Invalid groupId or msgId for setGroupEssenceMessage");
+        }
+        const auto   grpCode   = std::to_string(groupId);
+        std::int64_t msgSeq    = 0;
+        std::int64_t msgRandom = 0;
+
+        if (const auto stored = NtStore::instance().lookupMessageByMsgId(2, grpCode, msgId)) {
+            msgSeq    = stored->msgSeq;
+            msgRandom = stored->msgRandom;
+        }
+        if (msgSeq == 0 || msgRandom == 0) {
+            if (auto rec = co_await Client().message().getMessage(Peer::groupPeer(grpCode), msgId); rec && *rec) {
+                msgSeq    = (*rec)->msgSeq;
+                msgRandom = (*rec)->msgRandom;
+            }
+        }
+        if (msgSeq == 0 && !add) {
+            if (auto essList = co_await Client().group().getEssenceMessages(groupId); essList) {
+                for (const auto& e: *essList) {
+                    if (!e.msgId.empty() && e.msgId == msgId) {
+                        msgSeq    = e.msgSeq;
+                        msgRandom = e.msgRandom;
+                        break;
+                    }
+                }
+            }
+        }
+        if (msgSeq == 0) {
+            co_return Unexpected(ErrorCategory::Nt,
+                                 CommonErrorCode::NotFound,
+                                 std::format("msgId '{}' not found for group {}", msgId, groupId));
+        }
+
+        co_return co_await SetGroupEssenceMessageBySeqImpl(groupId, msgSeq, msgRandom, add);
     }
 
 } // namespace
@@ -505,17 +516,14 @@ auto GroupService::getEssenceMessages(const std::int64_t groupId) const
                     summary += seg;
                 }
             }
-            std::int32_t shortId = 0;
-            std::string  msgId;
+            std::string msgId;
             if (msgSeq > 0) {
                 if (const auto stored = NtStore::instance().lookupMessageBySeq(2, grpCode, msgSeq)) {
-                    shortId = stored->messageId;
-                    msgId   = stored->msgId;
+                    msgId = stored->msgId;
                 }
             }
             items.push_back(GroupEssenceMessage{
                     .groupId        = groupId,
-                    .messageId      = shortId,
                     .msgId          = std::move(msgId),
                     .msgSeq         = msgSeq,
                     .msgRandom      = ParseJsonInt64(item, "msg_random"),
@@ -534,14 +542,24 @@ auto GroupService::getEssenceMessages(const std::int64_t groupId) const
     co_return items;
 }
 
-auto GroupService::addEssenceMessage(const std::int64_t groupId, const std::int32_t messageId) const
-        -> Async::Future<> {
-    return SetGroupEssenceMessageImpl(groupId, messageId, true);
+auto GroupService::addEssenceMessage(const std::int64_t groupId, std::string msgId) const -> Async::Future<> {
+    return SetGroupEssenceMessageImpl(groupId, msgId, true);
 }
 
-auto GroupService::removeEssenceMessage(const std::int64_t groupId, const std::int32_t messageId) const
-        -> Async::Future<> {
-    return SetGroupEssenceMessageImpl(groupId, messageId, false);
+auto GroupService::removeEssenceMessage(const std::int64_t groupId, std::string msgId) const -> Async::Future<> {
+    return SetGroupEssenceMessageImpl(groupId, msgId, false);
+}
+
+auto GroupService::addEssenceMessageBySeq(const std::int64_t groupId,
+                                          const std::int64_t msgSeq,
+                                          const std::int64_t msgRandom) const -> Async::Future<> {
+    return SetGroupEssenceMessageBySeqImpl(groupId, msgSeq, msgRandom, true);
+}
+
+auto GroupService::removeEssenceMessageBySeq(const std::int64_t groupId,
+                                             const std::int64_t msgSeq,
+                                             const std::int64_t msgRandom) const -> Async::Future<> {
+    return SetGroupEssenceMessageBySeqImpl(groupId, msgSeq, msgRandom, false);
 }
 
 auto GroupService::getHonorInfo(const std::int64_t groupId, std::string type) const -> Async::Future<GroupHonorInfo> {

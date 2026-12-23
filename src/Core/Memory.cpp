@@ -1,7 +1,9 @@
+#include <CloverNT/API/HostEnv.hpp>
 #include <CloverNT/API/Memory/Hook.hpp>
 #include <CloverNT/API/Memory/Memory.hpp>
 #include <CloverNT/Core/Subsystems/HookRuntime.hpp>
 #include <CloverNT/Core/Subsystems/SubsystemManager.hpp>
+#include <CloverNT/Runtime/Kernel.h>
 
 #include <atomic>
 #include <cstddef>
@@ -14,7 +16,6 @@
 #include <utility>
 #include <vector>
 
-#include <Mortis/Hook/ThreadFreezer.hpp>
 #include <Mortis/MemoryScanner.hpp>
 #include <Mortis/Process.hpp>
 
@@ -477,6 +478,18 @@ namespace Detail {
                                const std::size_t          entrySpan,
                                std::atomic<std::int32_t>& inFlight,
                                const std::int32_t         selfDepth) noexcept {
+        using QuiesceFn = void(CloverNT_KERNEL_CALL*)(CloverAddress, std::size_t, std::int32_t*, std::int32_t);
+        if (const auto fn = reinterpret_cast<QuiesceFn>(Host::ResolveHostSymbol("CloverHookQuiesce")); fn != nullptr) {
+            static_assert(sizeof(std::atomic<std::int32_t>) == sizeof(std::int32_t) &&
+                          alignof(std::atomic<std::int32_t>) == alignof(std::int32_t) &&
+                          std::atomic<std::int32_t>::is_always_lock_free);
+            fn(static_cast<CloverAddress>(entryAddress),
+               entrySpan,
+               reinterpret_cast<std::int32_t*>(&inFlight),
+               selfDepth);
+            return;
+        }
+
         while (inFlight.load(std::memory_order_acquire) > selfDepth) {
             std::this_thread::yield();
         }
@@ -484,26 +497,7 @@ namespace Detail {
             return;
         }
 
-        const auto lo = static_cast<std::uint64_t>(entryAddress);
-        const auto hi = entryAddress + entrySpan;
-
-        for (int attempt = 0; attempt < 256; ++attempt) {
-            if (inFlight.load(std::memory_order_acquire) > 0) {
-                std::this_thread::yield();
-                continue;
-            }
-            if (const auto freezer = Mortis::HookEngine::ThreadFreezer::Create(); freezer) {
-                if (!freezer->anyThreadInRange(lo, hi) && inFlight.load(std::memory_order_acquire) == 0) {
-                    return;
-                }
-            } else {
-                for (int y = 0; y < 8; ++y) {
-                    std::this_thread::yield();
-                }
-                if (inFlight.load(std::memory_order_acquire) == 0) {
-                    return;
-                }
-            }
+        for (int y = 0; y < 8; ++y) {
             std::this_thread::yield();
         }
     }

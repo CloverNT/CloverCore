@@ -129,12 +129,24 @@ auto NtGroupApi::getEssenceMessages(const UinParam groupId) const
     return FutureToJsPromise(Nt::Client().group().getEssenceMessages(groupId.value));
 }
 
-auto NtGroupApi::addEssenceMessage(const UinParam groupId, const std::int32_t messageId) const -> Alka::Promise<> {
-    return FutureToJsPromise(Nt::Client().group().addEssenceMessage(groupId.value, messageId));
+auto NtGroupApi::addEssenceMessage(const UinParam groupId, std::string msgId) const -> Alka::Promise<> {
+    return FutureToJsPromise(Nt::Client().group().addEssenceMessage(groupId.value, std::move(msgId)));
 }
 
-auto NtGroupApi::removeEssenceMessage(const UinParam groupId, const std::int32_t messageId) const -> Alka::Promise<> {
-    return FutureToJsPromise(Nt::Client().group().removeEssenceMessage(groupId.value, messageId));
+auto NtGroupApi::removeEssenceMessage(const UinParam groupId, std::string msgId) const -> Alka::Promise<> {
+    return FutureToJsPromise(Nt::Client().group().removeEssenceMessage(groupId.value, std::move(msgId)));
+}
+
+auto NtGroupApi::addEssenceMessageBySeq(const UinParam     groupId,
+                                        const std::int64_t msgSeq,
+                                        const std::int64_t msgRandom) const -> Alka::Promise<> {
+    return FutureToJsPromise(Nt::Client().group().addEssenceMessageBySeq(groupId.value, msgSeq, msgRandom));
+}
+
+auto NtGroupApi::removeEssenceMessageBySeq(const UinParam     groupId,
+                                           const std::int64_t msgSeq,
+                                           const std::int64_t msgRandom) const -> Alka::Promise<> {
+    return FutureToJsPromise(Nt::Client().group().removeEssenceMessageBySeq(groupId.value, msgSeq, msgRandom));
 }
 
 auto NtGroupApi::getHonorInfo(const UinParam groupId, std::optional<std::string> type) const

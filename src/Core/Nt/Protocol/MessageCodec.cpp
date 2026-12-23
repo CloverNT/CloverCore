@@ -280,15 +280,17 @@ auto HydrateMessageRecord(v8::Isolate*           isolate,
         }
     }
 
-    rec.messageId = NtStore::instance().internMessage(rec.chatType,
-                                                      rec.peerUid,
-                                                      rec.groupId,
-                                                      rec.msgId,
-                                                      rec.msgSeq,
-                                                      rec.msgRandom,
-                                                      rec.senderUin,
-                                                      rec.senderUid,
-                                                      rec.timestamp);
+    NtStore::instance().cacheMessage(CachedMessageMeta{
+            .chatType  = rec.chatType,
+            .peerUid   = rec.peerUid,
+            .groupId   = rec.groupId,
+            .msgId     = rec.msgId,
+            .msgSeq    = rec.msgSeq,
+            .msgRandom = rec.msgRandom,
+            .senderUin = rec.senderUin,
+            .senderUid = rec.senderUid,
+            .timestamp = rec.timestamp,
+    });
 
     if (seedEmojiLikes && !rec.msgId.empty()) {
         if (const auto likesVal = GetProperty(ctx, rawMsg, "emojiLikesList"); !likesVal.IsEmpty() && likesVal->IsArray()) {
@@ -591,23 +593,12 @@ auto HydrateMessageRecord(v8::Isolate*           isolate,
             if (replyId == "0") {
                 replyId.clear();
             }
-            const auto   replySeq  = ToInt64(ctx, GetProperty(ctx, rObj, "replayMsgSeq"));
-            const auto   senderUid = ToUtf8(isolate, GetProperty(ctx, rObj, "senderUidStr"));
-            const auto   senderUin = ToInt64(ctx, GetProperty(ctx, rObj, "senderUid"));
-            std::int32_t shortId   = 0;
-            if (!replyId.empty()) {
-                if (const auto s = NtStore::instance().lookupMessageByMsgId(rec.chatType, rec.peerUid, replyId)) {
-                    shortId = s->messageId;
-                } else if (const auto sRaw = NtStore::instance().lookupMessageByRawMsgId(replyId)) {
-                    shortId = sRaw->messageId;
-                }
-            }
-            if (shortId == 0 && replySeq > 0) {
+            const auto replySeq  = ToInt64(ctx, GetProperty(ctx, rObj, "replayMsgSeq"));
+            const auto senderUid = ToUtf8(isolate, GetProperty(ctx, rObj, "senderUidStr"));
+            const auto senderUin = ToInt64(ctx, GetProperty(ctx, rObj, "senderUid"));
+            if (replyId.empty() && replySeq > 0) {
                 if (const auto s = NtStore::instance().lookupMessageBySeq(rec.chatType, rec.peerUid, replySeq)) {
-                    shortId = s->messageId;
-                    if (replyId.empty()) {
-                        replyId = s->msgId;
-                    }
+                    replyId = s->msgId;
                 }
             }
             const auto resolvedSenderUin =
@@ -645,7 +636,6 @@ auto HydrateMessageRecord(v8::Isolate*           isolate,
                 }
             }
             rec.quote = CloverNT::Nt::QuotedMessage{
-                    .messageId  = shortId,
                     .msgId      = replyId,
                     .msgSeq     = replySeq,
                     .senderUin  = resolvedSenderUin,
@@ -655,7 +645,6 @@ auto HydrateMessageRecord(v8::Isolate*           isolate,
                     .rawText    = std::move(quoteText),
             };
             rec.segments.push_back(CloverNT::Nt::ToSegment(CloverNT::Nt::ReplySeg{
-                    .messageId = shortId,
                     .msgId     = replyId,
                     .msgSeq    = replySeq,
                     .senderUin = rec.quote->senderUin,
@@ -681,7 +670,7 @@ auto HydrateMessageRecord(v8::Isolate*           isolate,
                                                                        .peerUid     = rec.peerUid,
                                                                        .rootMsgId   = rec.msgId,
                                                                        .parentMsgId = rec.msgId,
-                                                                       .messageId   = rec.messageId,
+                                                                       .senderUid   = rec.senderUid,
                                                                });
                     }
                     rec.segments.push_back(CloverNT::Nt::ToSegment(CloverNT::Nt::ForwardSeg{
@@ -808,7 +797,7 @@ auto HydrateMessageRecord(v8::Isolate*           isolate,
                                                                .peerUid     = rec.peerUid,
                                                                .rootMsgId   = rec.msgId,
                                                                .parentMsgId = rec.msgId,
-                                                               .messageId   = rec.messageId,
+                                                               .senderUid   = rec.senderUid,
                                                        });
             }
             rec.segments.push_back(CloverNT::Nt::ToSegment(CloverNT::Nt::ForwardSeg{
@@ -838,7 +827,6 @@ auto HydrateMessageRecord(v8::Isolate*           isolate,
 auto ToMessageEvent(const CloverNT::Nt::MessageRecord& rec) -> Event::MessageEvent {
     const auto self = NtStore::instance().getSelfAccount();
     return Event::MessageEvent{
-            .messageId   = rec.messageId,
             .msgId       = rec.msgId,
             .msgSeq      = rec.msgSeq,
             .msgRandom   = rec.msgRandom,
@@ -870,7 +858,7 @@ auto ToMessageEvent(const CloverNT::Nt::MessageRecord& rec) -> Event::MessageEve
 
 auto CompileOutboundPackets(v8::Isolate*                                        isolate,
                             v8::Local<v8::Context>                              ctx,
-                            [[maybe_unused]] const CloverNT::Nt::Peer&          peer,
+                            const CloverNT::Nt::Peer&                           peer,
                             const std::span<const CloverNT::Nt::MessageSegment> segments,
                             PreparedOutboundMedia* const                        prepared)
         -> Expected<std::vector<v8::Local<v8::Array>>> {
@@ -981,37 +969,27 @@ auto CompileOutboundPackets(v8::Isolate*                                        
                 std::string  senderUid    = s.senderUid;
                 std::int64_t senderUin    = s.senderUin;
                 std::int64_t replyMsgTime = 0;
-                if (s.messageId > 0) {
-                    if (const auto stored = NtStore::instance().lookupMessageById(s.messageId)) {
-                        if (replyMsgId.empty()) {
-                            replyMsgId = stored->msgId;
-                        }
-                        if (replyMsgSeq <= 0) {
-                            replyMsgSeq = stored->msgSeq;
-                        }
-                        if (senderUid.empty()) {
-                            senderUid = stored->senderUid;
-                        }
-                        if (senderUin <= 0) {
-                            senderUin = stored->senderUin;
-                        }
-                        replyMsgTime = stored->timestamp;
-                    }
+                std::optional<CachedMessageMeta> stored;
+                if (!replyMsgId.empty()) {
+                    stored = NtStore::instance().lookupMessageByMsgId(peer.chatType, peer.peerUid, replyMsgId);
                 }
-                if (replyMsgTime == 0 && !replyMsgId.empty()) {
-                    if (const auto storedRaw = NtStore::instance().lookupMessageByRawMsgId(replyMsgId)) {
-                        replyMsgId = storedRaw->msgId;
-                        if (replyMsgSeq <= 0) {
-                            replyMsgSeq = storedRaw->msgSeq;
-                        }
-                        if (senderUid.empty()) {
-                            senderUid = storedRaw->senderUid;
-                        }
-                        if (senderUin <= 0) {
-                            senderUin = storedRaw->senderUin;
-                        }
-                        replyMsgTime = storedRaw->timestamp;
+                if (!stored && replyMsgSeq > 0) {
+                    stored = NtStore::instance().lookupMessageBySeq(peer.chatType, peer.peerUid, replyMsgSeq);
+                }
+                if (stored) {
+                    if (replyMsgId.empty()) {
+                        replyMsgId = stored->msgId;
                     }
+                    if (replyMsgSeq <= 0) {
+                        replyMsgSeq = stored->msgSeq;
+                    }
+                    if (senderUid.empty()) {
+                        senderUid = stored->senderUid;
+                    }
+                    if (senderUin <= 0) {
+                        senderUin = stored->senderUin;
+                    }
+                    replyMsgTime = stored->timestamp;
                 }
                 if (senderUid.empty() && senderUin > 0) {
                     senderUid = ResolveUidFromKernelSync(isolate, ctx, senderUin);

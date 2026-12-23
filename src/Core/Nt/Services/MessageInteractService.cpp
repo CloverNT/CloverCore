@@ -267,18 +267,6 @@ auto MessageService::setEmojiLike(Peer peer, std::string msgId, std::string emoj
     std::int64_t msgSeq = 0;
     if (const auto stored = NtStore::instance().lookupMessageByMsgId(peer.chatType, peer.peerUid, msgId)) {
         msgSeq = stored->msgSeq;
-        msgId  = stored->msgId;
-    } else if (const auto byRaw = NtStore::instance().lookupMessageByRawMsgId(msgId)) {
-        msgSeq = byRaw->msgSeq;
-        msgId  = byRaw->msgId;
-    } else {
-        std::int64_t maybeShort = 0;
-        if (IsPositiveNumericId(msgId, &maybeShort) && maybeShort <= std::numeric_limits<std::int32_t>::max()) {
-            if (const auto byId = NtStore::instance().lookupMessageById(static_cast<std::int32_t>(maybeShort))) {
-                msgSeq = byId->msgSeq;
-                msgId  = byId->msgId;
-            }
-        }
     }
     if (msgSeq <= 0 && !msgId.empty()) {
         if (auto rec = co_await getMessage(peer, msgId); rec && *rec && (*rec)->msgSeq > 0) {
@@ -300,17 +288,6 @@ auto MessageService::setEmojiLike(Peer peer, std::string msgId, std::string emoj
                 args.emplace_back(V8Str(iso, std::to_string(emojiType)));
                 args.emplace_back(v8::Boolean::New(iso, set));
             });
-}
-
-auto MessageService::setEmojiLikeById(const std::int32_t messageId, std::string emojiId, const bool set) const
-        -> Async::Future<> {
-    const auto stored = NtStore::instance().lookupMessageById(messageId);
-    if (!stored) {
-        return Async::Future<>::rejected(MakeError(
-                ErrorCategory::General, CommonErrorCode::NotFound, std::format("messageId {} not found", messageId)));
-    }
-    return setEmojiLike(
-            Peer{.chatType = stored->chatType, .peerUid = stored->peerUid}, stored->msgId, std::move(emojiId), set);
 }
 
 auto MessageService::getEmojiLikesList(Peer               peer,
@@ -457,8 +434,7 @@ auto MessageService::sendGroupPoke(const std::int64_t groupId, const std::int64_
 }
 
 auto MessageService::recallPoke(Peer peer, std::string msgId) const -> Async::Future<> {
-    peer  = SanitizePeerForContact(std::move(peer));
-    msgId = ResolveRawMsgId(peer, msgId);
+    peer = SanitizePeerForContact(std::move(peer));
     return CallKernelVoid("MsgService",
                           "recallNudge",
                           [peer = std::move(peer), msgId = std::move(msgId)](v8::Isolate*                       iso,
@@ -493,8 +469,7 @@ auto MessageService::translateVoiceToText(Peer peer, std::string msgId) const ->
     if (msgId.empty() || msgId == "0") {
         co_return Unexpected(MakeError(ErrorCategory::Plugin, CommonErrorCode::InvalidArgument, "Invalid msgId"));
     }
-    peer  = SanitizePeerForContact(std::move(peer));
-    msgId = ResolveRawMsgId(peer, msgId);
+    peer = SanitizePeerForContact(std::move(peer));
 
     co_return co_await NtSessionBridge::instance().runAsync<std::string>([peer  = std::move(peer),
                                                                           msgId = std::move(msgId)](

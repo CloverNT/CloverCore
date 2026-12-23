@@ -27,13 +27,9 @@ public:
             -> Async::Future<>;
 
     [[nodiscard]] auto recallMessage(Peer peer, std::string msgId) const -> Async::Future<>;
-    [[nodiscard]] auto recallMessageById(std::int32_t messageId) const -> Async::Future<>;
-    [[nodiscard]] auto recallMessageByRawId(std::string msgId) const -> Async::Future<>;
     [[nodiscard]] auto deleteMessages(Peer peer, std::vector<std::string> msgIds) const -> Async::Future<>;
 
     [[nodiscard]] auto getMessage(Peer peer, std::string msgId) const -> Async::Future<std::optional<MessageRecord>>;
-    [[nodiscard]] auto getMessageById(std::int32_t messageId) const -> Async::Future<std::optional<MessageRecord>>;
-    [[nodiscard]] auto getMessageByRawId(std::string msgId) const -> Async::Future<std::optional<MessageRecord>>;
     [[nodiscard]] auto getSingleMessageBySeq(Peer peer, std::int64_t msgSeq) const
             -> Async::Future<std::optional<MessageRecord>>;
     [[nodiscard]] auto getHistoryMessages(Peer peer, std::string anchorMsgId = {}, std::int32_t count = 20) const
@@ -86,8 +82,6 @@ public:
     [[nodiscard]] auto addLocalRecordMessage(Peer peer, SendableMessage content) const -> Async::Future<>;
 
     [[nodiscard]] auto setEmojiLike(Peer peer, std::string msgId, std::string emojiId, bool set = true) const
-            -> Async::Future<>;
-    [[nodiscard]] auto setEmojiLikeById(std::int32_t messageId, std::string emojiId, bool set = true) const
             -> Async::Future<>;
     [[nodiscard]] auto
     getEmojiLikesList(Peer peer, std::int64_t msgSeq, std::string emojiId, std::int32_t count = 50) const

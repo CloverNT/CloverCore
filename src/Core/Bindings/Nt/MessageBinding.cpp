@@ -35,14 +35,6 @@ auto NtMessageApi::recallMessage(Nt::Peer peer, std::string msgId) const -> Alka
     return FutureToJsPromise(Nt::Client().message().recallMessage(std::move(peer), std::move(msgId)));
 }
 
-auto NtMessageApi::recallMessageById(const std::int32_t messageId) const -> Alka::Promise<> {
-    return FutureToJsPromise(Nt::Client().message().recallMessageById(messageId));
-}
-
-auto NtMessageApi::recallMessageByRawId(std::string msgId) const -> Alka::Promise<> {
-    return FutureToJsPromise(Nt::Client().message().recallMessageByRawId(std::move(msgId)));
-}
-
 auto NtMessageApi::deleteMessages(Nt::Peer peer, std::vector<std::string> msgIds) const -> Alka::Promise<> {
     return FutureToJsPromise(Nt::Client().message().deleteMessages(std::move(peer), std::move(msgIds)));
 }
@@ -50,15 +42,6 @@ auto NtMessageApi::deleteMessages(Nt::Peer peer, std::vector<std::string> msgIds
 auto NtMessageApi::getMessage(Nt::Peer peer, std::string msgId) const
         -> Alka::Promise<std::optional<Nt::MessageRecord>> {
     return FutureToJsPromise(Nt::Client().message().getMessage(std::move(peer), std::move(msgId)));
-}
-
-auto NtMessageApi::getMessageById(const std::int32_t messageId) const
-        -> Alka::Promise<std::optional<Nt::MessageRecord>> {
-    return FutureToJsPromise(Nt::Client().message().getMessageById(messageId));
-}
-
-auto NtMessageApi::getMessageByRawId(std::string msgId) const -> Alka::Promise<std::optional<Nt::MessageRecord>> {
-    return FutureToJsPromise(Nt::Client().message().getMessageByRawId(std::move(msgId)));
 }
 
 auto NtMessageApi::getSingleMessageBySeq(Nt::Peer peer, const std::int64_t msgSeq) const
@@ -196,12 +179,6 @@ auto NtMessageApi::setEmojiLike(Nt::Peer peer, std::string msgId, std::string em
         -> Alka::Promise<> {
     return FutureToJsPromise(Nt::Client().message().setEmojiLike(
             std::move(peer), std::move(msgId), std::move(emojiId), set.value_or(true)));
-}
-
-auto NtMessageApi::setEmojiLikeById(const std::int32_t messageId, std::string emojiId, std::optional<bool> set) const
-        -> Alka::Promise<> {
-    return FutureToJsPromise(
-            Nt::Client().message().setEmojiLikeById(messageId, std::move(emojiId), set.value_or(true)));
 }
 
 auto NtMessageApi::getEmojiLikesList(Nt::Peer                    peer,

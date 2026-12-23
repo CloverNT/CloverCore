@@ -1,6 +1,7 @@
 #pragma once
 
 #include <CloverNT/Nt/Segments/ElementSegments.hpp>
+#include <CloverNT/Nt/Types/CommonTypes.hpp>
 #include <CloverNT/Nt/Types/MessageTypes.hpp>
 #include <CloverNT/Nt/Types/VasTypes.hpp>
 
@@ -16,7 +17,7 @@ struct ForwardNode {
     std::string                 senderUid;
     std::string                 senderName;
     std::int64_t                timestamp{};
-    std::int32_t                messageId{};
+    std::optional<Peer>         peer;
     std::string                 msgId;
     std::vector<MessageSegment> segments;
 };
@@ -33,7 +34,6 @@ struct ForwardMessageItem {
 };
 
 struct MessageRecord {
-    std::int32_t                  messageId{};
     std::string                   msgId;
     std::int64_t                  msgSeq{};
     std::int64_t                  msgRandom{};

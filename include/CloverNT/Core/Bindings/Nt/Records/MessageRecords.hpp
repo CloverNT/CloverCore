@@ -35,7 +35,7 @@ struct Alka::Bind<CloverNT::Nt::MessageSegment> : TypeAlias<CloverNT::Nt::Messag
             "        | { type: \"face\"; id: number; name?: string; isLarge?: boolean }\n"
             "        | { type: \"marketFace\"; emojiId: string; emojiPackageId: number; key: string; summary?: string; "
             "width?: number; height?: number }\n"
-            "        | { type: \"reply\"; messageId?: number; msgId?: string; msgSeq?: number; senderUin?: number; "
+            "        | { type: \"reply\"; msgId?: string; msgSeq?: number; senderUin?: number; "
             "senderUid?: string; text?: string }\n"
             "        | { type: \"image\"; file?: string; url?: string; path?: string; md5?: string; fileUuid?: string; "
             "width?: number; height?: number; size?: number; subType?: number; summary?: string }\n"
@@ -78,7 +78,7 @@ struct Alka::Bind<CloverNT::Nt::ForwardNode> : Record<CloverNT::Nt::ForwardNode,
                                                   Alka::prop<&T::senderUid>(tsType<"string | undefined">),
                                                   Alka::prop<&T::senderName>(tsType<"string | undefined">),
                                                   Alka::prop<&T::timestamp>(tsType<"number | undefined">),
-                                                  Alka::prop<&T::messageId>(tsType<"number | undefined">),
+                                                  Alka::prop<&T::peer>(tsType<"Peer | undefined">),
                                                   Alka::prop<&T::msgId>(tsType<"string | undefined">),
                                                   Alka::prop<&T::segments>());
 };

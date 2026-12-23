@@ -17,13 +17,9 @@
 #include <utility>
 #include <vector>
 
-struct sqlite3;
-struct sqlite3_stmt;
-
 namespace CloverNT::Core::Nt {
 
-struct StoredMessageRef {
-    std::int32_t messageId{};
+struct CachedMessageMeta {
     std::int32_t chatType{};
     std::string  peerUid;
     std::int64_t groupId{};
@@ -67,7 +63,7 @@ struct StoredForwardRef {
     std::string  peerUid;
     std::string  rootMsgId;
     std::string  parentMsgId;
-    std::int32_t messageId{};
+    std::string  senderUid;
 };
 
 struct SmsLoginChallenge {
@@ -108,28 +104,16 @@ public:
     [[nodiscard]] auto getUin(std::string_view uid) const -> std::int64_t;
     [[nodiscard]] auto getUid(std::int64_t uin) const -> std::string;
 
-    [[nodiscard]] auto internMessage(std::int32_t     chatType,
-                                     std::string_view peerUid,
-                                     std::int64_t     groupId,
-                                     std::string_view msgId,
-                                     std::int64_t     msgSeq    = 0,
-                                     std::int64_t     msgRandom = 0,
-                                     std::int64_t     senderUin = 0,
-                                     std::string_view senderUid = {},
-                                     std::int64_t     timestamp = 0) -> std::int32_t;
+    void cacheMessage(CachedMessageMeta meta);
 
-    [[nodiscard]] auto lookupMessageById(std::int32_t messageId) const -> std::optional<StoredMessageRef>;
-    [[nodiscard]] auto lookupMessageByRawMsgId(std::string_view msgId) const -> std::optional<StoredMessageRef>;
     [[nodiscard]] auto lookupMessageByMsgId(std::int32_t     chatType,
                                             std::string_view peerUid,
-                                            std::string_view msgId) const -> std::optional<StoredMessageRef>;
+                                            std::string_view msgId) const -> std::optional<CachedMessageMeta>;
     [[nodiscard]] auto lookupMessageBySeq(std::int32_t chatType, std::string_view peerUid, std::int64_t msgSeq) const
-            -> std::optional<StoredMessageRef>;
+            -> std::optional<CachedMessageMeta>;
 
-    void               recordForwardResId(std::string_view resId, std::int32_t messageId);
     void               recordForwardResId(std::string_view resId, StoredForwardRef ref);
     [[nodiscard]] auto lookupForwardResId(std::string_view resId) const -> std::optional<StoredForwardRef>;
-    [[nodiscard]] auto lookupMessageByForwardResId(std::string_view resId) const -> std::optional<StoredMessageRef>;
 
     void recordMediaElement(StoredMediaElement elem);
     void updateMediaElementPath(std::string_view msgId, std::string_view elementId, std::string_view localPath);
@@ -222,18 +206,15 @@ public:
     [[nodiscard]] auto uptimeMs() const noexcept -> std::int64_t;
 
 private:
-    static constexpr std::size_t kMaxMessageIndex        = 16384;
+    static constexpr std::size_t kMaxMessageCache        = 4096;
+    static constexpr std::size_t kMaxForwardResIdCache   = 4096;
     static constexpr std::size_t kMaxMediaIndex          = 8192;
     static constexpr std::size_t kMaxIdentityCache       = 65536;
     static constexpr std::size_t kMaxGroupMemberCaches   = 128;
     static constexpr std::size_t kMaxAnnouncementCaches  = 256;
     static constexpr std::size_t kMaxPinnedContactCaches = 2048;
 
-    void ensureMessageDbReadyLocked() const;
-    void closeMessageDbLocked() noexcept;
-    void persistMessageLocked(const StoredMessageRef& ref) const;
-    void insertMessageInMemoryLocked(StoredMessageRef ref) const;
-    void evictOldestMessageLocked() const;
+    void evictOldestMessageLocked();
     void recordIdentityLocked(const std::string& uid, std::int64_t uin);
 
     mutable std::mutex                                                  mAccountMutex;
@@ -251,19 +232,13 @@ private:
     std::unordered_map<std::string, std::int64_t>                       mUidToUin;
     std::unordered_map<std::int64_t, std::string>                       mUinToUid;
 
-    mutable std::mutex                                                          mMessageMutex;
-    mutable bool                                                                mDbInitialized{false};
-    mutable sqlite3*                                                            mMsgDb{nullptr};
-    mutable sqlite3_stmt*                                                       mUpsertMsgStmt{nullptr};
-    mutable std::uint64_t                                                       mWritesSincePrune{0};
-    mutable std::list<std::int32_t>                                             mMessageLru;
-    mutable std::unordered_map<std::int32_t, std::list<std::int32_t>::iterator> mMessageLruPos;
-    mutable std::unordered_map<std::int32_t, StoredMessageRef>                  mByShortId;
-    mutable std::unordered_map<std::string, std::int32_t>                       mByRawMsgId;
-    mutable std::unordered_map<std::string, std::int32_t>                       mByCompositeKey;
-    mutable std::unordered_map<std::string, std::int32_t>                       mBySeqKey;
-    std::deque<std::string>                                                     mForwardResIdOrder;
-    std::unordered_map<std::string, StoredForwardRef>                           mByForwardResId;
+    mutable std::mutex                                                mMessageMutex;
+    std::list<std::string>                                            mMessageLru;
+    std::unordered_map<std::string, std::list<std::string>::iterator> mMessageLruPos;
+    std::unordered_map<std::string, CachedMessageMeta>                mByCompositeKey;
+    std::unordered_map<std::string, std::string>                      mBySeqKey;
+    std::deque<std::string>                                           mForwardResIdOrder;
+    std::unordered_map<std::string, StoredForwardRef>                 mByForwardResId;
 
     mutable std::mutex                                        mMediaMutex;
     std::deque<std::string>                                   mMediaOrder;

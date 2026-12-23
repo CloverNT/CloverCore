@@ -1,17 +1,10 @@
-#include <CloverNT/API/HostEnv.hpp>
-#include <CloverNT/API/Utils/String.hpp>
 #include <CloverNT/Core/Nt/Protocol/MediaInspector.hpp>
 #include <CloverNT/Core/Nt/Store/NtStore.hpp>
 
-#include <sqlite3.h>
-
 #include <algorithm>
 #include <cctype>
-#include <charconv>
 #include <chrono>
-#include <filesystem>
 #include <format>
-#include <fstream>
 #include <ranges>
 
 namespace CloverNT::Core::Nt {
@@ -84,85 +77,15 @@ namespace {
         return {};
     }
 
-    [[nodiscard]] auto ComputeDeterministicMessageId(const std::string_view compositeKey) noexcept -> std::int32_t {
-        std::uint64_t h = 0xCBF29CE484222325ull;
-        for (const unsigned char ch: compositeKey) {
-            h ^= ch;
-            h *= 0x100000001B3ull;
-        }
-        h ^= h >> 30;
-        h *= 0xBF58476D1CE4E5B9ull;
-        h ^= h >> 27;
-        h *= 0x94D049BB133111EBull;
-        h ^= h >> 31;
-
-        constexpr std::uint32_t kMinId = 1'000'000u;
-        constexpr std::uint32_t kSpan  = 0x7FFFFFFEu - kMinId;
-        const auto              folded = static_cast<std::uint32_t>((h ^ (h >> 32)) & 0xFFFFFFFFu);
-        return static_cast<std::int32_t>(kMinId + (folded % kSpan));
-    }
-
-    [[nodiscard]] auto StepCollisionProbe(const std::int32_t cur) noexcept -> std::int32_t {
-        constexpr std::uint32_t kMinId = 1'000'000u;
-        constexpr std::uint32_t kSpan  = 0x7FFFFFFEu - kMinId;
-        const auto              next   = static_cast<std::uint32_t>(cur) * 1664525u + 1013904223u;
-        return static_cast<std::int32_t>(kMinId + (next % kSpan));
-    }
-
-    [[nodiscard]] auto ParseI64(const std::string_view sv, const std::int64_t def = 0) noexcept -> std::int64_t {
-        if (sv.empty()) {
-            return def;
-        }
-        std::int64_t v       = def;
-        const auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), v);
-        return (ec == std::errc{} && ptr == sv.data() + sv.size()) ? v : def;
-    }
-
-    [[nodiscard]] auto MessageIndexDbPath() -> std::filesystem::path {
-        const auto dataDir = Host::GetDataDirectory();
-        if (dataDir.empty()) {
-            return {};
-        }
-        return dataDir / "nt" / "message_index.sqlite";
-    }
-
-    [[nodiscard]] auto LegacyTsvIndexPath() -> std::filesystem::path {
-        const auto dataDir = Host::GetDataDirectory();
-        if (dataDir.empty()) {
-            return {};
-        }
-        return dataDir / "nt" / "message_index.tsv";
-    }
-
-    [[nodiscard]] auto ColumnText(sqlite3_stmt* stmt, const int col) -> std::string {
-        const auto* ptr = reinterpret_cast<const char*>(sqlite3_column_text(stmt, col));
-        const int   len = sqlite3_column_bytes(stmt, col);
-        return (ptr != nullptr && len > 0) ? std::string{ptr, static_cast<std::size_t>(len)} : std::string{};
-    }
-
 } // namespace
 
 NtStore::NtStore() : mStartTime(std::chrono::steady_clock::now()) {}
 
-NtStore::~NtStore() noexcept {
-    std::lock_guard lock(mMessageMutex);
-    closeMessageDbLocked();
-}
+NtStore::~NtStore() noexcept = default;
 
 auto NtStore::instance() noexcept -> NtStore& {
     static NtStore sInstance{};
     return sInstance;
-}
-
-void NtStore::closeMessageDbLocked() noexcept {
-    if (mUpsertMsgStmt != nullptr) {
-        sqlite3_finalize(mUpsertMsgStmt);
-        mUpsertMsgStmt = nullptr;
-    }
-    if (mMsgDb != nullptr) {
-        sqlite3_close_v2(mMsgDb);
-        mMsgDb = nullptr;
-    }
 }
 
 void NtStore::reset() noexcept {
@@ -184,13 +107,8 @@ void NtStore::reset() noexcept {
     }
     {
         std::lock_guard lock(mMessageMutex);
-        closeMessageDbLocked();
-        mDbInitialized    = false;
-        mWritesSincePrune = 0;
         mMessageLru.clear();
         mMessageLruPos.clear();
-        mByShortId.clear();
-        mByRawMsgId.clear();
         mByCompositeKey.clear();
         mBySeqKey.clear();
         mForwardResIdOrder.clear();
@@ -232,220 +150,22 @@ void NtStore::reset() noexcept {
     mStartTime = std::chrono::steady_clock::now();
 }
 
-void NtStore::evictOldestMessageLocked() const {
+void NtStore::evictOldestMessageLocked() {
     if (mMessageLru.empty()) {
         return;
     }
-    const auto oldest = mMessageLru.front();
+    const auto oldestKey = mMessageLru.front();
     mMessageLru.pop_front();
-    mMessageLruPos.erase(oldest);
-    if (const auto oldIt = mByShortId.find(oldest); oldIt != mByShortId.end()) {
-        mByCompositeKey.erase(MakeMsgCompositeKey(oldIt->second.chatType, oldIt->second.peerUid, oldIt->second.msgId));
-        if (const auto rIt = mByRawMsgId.find(oldIt->second.msgId); rIt != mByRawMsgId.end() && rIt->second == oldest) {
-            mByRawMsgId.erase(rIt);
-        }
+    mMessageLruPos.erase(oldestKey);
+    if (const auto oldIt = mByCompositeKey.find(oldestKey); oldIt != mByCompositeKey.end()) {
         if (oldIt->second.msgSeq != 0) {
             if (const auto sIt = mBySeqKey.find(
                         MakeMsgSeqKey(oldIt->second.chatType, oldIt->second.peerUid, oldIt->second.msgSeq));
-                sIt != mBySeqKey.end() && sIt->second == oldest) {
+                sIt != mBySeqKey.end() && sIt->second == oldestKey) {
                 mBySeqKey.erase(sIt);
             }
         }
-        mByShortId.erase(oldIt);
-    }
-}
-
-void NtStore::insertMessageInMemoryLocked(StoredMessageRef ref) const {
-    const auto compKey = MakeMsgCompositeKey(ref.chatType, ref.peerUid, ref.msgId);
-    if (const auto posIt = mMessageLruPos.find(ref.messageId); posIt != mMessageLruPos.end()) {
-        mMessageLru.splice(mMessageLru.end(), mMessageLru, posIt->second);
-    } else {
-        if (mMessageLru.size() >= kMaxMessageIndex) {
-            evictOldestMessageLocked();
-        }
-        mMessageLru.push_back(ref.messageId);
-        mMessageLruPos[ref.messageId] = std::prev(mMessageLru.end());
-    }
-    mByCompositeKey[compKey] = ref.messageId;
-    mByRawMsgId[ref.msgId]   = ref.messageId;
-    if (ref.msgSeq != 0) {
-        mBySeqKey[MakeMsgSeqKey(ref.chatType, ref.peerUid, ref.msgSeq)] = ref.messageId;
-    }
-    mByShortId[ref.messageId] = std::move(ref);
-}
-
-void NtStore::ensureMessageDbReadyLocked() const {
-    if (mDbInitialized) {
-        return;
-    }
-    mDbInitialized = true;
-
-    const auto dbPath = MessageIndexDbPath();
-    if (dbPath.empty()) {
-        return;
-    }
-    std::error_code ec;
-    if (dbPath.has_parent_path()) {
-        std::filesystem::create_directories(dbPath.parent_path(), ec);
-    }
-    const std::string dbUtf8 = CloverNT::Utils::PathToUtf8(dbPath);
-    if (sqlite3_open_v2(
-                dbUtf8.c_str(), &mMsgDb, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX, nullptr) !=
-        SQLITE_OK) {
-        if (mMsgDb != nullptr) {
-            sqlite3_close_v2(mMsgDb);
-            mMsgDb = nullptr;
-        }
-        return;
-    }
-
-    static constexpr auto kInitSql = "PRAGMA journal_mode=WAL;"
-                                     "PRAGMA synchronous=NORMAL;"
-                                     "PRAGMA busy_timeout=2000;"
-                                     "CREATE TABLE IF NOT EXISTS message_index ("
-                                     "  seq_order INTEGER PRIMARY KEY AUTOINCREMENT,"
-                                     "  message_id INTEGER NOT NULL UNIQUE,"
-                                     "  chat_type INTEGER NOT NULL,"
-                                     "  peer_uid TEXT NOT NULL,"
-                                     "  group_id INTEGER NOT NULL,"
-                                     "  msg_id TEXT NOT NULL,"
-                                     "  msg_seq INTEGER NOT NULL,"
-                                     "  msg_random INTEGER NOT NULL,"
-                                     "  sender_uin INTEGER NOT NULL,"
-                                     "  sender_uid TEXT NOT NULL,"
-                                     "  timestamp INTEGER NOT NULL"
-                                     ");";
-    if (sqlite3_exec(mMsgDb, kInitSql, nullptr, nullptr, nullptr) != SQLITE_OK) {
-        sqlite3_close_v2(mMsgDb);
-        mMsgDb = nullptr;
-        return;
-    }
-
-    static constexpr auto kUpsertSql =
-            "INSERT INTO message_index "
-            "(message_id, chat_type, peer_uid, group_id, msg_id, msg_seq, msg_random, sender_uin, sender_uid, "
-            "timestamp) "
-            "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) "
-            "ON CONFLICT(message_id) DO UPDATE SET "
-            "chat_type=excluded.chat_type, peer_uid=excluded.peer_uid, group_id=excluded.group_id, "
-            "msg_id=excluded.msg_id, msg_seq=excluded.msg_seq, msg_random=excluded.msg_random, "
-            "sender_uin=excluded.sender_uin, sender_uid=excluded.sender_uid, timestamp=excluded.timestamp;";
-    (void) sqlite3_prepare_v2(mMsgDb, kUpsertSql, -1, &mUpsertMsgStmt, nullptr);
-
-    sqlite3_stmt* loadStmt = nullptr;
-    const auto    loadSql  = std::format(
-            "SELECT message_id, chat_type, peer_uid, group_id, msg_id, msg_seq, msg_random, sender_uin, sender_uid, "
-            "timestamp FROM ("
-            "  SELECT * FROM message_index ORDER BY seq_order DESC LIMIT {}"
-            ") ORDER BY seq_order ASC;",
-            kMaxMessageIndex);
-    std::size_t loadedCount = 0;
-    if (sqlite3_prepare_v2(mMsgDb, loadSql.c_str(), -1, &loadStmt, nullptr) == SQLITE_OK) {
-        while (sqlite3_step(loadStmt) == SQLITE_ROW) {
-            StoredMessageRef ref{};
-            ref.messageId = sqlite3_column_int(loadStmt, 0);
-            ref.chatType  = sqlite3_column_int(loadStmt, 1);
-            ref.peerUid   = ColumnText(loadStmt, 2);
-            ref.groupId   = sqlite3_column_int64(loadStmt, 3);
-            ref.msgId     = ColumnText(loadStmt, 4);
-            ref.msgSeq    = sqlite3_column_int64(loadStmt, 5);
-            ref.msgRandom = sqlite3_column_int64(loadStmt, 6);
-            ref.senderUin = sqlite3_column_int64(loadStmt, 7);
-            ref.senderUid = ColumnText(loadStmt, 8);
-            ref.timestamp = sqlite3_column_int64(loadStmt, 9);
-            if (ref.messageId > 0 && !ref.msgId.empty()) {
-                insertMessageInMemoryLocked(std::move(ref));
-                ++loadedCount;
-            }
-        }
-        sqlite3_finalize(loadStmt);
-    }
-
-    if (loadedCount == 0) {
-        const auto legacyPath = LegacyTsvIndexPath();
-        if (!legacyPath.empty() && std::filesystem::is_regular_file(legacyPath, ec) && !ec) {
-            if (std::ifstream ifs(legacyPath); ifs) {
-                (void) sqlite3_exec(mMsgDb, "BEGIN IMMEDIATE;", nullptr, nullptr, nullptr);
-                std::string line;
-                while (std::getline(ifs, line)) {
-                    if (!line.empty() && line.back() == '\r') {
-                        line.pop_back();
-                    }
-                    if (line.empty()) {
-                        continue;
-                    }
-                    std::vector<std::string_view> cols;
-                    cols.reserve(10);
-                    std::size_t start = 0;
-                    while (start <= line.size()) {
-                        const auto tab = line.find('\t', start);
-                        if (tab == std::string::npos) {
-                            cols.emplace_back(line.data() + start, line.size() - start);
-                            break;
-                        }
-                        cols.emplace_back(line.data() + start, tab - start);
-                        start = tab + 1;
-                    }
-                    if (cols.size() < 6) {
-                        continue;
-                    }
-                    StoredMessageRef ref{};
-                    ref.messageId = static_cast<std::int32_t>(ParseI64(cols[0], 0));
-                    ref.chatType  = static_cast<std::int32_t>(ParseI64(cols[1], 0));
-                    ref.peerUid.assign(cols[2]);
-                    ref.groupId = ParseI64(cols[3], 0);
-                    ref.msgId.assign(cols[4]);
-                    ref.msgSeq = ParseI64(cols[5], 0);
-                    if (cols.size() >= 7) {
-                        ref.msgRandom = ParseI64(cols[6], 0);
-                    }
-                    if (cols.size() >= 8) {
-                        ref.senderUin = ParseI64(cols[7], 0);
-                    }
-                    if (cols.size() >= 9) {
-                        ref.senderUid.assign(cols[8]);
-                    }
-                    if (cols.size() >= 10) {
-                        ref.timestamp = ParseI64(cols[9], 0);
-                    }
-                    if (ref.messageId > 0 && !ref.msgId.empty()) {
-                        persistMessageLocked(ref);
-                        insertMessageInMemoryLocked(std::move(ref));
-                    }
-                }
-                (void) sqlite3_exec(mMsgDb, "COMMIT;", nullptr, nullptr, nullptr);
-            }
-        }
-    }
-}
-
-void NtStore::persistMessageLocked(const StoredMessageRef& ref) const {
-    if (mMsgDb == nullptr || mUpsertMsgStmt == nullptr || ref.messageId <= 0 || ref.msgId.empty()) {
-        return;
-    }
-    sqlite3_reset(mUpsertMsgStmt);
-    sqlite3_clear_bindings(mUpsertMsgStmt);
-    sqlite3_bind_int(mUpsertMsgStmt, 1, ref.messageId);
-    sqlite3_bind_int(mUpsertMsgStmt, 2, ref.chatType);
-    sqlite3_bind_text(mUpsertMsgStmt, 3, ref.peerUid.data(), static_cast<int>(ref.peerUid.size()), SQLITE_TRANSIENT);
-    sqlite3_bind_int64(mUpsertMsgStmt, 4, ref.groupId);
-    sqlite3_bind_text(mUpsertMsgStmt, 5, ref.msgId.data(), static_cast<int>(ref.msgId.size()), SQLITE_TRANSIENT);
-    sqlite3_bind_int64(mUpsertMsgStmt, 6, ref.msgSeq);
-    sqlite3_bind_int64(mUpsertMsgStmt, 7, ref.msgRandom);
-    sqlite3_bind_int64(mUpsertMsgStmt, 8, ref.senderUin);
-    sqlite3_bind_text(
-            mUpsertMsgStmt, 9, ref.senderUid.data(), static_cast<int>(ref.senderUid.size()), SQLITE_TRANSIENT);
-    sqlite3_bind_int64(mUpsertMsgStmt, 10, ref.timestamp);
-    (void) sqlite3_step(mUpsertMsgStmt);
-    sqlite3_reset(mUpsertMsgStmt);
-
-    if (++mWritesSincePrune >= 2048) {
-        mWritesSincePrune   = 0;
-        const auto pruneSql = std::format("DELETE FROM message_index WHERE seq_order NOT IN ("
-                                          "  SELECT seq_order FROM message_index ORDER BY seq_order DESC LIMIT {}"
-                                          ");",
-                                          kMaxMessageIndex);
-        (void) sqlite3_exec(mMsgDb, pruneSql.c_str(), nullptr, nullptr, nullptr);
+        mByCompositeKey.erase(oldIt);
     }
 }
 
@@ -596,177 +316,102 @@ auto NtStore::getUid(const std::int64_t uin) const -> std::string {
     return {};
 }
 
-auto NtStore::internMessage(const std::int32_t     chatType,
-                            const std::string_view peerUid,
-                            const std::int64_t     groupId,
-                            const std::string_view msgId,
-                            const std::int64_t     msgSeq,
-                            const std::int64_t     msgRandom,
-                            const std::int64_t     senderUin,
-                            const std::string_view senderUid,
-                            const std::int64_t     timestamp) -> std::int32_t {
-    if (msgId.empty()) {
-        return 0;
+void NtStore::cacheMessage(CachedMessageMeta meta) {
+    if (meta.msgId.empty()) {
+        return;
     }
-    recordLastMessageTime(timestamp);
+    recordLastMessageTime(meta.timestamp);
 
-    std::lock_guard lock(mMessageMutex);
-    ensureMessageDbReadyLocked();
-
-    const std::string compKey = MakeMsgCompositeKey(chatType, peerUid, msgId);
+    std::lock_guard   lock(mMessageMutex);
+    const std::string compKey = MakeMsgCompositeKey(meta.chatType, meta.peerUid, meta.msgId);
     if (const auto it = mByCompositeKey.find(compKey); it != mByCompositeKey.end()) {
-        if (const auto refIt = mByShortId.find(it->second); refIt != mByShortId.end()) {
-            bool updated = false;
-            if (msgSeq != 0 && refIt->second.msgSeq != msgSeq) {
-                refIt->second.msgSeq                                = msgSeq;
-                mBySeqKey[MakeMsgSeqKey(chatType, peerUid, msgSeq)] = it->second;
-                updated                                             = true;
+        auto& existing = it->second;
+        if (meta.msgSeq != 0 && existing.msgSeq != meta.msgSeq) {
+            if (existing.msgSeq != 0) {
+                if (const auto oldSeqIt =
+                            mBySeqKey.find(MakeMsgSeqKey(existing.chatType, existing.peerUid, existing.msgSeq));
+                    oldSeqIt != mBySeqKey.end() && oldSeqIt->second == compKey) {
+                    mBySeqKey.erase(oldSeqIt);
+                }
             }
-            if (msgRandom != 0 && refIt->second.msgRandom == 0) {
-                refIt->second.msgRandom = msgRandom;
-                updated                 = true;
-            }
-            if (groupId != 0 && refIt->second.groupId == 0) {
-                refIt->second.groupId = groupId;
-                updated               = true;
-            }
-            if (senderUin != 0 && refIt->second.senderUin == 0) {
-                refIt->second.senderUin = senderUin;
-                updated                 = true;
-            }
-            if (!senderUid.empty() && refIt->second.senderUid.empty()) {
-                refIt->second.senderUid = std::string{senderUid};
-                updated                 = true;
-            }
-            if (timestamp > 0 && refIt->second.timestamp == 0) {
-                refIt->second.timestamp = timestamp;
-                updated                 = true;
-            }
-            if (const auto posIt = mMessageLruPos.find(it->second); posIt != mMessageLruPos.end()) {
-                mMessageLru.splice(mMessageLru.end(), mMessageLru, posIt->second);
-            }
-            if (updated) {
-                persistMessageLocked(refIt->second);
-            }
+            existing.msgSeq                                             = meta.msgSeq;
+            mBySeqKey[MakeMsgSeqKey(meta.chatType, meta.peerUid, meta.msgSeq)] = compKey;
         }
-        return it->second;
+        if (meta.msgRandom != 0 && existing.msgRandom == 0) {
+            existing.msgRandom = meta.msgRandom;
+        }
+        if (meta.groupId != 0 && existing.groupId == 0) {
+            existing.groupId = meta.groupId;
+        }
+        if (meta.senderUin != 0 && existing.senderUin == 0) {
+            existing.senderUin = meta.senderUin;
+        }
+        if (!meta.senderUid.empty() && existing.senderUid.empty()) {
+            existing.senderUid = std::move(meta.senderUid);
+        }
+        if (meta.timestamp > 0 && existing.timestamp == 0) {
+            existing.timestamp = meta.timestamp;
+        }
+        if (const auto posIt = mMessageLruPos.find(compKey); posIt != mMessageLruPos.end()) {
+            mMessageLru.splice(mMessageLru.end(), mMessageLru, posIt->second);
+        }
+        return;
     }
 
-    if (mMessageLru.size() >= kMaxMessageIndex) {
+    if (mMessageLru.size() >= kMaxMessageCache) {
         evictOldestMessageLocked();
     }
-
-    std::int32_t shortId = ComputeDeterministicMessageId(compKey);
-    while (mByShortId.contains(shortId)) {
-        shortId = StepCollisionProbe(shortId);
+    mMessageLru.push_back(compKey);
+    mMessageLruPos[compKey] = std::prev(mMessageLru.end());
+    if (meta.msgSeq != 0) {
+        mBySeqKey[MakeMsgSeqKey(meta.chatType, meta.peerUid, meta.msgSeq)] = compKey;
     }
-
-    StoredMessageRef ref{
-            .messageId = shortId,
-            .chatType  = chatType,
-            .peerUid   = std::string{peerUid},
-            .groupId   = groupId,
-            .msgId     = std::string{msgId},
-            .msgSeq    = msgSeq,
-            .msgRandom = msgRandom,
-            .senderUin = senderUin,
-            .senderUid = std::string{senderUid},
-            .timestamp = timestamp,
-    };
-    persistMessageLocked(ref);
-    insertMessageInMemoryLocked(std::move(ref));
-    return shortId;
-}
-
-auto NtStore::lookupMessageById(const std::int32_t messageId) const -> std::optional<StoredMessageRef> {
-    std::lock_guard lock(mMessageMutex);
-    ensureMessageDbReadyLocked();
-    if (const auto it = mByShortId.find(messageId); it != mByShortId.end()) {
-        return it->second;
-    }
-    return std::nullopt;
-}
-
-auto NtStore::lookupMessageByRawMsgId(const std::string_view msgId) const -> std::optional<StoredMessageRef> {
-    if (msgId.empty()) {
-        return std::nullopt;
-    }
-    std::lock_guard lock(mMessageMutex);
-    ensureMessageDbReadyLocked();
-    if (const auto it = mByRawMsgId.find(std::string{msgId}); it != mByRawMsgId.end()) {
-        if (const auto refIt = mByShortId.find(it->second); refIt != mByShortId.end()) {
-            return refIt->second;
-        }
-    }
-    return std::nullopt;
+    mByCompositeKey.emplace(compKey, std::move(meta));
 }
 
 auto NtStore::lookupMessageByMsgId(const std::int32_t     chatType,
                                    const std::string_view peerUid,
-                                   const std::string_view msgId) const -> std::optional<StoredMessageRef> {
+                                   const std::string_view msgId) const -> std::optional<CachedMessageMeta> {
+    if (msgId.empty()) {
+        return std::nullopt;
+    }
     std::lock_guard lock(mMessageMutex);
-    ensureMessageDbReadyLocked();
     if (const auto it = mByCompositeKey.find(MakeMsgCompositeKey(chatType, peerUid, msgId));
         it != mByCompositeKey.end()) {
-        if (const auto refIt = mByShortId.find(it->second); refIt != mByShortId.end()) {
-            return refIt->second;
-        }
+        return it->second;
     }
     return std::nullopt;
 }
 
 auto NtStore::lookupMessageBySeq(const std::int32_t     chatType,
                                  const std::string_view peerUid,
-                                 const std::int64_t     msgSeq) const -> std::optional<StoredMessageRef> {
+                                 const std::int64_t     msgSeq) const -> std::optional<CachedMessageMeta> {
+    if (msgSeq == 0) {
+        return std::nullopt;
+    }
     std::lock_guard lock(mMessageMutex);
-    ensureMessageDbReadyLocked();
     if (const auto it = mBySeqKey.find(MakeMsgSeqKey(chatType, peerUid, msgSeq)); it != mBySeqKey.end()) {
-        if (const auto refIt = mByShortId.find(it->second); refIt != mByShortId.end()) {
+        if (const auto refIt = mByCompositeKey.find(it->second); refIt != mByCompositeKey.end()) {
             return refIt->second;
         }
     }
     return std::nullopt;
 }
 
-void NtStore::recordForwardResId(const std::string_view resId, const std::int32_t messageId) {
-    if (resId.empty() || messageId <= 0) {
-        return;
-    }
-    std::lock_guard lock(mMessageMutex);
-    ensureMessageDbReadyLocked();
-    StoredForwardRef fref{.messageId = messageId};
-    if (const auto refIt = mByShortId.find(messageId); refIt != mByShortId.end()) {
-        fref.chatType    = refIt->second.chatType;
-        fref.peerUid     = refIt->second.peerUid;
-        fref.rootMsgId   = refIt->second.msgId;
-        fref.parentMsgId = refIt->second.msgId;
-    }
-    const std::string key{resId};
-    if (!mByForwardResId.contains(key)) {
-        if (mForwardResIdOrder.size() >= kMaxMessageIndex) {
-            mByForwardResId.erase(mForwardResIdOrder.front());
-            mForwardResIdOrder.pop_front();
-        }
-        mForwardResIdOrder.push_back(key);
-    }
-    mByForwardResId[key] = std::move(fref);
-}
-
 void NtStore::recordForwardResId(const std::string_view resId, StoredForwardRef ref) {
     if (resId.empty()) {
         return;
     }
-    std::lock_guard lock(mMessageMutex);
-    ensureMessageDbReadyLocked();
+    std::lock_guard   lock(mMessageMutex);
     const std::string key{resId};
     if (!mByForwardResId.contains(key)) {
-        if (mForwardResIdOrder.size() >= kMaxMessageIndex) {
+        if (mForwardResIdOrder.size() >= kMaxForwardResIdCache) {
             mByForwardResId.erase(mForwardResIdOrder.front());
             mForwardResIdOrder.pop_front();
         }
         mForwardResIdOrder.push_back(key);
     } else {
-        const auto& [chatType, peerUid, rootMsgId, parentMsgId, messageId] = mByForwardResId[key];
+        const auto& [chatType, peerUid, rootMsgId, parentMsgId, senderUid] = mByForwardResId[key];
         if (ref.rootMsgId.empty()) {
             ref.rootMsgId = rootMsgId;
         }
@@ -777,8 +422,8 @@ void NtStore::recordForwardResId(const std::string_view resId, StoredForwardRef 
             ref.peerUid  = peerUid;
             ref.chatType = chatType;
         }
-        if (ref.messageId <= 0) {
-            ref.messageId = messageId;
+        if (ref.senderUid.empty()) {
+            ref.senderUid = senderUid;
         }
     }
     mByForwardResId[key] = std::move(ref);
@@ -789,25 +434,8 @@ auto NtStore::lookupForwardResId(const std::string_view resId) const -> std::opt
         return std::nullopt;
     }
     std::lock_guard lock(mMessageMutex);
-    ensureMessageDbReadyLocked();
     if (const auto it = mByForwardResId.find(std::string{resId}); it != mByForwardResId.end()) {
         return it->second;
-    }
-    return std::nullopt;
-}
-
-auto NtStore::lookupMessageByForwardResId(const std::string_view resId) const -> std::optional<StoredMessageRef> {
-    if (resId.empty()) {
-        return std::nullopt;
-    }
-    std::lock_guard lock(mMessageMutex);
-    ensureMessageDbReadyLocked();
-    if (const auto it = mByForwardResId.find(std::string{resId}); it != mByForwardResId.end()) {
-        if (it->second.messageId > 0) {
-            if (const auto refIt = mByShortId.find(it->second.messageId); refIt != mByShortId.end()) {
-                return refIt->second;
-            }
-        }
     }
     return std::nullopt;
 }
@@ -960,33 +588,6 @@ auto NtStore::lookupMediaElement(const std::string_view rawToken, const std::int
             }
             if (fallback) {
                 return fallback;
-            }
-        }
-    }
-
-    std::int64_t maybeShortId = 0;
-    if (const auto [ptr, ec] = std::from_chars(token.data(), token.data() + token.size(), maybeShortId);
-        ec == std::errc{} && ptr == token.data() + token.size() && maybeShortId > 0 &&
-        maybeShortId <= std::numeric_limits<std::int32_t>::max()) {
-        if (const auto msgRef = lookupMessageById(static_cast<std::int32_t>(maybeShortId))) {
-            std::lock_guard lock(mMediaMutex);
-            if (const auto msgIt = mMediaKeysByMsgId.find(msgRef->msgId); msgIt != mMediaKeysByMsgId.end()) {
-                std::optional<StoredMediaElement> fallback;
-                for (const auto& pk: msgIt->second) {
-                    const auto mIt = mMediaByPrimaryKey.find(pk);
-                    if (mIt == mMediaByPrimaryKey.end()) {
-                        continue;
-                    }
-                    if (preferredElementType != 0 && mIt->second.elementType == preferredElementType) {
-                        return mIt->second;
-                    }
-                    if (!fallback) {
-                        fallback = mIt->second;
-                    }
-                }
-                if (fallback) {
-                    return fallback;
-                }
             }
         }
     }

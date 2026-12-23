@@ -58,8 +58,13 @@ public:
 
     [[nodiscard]] auto getEssenceMessages(std::int64_t groupId) const
             -> Async::Future<std::vector<GroupEssenceMessage>>;
-    [[nodiscard]] auto addEssenceMessage(std::int64_t groupId, std::int32_t messageId) const -> Async::Future<>;
-    [[nodiscard]] auto removeEssenceMessage(std::int64_t groupId, std::int32_t messageId) const -> Async::Future<>;
+    [[nodiscard]] auto addEssenceMessage(std::int64_t groupId, std::string msgId) const -> Async::Future<>;
+    [[nodiscard]] auto removeEssenceMessage(std::int64_t groupId, std::string msgId) const -> Async::Future<>;
+    [[nodiscard]] auto
+    addEssenceMessageBySeq(std::int64_t groupId, std::int64_t msgSeq, std::int64_t msgRandom) const -> Async::Future<>;
+    [[nodiscard]] auto
+    removeEssenceMessageBySeq(std::int64_t groupId, std::int64_t msgSeq, std::int64_t msgRandom) const
+            -> Async::Future<>;
 
     [[nodiscard]] auto getHonorInfo(std::int64_t groupId, std::string type = "all") const
             -> Async::Future<GroupHonorInfo>;

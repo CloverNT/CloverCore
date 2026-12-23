@@ -57,13 +57,8 @@ public:
         return *this;
     }
 
-    auto reply(const std::int32_t messageId) -> MessageBuilder& {
-        mSegments.push_back(ToSegment(ReplySeg{.messageId = messageId}));
-        return *this;
-    }
-
-    auto replyMsgId(std::string msgId, const std::int64_t msgSeq = 0) -> MessageBuilder& {
-        mSegments.push_back(ToSegment(ReplySeg{.messageId = 0, .msgId = std::move(msgId), .msgSeq = msgSeq}));
+    auto reply(std::string msgId, const std::int64_t msgSeq = 0) -> MessageBuilder& {
+        mSegments.push_back(ToSegment(ReplySeg{.msgId = std::move(msgId), .msgSeq = msgSeq}));
         return *this;
     }
 

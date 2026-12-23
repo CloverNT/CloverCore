@@ -125,8 +125,10 @@ MarkGroupNotifySeen(const std::int64_t groupId, const std::string_view seq, cons
 
 [[nodiscard]] inline auto SummarizeSegments(const CloverNT::Event::MessageEvent& ev) -> std::string {
     std::string buf;
-    if (ev.quote && ev.quote->messageId != 0) {
-        buf.append(std::format("[reply:{}] ", ev.quote->messageId));
+    if (ev.quote && !ev.quote->msgId.empty()) {
+        buf.append(std::format("[reply:{}] ", ev.quote->msgId));
+    } else if (ev.quote && ev.quote->msgSeq > 0) {
+        buf.append(std::format("[reply:#{}] ", ev.quote->msgSeq));
     }
     for (const auto& seg: ev.segments) {
         seg.visit([&]<class SegT>(const SegT& s) {
@@ -137,10 +139,12 @@ MarkGroupNotifySeen(const std::int64_t groupId, const std::string_view seq, cons
             } else if constexpr (std::same_as<SegT, CloverNT::Nt::AtSeg>) {
                 buf.append(std::format("[@{}]", s.uin));
             } else if constexpr (std::same_as<SegT, CloverNT::Nt::ReplySeg>) {
-                if (s.messageId > 0) {
-                    buf.append(std::format("[reply:{}]", s.messageId));
-                } else {
+                if (!s.msgId.empty()) {
                     buf.append(std::format("[reply:{}]", s.msgId));
+                } else if (s.msgSeq > 0) {
+                    buf.append(std::format("[reply:#{}]", s.msgSeq));
+                } else {
+                    buf.append("[reply]");
                 }
             } else if constexpr (std::same_as<SegT, CloverNT::Nt::FaceSeg>) {
                 buf.append(std::format("[face:{}]", s.id));
@@ -178,35 +182,35 @@ void LogRoutedEvent(const typename Topic::Payload& ev) {
                              FmtGroupTag(ev.groupName, ev.groupId),
                              sender,
                              SummarizeSegments(ev),
-                             ev.messageId);
+                             ev.msgId);
         } else {
             const auto tag =
                     ev.chatType == static_cast<std::int32_t>(CloverNT::Nt::ChatType::Temp) ? "Temp" : "Private";
-            MsgLogger().info("[{}: {}] -> {} ({})", tag, sender, SummarizeSegments(ev), ev.messageId);
+            MsgLogger().info("[{}: {}] -> {} ({})", tag, sender, SummarizeSegments(ev), ev.msgId);
         }
     } else if constexpr (std::same_as<Topic, Evs::MessageSent>) {
         if (ev.chatType == static_cast<std::int32_t>(CloverNT::Nt::ChatType::Group)) {
-            MsgLogger().info(
-                    "{} <- {} ({})", FmtGroupTag(ev.groupName, ev.groupId), SummarizeSegments(ev), ev.messageId);
+            MsgLogger().info("{} <- {} ({})", FmtGroupTag(ev.groupName, ev.groupId), SummarizeSegments(ev), ev.msgId);
         } else {
             const auto tag =
                     ev.chatType == static_cast<std::int32_t>(CloverNT::Nt::ChatType::Temp) ? "Temp" : "Private";
             const auto peer = FmtNamedId(ev.groupName, ev.peerUin > 0 ? ev.peerUin : ev.senderUin);
-            MsgLogger().info("[{}: {}] <- {} ({})", tag, peer, SummarizeSegments(ev), ev.messageId);
+            MsgLogger().info("[{}: {}] <- {} ({})", tag, peer, SummarizeSegments(ev), ev.msgId);
         }
     } else if constexpr (std::same_as<Topic, Evs::MessageRecalled>) {
+        const auto idLabel = !ev.msgId.empty() ? ev.msgId : ("#" + std::to_string(ev.msgSeq));
         if (ev.chatType == static_cast<std::int32_t>(CloverNT::Nt::ChatType::Group) || ev.groupId > 0) {
             if (ev.operatorUin > 0 && ev.operatorUin != ev.senderUin) {
                 NoticeLogger().info("[Group: {}] Recall: {} (by {}, id={})",
                                     ev.groupId,
                                     ev.senderUin,
                                     ev.operatorUin,
-                                    ev.messageId);
+                                    idLabel);
             } else {
-                NoticeLogger().info("[Group: {}] Recall: {} (id={})", ev.groupId, ev.senderUin, ev.messageId);
+                NoticeLogger().info("[Group: {}] Recall: {} (id={})", ev.groupId, ev.senderUin, idLabel);
             }
         } else {
-            NoticeLogger().info("[Private: {}] Recall (id={})", ev.senderUin, ev.messageId);
+            NoticeLogger().info("[Private: {}] Recall (id={})", ev.senderUin, idLabel);
         }
     } else if constexpr (std::same_as<Topic, Evs::GroupMemberIncrease>) {
         if (ev.operatorUin > 0) {
@@ -244,14 +248,14 @@ void LogRoutedEvent(const typename Topic::Payload& ev) {
         NoticeLogger().info("[Group: {}] Title: {} -> \"{}\"", ev.groupId, ev.userUin, SanitizeEventText(ev.title, 48));
     } else if constexpr (std::same_as<Topic, Evs::GroupEssenceChange>) {
         NoticeLogger().info(
-                "[Group: {}] Essence: {}{} (by {})", ev.groupId, ev.added ? '+' : '-', ev.messageId, ev.operatorUin);
+                "[Group: {}] Essence: {}#{} (by {})", ev.groupId, ev.added ? '+' : '-', ev.msgSeq, ev.operatorUin);
     } else if constexpr (std::same_as<Topic, Evs::GroupReaction>) {
         NoticeLogger().info("[Group: {}] Reaction: {} {}[{}] (id={})",
                             ev.groupId,
                             ev.operatorUin,
                             ev.added ? '+' : '-',
                             ev.emojiId,
-                            ev.messageId);
+                            ev.msgId);
     } else if constexpr (std::same_as<Topic, Evs::GroupPoke>) {
         NoticeLogger().info("[Group: {}] Poke: {} -> {}", ev.groupId, ev.senderUin, ev.targetUin);
     } else if constexpr (std::same_as<Topic, Evs::FriendPoke>) {

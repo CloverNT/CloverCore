@@ -234,17 +234,40 @@ void testNtStoreMediaIndexAndSnapshots() {
     store.recordUidUin("u_alice", 100001);
     store.recordUidUin("u_admin", 100002);
 
-    const auto id1 = store.internMessage(2, "987654", 987654, "7400000001", 8801, 42, 100001, "u_alice", 1700000000);
-    const auto id2 = store.internMessage(2, "987654", 987654, "7400000001", 8801, 42, 100001, "u_alice", 1700000000);
-    CHECK(id1 == id2 && id1 >= 1000000);
+    store.cacheMessage(CachedMessageMeta{
+            .chatType  = 2,
+            .peerUid   = "987654",
+            .groupId   = 987654,
+            .msgId     = "7400000001",
+            .msgSeq    = 8801,
+            .msgRandom = 42,
+            .senderUin = 100001,
+            .senderUid = "u_alice",
+            .timestamp = 1700000000,
+    });
+    const auto byMsgId = store.lookupMessageByMsgId(2, "987654", "7400000001");
+    CHECK(byMsgId.has_value() && byMsgId->msgSeq == 8801 && byMsgId->msgRandom == 42 && byMsgId->senderUin == 100001);
+    const auto bySeq = store.lookupMessageBySeq(2, "987654", 8801);
+    CHECK(bySeq.has_value() && bySeq->msgId == "7400000001" && bySeq->groupId == 987654);
 
     store.reset();
+    CHECK(!store.lookupMessageByMsgId(2, "987654", "7400000001").has_value());
+    CHECK(!store.lookupMessageBySeq(2, "987654", 8801).has_value());
     store.setSelfAccount(123456789, "u_self_uid", "CloverBot", true);
     store.recordUidUin("u_alice", 100001);
     store.recordUidUin("u_admin", 100002);
-    const auto idAfterReset =
-            store.internMessage(2, "987654", 987654, "7400000001", 8801, 42, 100001, "u_alice", 1700000000);
-    CHECK(idAfterReset == id1);
+    store.cacheMessage(CachedMessageMeta{
+            .chatType  = 2,
+            .peerUid   = "987654",
+            .groupId   = 987654,
+            .msgId     = "7400000001",
+            .msgSeq    = 8801,
+            .msgRandom = 42,
+            .senderUin = 100001,
+            .senderUid = "u_alice",
+            .timestamp = 1700000000,
+    });
+    CHECK(store.lookupMessageByMsgId(2, "987654", "7400000001").has_value());
 
     store.recordMediaElement(StoredMediaElement{
             .chatType    = 2,
@@ -301,9 +324,17 @@ void testNtStoreMediaIndexAndSnapshots() {
     store.setGuildSelfTinyId("1441152180000001");
     CHECK(store.getGuildSelfTinyId() == "1441152180000001");
 
-    store.recordForwardResId("resid_multi_99", id1);
-    const auto fwdRef = store.lookupMessageByForwardResId("resid_multi_99");
-    CHECK(fwdRef.has_value() && fwdRef->msgId == "7400000001" && fwdRef->groupId == 987654);
+    store.recordForwardResId("resid_multi_99",
+                             StoredForwardRef{
+                                     .chatType    = 2,
+                                     .peerUid     = "987654",
+                                     .rootMsgId   = "7400000001",
+                                     .parentMsgId = "7400000001",
+                                     .senderUid   = "u_alice",
+                             });
+    const auto fwdRef = store.lookupForwardResId("resid_multi_99");
+    CHECK(fwdRef.has_value() && fwdRef->rootMsgId == "7400000001" && fwdRef->peerUid == "987654" &&
+           fwdRef->senderUid == "u_alice");
 
     store.upsertGroup(Nt::GroupInfo{
             .groupId        = 987654,
@@ -338,7 +369,7 @@ void testNtStoreMediaIndexAndSnapshots() {
 
 void testMessageBuilderAndDomainServices() {
     auto       msg  = Nt::MessageBuilder{}
-                              .reply(42)
+                              .reply("7400000042", 88)
                               .at(100001, "Alice")
                               .text(" Hello CloverNT! ")
                               .face(14)
@@ -355,7 +386,8 @@ void testMessageBuilderAndDomainServices() {
                     .segments   = Nt::MessageBuilder{}.text("Node 1").build(),
             },
             Nt::ForwardNode{
-                    .messageId = 42,
+                    .peer  = Nt::Peer::groupPeer("987654"),
+                    .msgId = "7400000042",
             },
     };
     const auto jsonStr  = Nt::EncodeForwardNodesJson(nodes);
@@ -364,6 +396,8 @@ void testMessageBuilderAndDomainServices() {
     CHECK(unpacked[0].segments.size() == 1);
     CHECK(unpacked[0].segments[0].is<Nt::TextSeg>());
     CHECK(unpacked[0].segments[0].as<Nt::TextSeg>().text == "Node 1");
+    CHECK(unpacked[1].msgId == "7400000042");
+    CHECK(unpacked[1].peer.has_value() && unpacked[1].peer->chatType == 2 && unpacked[1].peer->peerUid == "987654");
 
     static_assert(std::tuple_size_v<Event::Events::All> >= 44);
     static_assert(Reflect::ReflectedAggregate<Event::MessageEvent>);
@@ -383,7 +417,7 @@ void TestMessageSegmentVariantAndProtoCodec() {
             Nt::ToSegment(Nt::MarketFaceSeg{
                     .emojiId = "aabbcc", .emojiPackageId = 42, .key = "k1", .summary = "sticker", .width = 200, .height = 200}),
             Nt::ToSegment(Nt::ReplySeg{
-                    .messageId = 7, .msgId = "999", .msgSeq = 55, .senderUin = 10002, .senderUid = "u_2", .text = "hi"}),
+                    .msgId = "999", .msgSeq = 55, .senderUin = 10002, .senderUid = "u_2", .text = "hi"}),
             Nt::ToSegment(Nt::ImageSeg{
                     .file = "a.png", .url = "https://x/a.png", .width = 640, .height = 480, .size = 1234, .subType = 1, .summary = "[pic]"}),
             Nt::ToSegment(Nt::VoiceSeg{.file = "v.silk", .duration = 12, .size = 2048, .magic = true}),

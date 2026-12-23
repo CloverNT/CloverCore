@@ -86,7 +86,6 @@ struct GroupAnnouncementInfo {
 
 struct GroupEssenceMessage {
     std::int64_t groupId{};
-    std::int32_t messageId{};
     std::string  msgId;
     std::int64_t msgSeq{};
     std::int64_t msgRandom{};

@@ -69,7 +69,6 @@ namespace {
                         const auto origUid = ToUtf8(isolate, GetProperty(ctx, revObj, "origMsgSenderUid"));
                         const auto wording = ToUtf8(isolate, GetProperty(ctx, revObj, "wording"));
                         (void) EmitNtEvent<Event::Events::MessageRecalled>(Event::MessageRecalledEvent{
-                                .messageId   = hydrated.messageId,
                                 .msgId       = hydrated.msgId,
                                 .msgSeq      = hydrated.msgSeq,
                                 .chatType    = hydrated.chatType,
@@ -247,17 +246,14 @@ namespace {
                         const auto   essSeq    = ToInt64(ctx, GetProperty(ctx, essObj, "msgSeq"), 0);
                         const auto   opUin     = ToInt64(ctx, GetProperty(ctx, essObj, "tinyId"), 0);
                         const bool   added     = ToInt32(ctx, GetProperty(ctx, essObj, "isSetEssence"), 1) != 0;
-                        std::int32_t shortId   = 0;
                         std::int64_t senderUin = 0;
                         if (essSeq > 0) {
                             if (const auto ref = NtStore::instance().lookupMessageBySeq(2, hydrated.peerUid, essSeq)) {
-                                shortId   = ref->messageId;
                                 senderUin = ref->senderUin;
                             }
                         }
                         (void) EmitNtEvent<Event::Events::GroupEssenceChange>(Event::GroupEssenceChangeEvent{
                                 .groupId     = hydrated.groupId,
-                                .messageId   = shortId,
                                 .msgSeq      = essSeq,
                                 .senderUin   = senderUin,
                                 .operatorUin = opUin,
@@ -347,16 +343,8 @@ namespace {
                                     }
                                 }
                             }
-                            std::int32_t shortId = 0;
-                            if (essSeq > 0) {
-                                if (const auto ref =
-                                            NtStore::instance().lookupMessageBySeq(2, hydrated.peerUid, essSeq)) {
-                                    shortId = ref->messageId;
-                                }
-                            }
                             (void) EmitNtEvent<Event::Events::GroupEssenceChange>(Event::GroupEssenceChangeEvent{
                                     .groupId     = hydrated.groupId,
-                                    .messageId   = shortId,
                                     .msgSeq      = essSeq,
                                     .senderUin   = uins.size() >= 2 ? uins[1] : 0,
                                     .operatorUin = !uins.empty() ? uins[0] : 0,
@@ -490,24 +478,76 @@ void OnMsgRecallCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
             groupId = std::stoll(peerUid);
         } catch (...) {}
     }
-    const auto senderUid = stored ? stored->senderUid : std::string{};
-    const auto senderUin = stored          ? stored->senderUin
-                           : chatType == 1 ? ResolveUinFromKernelSync(isolate, ctx, peerUid)
-                                           : 0;
-    (void) EmitNtEvent<Event::Events::MessageRecalled>(Event::MessageRecalledEvent{
-            .messageId   = stored ? stored->messageId : 0,
-            .msgId       = msgId,
-            .msgSeq      = seq,
-            .chatType    = chatType,
-            .peerUid     = peerUid,
-            .groupId     = groupId,
-            .senderUin   = senderUin,
-            .senderUid   = senderUid,
-            .operatorUin = 0,
-            .operatorUid = {},
-            .timestamp   = NowUnixSeconds(),
-            .wording     = {},
-    });
+    const auto now = NowUnixSeconds();
+    const auto fallbackSenderUin = stored          ? stored->senderUin
+                                   : chatType == 1 ? ResolveUinFromKernelSync(isolate, ctx, peerUid)
+                                                   : 0;
+    auto emitRecall = [chatType, peerUid, seq, groupId, now](std::string  resolvedMsgId,
+                                                             std::int64_t resolvedSenderUin,
+                                                             std::string  resolvedSenderUid) {
+        (void) EmitNtEvent<Event::Events::MessageRecalled>(Event::MessageRecalledEvent{
+                .msgId       = std::move(resolvedMsgId),
+                .msgSeq      = seq,
+                .chatType    = chatType,
+                .peerUid     = peerUid,
+                .groupId     = groupId,
+                .senderUin   = resolvedSenderUin,
+                .senderUid   = std::move(resolvedSenderUid),
+                .operatorUin = 0,
+                .operatorUid = {},
+                .timestamp   = now,
+                .wording     = {},
+        });
+    };
+
+    if (stored) {
+        emitRecall(msgId, fallbackSenderUin, stored->senderUid);
+        return;
+    }
+
+    const auto msgSvc = NtSessionBridge::instance().getService(isolate, ctx, "getMsgService");
+    if (msgSvc.IsEmpty()) {
+        emitRecall({}, fallbackSenderUin, {});
+        return;
+    }
+    const auto v8Peer = v8::Object::New(isolate);
+    SetPropertyInt(ctx, v8Peer, "chatType", chatType);
+    SetPropertyStr(ctx, v8Peer, "peerUid", peerUid);
+    SetPropertyStr(ctx, v8Peer, "guildId", "");
+    v8::Local<v8::Value> args[2] = {v8Peer, V8Str(isolate, std::to_string(seq))};
+    auto                 qRes    = CallMethod(ctx, msgSvc, "getSingleMsg", args);
+    if (!qRes) {
+        emitRecall({}, fallbackSenderUin, {});
+        return;
+    }
+    AttachV8PromiseContinuation(
+            isolate,
+            ctx,
+            *qRes,
+            [isolate, emitRecall, fallbackSenderUin](const v8::Local<v8::Context> c,
+                                                     const v8::Local<v8::Value>   v) mutable {
+                if (!v.IsEmpty() && v->IsObject()) {
+                    const auto listVal = GetProperty(c, v.As<v8::Object>(), "msgList");
+                    if (!listVal.IsEmpty() && listVal->IsArray()) {
+                        const auto arr = listVal.As<v8::Array>();
+                        if (arr->Length() > 0) {
+                            v8::Local<v8::Value> elem;
+                            if (arr->Get(c, 0).ToLocal(&elem) && elem->IsObject()) {
+                                const auto rec = Codec::HydrateMessageRecord(
+                                        isolate, c, elem.As<v8::Object>(), /*seedEmojiLikes=*/false);
+                                emitRecall(rec.msgId,
+                                           rec.senderUin > 0 ? rec.senderUin : fallbackSenderUin,
+                                           rec.senderUid);
+                                return;
+                            }
+                        }
+                    }
+                }
+                emitRecall({}, fallbackSenderUin, {});
+            },
+            [emitRecall, fallbackSenderUin](const std::string&) mutable {
+                emitRecall({}, fallbackSenderUin, {});
+            });
 }
 
 void OnInputStatusPushCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
@@ -740,7 +780,6 @@ void OnMsgInfoListUpdateCallback(const v8::FunctionCallbackInfo<v8::Value>& info
                     for (const auto& [emojiId, emojiType, count, added]: diffs) {
                         (void) EmitNtEvent<Event::Events::GroupReaction>(Event::GroupReactionEvent{
                                 .groupId     = hydrated.groupId,
-                                .messageId   = hydrated.messageId,
                                 .msgId       = msgId,
                                 .msgSeq      = hydrated.msgSeq,
                                 .operatorUin = 0,

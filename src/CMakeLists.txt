@@ -153,7 +153,6 @@ clover_add_module(CloverNtProtocol
         CloverUtils
         PRIVATE_DEPS
         nlohmann_json::nlohmann_json
-        CloverNT::Sqlite3
 )
 
 clover_add_module(CloverNtRuntime

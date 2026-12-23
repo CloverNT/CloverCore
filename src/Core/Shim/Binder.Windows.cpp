@@ -1,8 +1,10 @@
+#include <CloverNT/API/HostEnv.hpp>
 #include <CloverNT/API/Logger.hpp>
 #include <CloverNT/API/Shim/Shim.hpp>
+#include <CloverNT/Core/Shim/Internal.hpp>
 #include <CloverNT/Core/Utils/CoreLogger.hpp>
 #include <CloverNT/Core/Utils/System.hpp>
-#include <CloverNT/Core/Shim/Internal.hpp>
+#include <CloverNT/Runtime/Kernel.h>
 
 #include <Mortis/Process.hpp>
 
@@ -117,7 +119,17 @@ auto BindPlatformModule(ModuleHandle module, CloverNT::Shim::BindOptions const& 
                 continue;
             }
 
-            if (const HMODULE hostDll = GetModuleHandleA(dllName); hostDll != nullptr && desc->ModuleHandleRVA != 0) {
+            HMODULE hostDll = nullptr;
+            {
+                using ModuleBaseFn = CloverAddress(CloverNT_KERNEL_CALL*)(const char*);
+                if (const auto fn = reinterpret_cast<ModuleBaseFn>(Host::ResolveHostSymbol("CloverModuleBase"));
+                    fn != nullptr) {
+                    hostDll = reinterpret_cast<HMODULE>(fn(dllName));
+                } else {
+                    hostDll = GetModuleHandleA(dllName);
+                }
+            }
+            if (hostDll != nullptr && desc->ModuleHandleRVA != 0) {
                 if (auto* const modSlot = reinterpret_cast<HMODULE*>(toVa(desc->ModuleHandleRVA));
                     modSlot != nullptr && *modSlot == nullptr) {
                     (void) WriteSlotPointer(reinterpret_cast<ULONG_PTR*>(modSlot), hostDll);

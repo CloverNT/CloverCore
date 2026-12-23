@@ -41,8 +41,7 @@ auto MessageService::forwardMessageWithComment(Peer                     srcPeer,
     }
 
     std::map<std::string, std::string> mdMap;
-    for (auto& id: msgIds) {
-        id = ResolveRawMsgId(srcPeer, id);
+    for (const auto& id: msgIds) {
         if (auto rec = co_await getMessage(srcPeer, id); rec && *rec) {
             for (const auto& s: (*rec)->segments) {
                 if (const auto* md = s.asIf<MarkdownSeg>(); md != nullptr && !md->content.empty()) {
@@ -162,20 +161,9 @@ auto MessageService::sendForwardNodes(Peer                     peer,
     std::map<std::string, std::string>               markdownMap;
     nativeItems.reserve(nodes.size());
 
-    for (auto& [senderUin, senderUid, senderName, timestamp, messageId, msgId, segments]: nodes) {
-        std::string resolvedMsgId = msgId;
-        Peer        nodePeer      = peer;
-        if (messageId != 0) {
-            if (const auto stored = NtStore::instance().lookupMessageById(messageId)) {
-                resolvedMsgId = stored->msgId;
-                nodePeer      = Peer{.chatType = stored->chatType, .peerUid = stored->peerUid};
-            }
-        } else if (!msgId.empty()) {
-            if (const auto storedRaw = NtStore::instance().lookupMessageByRawMsgId(msgId)) {
-                resolvedMsgId = storedRaw->msgId;
-                nodePeer      = Peer{.chatType = storedRaw->chatType, .peerUid = storedRaw->peerUid};
-            }
-        }
+    for (auto& [senderUin, senderUid, senderName, timestamp, nodePeerOpt, msgId, segments]: nodes) {
+        const std::string& resolvedMsgId = msgId;
+        const Peer         nodePeer      = nodePeerOpt.value_or(peer);
         if (resolvedMsgId.empty()) {
             allNativeRefs = false;
             continue;
@@ -267,15 +255,22 @@ auto MessageService::sendForwardNodes(Peer                     peer,
                                     if (evRes) {
                                         auto fwdId = ExtractForwardResIdFromRecord(*evRes);
                                         if (!fwdId.empty()) {
-                                            NtStore::instance().recordForwardResId(fwdId, evRes->messageId);
+                                            NtStore::instance().recordForwardResId(
+                                                    fwdId,
+                                                    StoredForwardRef{
+                                                            .chatType    = dst.chatType,
+                                                            .peerUid     = dst.peerUid,
+                                                            .rootMsgId   = evRes->msgId,
+                                                            .parentMsgId = evRes->msgId,
+                                                            .senderUid   = evRes->senderUid,
+                                                    });
                                         }
                                         p.resolve(SendMessageResult{
-                                                .messageId = evRes->messageId,
-                                                .msgId     = evRes->msgId,
-                                                .msgSeq    = evRes->msgSeq,
-                                                .timestamp = evRes->timestamp > 0 ? evRes->timestamp : NowUnixSeconds(),
-                                                .chatType  = dst.chatType,
-                                                .peerUid   = dst.peerUid,
+                                                .msgId        = evRes->msgId,
+                                                .msgSeq       = evRes->msgSeq,
+                                                .timestamp    = evRes->timestamp > 0 ? evRes->timestamp : NowUnixSeconds(),
+                                                .chatType     = dst.chatType,
+                                                .peerUid      = dst.peerUid,
                                                 .forwardResId = std::move(fwdId),
                                         });
                                     } else {
@@ -337,31 +332,7 @@ auto MessageService::getForwardMessages(std::string resId) const -> Async::Futur
                 MakeError(ErrorCategory::Plugin, CommonErrorCode::InvalidArgument, "resId cannot be empty"));
     }
 
-    std::optional<StoredForwardRef> fwdRef = NtStore::instance().lookupForwardResId(resId);
-    if (!fwdRef) {
-        if (const auto byRaw = NtStore::instance().lookupMessageByRawMsgId(resId)) {
-            fwdRef = StoredForwardRef{
-                    .chatType    = byRaw->chatType,
-                    .peerUid     = byRaw->peerUid,
-                    .rootMsgId   = byRaw->msgId,
-                    .parentMsgId = byRaw->msgId,
-                    .messageId   = byRaw->messageId,
-            };
-        } else {
-            std::int64_t maybeShort = 0;
-            if (IsPositiveNumericId(resId, &maybeShort) && maybeShort <= std::numeric_limits<std::int32_t>::max()) {
-                if (const auto byId = NtStore::instance().lookupMessageById(static_cast<std::int32_t>(maybeShort))) {
-                    fwdRef = StoredForwardRef{
-                            .chatType    = byId->chatType,
-                            .peerUid     = byId->peerUid,
-                            .rootMsgId   = byId->msgId,
-                            .parentMsgId = byId->msgId,
-                            .messageId   = byId->messageId,
-                    };
-                }
-            }
-        }
-    }
+    const std::optional<StoredForwardRef> fwdRef = NtStore::instance().lookupForwardResId(resId);
 
     if (fwdRef && !fwdRef->peerUid.empty() && IsPositiveNumericId(fwdRef->rootMsgId)) {
         const std::string parentId = IsPositiveNumericId(fwdRef->parentMsgId) ? fwdRef->parentMsgId : fwdRef->rootMsgId;
@@ -389,7 +360,7 @@ auto MessageService::getForwardMessages(std::string resId) const -> Async::Futur
                                                                        .peerUid     = contact.peerUid,
                                                                        .rootMsgId   = fwdRef->rootMsgId,
                                                                        .parentMsgId = rec.msgId,
-                                                                       .messageId   = rec.messageId,
+                                                                       .senderUid   = rec.senderUid,
                                                                });
                     }
                 }
@@ -406,8 +377,7 @@ auto MessageService::getForwardMessages(std::string resId) const -> Async::Futur
 }
 
 auto MessageService::fetchLongMsg(Peer peer, std::string msgId) const -> Async::Future<> {
-    peer  = SanitizePeerForContact(std::move(peer));
-    msgId = ResolveRawMsgId(peer, msgId);
+    peer = SanitizePeerForContact(std::move(peer));
     return CallKernelVoid("MsgService",
                           "fetchLongMsgWithCb",
                           [peer = std::move(peer), msgId = std::move(msgId)](v8::Isolate*                       iso,

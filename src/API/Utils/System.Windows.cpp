@@ -155,6 +155,10 @@ auto GetModuleHandleOf(const void* address) noexcept -> ModuleHandle {
     if (address == nullptr) {
         return nullptr;
     }
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (VirtualQuery(address, &mbi, sizeof(mbi)) != 0 && mbi.Type == MEM_IMAGE && mbi.AllocationBase != nullptr) {
+        return mbi.AllocationBase;
+    }
     HMODULE module = nullptr;
     return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                                 static_cast<LPCWSTR>(address),

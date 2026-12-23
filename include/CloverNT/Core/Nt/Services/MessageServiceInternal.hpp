@@ -62,25 +62,6 @@ namespace CloverNT::Core::Nt::MessageDetail {
     return true;
 }
 
-[[nodiscard]] inline auto ResolveRawMsgId(const CloverNT::Nt::Peer& peer, const std::string_view idOrShort) -> std::string {
-    if (idOrShort.empty() || idOrShort == "0") {
-        return std::string{idOrShort};
-    }
-    if (const auto byPeer = NtStore::instance().lookupMessageByMsgId(peer.chatType, peer.peerUid, idOrShort)) {
-        return byPeer->msgId;
-    }
-    if (const auto byRaw = NtStore::instance().lookupMessageByRawMsgId(idOrShort)) {
-        return byRaw->msgId;
-    }
-    std::int64_t maybeShort = 0;
-    if (IsPositiveNumericId(idOrShort, &maybeShort) && maybeShort <= std::numeric_limits<std::int32_t>::max()) {
-        if (const auto byId = NtStore::instance().lookupMessageById(static_cast<std::int32_t>(maybeShort))) {
-            return byId->msgId;
-        }
-    }
-    return std::string{idOrShort};
-}
-
 [[nodiscard]] inline auto ExtractForwardResIdFromArk(const std::string_view arkJson) -> std::string {
     if (arkJson.empty()) {
         return {};
@@ -424,8 +405,7 @@ struct AnchorOrderParam {
     if (anchorMsgId.empty() || anchorMsgId == "0") {
         co_return AnchorOrderParam{};
     }
-    const auto rawId = ResolveRawMsgId(peer, anchorMsgId);
-    if (const auto stored = NtStore::instance().lookupMessageByMsgId(peer.chatType, peer.peerUid, rawId);
+    if (const auto stored = NtStore::instance().lookupMessageByMsgId(peer.chatType, peer.peerUid, anchorMsgId);
         stored && stored->timestamp > 0) {
         co_return AnchorOrderParam{
                 .msgId   = stored->msgId,
@@ -433,7 +413,8 @@ struct AnchorOrderParam {
                 .msgSeq  = std::to_string(stored->msgSeq),
         };
     }
-    if (auto fetched = co_await CloverNT::Nt::Client().message().getMessage(peer, rawId); fetched && *fetched) {
+    if (auto fetched = co_await CloverNT::Nt::Client().message().getMessage(peer, std::string{anchorMsgId});
+        fetched && *fetched) {
         co_return AnchorOrderParam{
                 .msgId   = (*fetched)->msgId,
                 .msgTime = std::to_string((*fetched)->timestamp),

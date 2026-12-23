@@ -1,8 +1,10 @@
+#include <CloverNT/API/HostEnv.hpp>
 #include <CloverNT/API/Logger.hpp>
 #include <CloverNT/API/Shim/Shim.hpp>
 #include <CloverNT/API/Utils/String.hpp>
 #include <CloverNT/Core/Shim/Internal.hpp>
 #include <CloverNT/Core/Utils/CoreLogger.hpp>
+#include <CloverNT/Runtime/Kernel.h>
 
 #include <Mortis/Process.hpp>
 
@@ -15,6 +17,7 @@
 #include <cstdlib>
 #include <format>
 #include <mutex>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <string>
@@ -520,6 +523,41 @@ namespace {
         bool operator==(const IndexedModuleStamp&) const noexcept = default;
     };
 
+    struct PreparedExport {
+        std::string raw;
+        std::string readable;
+        std::string canonical;
+        void*       address{};
+    };
+
+    struct PreparedModuleExports {
+        std::string                 key;
+        IndexedModuleStamp          stamp;
+        std::vector<PreparedExport> exports;
+    };
+
+    [[nodiscard]] auto FindHostModule(const std::string_view moduleQuery) -> std::optional<Mortis::Module> {
+#if defined(CloverNT_SYSTEM_WINDOWS)
+        using ModuleBaseFn = CloverAddress(CloverNT_KERNEL_CALL*)(const char*);
+        using ModuleSizeFn = std::size_t(CloverNT_KERNEL_CALL*)(const char*);
+        const auto baseFn  = reinterpret_cast<ModuleBaseFn>(Host::ResolveHostSymbol("CloverModuleBase"));
+        const auto sizeFn  = reinterpret_cast<ModuleSizeFn>(Host::ResolveHostSymbol("CloverModuleSize"));
+        if (baseFn != nullptr && sizeFn != nullptr) {
+            const std::string query(moduleQuery);
+            const auto        base = baseFn(query.c_str());
+            if (base == 0) {
+                return std::nullopt;
+            }
+            const auto size = sizeFn(query.c_str());
+            if (size == 0) {
+                return std::nullopt;
+            }
+            return Mortis::Module(query.empty() ? std::string("<main>") : query, base, size);
+        }
+#endif
+        return Mortis::Process::FindModule(moduleQuery);
+    }
+
     struct RegistryState {
         std::mutex                                         mutex;
         std::once_flag                                     builtinRulesOnce;
@@ -534,20 +572,20 @@ namespace {
         Utils::StringMap<std::vector<AdapterEntry>>        adaptersByFrom;
         Utils::StringMap<CloverNT::Shim::ResolutionResult> adapterCache;
 
-        void insertExportLocked(const std::string_view rawSym, void* const address, const bool synthetic) {
-            if (rawSym.empty() || address == nullptr) {
+        void commitExportLocked(std::string raw,
+                                std::string readable,
+                                std::string canonical,
+                                void* const address,
+                                const bool  synthetic) {
+            if (raw.empty() || address == nullptr) {
                 return;
             }
-            const std::string raw(rawSym);
-            std::string       readable  = CloverNT::Shim::Demangle(rawSym);
-            const std::string canonical = CloverNT::Shim::Canonicalize(rawSym);
-
             if (synthetic) {
                 syntheticRaw[raw] = address;
                 if (!canonical.empty()) {
                     syntheticCanonical[canonical] = ExportRecord{
                             .address   = address,
-                            .rawSymbol = raw,
+                            .rawSymbol = std::move(raw),
                             .canonical = canonical,
                             .readable  = std::move(readable),
                     };
@@ -558,6 +596,7 @@ namespace {
 
             rawExports.insert_or_assign(raw, address);
             if (!canonical.empty()) {
+                const std::string qual{ExtractQualifiedName(canonical)};
                 auto [it, inserted] = canonicalExports.insert_or_assign(canonical,
                                                                         ExportRecord{
                                                                                 .address   = address,
@@ -565,46 +604,100 @@ namespace {
                                                                                 .canonical = canonical,
                                                                                 .readable  = readable,
                                                                         });
-                if (inserted) {
-                    if (const auto qual = ExtractQualifiedName(canonical); !qual.empty()) {
-                        overloadsByQualName[std::string(qual)].push_back(readable.empty() ? raw : readable);
+                if (inserted && !qual.empty()) {
+                    overloadsByQualName[qual].push_back(readable.empty() ? std::move(raw) : std::move(readable));
+                }
+            }
+        }
+
+        void insertExportLocked(const std::string_view rawSym, void* const address, const bool synthetic) {
+            if (rawSym.empty() || address == nullptr) {
+                return;
+            }
+            std::string raw(rawSym);
+            std::string readable  = CloverNT::Shim::Demangle(rawSym);
+            std::string canonical = CloverNT::Shim::Canonicalize(rawSym);
+            commitExportLocked(std::move(raw), std::move(readable), std::move(canonical), address, synthetic);
+        }
+
+        void refreshHostExports(const bool onlyIfUnindexed) {
+            if (onlyIfUnindexed) {
+                std::lock_guard lock(mutex);
+                if (exportsIndexed) {
+                    return;
+                }
+            }
+
+            std::vector<std::pair<std::string, Mortis::Module>> candidates;
+            const auto                                          collect = [&](const std::string_view moduleQuery) {
+                if (auto mod = FindHostModule(moduleQuery); mod) {
+                    std::string key = mod->name().empty() ? std::string("<main>") : mod->name();
+                    candidates.emplace_back(std::move(key), std::move(*mod));
+                }
+            };
+#if defined(CloverNT_SYSTEM_WINDOWS)
+            collect("QQNT.dll");
+            collect(""); // Main executable (QQ.exe -> uv_* exports)
+#elif defined(CloverNT_SYSTEM_MACOS)
+            collect("QQNT");
+            collect("Electron Framework");
+            collect(""); // Main executable (QQ)
+#else
+            collect(""); // Main executable (qq -> v8/node/uv exports)
+#endif
+
+            std::vector<std::pair<std::string, Mortis::Module>> pending;
+            {
+                std::lock_guard lock(mutex);
+                if (onlyIfUnindexed && exportsIndexed) {
+                    return;
+                }
+                for (auto& [key, mod]: candidates) {
+                    const IndexedModuleStamp stamp{.base = mod.base(), .size = mod.size()};
+                    if (const auto it = indexedModules.find(key); it == indexedModules.end() || it->second != stamp) {
+                        pending.emplace_back(std::move(key), std::move(mod));
                     }
                 }
-            }
-        }
-
-        bool indexModuleIfChangedLocked(const std::string_view moduleQuery) {
-            const auto mod = Mortis::Process::FindModule(moduleQuery);
-            if (!mod) {
-                return false;
-            }
-            const IndexedModuleStamp stamp{.base = mod->base(), .size = mod->size()};
-            const std::string        key = mod->name().empty() ? std::string("<main>") : mod->name();
-            if (const auto it = indexedModules.find(key); it != indexedModules.end() && it->second == stamp) {
-                return false;
-            }
-
-            indexedModules.insert_or_assign(key, stamp);
-            for (const auto& [sym, addr]: mod->enumerateExports()) {
-                if (addr != 0 && IsManagedSymbol(sym)) {
-                    insertExportLocked(sym, reinterpret_cast<void*>(addr), false);
+                if (pending.empty()) {
+                    exportsIndexed = true;
+                    return;
                 }
             }
-            return true;
-        }
 
-        void refreshHostExportsLocked() {
-            bool changed = false;
-#if defined(CloverNT_SYSTEM_WINDOWS)
-            changed |= indexModuleIfChangedLocked("QQNT.dll");
-            changed |= indexModuleIfChangedLocked(""); // Main executable (QQ.exe -> uv_* exports)
-#elif defined(CloverNT_SYSTEM_MACOS)
-            changed |= indexModuleIfChangedLocked("QQNT");
-            changed |= indexModuleIfChangedLocked("Electron Framework");
-            changed |= indexModuleIfChangedLocked(""); // Main executable (QQ)
-#else
-            changed |= indexModuleIfChangedLocked(""); // Main executable (qq -> v8/node/uv exports)
-#endif
+            std::vector<PreparedModuleExports> prepared;
+            prepared.reserve(pending.size());
+            for (const auto& [key, mod]: pending) {
+                PreparedModuleExports entry{
+                        .key   = key,
+                        .stamp = IndexedModuleStamp{.base = mod.base(), .size = mod.size()},
+                };
+                for (const auto& [sym, addr]: mod.enumerateExports()) {
+                    if (addr != 0 && IsManagedSymbol(sym)) {
+                        entry.exports.push_back(PreparedExport{
+                                .raw       = sym,
+                                .readable  = CloverNT::Shim::Demangle(sym),
+                                .canonical = CloverNT::Shim::Canonicalize(sym),
+                                .address   = reinterpret_cast<void*>(addr),
+                        });
+                    }
+                }
+                prepared.push_back(std::move(entry));
+            }
+
+            std::lock_guard lock(mutex);
+            bool            changed = false;
+            for (auto& modExports: prepared) {
+                if (const auto it = indexedModules.find(modExports.key);
+                    it != indexedModules.end() && it->second == modExports.stamp) {
+                    continue;
+                }
+                indexedModules.insert_or_assign(modExports.key, modExports.stamp);
+                for (auto& exp: modExports.exports) {
+                    commitExportLocked(
+                            std::move(exp.raw), std::move(exp.readable), std::move(exp.canonical), exp.address, false);
+                }
+                changed = true;
+            }
             exportsIndexed = true;
             if (changed) {
                 adapterCache.clear();
@@ -630,28 +723,7 @@ namespace {
                         .kind          = CloverNT::Shim::ResolutionKind::Direct,
                         .matchedSymbol = it->first};
             }
-#if defined(CloverNT_SYSTEM_WINDOWS)
-            if (!symbol.empty() && (symbol.front() == '?' || symbol.starts_with("uv_") || symbol.starts_with("napi_") ||
-                                    symbol.starts_with("node_"))) {
-                const std::string symStr(symbol);
-                if (const HMODULE qqnt = GetModuleHandleW(L"QQNT.dll"); qqnt != nullptr) {
-                    if (auto* const proc = reinterpret_cast<void*>(GetProcAddress(qqnt, symStr.c_str()));
-                        proc != nullptr) {
-                        return {.address       = proc,
-                                .kind          = CloverNT::Shim::ResolutionKind::Direct,
-                                .matchedSymbol = symStr};
-                    }
-                }
-                if (const HMODULE exe = GetModuleHandleW(nullptr); exe != nullptr) {
-                    if (auto* const proc = reinterpret_cast<void*>(GetProcAddress(exe, symStr.c_str()));
-                        proc != nullptr) {
-                        return {.address       = proc,
-                                .kind          = CloverNT::Shim::ResolutionKind::Direct,
-                                .matchedSymbol = symStr};
-                    }
-                }
-            }
-#elif defined(CloverNT_SYSTEM_MACOS)
+#if defined(CloverNT_SYSTEM_MACOS)
             if (symbol.starts_with("_Z") || symbol.starts_with("uv_") || symbol.starts_with("napi_") ||
                 symbol.starts_with("node_")) {
                 const std::string symStr(symbol);
@@ -926,17 +998,13 @@ namespace CloverNT::Shim {
 void Initialize() {
     auto& st = Core::Shim::Registry();
     std::call_once(st.builtinRulesOnce, [] { Core::Shim::RegisterBuiltinRules(); });
-    std::lock_guard lock(st.mutex);
-    if (!st.exportsIndexed) {
-        st.refreshHostExportsLocked();
-    }
+    st.refreshHostExports(true);
 }
 
 void RefreshExports() {
     auto& st = Core::Shim::Registry();
     std::call_once(st.builtinRulesOnce, [] { Core::Shim::RegisterBuiltinRules(); });
-    std::lock_guard lock(st.mutex);
-    st.refreshHostExportsLocked();
+    st.refreshHostExports(false);
 }
 
 void RegisterAlias(const std::span<const std::string_view> equivalentSymbols) {

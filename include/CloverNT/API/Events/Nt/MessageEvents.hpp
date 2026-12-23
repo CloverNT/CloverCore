@@ -16,7 +16,6 @@
 namespace CloverNT::Event {
 
 struct MessageEvent {
-    std::int32_t                     messageId{};
     std::string                      msgId;
     std::int64_t                     msgSeq{};
     std::int64_t                     msgRandom{};
@@ -51,10 +50,8 @@ struct MessageEvent {
     [[nodiscard]] auto reply(const Nt::SendableMessage& content, const bool quoteSource = true) const
             -> Async::Future<Nt::SendMessageResult> {
         Nt::MessageBuilder builder;
-        if (quoteSource && messageId != 0) {
-            builder.reply(messageId);
-        } else if (quoteSource && !msgId.empty()) {
-            builder.replyMsgId(msgId, msgSeq);
+        if (quoteSource && !msgId.empty()) {
+            builder.reply(msgId, msgSeq);
         }
         for (const auto& seg: content.segments()) {
             builder.add(seg);
@@ -72,7 +69,6 @@ struct MessageEvent {
 };
 
 struct MessageRecalledEvent {
-    std::int32_t messageId{};
     std::string  msgId;
     std::int64_t msgSeq{};
     std::int32_t chatType{};

@@ -59,8 +59,12 @@ public:
 
     [[nodiscard]] auto getEssenceMessages(UinParam groupId) const
             -> Alka::Promise<std::vector<Nt::GroupEssenceMessage>>;
-    [[nodiscard]] auto addEssenceMessage(UinParam groupId, std::int32_t messageId) const -> Alka::Promise<>;
-    [[nodiscard]] auto removeEssenceMessage(UinParam groupId, std::int32_t messageId) const -> Alka::Promise<>;
+    [[nodiscard]] auto addEssenceMessage(UinParam groupId, std::string msgId) const -> Alka::Promise<>;
+    [[nodiscard]] auto removeEssenceMessage(UinParam groupId, std::string msgId) const -> Alka::Promise<>;
+    [[nodiscard]] auto addEssenceMessageBySeq(UinParam groupId, std::int64_t msgSeq, std::int64_t msgRandom) const
+            -> Alka::Promise<>;
+    [[nodiscard]] auto removeEssenceMessageBySeq(UinParam groupId, std::int64_t msgSeq, std::int64_t msgRandom) const
+            -> Alka::Promise<>;
 
     [[nodiscard]] auto getHonorInfo(UinParam groupId, std::optional<std::string> type) const
             -> Alka::Promise<Nt::GroupHonorInfo>;
@@ -107,8 +111,10 @@ struct Alka::Bind<CloverNT::Core::Bindings::NtGroupApi> : Class<CloverNT::Core::
             Alka::method<&G::sendAnnouncement>(arg("groupId"), arg("content"), arg("imageFile"), arg("pinned")),
             Alka::method<&G::deleteAnnouncement>(arg("groupId"), arg("noticeId")),
             Alka::method<&G::getEssenceMessages>(arg("groupId")),
-            Alka::method<&G::addEssenceMessage>(arg("groupId"), arg("messageId")),
-            Alka::method<&G::removeEssenceMessage>(arg("groupId"), arg("messageId")),
+            Alka::method<&G::addEssenceMessage>(arg("groupId"), arg("msgId")),
+            Alka::method<&G::removeEssenceMessage>(arg("groupId"), arg("msgId")),
+            Alka::method<&G::addEssenceMessageBySeq>(arg("groupId"), arg("msgSeq"), arg("msgRandom")),
+            Alka::method<&G::removeEssenceMessageBySeq>(arg("groupId"), arg("msgSeq"), arg("msgRandom")),
             Alka::method<&G::getHonorInfo>(arg("groupId"), arg("type")),
             Alka::method<&G::signIn>(arg("groupId")),
             Alka::method<&G::requestJoinGroup>(arg("groupId"), arg("comment")),

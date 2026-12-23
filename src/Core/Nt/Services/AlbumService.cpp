@@ -275,10 +275,13 @@ auto AlbumService::quoteMessageToGroupAlbum(const std::int64_t groupId, std::str
     if (groupId <= 0 || albumId.empty() || msgId.empty()) {
         throw std::runtime_error("Invalid arguments for quoteMessageToGroupAlbum");
     }
-    const auto peer  = Peer::groupPeer(std::to_string(groupId));
-    auto       elems = NtStore::instance().lookupMediaElementsByMsgId(msgId);
+    const auto   peer      = Peer::groupPeer(std::to_string(groupId));
+    std::int64_t senderUin = 0;
+    auto         elems     = NtStore::instance().lookupMediaElementsByMsgId(msgId);
     if (elems.empty()) {
-        (void) co_await Client().message().getMessage(peer, msgId);
+        if (auto fetched = co_await Client().message().getMessage(peer, msgId); fetched && *fetched) {
+            senderUin = (*fetched)->senderUin;
+        }
         elems = NtStore::instance().lookupMediaElementsByMsgId(msgId);
     }
 
@@ -292,9 +295,12 @@ auto AlbumService::quoteMessageToGroupAlbum(const std::int64_t groupId, std::str
         throw std::runtime_error("No image or video elements found in message for quoteMessageToGroupAlbum");
     }
 
-    std::int64_t senderUin = 0;
-    if (const auto msgRef = NtStore::instance().lookupMessageByMsgId(peer.chatType, peer.peerUid, msgId)) {
-        senderUin = msgRef->senderUin;
+    if (senderUin <= 0) {
+        if (const auto msgRef = NtStore::instance().lookupMessageByMsgId(peer.chatType, peer.peerUid, msgId)) {
+            senderUin = msgRef->senderUin;
+        } else if (auto fetched = co_await Client().message().getMessage(peer, msgId); fetched && *fetched) {
+            senderUin = (*fetched)->senderUin;
+        }
     }
     if (senderUin <= 0) {
         senderUin = NtStore::instance().getSelfAccount().uin;

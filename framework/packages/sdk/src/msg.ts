@@ -23,7 +23,7 @@ export interface ForwardNodeInput {
     senderUid?: string;
     senderName?: string;
     timestamp?: number | bigint;
-    messageId?: number;
+    peer?: Peer;
     msgId?: string;
     segments?: MessageSegment[];
     content?: Sendable;
@@ -96,7 +96,7 @@ function normalizeForwardNodes(nodes: ReadonlyArray<ForwardNodeInput>): ForwardN
         timestamp: node.timestamp === undefined
             ? undefined
             : Number(node.timestamp),
-        messageId: node.messageId,
+        peer: node.peer,
         msgId: node.msgId,
         segments: node.segments ?? (node.content === undefined
             ? []
@@ -136,20 +136,13 @@ export const seg = {
             summary,
         };
     },
-    reply(messageIdOrMsgId: number | string, msgSeq?: number | bigint): MessageSegment {
+    reply(msgId: string, msgSeq?: number | bigint): MessageSegment {
         const seq = msgSeq === undefined
             ? undefined
             : Number(msgSeq);
-        if (typeof messageIdOrMsgId === "number") {
-            return {
-                type: "reply",
-                messageId: messageIdOrMsgId,
-                msgSeq: seq,
-            };
-        }
         return {
             type: "reply",
-            msgId: messageIdOrMsgId,
+            msgId,
             msgSeq: seq,
         };
     },
@@ -307,8 +300,8 @@ export class MessageBuilder {
         return this;
     }
 
-    reply(messageIdOrMsgId: number | string, msgSeq?: number | bigint): this {
-        this.#segments.push(seg.reply(messageIdOrMsgId, msgSeq));
+    reply(msgId: string, msgSeq?: number | bigint): this {
+        this.#segments.push(seg.reply(msgId, msgSeq));
         return this;
     }
 

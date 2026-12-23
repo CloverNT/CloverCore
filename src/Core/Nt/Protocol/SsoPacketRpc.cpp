@@ -330,7 +330,9 @@ namespace {
         richText.writeMessage(2, elem);
     }
 
-    void appendNonMediaElem(ProtoWriter& richText, const CloverNT::Nt::MessageSegment& seg) {
+    void appendNonMediaElem(ProtoWriter&                        richText,
+                            const CloverNT::Nt::Peer&           peer,
+                            const CloverNT::Nt::MessageSegment& seg) {
         seg.visit([&]<class SegT>(const SegT& s) {
             if constexpr (std::same_as<SegT, CloverNT::Nt::TextSeg>) {
                 ProtoWriter textMsg;
@@ -475,16 +477,16 @@ namespace {
                 elem.writeMessage(12, richMsg);
                 richText.writeMessage(2, elem);
             } else if constexpr (std::same_as<SegT, CloverNT::Nt::ReplySeg>) {
-                ProtoWriter                     srcMsg;
-                std::int64_t                    seq = s.msgSeq;
-                std::int64_t                    uin = s.senderUin;
-                std::int64_t                    ts  = 0;
-                std::optional<StoredMessageRef> stored;
-                if (s.messageId > 0) {
-                    stored = NtStore::instance().lookupMessageById(s.messageId);
+                ProtoWriter                      srcMsg;
+                std::int64_t                     seq = s.msgSeq;
+                std::int64_t                     uin = s.senderUin;
+                std::int64_t                     ts  = 0;
+                std::optional<CachedMessageMeta> stored;
+                if (!s.msgId.empty()) {
+                    stored = NtStore::instance().lookupMessageByMsgId(peer.chatType, peer.peerUid, s.msgId);
                 }
-                if (!stored && !s.msgId.empty()) {
-                    stored = NtStore::instance().lookupMessageByRawMsgId(s.msgId);
+                if (!stored && seq > 0) {
+                    stored = NtStore::instance().lookupMessageBySeq(peer.chatType, peer.peerUid, seq);
                 }
                 if (stored) {
                     if (seq <= 0) {
@@ -657,14 +659,11 @@ namespace {
         if (resId.empty()) {
             co_return std::nullopt;
         }
-        const auto self      = NtStore::instance().getSelfAccount();
-        const auto storedMsg = NtStore::instance().lookupMessageByForwardResId(resId);
-        const auto fwdRef    = NtStore::instance().lookupForwardResId(resId);
+        const auto self   = NtStore::instance().getSelfAccount();
+        const auto fwdRef = NtStore::instance().lookupForwardResId(resId);
 
         std::uint32_t primaryChatType = 3u;
-        if (storedMsg && storedMsg->chatType > 0) {
-            primaryChatType = storedMsg->chatType == static_cast<std::int32_t>(CloverNT::Nt::ChatType::Group) ? 3u : 1u;
-        } else if (fwdRef && fwdRef->chatType > 0) {
+        if (fwdRef && fwdRef->chatType > 0) {
             primaryChatType = fwdRef->chatType == static_cast<std::int32_t>(CloverNT::Nt::ChatType::Group) ? 3u : 1u;
         } else if (peer.chatType > 0) {
             primaryChatType = peer.chatType == static_cast<std::int32_t>(CloverNT::Nt::ChatType::Group) ? 3u : 1u;
@@ -684,13 +683,13 @@ namespace {
             candidates.emplace_back(ct, uid);
         };
 
-        if (storedMsg) {
-            addCandidate(primaryChatType, storedMsg->senderUid);
+        if (fwdRef) {
+            addCandidate(primaryChatType, fwdRef->senderUid);
         }
         addCandidate(primaryChatType, hintSenderUid);
         addCandidate(primaryChatType, self.uid);
-        if (storedMsg) {
-            addCandidate(altChatType, storedMsg->senderUid);
+        if (fwdRef) {
+            addCandidate(altChatType, fwdRef->senderUid);
         }
         addCandidate(altChatType, hintSenderUid);
         addCandidate(altChatType, self.uid);
@@ -751,10 +750,11 @@ namespace {
         co_return std::nullopt;
     }
 
-    [[nodiscard]] auto buildSingleNonMediaMsgBody(const CloverNT::Nt::MessageSegment& seg)
+    [[nodiscard]] auto buildSingleNonMediaMsgBody(const CloverNT::Nt::Peer&           peer,
+                                                  const CloverNT::Nt::MessageSegment& seg)
             -> std::vector<std::uint8_t> {
         ProtoWriter tmpRt;
-        appendNonMediaElem(tmpRt, seg);
+        appendNonMediaElem(tmpRt, peer, seg);
         ProtoWriter tmpBody;
         tmpBody.writeMessage(1, tmpRt);
         return std::move(tmpBody).finish();
@@ -950,12 +950,13 @@ namespace {
                         elem.writeMessage(53, commonElem);
                         richText.writeMessage(2, elem);
                     } else {
-                        appendNonMediaElem(richText, seg);
+                        appendNonMediaElem(richText, peer, seg);
                     }
                     previewText += "[语音]";
                 } else if (const auto* fwd = seg.asIf<CloverNT::Nt::ForwardSeg>()) {
                     if (atMaxDepth) {
                         appendNonMediaElem(richText,
+                                           peer,
                                            CloverNT::Nt::ToSegment(CloverNT::Nt::TextSeg{
                                                    .text = std::string{kDegradedMultiForwardMsgText}}));
                         previewText += kDegradedMultiForwardMsgText;
@@ -981,10 +982,10 @@ namespace {
                                 }
                             }
                         }
-                        appendNonMediaElem(richText, CloverNT::Nt::ToSegment(std::move(nestedFwd)));
+                        appendNonMediaElem(richText, peer, CloverNT::Nt::ToSegment(std::move(nestedFwd)));
                         previewText += "[聊天记录]";
                     } else {
-                        const auto segBody         = buildSingleNonMediaMsgBody(seg);
+                        const auto segBody         = buildSingleNonMediaMsgBody(peer, seg);
                         const auto preparedBodyRes = co_await prepareRawMsgBodyForMultiForward(
                                 peer, senderUid, segBody, rng, descendantItems, currentDepth);
                         const auto& finalSegBody =
@@ -993,7 +994,7 @@ namespace {
                         previewText += SummarizeProtoMsgBodyPreview(finalSegBody);
                     }
                 } else if (seg.is<CloverNT::Nt::JsonSeg>() || seg.is<CloverNT::Nt::XmlSeg>()) {
-                    const auto segBody = buildSingleNonMediaMsgBody(seg);
+                    const auto segBody = buildSingleNonMediaMsgBody(peer, seg);
                     if (ExtractEmbeddedMultiForwardFromMsgBody(segBody).has_value()) {
                         const auto preparedBodyRes = co_await prepareRawMsgBodyForMultiForward(
                                 peer, senderUid, segBody, rng, descendantItems, currentDepth);
@@ -1002,11 +1003,11 @@ namespace {
                         appendRichTextElemsFromMsgBody(richText, finalSegBody);
                         previewText += SummarizeProtoMsgBodyPreview(finalSegBody);
                     } else {
-                        appendNonMediaElem(richText, seg);
+                        appendNonMediaElem(richText, peer, seg);
                         previewText += "[" + std::string{seg.typeName()} + "]";
                     }
                 } else {
-                    appendNonMediaElem(richText, seg);
+                    appendNonMediaElem(richText, peer, seg);
                     if (const auto* txt = seg.asIf<CloverNT::Nt::TextSeg>()) {
                         previewText += txt->text;
                     } else if (seg.is<CloverNT::Nt::AtAllSeg>()) {

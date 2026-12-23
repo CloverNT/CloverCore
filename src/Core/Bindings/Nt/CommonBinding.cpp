@@ -122,36 +122,13 @@ auto ParseJsMessageSegment(Alka::ConvertCtx& cx, const v8::Local<v8::Value> val)
         });
     }
     if (type == "reply") {
-        std::int32_t messageId = 0;
-        if (const auto midProp = Nt::GetProperty(ctx, obj, "messageId");
-            !midProp.IsEmpty() && !midProp->IsUndefined() && !midProp->IsNull()) {
-            if (const auto parsed = Nt::ToInt64(ctx, midProp, 0); parsed > 0 && parsed <= std::numeric_limits<std::int32_t>::max()) {
-                messageId = static_cast<std::int32_t>(parsed);
-            }
-        }
         auto msgId = Nt::ToUtf8(iso, Nt::GetProperty(ctx, obj, "msgId"));
         if (msgId.empty()) {
             msgId = GetExtraString(iso, ctx, obj, "msgId");
         }
-        if (const auto idProp = Nt::GetProperty(ctx, obj, "id");
-            !idProp.IsEmpty() && !idProp->IsUndefined() && !idProp->IsNull()) {
-            const auto   idStr      = Nt::ToUtf8(iso, idProp);
-            std::int64_t parsedId   = 0;
-            bool         isExactInt = !idStr.empty();
-            if (isExactInt) {
-                const auto [ptr, ec] = std::from_chars(idStr.data(), idStr.data() + idStr.size(), parsedId);
-                isExactInt           = ec == std::errc{} && ptr == idStr.data() + idStr.size();
-            }
-            if (messageId == 0 && isExactInt && parsedId > 0 && parsedId <= std::numeric_limits<std::int32_t>::max()) {
-                messageId = static_cast<std::int32_t>(parsedId);
-            } else if (msgId.empty() && !idStr.empty()) {
-                msgId = idStr;
-            }
-        }
         return CloverNT::Nt::ToSegment(CloverNT::Nt::ReplySeg{
-                .messageId = messageId,
-                .msgId     = std::move(msgId),
-                .msgSeq    = Nt::ToInt64(
+                .msgId  = std::move(msgId),
+                .msgSeq = Nt::ToInt64(
                         ctx, Nt::GetProperty(ctx, obj, "msgSeq"), Nt::ToInt64(ctx, Nt::GetProperty(ctx, obj, "size"))),
                 .senderUin = Nt::ToInt64(ctx,
                                          Nt::GetProperty(ctx, obj, "senderUin"),
@@ -518,8 +495,15 @@ auto ParseJsForwardNode(Alka::ConvertCtx& cx, const v8::Local<v8::Value> value)
     out.senderUid  = Nt::ToUtf8(cx.mIsolate, Nt::GetProperty(cx.mContext, obj, "senderUid"));
     out.senderName = Nt::ToUtf8(cx.mIsolate, Nt::GetProperty(cx.mContext, obj, "senderName"));
     out.timestamp  = Nt::ToInt64(cx.mContext, Nt::GetProperty(cx.mContext, obj, "timestamp"));
-    out.messageId  = Nt::ToInt32(cx.mContext, Nt::GetProperty(cx.mContext, obj, "messageId"));
-    out.msgId      = Nt::ToUtf8(cx.mIsolate, Nt::GetProperty(cx.mContext, obj, "msgId"));
+    if (const auto peerVal = Nt::GetProperty(cx.mContext, obj, "peer");
+        !peerVal.IsEmpty() && !peerVal->IsUndefined() && !peerVal->IsNull()) {
+        auto parsedPeer = Alka::fromJs<CloverNT::Nt::Peer>(cx, peerVal);
+        if (!parsedPeer) {
+            return std::unexpected(std::move(parsedPeer).error());
+        }
+        out.peer = std::move(*parsedPeer);
+    }
+    out.msgId = Nt::ToUtf8(cx.mIsolate, Nt::GetProperty(cx.mContext, obj, "msgId"));
 
     const auto segsVal = Nt::GetProperty(cx.mContext, obj, "segments");
     const auto contentVal =
@@ -540,7 +524,9 @@ auto ToJsForwardNode(Alka::ConvertCtx& cx, const CloverNT::Nt::ForwardNode& valu
     Nt::SetPropertyStr(cx.mContext, obj, "senderUid", value.senderUid);
     Nt::SetPropertyStr(cx.mContext, obj, "senderName", value.senderName);
     Nt::SetPropertyInt(cx.mContext, obj, "timestamp", value.timestamp);
-    Nt::SetPropertyInt(cx.mContext, obj, "messageId", value.messageId);
+    if (value.peer) {
+        Nt::SetProperty(cx.mContext, obj, "peer", Alka::toJs(cx, *value.peer));
+    }
     Nt::SetPropertyStr(cx.mContext, obj, "msgId", value.msgId);
     Nt::SetProperty(cx.mContext, obj, "segments", Alka::toJs(cx, value.segments));
     return obj;

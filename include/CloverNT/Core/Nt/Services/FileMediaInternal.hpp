@@ -73,19 +73,6 @@ ToIdString(v8::Isolate* isolate, const v8::Local<v8::Context> ctx, const v8::Loc
     return {};
 }
 
-[[nodiscard]] inline auto ParsePositiveShortId(const std::string_view s) noexcept -> std::int32_t {
-    if (s.empty()) {
-        return 0;
-    }
-    std::int64_t parsed  = 0;
-    const auto*  end     = s.data() + s.size();
-    const auto [ptr, ec] = std::from_chars(s.data(), end, parsed);
-    if (ec != std::errc{} || ptr != end || parsed <= 0 || parsed > INT32_MAX) {
-        return 0;
-    }
-    return static_cast<std::int32_t>(parsed);
-}
-
 [[nodiscard]] inline bool CopyFileUtf8(const std::string_view srcUtf8, const std::string_view dstUtf8) {
     if (srcUtf8.empty() || dstUtf8.empty()) {
         return false;
@@ -186,29 +173,6 @@ DownloadMediaByTokenImpl(std::string token, std::string savePath, const std::int
     }
 
     auto indexed = NtStore::instance().lookupMediaElement(token, preferredElementType);
-    if (!indexed) {
-        std::optional<StoredMessageRef> msgRef = NtStore::instance().lookupMessageByRawMsgId(token);
-        if (!msgRef) {
-            if (const auto shortId = ParsePositiveShortId(token); shortId > 0) {
-                msgRef = NtStore::instance().lookupMessageById(shortId);
-            }
-        }
-        if (msgRef) {
-            (void) co_await CloverNT::Nt::Client().message().getMessage(
-                    CloverNT::Nt::Peer{.chatType = msgRef->chatType, .peerUid = msgRef->peerUid}, msgRef->msgId);
-            if (auto elems = NtStore::instance().lookupMediaElementsByMsgId(msgRef->msgId); !elems.empty()) {
-                for (auto& el: elems) {
-                    if (preferredElementType == 0 || el.elementType == preferredElementType) {
-                        indexed = std::move(el);
-                        break;
-                    }
-                }
-                if (!indexed && preferredElementType == 0) {
-                    indexed = std::move(elems.front());
-                }
-            }
-        }
-    }
 
     if (indexed) {
         info.fileId   = !indexed->fileUuid.empty() ? indexed->fileUuid : token;

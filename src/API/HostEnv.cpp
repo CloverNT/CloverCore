@@ -41,21 +41,18 @@ namespace {
 
     [[nodiscard]] auto ResolveHostSymbolUncached(const char* const name) noexcept -> void* {
         const auto registered = GetSymbolCache().hostModule.load(std::memory_order_acquire);
-#if defined(_WIN32)
-        const auto addrModule = static_cast<HMODULE>(registered);
-        if (addrModule != nullptr) {
-            if (auto* const fn = ::GetProcAddress(addrModule, name); fn != nullptr) {
+#if defined(CloverNT_SYSTEM_WINDOWS)
+        if (const auto addrModule = static_cast<HMODULE>(registered); addrModule != nullptr) {
+            auto* const fn = GetProcAddress(addrModule, name);
+            return fn != nullptr ? reinterpret_cast<void*>(fn) : nullptr;
+        }
+        if (const HMODULE loaderDll = ::GetModuleHandleW(L"CloverLoader.dll"); loaderDll != nullptr) {
+            if (auto* const fn = GetProcAddress(loaderDll, name); fn != nullptr) {
                 return reinterpret_cast<void*>(fn);
             }
         }
-        if (const HMODULE loaderDll = ::GetModuleHandleW(L"CloverLoader.dll");
-            loaderDll != nullptr && loaderDll != addrModule) {
-            if (auto* const fn = ::GetProcAddress(loaderDll, name); fn != nullptr) {
-                return reinterpret_cast<void*>(fn);
-            }
-        }
-        if (const HMODULE hostExe = ::GetModuleHandleW(nullptr); hostExe != nullptr && hostExe != addrModule) {
-            if (auto* const fn = ::GetProcAddress(hostExe, name); fn != nullptr) {
+        if (const HMODULE hostExe = ::GetModuleHandleW(nullptr); hostExe != nullptr) {
+            if (auto* const fn = GetProcAddress(hostExe, name); fn != nullptr) {
                 return reinterpret_cast<void*>(fn);
             }
         }
@@ -118,7 +115,7 @@ auto ResolveHostSymbol(const char* name) noexcept -> void* {
             }
         }
         void* const resolved = ResolveHostSymbolUncached(name);
-        if (resolved != nullptr) {
+        if (resolved != nullptr || cache.hostModule.load(std::memory_order_acquire) != nullptr) {
             std::unique_lock writeLock(cache.mutex);
             cache.symbols.emplace(std::string{key}, resolved);
         }

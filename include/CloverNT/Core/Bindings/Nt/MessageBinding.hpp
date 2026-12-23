@@ -25,14 +25,10 @@ public:
                                        std::optional<std::string> peerNickname) const -> Alka::Promise<>;
 
     [[nodiscard]] auto recallMessage(Nt::Peer peer, std::string msgId) const -> Alka::Promise<>;
-    [[nodiscard]] auto recallMessageById(std::int32_t messageId) const -> Alka::Promise<>;
-    [[nodiscard]] auto recallMessageByRawId(std::string msgId) const -> Alka::Promise<>;
     [[nodiscard]] auto deleteMessages(Nt::Peer peer, std::vector<std::string> msgIds) const -> Alka::Promise<>;
 
     [[nodiscard]] auto getMessage(Nt::Peer peer, std::string msgId) const
             -> Alka::Promise<std::optional<Nt::MessageRecord>>;
-    [[nodiscard]] auto getMessageById(std::int32_t messageId) const -> Alka::Promise<std::optional<Nt::MessageRecord>>;
-    [[nodiscard]] auto getMessageByRawId(std::string msgId) const -> Alka::Promise<std::optional<Nt::MessageRecord>>;
     [[nodiscard]] auto getSingleMessageBySeq(Nt::Peer peer, std::int64_t msgSeq) const
             -> Alka::Promise<std::optional<Nt::MessageRecord>>;
     [[nodiscard]] auto
@@ -97,8 +93,6 @@ public:
     [[nodiscard]] auto
     setEmojiLike(Nt::Peer peer, std::string msgId, std::string emojiId, std::optional<bool> set) const
             -> Alka::Promise<>;
-    [[nodiscard]] auto setEmojiLikeById(std::int32_t messageId, std::string emojiId, std::optional<bool> set) const
-            -> Alka::Promise<>;
     [[nodiscard]] auto
     getEmojiLikesList(Nt::Peer peer, std::int64_t msgSeq, std::string emojiId, std::optional<std::int32_t> count) const
             -> Alka::Promise<std::vector<Nt::EmojiLikeUserInfo>>;
@@ -128,12 +122,8 @@ struct Alka::Bind<CloverNT::Core::Bindings::NtMessageApi>
             Alka::method<&M::sendTempMessage>(arg("groupId"), arg("userUin"), arg("content")),
             Alka::method<&M::prepareTempChat>(arg("groupId"), arg("userUin"), arg("peerNickname")),
             Alka::method<&M::recallMessage>(arg("peer"), arg("msgId")),
-            Alka::method<&M::recallMessageById>(arg("messageId")),
-            Alka::method<&M::recallMessageByRawId>(arg("msgId")),
             Alka::method<&M::deleteMessages>(arg("peer"), arg("msgIds")),
             Alka::method<&M::getMessage>(arg("peer"), arg("msgId")),
-            Alka::method<&M::getMessageById>(arg("messageId")),
-            Alka::method<&M::getMessageByRawId>(arg("msgId")),
             Alka::method<&M::getSingleMessageBySeq>(arg("peer"), arg("msgSeq")),
             Alka::method<&M::getHistoryMessages>(arg("peer"), arg("anchorMsgId"), arg("count")),
             Alka::method<&M::getGroupHistoryMessages>(arg("groupId"), arg("startMsgSeq"), arg("count")),
@@ -157,7 +147,6 @@ struct Alka::Bind<CloverNT::Core::Bindings::NtMessageApi>
             Alka::method<&M::fetchLongMsg>(arg("peer"), arg("msgId")),
             Alka::method<&M::addLocalRecordMessage>(arg("peer"), arg("content")),
             Alka::method<&M::setEmojiLike>(arg("peer"), arg("msgId"), arg("emojiId"), arg("set")),
-            Alka::method<&M::setEmojiLikeById>(arg("messageId"), arg("emojiId"), arg("set")),
             Alka::method<&M::getEmojiLikesList>(arg("peer"), arg("msgSeq"), arg("emojiId"), arg("count")),
             Alka::method<&M::markPeerRead>(arg("peer")),
             Alka::method<&M::markAllRead>(),
