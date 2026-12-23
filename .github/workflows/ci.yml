@@ -2,6 +2,12 @@ name: ci
 
 on:
   workflow_call:
+    inputs:
+      version:
+        description: Optional release version override passed through to build (e.g. 0.0.3 or 0.1.0-beta.1).
+        required: false
+        default: ""
+        type: string
     outputs:
       nonFrameworkChange:
         description: Whether anything outside `framework/` changed against the event's base.
@@ -28,3 +34,4 @@ jobs:
     uses: ./.github/workflows/build.yml
     with:
       buildNative: ${{ needs.check.outputs.nonFrameworkChange == 'true' }}
+      version: ${{ inputs.version }}

@@ -7,6 +7,10 @@ on:
         type: boolean
         required: false
         default: true
+      version:
+        type: string
+        required: false
+        default: ""
 
 env:
   LLVM_VERSION: "22"
@@ -19,6 +23,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GITHUB_TOKEN: ${{ github.token }}
+      CLOVERNT_VERSION_OVERRIDE: ${{ inputs.version }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -119,6 +124,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GITHUB_TOKEN: ${{ github.token }}
+      CLOVERNT_VERSION_OVERRIDE: ${{ inputs.version }}
     steps:
       - uses: actions/checkout@v7
         with:
