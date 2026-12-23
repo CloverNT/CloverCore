@@ -2,20 +2,23 @@
 
 #include <CloverNT/API/Expected.hpp>
 #include <CloverNT/API/Future.hpp>
+#include <CloverNT/API/Utils/FixedString.hpp>
 #include <CloverNT/Core/Platform/V8NodeHeaders.hpp>
 
 #include <Alka/Runtime/Dispatcher.hpp>
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
-#include <type_traits>
 #include <unordered_set>
+#include <variant>
 #include <vector>
 
 namespace CloverNT::Core::Nt {
@@ -53,15 +56,66 @@ void SetPropertyBool(v8::Local<v8::Context> ctx, v8::Local<v8::Object> obj, std:
         -> v8::Local<v8::Uint8Array>;
 [[nodiscard]] auto ExtractV8Bytes(v8::Local<v8::Value> val) -> std::vector<std::uint8_t>;
 
-[[nodiscard]] auto
-CheckNtCallResult(v8::Isolate* isolate, v8::Local<v8::Context> ctx, v8::Local<v8::Value> val, std::string_view opName)
-        -> Expected<void>;
+namespace NtPolicy {
+
+    struct Default {};
+    struct Ignore {};
+
+    struct OkCodes {
+        std::span<const std::int64_t> values;
+    };
+
+    struct ExtraCodePaths {
+        std::span<const std::string_view> paths;
+    };
+
+    namespace Detail {
+
+        template <std::int64_t... Codes>
+        struct StaticOkCodes {
+            static_assert(sizeof...(Codes) > 0, "NtPolicy::okCodes requires at least one code");
+            static constexpr std::array<std::int64_t, sizeof...(Codes)> kValues{Codes...};
+        };
+
+        template <::CloverNT::Utils::FixedString... Paths>
+        struct StaticExtraCodePaths {
+            static_assert(sizeof...(Paths) > 0, "NtPolicy::extraCodePaths requires at least one path");
+            static constexpr std::array<std::string_view, sizeof...(Paths)> kValues{Paths.view()...};
+        };
+
+    } // namespace Detail
+
+    inline constexpr Default checkDefault{};
+    inline constexpr Ignore  ignore{};
+
+    template <std::int64_t... Codes>
+    inline constexpr OkCodes okCodes{Detail::StaticOkCodes<Codes...>::kValues};
+
+    template <::CloverNT::Utils::FixedString... Paths>
+    inline constexpr ExtraCodePaths extraCodePaths{Detail::StaticExtraCodePaths<Paths...>::kValues};
+
+} // namespace NtPolicy
+
+using NtResultPolicy = std::variant<NtPolicy::Default, NtPolicy::Ignore, NtPolicy::OkCodes, NtPolicy::ExtraCodePaths>;
+
+struct NtCallOptions {
+    NtResultPolicy               policy{};
+    std::optional<std::uint32_t> timeoutMs{};
+};
+
+[[nodiscard]] auto CheckNtCallResult(v8::Isolate*           isolate,
+                                     v8::Local<v8::Context> ctx,
+                                     v8::Local<v8::Value>   val,
+                                     std::string_view       opName,
+                                     const NtResultPolicy&  policy = {}) -> Expected<void>;
 
 void AttachV8PromiseContinuation(v8::Isolate*                                                      isolate,
                                  v8::Local<v8::Context>                                            ctx,
                                  v8::Local<v8::Value>                                              maybePromise,
                                  std::function<void(v8::Local<v8::Context>, v8::Local<v8::Value>)> onFulfilled,
-                                 std::function<void(std::string)>                                  onRejected);
+                                 std::function<void(std::string)>                                  onRejected,
+                                 std::optional<std::uint32_t> timeoutMs = std::nullopt,
+                                 std::function<void()>        onTimeout = {});
 
 struct CachedBaseProfile {
     std::int64_t uin{};
@@ -155,128 +209,10 @@ public:
         return future;
     }
 
-    template <class BuildArgsFn>
-    [[nodiscard]] auto callServiceVoid(const std::string_view serviceGetter,
-                                       const std::string_view methodName,
-                                       BuildArgsFn&&          buildArgs) -> Async::Future<void> {
-        return runAsync<void>([this,
-                               svcGetter = std::string{serviceGetter},
-                               method    = std::string{methodName},
-                               buildArgs = std::forward<BuildArgsFn>(buildArgs)](
-                                      v8::Isolate* iso, v8::Local<v8::Context> ctx, const Async::Promise<>& p) mutable {
-            const auto svc = getService(iso, ctx, svcGetter);
-            if (svc.IsEmpty()) {
-                p.reject(MakeError(ErrorCategory::Plugin, CommonErrorCode::InvalidState, svcGetter + " unavailable"));
-                return;
-            }
-            std::vector<v8::Local<v8::Value>> args;
-            if constexpr (std::is_void_v<std::invoke_result_t<BuildArgsFn&,
-                                                              v8::Isolate*,
-                                                              v8::Local<v8::Context>,
-                                                              std::vector<v8::Local<v8::Value>>&>>) {
-                buildArgs(iso, ctx, args);
-            } else {
-                if (auto prep = buildArgs(iso, ctx, args); !prep) {
-                    p.reject(prep.error());
-                    return;
-                }
-            }
-            auto res = CallMethod(ctx, svc, method, args);
-            if (!res) {
-                p.reject(res.error());
-                return;
-            }
-            AttachV8PromiseContinuation(
-                    iso,
-                    ctx,
-                    *res,
-                    [iso, method, p](v8::Local<v8::Context> c, v8::Local<v8::Value> v) mutable {
-                        if (auto ok = CheckNtCallResult(iso, c, v, method); !ok) {
-                            p.reject(ok.error());
-                        } else {
-                            p.resolve();
-                        }
-                    },
-                    [p](const std::string& err) mutable {
-                        p.reject(MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, err));
-                    });
-        });
-    }
+    struct PromiseContinuationState;
 
-    template <class T, class BuildArgsFn, class ParseFn>
-    [[nodiscard]] auto callService(std::string_view serviceGetter,
-                                   std::string_view methodName,
-                                   BuildArgsFn&&    buildArgs,
-                                   ParseFn&&        parseResult) -> Async::Future<T> {
-        return runAsync<T>([this,
-                            svcGetter   = std::string{serviceGetter},
-                            method      = std::string{methodName},
-                            buildArgs   = std::forward<BuildArgsFn>(buildArgs),
-                            parseResult = std::forward<ParseFn>(parseResult)](
-                                   v8::Isolate* iso, v8::Local<v8::Context> ctx, Async::Promise<T> p) mutable {
-            const auto svc = getService(iso, ctx, svcGetter);
-            if (svc.IsEmpty()) {
-                p.reject(MakeError(ErrorCategory::Plugin, CommonErrorCode::InvalidState, svcGetter + " unavailable"));
-                return;
-            }
-            std::vector<v8::Local<v8::Value>> args;
-            if constexpr (std::is_void_v<std::invoke_result_t<BuildArgsFn&,
-                                                              v8::Isolate*,
-                                                              v8::Local<v8::Context>,
-                                                              std::vector<v8::Local<v8::Value>>&>>) {
-                buildArgs(iso, ctx, args);
-            } else {
-                if (auto prep = buildArgs(iso, ctx, args); !prep) {
-                    p.reject(prep.error());
-                    return;
-                }
-            }
-            auto res = CallMethod(ctx, svc, method, args);
-            if (!res) {
-                p.reject(res.error());
-                return;
-            }
-            AttachV8PromiseContinuation(
-                    iso,
-                    ctx,
-                    *res,
-                    [iso, method, p, parseResult = std::move(parseResult)](v8::Local<v8::Context> c,
-                                                                           v8::Local<v8::Value>   v) mutable {
-                        if (auto ok = CheckNtCallResult(iso, c, v, method); !ok) {
-                            p.reject(ok.error());
-                            return;
-                        }
-                        if constexpr (std::is_same_v<std::invoke_result_t<ParseFn&,
-                                                                          v8::Isolate*,
-                                                                          v8::Local<v8::Context>,
-                                                                          v8::Local<v8::Value>>,
-                                                     Expected<T>>) {
-                            auto parsed = parseResult(iso, c, v);
-                            if (!parsed) {
-                                p.reject(parsed.error());
-                            } else {
-                                p.resolve(std::move(*parsed));
-                            }
-                        } else {
-                            p.resolve(parseResult(iso, c, v));
-                        }
-                    },
-                    [p](const std::string& err) mutable {
-                        p.reject(MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, err));
-                    });
-        });
-    }
-
-    struct TrackedPromiseCont {
-        NtSessionBridge*                                                  owner{};
-        std::function<void(v8::Local<v8::Context>, v8::Local<v8::Value>)> onFulfilled;
-        std::function<void(std::string)>                                  onRejected;
-        v8::Global<v8::External>                                          weakExt;
-        bool                                                              done{false};
-    };
-
-    void trackPromiseContinuation(TrackedPromiseCont* holder);
-    void untrackPromiseContinuation(TrackedPromiseCont* holder);
+    [[nodiscard]] bool trackPromiseContinuation(std::shared_ptr<PromiseContinuationState> state);
+    void               untrackPromiseContinuation(const std::shared_ptr<PromiseContinuationState>& state);
 
 private:
     static void onNodeCleanup(void* arg);
@@ -302,8 +238,8 @@ private:
     std::atomic<bool>                       mSessionReady{false};
     std::atomic<bool>                       mReadyPublished{false};
     std::atomic<bool>                       mLoginConnected{false};
-    Alka::Dispatcher                        mDispatcher;
-    std::unordered_set<TrackedPromiseCont*> mPendingPromiseConts;
+    Alka::Dispatcher                                              mDispatcher;
+    std::unordered_set<std::shared_ptr<PromiseContinuationState>> mPendingPromiseConts;
 
     v8::Global<v8::Context> mContext;
     v8::Global<v8::Object>  mWrapperExports;

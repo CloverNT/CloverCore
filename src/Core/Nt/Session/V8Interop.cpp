@@ -1,103 +1,216 @@
-#include <CloverNT/API/Events/BuiltInEvents.hpp>
-#include <CloverNT/API/HostEnv.hpp>
 #include <CloverNT/API/Logger.hpp>
-#include <CloverNT/Core/JsHost/ModuleResolver.hpp>
 #include <CloverNT/Core/Nt/NtSubsystem.hpp>
-#include <CloverNT/Core/Nt/Protocol/MediaInspector.hpp>
-#include <CloverNT/Core/Nt/Protocol/OidbClient.hpp>
-#include <CloverNT/Core/Nt/Session/NtEventRouter.hpp>
 #include <CloverNT/Core/Nt/Session/NtSessionBridge.hpp>
 #include <CloverNT/Core/Nt/Session/NtSessionBridgeInternal.hpp>
-#include <CloverNT/Core/Nt/Session/UiTelemetrySimulator.hpp>
 #include <CloverNT/Core/Nt/Store/NtStore.hpp>
-#include <CloverNT/Core/Platform/NodeEnvironment.hpp>
-#include <CloverNT/Runtime/Host.h>
 
-#if defined(CloverNT_SYSTEM_WINDOWS)
-    #ifndef WIN32_LEAN_AND_MEAN
-        #define WIN32_LEAN_AND_MEAN
-    #endif
-    #include <Windows.h>
-#endif
+#include <Alka/Runtime/Dispatcher.hpp>
 
-#include <Alka/Alka.hpp>
-#include <nlohmann/json.hpp>
-
+#include <algorithm>
+#include <array>
+#include <atomic>
 #include <charconv>
-#include <chrono>
+#include <cmath>
 #include <cstring>
-#include <filesystem>
 #include <format>
-#include <fstream>
-#include <random>
-#include <thread>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 namespace CloverNT::Core::Nt {
 
+struct NtSessionBridge::PromiseContinuationState {
+    struct Callbacks {
+        std::function<void(v8::Local<v8::Context>, v8::Local<v8::Value>)> onFulfilled;
+        std::function<void(std::string)>                                  onRejected;
+        std::function<void()>                                             onTimeout;
+    };
+
+    std::mutex        mutex;
+    NtSessionBridge*  owner{};
+    DeadlineTimer*    timer{};
+    Alka::Dispatcher  dispatcher;
+    Callbacks         callbacks;
+    std::uint64_t     timerId{0};
+    std::atomic<bool> settled{false};
+};
+
 namespace {
 
-    void DestroyPromiseCont(NtSessionBridge::TrackedPromiseCont* holder) noexcept {
-        if (holder == nullptr) {
-            return;
-        }
-        if (holder->owner != nullptr) {
-            holder->owner->untrackPromiseContinuation(holder);
-        }
-        holder->weakExt.Reset();
-        delete holder;
+    void LogUnhandledBridgeException(const std::string_view context) noexcept {
+        try {
+            SessionDetail::BridgeLogger().error(
+                    "unhandled exception in {}: {}", context, FromCurrentException().message);
+        } catch (...) {}
     }
 
-    void OnPromiseContWeakGc(const v8::WeakCallbackInfo<NtSessionBridge::TrackedPromiseCont>& data) {
-        auto* const holder = data.GetParameter();
-        if (holder == nullptr) {
-            return;
+    [[nodiscard]] auto FormatPromiseRejection(v8::Isolate* isolate, const v8::Local<v8::Value> reason) -> std::string {
+        const v8::TryCatch tc(isolate);
+        if (auto msg = ToUtf8(isolate, reason); !msg.empty()) {
+            return msg;
         }
-        const bool wasPending = !holder->done;
-        holder->done          = true;
-        auto cb               = std::move(holder->onRejected);
-        DestroyPromiseCont(holder);
-        if (wasPending && cb) {
-            cb("NT promise was garbage-collected before settling");
+        return "NT promise rejected";
+    }
+
+    void InvokePromiseRejection(const std::function<void(std::string)>& errCb,
+                                std::string                             msg,
+                                const std::string_view                  unhandledContext = {}) noexcept {
+        try {
+            if (errCb) {
+                errCb(std::move(msg));
+            } else if (!unhandledContext.empty()) {
+                SessionDetail::BridgeLogger().error("unhandled exception in {}: {}", unhandledContext, msg);
+            }
+        } catch (...) {
+            LogUnhandledBridgeException("promise rejection callback");
         }
     }
 
-    void onPromiseFulfilled(const v8::FunctionCallbackInfo<v8::Value>& info) {
-        auto* const holder = static_cast<NtSessionBridge::TrackedPromiseCont*>(info.Data().As<v8::External>()->Value());
-        if (holder == nullptr || holder->done) {
+    void InvokePromiseFulfillment(v8::Isolate*                                                             isolate,
+                                  const v8::Local<v8::Context>                                             ctx,
+                                  const v8::Local<v8::Value>                                               rawVal,
+                                  const std::function<void(v8::Local<v8::Context>, v8::Local<v8::Value>)>& okCb,
+                                  const std::function<void(std::string)>& errCb) noexcept {
+        if (!okCb) {
             return;
         }
-        holder->done        = true;
+        const v8::TryCatch tc(isolate);
+        const auto         val = rawVal.IsEmpty() ? v8::Local<v8::Value>{v8::Undefined(isolate)} : rawVal;
+        try {
+            okCb(ctx, val);
+        } catch (...) {
+            const auto err = FromCurrentException();
+            InvokePromiseRejection(errCb,
+                                   err.message.empty() ? "NT promise callback failed" : err.message,
+                                   "promise fulfillment callback");
+        }
+    }
+
+    using PromiseCallbacks = NtSessionBridge::PromiseContinuationState::Callbacks;
+
+    struct PromiseContinuationHandle {
+        std::shared_ptr<NtSessionBridge::PromiseContinuationState> state;
+        v8::Global<v8::External>                                   weakExt;
+    };
+
+    [[nodiscard]] auto TakeContinuationState(const v8::FunctionCallbackInfo<v8::Value>& info) noexcept
+            -> std::shared_ptr<NtSessionBridge::PromiseContinuationState> {
+        auto* const handle = static_cast<PromiseContinuationHandle*>(info.Data().As<v8::External>()->Value());
+        return handle != nullptr ? std::exchange(handle->state, {}) : nullptr;
+    }
+
+    [[nodiscard]] auto ClaimPromiseCallbacks(const std::shared_ptr<NtSessionBridge::PromiseContinuationState>& state,
+                                             const bool                                                        untrack,
+                                             const bool cancelTimer) noexcept -> std::optional<PromiseCallbacks> {
+        if (!state) {
+            return std::nullopt;
+        }
+        NtSessionBridge* owner{};
+        DeadlineTimer*   timer{};
+        std::uint64_t    timerId{0};
+        PromiseCallbacks cbs;
+        {
+            std::lock_guard lock(state->mutex);
+            if (state->settled.load(std::memory_order_relaxed)) {
+                return std::nullopt;
+            }
+            state->settled.store(true, std::memory_order_release);
+            owner   = std::exchange(state->owner, nullptr);
+            timer   = std::exchange(state->timer, nullptr);
+            timerId = std::exchange(state->timerId, 0);
+            cbs     = std::exchange(state->callbacks, {});
+        }
+        if (cancelTimer && timer != nullptr && timerId != 0) {
+            timer->cancel(timerId);
+        }
+        if (untrack && owner != nullptr) {
+            owner->untrackPromiseContinuation(state);
+        }
+        return cbs;
+    }
+
+    void RejectPromiseState(const std::shared_ptr<NtSessionBridge::PromiseContinuationState>& state,
+                            const bool                                                        untrack,
+                            std::string                                                       reason) noexcept {
+        if (const auto cbs = ClaimPromiseCallbacks(state, untrack, true)) {
+            InvokePromiseRejection(cbs->onRejected, std::move(reason));
+        }
+    }
+
+    void TimeoutPromiseState(const std::shared_ptr<NtSessionBridge::PromiseContinuationState>& state) noexcept {
+        const auto cbs = ClaimPromiseCallbacks(state, true, false);
+        if (!cbs) {
+            return;
+        }
+        if (cbs->onTimeout) {
+            try {
+                cbs->onTimeout();
+            } catch (...) {
+                LogUnhandledBridgeException("promise timeout callback");
+            }
+            return;
+        }
+        InvokePromiseRejection(cbs->onRejected, "NT promise timed out");
+    }
+
+    void OnPromiseContWeakGc(const v8::WeakCallbackInfo<PromiseContinuationHandle>& data) {
+        const std::unique_ptr<PromiseContinuationHandle> handle{data.GetParameter()};
+        if (!handle) {
+            return;
+        }
+        handle->weakExt.Reset();
+        auto state = std::move(handle->state);
+        if (!state || state->settled.load(std::memory_order_acquire)) {
+            return;
+        }
+        try {
+            const auto disp = state->dispatcher;
+            (void) disp.post([state = std::move(state)] {
+                RejectPromiseState(state, true, "NT promise was garbage-collected before settling");
+            });
+        } catch (...) {}
+    }
+
+    void OnPromiseFulfilled(const v8::FunctionCallbackInfo<v8::Value>& info) {
         auto* const isolate = info.GetIsolate();
-        const auto  ctx     = isolate->GetCurrentContext();
-        const auto  val     = info.Length() > 0 ? info[0] : v8::Local<v8::Value>{v8::Undefined(isolate)};
-        const auto  cb      = std::move(holder->onFulfilled);
-        DestroyPromiseCont(holder);
-        if (cb) {
-            cb(ctx, val);
-        }
-    }
-
-    void onPromiseRejected(const v8::FunctionCallbackInfo<v8::Value>& info) {
-        auto* const holder = static_cast<NtSessionBridge::TrackedPromiseCont*>(info.Data().As<v8::External>()->Value());
-        if (holder == nullptr || holder->done) {
+        const auto  cbs     = ClaimPromiseCallbacks(TakeContinuationState(info), true, true);
+        if (!cbs) {
             return;
         }
-        holder->done        = true;
-        auto* const isolate = info.GetIsolate();
-        const auto  val     = info.Length() > 0 ? info[0] : v8::Local<v8::Value>{v8::Undefined(isolate)};
-        std::string msg     = ToUtf8(isolate, val);
-        if (msg.empty()) {
-            msg = "NT promise rejected";
+        const auto ctx = isolate->GetCurrentContext();
+        const auto val = info.Length() > 0 ? info[0] : v8::Local<v8::Value>{};
+        InvokePromiseFulfillment(isolate, ctx, val, cbs->onFulfilled, cbs->onRejected);
+    }
+
+    void OnPromiseRejected(const v8::FunctionCallbackInfo<v8::Value>& info) {
+        auto* const        isolate = info.GetIsolate();
+        const v8::TryCatch tc(isolate);
+        const auto         cbs = ClaimPromiseCallbacks(TakeContinuationState(info), true, true);
+        if (!cbs) {
+            return;
         }
-        const auto cb = std::move(holder->onRejected);
-        DestroyPromiseCont(holder);
-        if (cb) {
-            cb(std::move(msg));
-        }
+        const auto val = info.Length() > 0 ? info[0] : v8::Local<v8::Value>{v8::Undefined(isolate)};
+        InvokePromiseRejection(cbs->onRejected, FormatPromiseRejection(isolate, val));
     }
 
 } // namespace
+
+namespace SessionDetail {
+
+    void CancelPendingPromiseContinuations(
+            const std::span<const std::shared_ptr<NtSessionBridge::PromiseContinuationState>> pending,
+            const std::string_view                                                            reason) noexcept {
+        for (const auto& state: pending) {
+            RejectPromiseState(state, false, std::string{reason});
+        }
+    }
+
+} // namespace SessionDetail
 
 auto V8Str(v8::Isolate* isolate, const std::string_view text) -> v8::Local<v8::String> {
     return v8::String::NewFromUtf8(isolate, text.data(), v8::NewStringType::kNormal, static_cast<int>(text.size()))
@@ -287,28 +400,53 @@ auto ExtractV8Bytes(const v8::Local<v8::Value> val) -> std::vector<std::uint8_t>
 auto CheckNtCallResult(v8::Isolate*                 isolate,
                        const v8::Local<v8::Context> ctx,
                        v8::Local<v8::Value>         val,
-                       const std::string_view       opName) -> Expected<void> {
-    if (val.IsEmpty() || !val->IsObject()) {
+                       const std::string_view       opName,
+                       const NtResultPolicy&        policy) -> Expected<void> {
+    if (std::holds_alternative<NtPolicy::Ignore>(policy) || val.IsEmpty() || !val->IsObject()) {
         return {};
     }
-    const auto   obj                 = val.As<v8::Object>();
-    std::int64_t code                = 0;
-    bool         hasCode             = false;
-    auto         tryParseStrictInt64 = [&](const v8::Local<v8::Value> v, std::int64_t& out) -> bool {
+    v8::TryCatch tc(isolate);
+    auto getPropSafe = [&](const v8::Local<v8::Object> target, const std::string_view key) -> v8::Local<v8::Value> {
+        const auto prop = GetProperty(ctx, target, key);
+        if (tc.HasCaught()) {
+            tc.Reset();
+            return {};
+        }
+        return prop;
+    };
+    auto toUtf8Safe = [&](const v8::Local<v8::Value> v) -> std::string {
+        auto s = ToUtf8(isolate, v);
+        if (tc.HasCaught()) {
+            tc.Reset();
+            return {};
+        }
+        return s;
+    };
+
+    const auto obj                 = val.As<v8::Object>();
+    auto       tryParseStrictInt64 = [&](const v8::Local<v8::Value> v, std::int64_t& out) -> bool {
         if (v.IsEmpty() || v->IsUndefined() || v->IsNull()) {
             return false;
         }
         if (v->IsNumber()) {
-            out = static_cast<std::int64_t>(v.As<v8::Number>()->Value());
+            const double d = v.As<v8::Number>()->Value();
+            if (!std::isfinite(d) || std::trunc(d) != d || d < -0x1p63 || d >= 0x1p63) {
+                return false;
+            }
+            out = static_cast<std::int64_t>(d);
             return true;
         }
         if (v->IsBigInt()) {
-            bool lossless = false;
-            out           = v.As<v8::BigInt>()->Int64Value(&lossless);
+            bool       lossless = false;
+            const auto parsed   = v.As<v8::BigInt>()->Int64Value(&lossless);
+            if (!lossless) {
+                return false;
+            }
+            out = parsed;
             return true;
         }
         if (v->IsString()) {
-            const auto s = ToUtf8(isolate, v);
+            const auto s = toUtf8Safe(v);
             if (!s.empty()) {
                 std::int64_t parsed  = 0;
                 const auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), parsed);
@@ -321,93 +459,97 @@ auto CheckNtCallResult(v8::Isolate*                 isolate,
         return false;
     };
 
-    const auto rProp = GetProperty(ctx, obj, "result");
-    if (tryParseStrictInt64(rProp, code)) {
-        hasCode = true;
-    } else if (tryParseStrictInt64(GetProperty(ctx, obj, "errCode"), code)) {
-        hasCode = true;
-    } else if (tryParseStrictInt64(GetProperty(ctx, obj, "code"), code)) {
-        hasCode = true;
-    } else if (tryParseStrictInt64(GetProperty(ctx, obj, "errorCode"), code)) {
-        hasCode = true;
-    }
-    if (hasCode && code != 0) {
-        auto errMsg = ToUtf8(isolate, GetProperty(ctx, obj, "errMsg"));
-        if (errMsg.empty()) {
-            errMsg = ToUtf8(isolate, GetProperty(ctx, obj, "wording"));
+    auto extractObjErrMsg = [&](const v8::Local<v8::Object> target) -> std::string {
+        for (const std::string_view key:
+             {"errMsg", "errorMsg", "wording", "errMs", "err_msg", "errorString", "clientWording", "retMsg"}) {
+            if (auto msg = toUtf8Safe(getPropSafe(target, key)); !msg.empty()) {
+                return msg;
+            }
         }
-        if (errMsg.empty()) {
-            errMsg = ToUtf8(isolate, GetProperty(ctx, obj, "errMs"));
-        }
-        if (errMsg.empty()) {
-            if (const auto lei = GetProperty(ctx, obj, "loginErrorInfo"); !lei.IsEmpty() && lei->IsObject()) {
-                const auto leiObj = lei.As<v8::Object>();
-                errMsg            = ToUtf8(isolate, GetProperty(ctx, leiObj, "errMsg"));
-                if (errMsg.empty()) {
-                    errMsg = ToUtf8(isolate, GetProperty(ctx, leiObj, "tipsContent"));
+        if (const auto info = getPropSafe(target, "loginErrorInfo"); !info.IsEmpty() && info->IsObject()) {
+            const auto infoObj = info.As<v8::Object>();
+            for (const std::string_view key: {"errMsg", "tipsContent", "tipsTitle"}) {
+                if (auto msg = toUtf8Safe(getPropSafe(infoObj, key)); !msg.empty()) {
+                    return msg;
                 }
             }
         }
+        return {};
+    };
+
+    auto failWith = [&](const std::string_view      field,
+                        const std::int64_t          errCode,
+                        const v8::Local<v8::Object> owner) -> Expected<void> {
+        auto msg = extractObjErrMsg(owner);
+        if (msg.empty() && owner != obj) {
+            msg = extractObjErrMsg(obj);
+        }
         return Unexpected(MakeError(ErrorCategory::General,
                                     CommonErrorCode::OperationFailed,
-                                    std::format("{} failed (code={}): {}", opName, code, errMsg)));
+                                    std::format("{} failed ({}={}): {}", opName, field, errCode, msg),
+                                    errCode));
+    };
+
+    auto isTopLevelOk = [&](const std::int64_t code) noexcept -> bool {
+        if (const auto* const ok = std::get_if<NtPolicy::OkCodes>(&policy)) {
+            return std::ranges::find(ok->values, code) != ok->values.end();
+        }
+        return code == 0;
+    };
+
+    bool hasExplicitErrField = false;
+    for (const std::string_view key: {"errCode", "code", "errorCode"}) {
+        if (std::int64_t code = 0; tryParseStrictInt64(getPropSafe(obj, key), code)) {
+            hasExplicitErrField = true;
+            if (!isTopLevelOk(code)) {
+                return failWith(key, code, obj);
+            }
+        }
+    }
+
+    const auto rProp = getPropSafe(obj, "result");
+    if (!hasExplicitErrField) {
+        if (std::int64_t code = 0; tryParseStrictInt64(rProp, code) && !isTopLevelOk(code)) {
+            return failWith("result", code, obj);
+        }
     }
 
     if (!rProp.IsEmpty() && rProp->IsObject() && !rProp->IsArray()) {
         const auto   rObj  = rProp.As<v8::Object>();
         std::int64_t rCode = 0;
-        if (tryParseStrictInt64(GetProperty(ctx, rObj, "errorCode"), rCode) && rCode != 0) {
-            auto msg = ToUtf8(isolate, GetProperty(ctx, rObj, "wording"));
-            if (msg.empty()) {
-                msg = ToUtf8(isolate, GetProperty(ctx, obj, "errMsg"));
-            }
-            return Unexpected(MakeError(ErrorCategory::General,
-                                        CommonErrorCode::OperationFailed,
-                                        std::format("{} failed (errorCode={}): {}", opName, rCode, msg)));
+        if (tryParseStrictInt64(getPropSafe(rObj, "errorCode"), rCode) && rCode != 0) {
+            return failWith("errorCode", rCode, rObj);
         }
     }
 
-    if (const auto rspVal = GetProperty(ctx, obj, "response");
+    if (const auto rspVal = getPropSafe(obj, "response");
         !rspVal.IsEmpty() && rspVal->IsObject() && !rspVal->IsArray()) {
         const auto   rspObj  = rspVal.As<v8::Object>();
         std::int64_t rspCode = 0;
-        if (tryParseStrictInt64(GetProperty(ctx, rspObj, "result"), rspCode) && rspCode != 0) {
-            auto msg = ToUtf8(isolate, GetProperty(ctx, rspObj, "errMs"));
-            if (msg.empty()) {
-                msg = ToUtf8(isolate, GetProperty(ctx, rspObj, "errMsg"));
-            }
-            return Unexpected(MakeError(ErrorCategory::General,
-                                        CommonErrorCode::OperationFailed,
-                                        std::format("{} failed (result={}): {}", opName, rspCode, msg)));
+        if (tryParseStrictInt64(getPropSafe(rspObj, "result"), rspCode) && rspCode != 0) {
+            return failWith("result", rspCode, rspObj);
         }
     }
 
-    if (const auto rspVal = GetProperty(ctx, obj, "rsp");
-        !rspVal.IsEmpty() && rspVal->IsObject() && !rspVal->IsArray()) {
-        const auto   rspObj  = rspVal.As<v8::Object>();
-        std::int64_t rspCode = 0;
-        if ((tryParseStrictInt64(GetProperty(ctx, rspObj, "err_code"), rspCode) ||
-             tryParseStrictInt64(GetProperty(ctx, rspObj, "errorCode"), rspCode)) &&
-            rspCode != 0) {
-            auto msg = ToUtf8(isolate, GetProperty(ctx, rspObj, "err_msg"));
-            if (msg.empty()) {
-                msg = ToUtf8(isolate, GetProperty(ctx, rspObj, "errMsg"));
+    if (const auto rspVal = getPropSafe(obj, "rsp"); !rspVal.IsEmpty() && rspVal->IsObject() && !rspVal->IsArray()) {
+        const auto rspObj = rspVal.As<v8::Object>();
+        for (const std::string_view key: {"err_code", "errorCode"}) {
+            if (std::int64_t rspCode = 0; tryParseStrictInt64(getPropSafe(rspObj, key), rspCode) && rspCode != 0) {
+                return failWith("rsp.code", rspCode, rspObj);
             }
-            return Unexpected(MakeError(ErrorCategory::General,
-                                        CommonErrorCode::OperationFailed,
-                                        std::format("{} failed (rsp.code={}): {}", opName, rspCode, msg)));
         }
     }
 
     for (const std::string_view sigWrap: {"pt4tokens", "openidInfo", "sigInfo"}) {
-        if (const auto sw = GetProperty(ctx, obj, sigWrap); !sw.IsEmpty() && sw->IsObject()) {
-            if (const auto ei = GetProperty(ctx, sw.As<v8::Object>(), "errorInfo"); !ei.IsEmpty() && ei->IsObject()) {
-                std::int64_t eCode = 0;
-                if (tryParseStrictInt64(GetProperty(ctx, ei.As<v8::Object>(), "errCode"), eCode) && eCode != 0) {
-                    const auto msg = ToUtf8(isolate, GetProperty(ctx, ei.As<v8::Object>(), "errMsg"));
+        if (const auto sw = getPropSafe(obj, sigWrap); !sw.IsEmpty() && sw->IsObject()) {
+            if (const auto info = getPropSafe(sw.As<v8::Object>(), "errorInfo"); !info.IsEmpty() && info->IsObject()) {
+                std::int64_t errCode = 0;
+                if (tryParseStrictInt64(getPropSafe(info.As<v8::Object>(), "errCode"), errCode) && errCode != 0) {
+                    const auto msg = toUtf8Safe(getPropSafe(info.As<v8::Object>(), "errMsg"));
                     return Unexpected(MakeError(ErrorCategory::General,
                                                 CommonErrorCode::OperationFailed,
-                                                std::format("{} failed (errCode={}): {}", opName, eCode, msg)));
+                                                std::format("{} failed (errCode={}): {}", opName, errCode, msg),
+                                                errCode));
                 }
             }
         }
@@ -418,35 +560,66 @@ auto CheckNtCallResult(v8::Isolate*                 isolate,
             return {};
         }
         const auto crObj = crVal.As<v8::Object>();
-        if (std::int64_t rc = 0; tryParseStrictInt64(GetProperty(ctx, crObj, "retCode"), rc) && rc != 0) {
-            auto msg = ToUtf8(isolate, GetProperty(ctx, crObj, "clientWording"));
+        if (std::int64_t rc = 0; tryParseStrictInt64(getPropSafe(crObj, "retCode"), rc) && rc != 0) {
+            auto msg = toUtf8Safe(getPropSafe(crObj, "clientWording"));
             if (msg.empty()) {
-                msg = ToUtf8(isolate, GetProperty(ctx, crObj, "retMsg"));
+                msg = toUtf8Safe(getPropSafe(crObj, "retMsg"));
             }
             return Unexpected(MakeError(ErrorCategory::General,
                                         CommonErrorCode::OperationFailed,
-                                        std::format("{} failed (retCode={}): {}", opName, rc, msg)));
+                                        std::format("{} failed (retCode={}): {}", opName, rc, msg),
+                                        rc));
         }
         return {};
     };
     for (const std::string_view directCommonKey: {"groupFileCommonResult", "groupSpaceResult", "groupFileInfoResult"}) {
-        if (auto ok = checkCommonResult(GetProperty(ctx, obj, directCommonKey)); !ok) {
+        if (auto ok = checkCommonResult(getPropSafe(obj, directCommonKey)); !ok) {
             return ok;
         }
     }
     for (const std::string_view wrapperKey:
          {"resultWithGroupItem", "renameGroupFileResult", "moveGroupFileResult", "transGroupFileResult"}) {
-        if (const auto sub = GetProperty(ctx, obj, wrapperKey); !sub.IsEmpty() && sub->IsObject()) {
+        if (const auto sub = getPropSafe(obj, wrapperKey); !sub.IsEmpty() && sub->IsObject()) {
             const auto subObj = sub.As<v8::Object>();
-            if (auto ok = checkCommonResult(GetProperty(ctx, subObj, "result")); !ok) {
+            if (auto ok = checkCommonResult(getPropSafe(subObj, "result")); !ok) {
                 return ok;
             }
-            if (const auto failList = GetProperty(ctx, subObj, "failFileIdList");
+            if (const auto failList = getPropSafe(subObj, "failFileIdList");
                 !failList.IsEmpty() && failList->IsArray() && failList.As<v8::Array>()->Length() > 0) {
                 return Unexpected(
                         MakeError(ErrorCategory::General,
                                   CommonErrorCode::OperationFailed,
                                   std::format("{} failed for {} file(s)", opName, failList.As<v8::Array>()->Length())));
+            }
+        }
+    }
+
+    if (const auto* const extra = std::get_if<NtPolicy::ExtraCodePaths>(&policy)) {
+        auto resolvePath = [&](const std::string_view path)
+                -> std::optional<std::pair<v8::Local<v8::Object>, v8::Local<v8::Value>>> {
+            auto cur = obj;
+            for (auto rem = path;;) {
+                const auto dot = rem.find('.');
+                if (dot == std::string_view::npos) {
+                    if (rem.empty()) {
+                        return std::nullopt;
+                    }
+                    return std::pair{cur, getPropSafe(cur, rem)};
+                }
+                const auto next = getPropSafe(cur, rem.substr(0, dot));
+                if (next.IsEmpty() || !next->IsObject() || next->IsArray()) {
+                    return std::nullopt;
+                }
+                cur = next.As<v8::Object>();
+                rem.remove_prefix(dot + 1);
+            }
+        };
+
+        for (const auto& path: extra->paths) {
+            if (const auto hit = resolvePath(path)) {
+                if (std::int64_t pathCode = 0; tryParseStrictInt64(hit->second, pathCode) && pathCode != 0) {
+                    return failWith(path, pathCode, hit->first);
+                }
             }
         }
     }
@@ -457,50 +630,77 @@ void AttachV8PromiseContinuation(v8::Isolate*                                   
                                  const v8::Local<v8::Context>                                      ctx,
                                  const v8::Local<v8::Value>                                        maybePromise,
                                  std::function<void(v8::Local<v8::Context>, v8::Local<v8::Value>)> onFulfilled,
-                                 std::function<void(std::string)>                                  onRejected) {
+                                 std::function<void(std::string)>                                  onRejected,
+                                 const std::optional<std::uint32_t>                                timeoutMs,
+                                 std::function<void()>                                             onTimeout) {
     if (maybePromise.IsEmpty() || !maybePromise->IsPromise()) {
-        if (onFulfilled) {
-            onFulfilled(ctx, maybePromise);
-        }
+        InvokePromiseFulfillment(isolate, ctx, maybePromise, onFulfilled, onRejected);
         return;
     }
     const auto promise = maybePromise.As<v8::Promise>();
     if (promise->State() == v8::Promise::kFulfilled) {
-        if (onFulfilled) {
-            onFulfilled(ctx, promise->Result());
-        }
+        InvokePromiseFulfillment(isolate, ctx, promise->Result(), onFulfilled, onRejected);
         return;
     }
     if (promise->State() == v8::Promise::kRejected) {
         promise->MarkAsHandled();
-        if (onRejected) {
-            onRejected(ToUtf8(isolate, promise->Result()));
-        }
+        InvokePromiseRejection(onRejected, FormatPromiseRejection(isolate, promise->Result()));
         return;
     }
 
-    auto& bridge = NtSessionBridge::instance();
-    auto* holder = new NtSessionBridge::TrackedPromiseCont{
-            .owner       = &bridge,
+    auto&      bridge = NtSessionBridge::instance();
+    const auto state  = std::make_shared<NtSessionBridge::PromiseContinuationState>();
+    state->owner      = &bridge;
+    state->dispatcher = Alka::Dispatcher{isolate};
+    state->callbacks  = {
             .onFulfilled = std::move(onFulfilled),
             .onRejected  = std::move(onRejected),
+            .onTimeout   = std::move(onTimeout),
     };
-    const auto              ext = v8::External::New(isolate, holder);
+
+    auto handle = std::make_unique<PromiseContinuationHandle>(PromiseContinuationHandle{.state = state});
+
+    v8::Local<v8::External> ext;
     v8::Local<v8::Function> okFn;
     v8::Local<v8::Function> errFn;
-    if (!v8::Function::New(ctx, &onPromiseFulfilled, ext, 1).ToLocal(&okFn) ||
-        !v8::Function::New(ctx, &onPromiseRejected, ext, 1).ToLocal(&errFn) ||
-        promise->Then(ctx, okFn, errFn).IsEmpty()) {
-        const auto cb = std::move(holder->onRejected);
-        delete holder;
-        if (cb) {
-            cb("failed attaching V8 promise continuation");
+    v8::Local<v8::Promise>  derived;
+    {
+        const v8::TryCatch tc(isolate);
+        ext = v8::External::New(isolate, handle.get());
+        if (!v8::Function::New(ctx, &OnPromiseFulfilled, ext, 1).ToLocal(&okFn) ||
+            !v8::Function::New(ctx, &OnPromiseRejected, ext, 1).ToLocal(&errFn) ||
+            !promise->Then(ctx, okFn, errFn).ToLocal(&derived)) {
+            RejectPromiseState(state, false, "failed attaching V8 promise continuation");
+            return;
         }
+        derived->MarkAsHandled();
+    }
+
+    auto* const rawHandle = handle.release();
+    rawHandle->weakExt.Reset(isolate, ext);
+    rawHandle->weakExt.SetWeak(rawHandle, &OnPromiseContWeakGc, v8::WeakCallbackType::kParameter);
+    if (!bridge.trackPromiseContinuation(state)) {
+        RejectPromiseState(state, false, "QQNT session stopped");
         return;
     }
-    holder->weakExt.Reset(isolate, ext);
-    holder->weakExt.SetWeak(holder, &OnPromiseContWeakGc, v8::WeakCallbackType::kParameter);
-    bridge.trackPromiseContinuation(holder);
+
+    if (!timeoutMs || *timeoutMs == 0) {
+        return;
+    }
+    auto&           timer = NtSubsystem::Correlator().timer();
+    std::lock_guard lock(state->mutex);
+    if (!state->settled.load(std::memory_order_relaxed)) {
+        state->timer   = &timer;
+        state->timerId = timer.schedule(*timeoutMs, [weakState = std::weak_ptr{state}] {
+            const auto live = weakState.lock();
+            if (!live || live->settled.load(std::memory_order_acquire)) {
+                return;
+            }
+            if (const auto dp = live->dispatcher; !dp.post([live] { TimeoutPromiseState(live); })) {
+                TimeoutPromiseState(live);
+            }
+        });
+    }
 }
 
 auto FormatProfileArea(const std::string_view country, const std::string_view province, const std::string_view city)

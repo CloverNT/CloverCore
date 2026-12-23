@@ -1,37 +1,13 @@
-#include <CloverNT/API/Events/BuiltInEvents.hpp>
-#include <CloverNT/API/HostEnv.hpp>
 #include <CloverNT/API/Logger.hpp>
-#include <CloverNT/Core/JsHost/ModuleResolver.hpp>
 #include <CloverNT/Core/Nt/NtSubsystem.hpp>
-#include <CloverNT/Core/Nt/Protocol/MediaInspector.hpp>
-#include <CloverNT/Core/Nt/Protocol/OidbClient.hpp>
 #include <CloverNT/Core/Nt/Session/NtEventRouter.hpp>
 #include <CloverNT/Core/Nt/Session/NtSessionBridge.hpp>
 #include <CloverNT/Core/Nt/Session/NtSessionBridgeInternal.hpp>
 #include <CloverNT/Core/Nt/Session/UiTelemetrySimulator.hpp>
 #include <CloverNT/Core/Nt/Store/NtStore.hpp>
-#include <CloverNT/Core/Platform/NodeEnvironment.hpp>
-#include <CloverNT/Runtime/Host.h>
 
-#if defined(CloverNT_SYSTEM_WINDOWS)
-    #ifndef WIN32_LEAN_AND_MEAN
-        #define WIN32_LEAN_AND_MEAN
-    #endif
-    #include <Windows.h>
-#endif
-
-#include <Alka/Alka.hpp>
-#include <nlohmann/json.hpp>
-
-#include <charconv>
-#include <chrono>
-#include <cstring>
-#include <filesystem>
-#include <format>
-#include <fstream>
-#include <random>
-#include <thread>
 #include <utility>
+#include <vector>
 
 namespace CloverNT::Core::Nt {
 
@@ -48,14 +24,18 @@ NtSessionBridge::~NtSessionBridge() noexcept {
     stopHeadless();
 }
 
-void NtSessionBridge::trackPromiseContinuation(TrackedPromiseCont* holder) {
+bool NtSessionBridge::trackPromiseContinuation(std::shared_ptr<PromiseContinuationState> state) {
     std::lock_guard lock(mMutex);
-    mPendingPromiseConts.insert(holder);
+    if (mIsolate.load(std::memory_order_acquire) == nullptr) {
+        return false;
+    }
+    mPendingPromiseConts.insert(std::move(state));
+    return true;
 }
 
-void NtSessionBridge::untrackPromiseContinuation(TrackedPromiseCont* holder) {
+void NtSessionBridge::untrackPromiseContinuation(const std::shared_ptr<PromiseContinuationState>& state) {
     std::lock_guard lock(mMutex);
-    mPendingPromiseConts.erase(holder);
+    mPendingPromiseConts.erase(state);
 }
 
 void NtSessionBridge::onNodeCleanup(void* arg) {
@@ -88,8 +68,8 @@ void NtSessionBridge::stopHeadless() noexcept {
     NtEventRouter::instance().reset();
     NtStore::instance().setOnline(false);
 
-    std::vector<TrackedPromiseCont*> pendingConts;
-    auto* const                      iso = mIsolate.exchange(nullptr, std::memory_order_acq_rel);
+    std::vector<std::shared_ptr<PromiseContinuationState>> pendingConts;
+    auto* const                                            iso = mIsolate.exchange(nullptr, std::memory_order_acq_rel);
     if (iso != nullptr && v8::Isolate::TryGetCurrent() == iso) {
         const v8::HandleScope  hs(iso);
         v8::Local<v8::Context> ctx;
@@ -105,15 +85,7 @@ void NtSessionBridge::stopHeadless() noexcept {
             pendingConts.assign(mPendingPromiseConts.begin(), mPendingPromiseConts.end());
             mPendingPromiseConts.clear();
         }
-        for (auto* holder: pendingConts) {
-            holder->done = true;
-            holder->weakExt.Reset();
-            auto cb = std::move(holder->onRejected);
-            delete holder;
-            if (cb) {
-                cb("QQNT session stopped");
-            }
-        }
+        SessionDetail::CancelPendingPromiseContinuations(pendingConts, "QQNT session stopped");
         if (!ctx.IsEmpty()) {
             const v8::Context::Scope cs(ctx);
             UiTelemetrySimulator::instance().reset(iso, ctx);
@@ -135,19 +107,12 @@ void NtSessionBridge::stopHeadless() noexcept {
         mDispatcher         = Alka::Dispatcher{};
         mCleanupHookIsolate = nullptr;
     } else {
-        std::lock_guard lock(mMutex);
-        pendingConts.assign(mPendingPromiseConts.begin(), mPendingPromiseConts.end());
-        mPendingPromiseConts.clear();
-        for (auto* holder: pendingConts) {
-            holder->done = true;
-            holder->weakExt.ClearWeak();
-            holder->weakExt.Reset();
-            auto cb = std::move(holder->onRejected);
-            delete holder;
-            if (cb) {
-                cb("QQNT session stopped");
-            }
+        {
+            std::lock_guard lock(mMutex);
+            pendingConts.assign(mPendingPromiseConts.begin(), mPendingPromiseConts.end());
+            mPendingPromiseConts.clear();
         }
+        SessionDetail::CancelPendingPromiseContinuations(pendingConts, "QQNT session stopped");
     }
 }
 

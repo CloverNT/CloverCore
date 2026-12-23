@@ -4,12 +4,19 @@
 #include <CloverNT/Core/Nt/Session/NtSessionBridge.hpp>
 #include <CloverNT/Runtime/Host.h>
 
+#include <memory>
 #include <optional>
+#include <span>
 #include <string>
+#include <string_view>
 
 namespace CloverNT::Core::Nt::SessionDetail {
 
 [[nodiscard]] auto BridgeLogger() -> Logger&;
+
+void CancelPendingPromiseContinuations(
+        std::span<const std::shared_ptr<NtSessionBridge::PromiseContinuationState>> pending,
+        std::string_view                                                            reason) noexcept;
 
 struct HeadlessRuntimeMetadata {
     std::string dataDir;

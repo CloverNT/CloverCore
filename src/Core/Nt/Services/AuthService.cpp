@@ -10,7 +10,6 @@
 #include <CloverNT/Core/Utils/HttpClient.hpp>
 
 #include <algorithm>
-#include <atomic>
 #include <cctype>
 #include <format>
 #include <memory>
@@ -563,25 +562,11 @@ auto AuthService::logout() const -> Async::Future<> {
                     p.reject(res.error());
                     return;
                 }
-                auto       settled = std::make_shared<std::atomic<bool>>(false);
-                const auto timerId = NtSubsystem::Correlator().timer().schedule(1000, [settled, p]() mutable {
-                    if (!settled->exchange(true, std::memory_order_acq_rel)) {
-                        NtStore::instance().clearCachedSkey();
-                        NtStore::instance().setOnline(false);
-                        NtStore::instance().setSelfStatus(0);
-                        p.resolve();
-                    }
-                });
                 AttachV8PromiseContinuation(
                         iso,
                         ctx,
                         *res,
-                        [iso, settled, timerId, p](const v8::Local<v8::Context> c,
-                                                   const v8::Local<v8::Value>   v) mutable {
-                            NtSubsystem::Correlator().timer().cancel(timerId);
-                            if (settled->exchange(true, std::memory_order_acq_rel)) {
-                                return;
-                            }
+                        [iso, p](const v8::Local<v8::Context> c, const v8::Local<v8::Value> v) mutable {
                             if (auto ok = CheckNtCallResult(iso, c, v, "logoutForAppExit"); !ok) {
                                 p.reject(ok.error());
                                 return;
@@ -591,11 +576,15 @@ auto AuthService::logout() const -> Async::Future<> {
                             NtStore::instance().setSelfStatus(0);
                             p.resolve();
                         },
-                        [settled, timerId, p](const std::string& err) mutable {
-                            NtSubsystem::Correlator().timer().cancel(timerId);
-                            if (!settled->exchange(true, std::memory_order_acq_rel)) {
-                                p.reject(MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, err));
-                            }
+                        [p](const std::string& err) mutable {
+                            p.reject(MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, err));
+                        },
+                        1000,
+                        [p]() mutable {
+                            NtStore::instance().clearCachedSkey();
+                            NtStore::instance().setOnline(false);
+                            NtStore::instance().setSelfStatus(0);
+                            p.resolve();
                         });
             });
 }

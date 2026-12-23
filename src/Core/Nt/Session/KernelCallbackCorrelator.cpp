@@ -175,7 +175,6 @@ void KernelCallbackCorrelator::reset(const std::string_view reason) noexcept {
         std::lock_guard lock(mSettingsMutex);
         mCachedNumSettings.clear();
     }
-    mTimer.cancelAll();
 }
 
 void KernelCallbackCorrelator::shutdown() noexcept {

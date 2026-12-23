@@ -133,6 +133,7 @@ NtSubsystem::~NtSubsystem() noexcept {
         mMessageEventDecoratorId = 0;
     }
     mPacketAdapter.stop();
+    mSessionBridge.stopHeadless();
     mCorrelator.shutdown();
     mIoPool.shutdown();
     NtSubsystem* expected = this;
