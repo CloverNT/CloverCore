@@ -122,7 +122,8 @@ namespace {
                                 ErrorCategory::Plugin, CommonErrorCode::InvalidState, "RichMediaService unavailable"));
                         return;
                     }
-                    auto uploadDoneFut = NtEventRouter::instance().awaitRichMediaUpload(iso, ctx, localPath, 30000);
+                    auto [uploadFut, cancelWait] =
+                            NtEventRouter::instance().awaitRichMediaUpload(iso, ctx, localPath, 30000);
 
                     const auto req = v8::Object::New(iso);
                     SetProperty(ctx, req, "transferId", v8::Integer::NewFromUnsigned(iso, transferId));
@@ -132,11 +133,11 @@ namespace {
                     SetPropertyBool(ctx, req, "useNTV2", true);
                     v8::Local<v8::Value> args[1] = {req};
                     if (auto callRes = CallMethod(ctx, rmSvc, "uploadRMFileWithoutMsg", args); !callRes) {
-                        NtEventRouter::instance().cancelRichMediaUpload(localPath, callRes.error());
+                        cancelWait(callRes.error());
                         p.reject(callRes.error());
                         return;
                     }
-                    p.resolve(std::move(uploadDoneFut));
+                    p.resolve(std::move(uploadFut));
                 });
         if (!waitFut) {
             co_return std::nullopt;

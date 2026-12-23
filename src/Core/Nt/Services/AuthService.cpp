@@ -136,10 +136,10 @@ auto AuthService::fetchQrCode() const -> Async::Future<QrCodeInfo> {
             p.reject(MakeError(ErrorCategory::Plugin, CommonErrorCode::InvalidState, "LoginService unavailable"));
             return;
         }
-        const auto waitFut = NtEventRouter::instance().awaitQrCode(iso, ctx, 10000);
-        auto       res     = CallMethod(ctx, loginSvc, "getQRCodePicture");
+        auto [waitFut, cancelWait] = NtEventRouter::instance().awaitQrCode(iso, ctx, 10000);
+        auto res                   = CallMethod(ctx, loginSvc, "getQRCodePicture");
         if (!res) {
-            NtEventRouter::instance().cancelQrCode(res.error());
+            cancelWait(res.error());
             p.reject(res.error());
             return;
         }
@@ -147,17 +147,11 @@ auto AuthService::fetchQrCode() const -> Async::Future<QrCodeInfo> {
             const auto err = MakeError(ErrorCategory::General,
                                        CommonErrorCode::OperationFailed,
                                        "LoginService.getQRCodePicture returned false");
-            NtEventRouter::instance().cancelQrCode(err);
+            cancelWait(err);
             p.reject(err);
             return;
         }
-        waitFut.then([p](Expected<QrCodeInfo> qrRes) mutable {
-            if (qrRes) {
-                p.resolve(std::move(*qrRes));
-            } else {
-                p.reject(qrRes.error());
-            }
-        });
+        waitFut.then([p](Expected<QrCodeInfo> qrRes) mutable { p.settle(std::move(qrRes)); });
     });
 }
 
@@ -222,8 +216,8 @@ auto AuthService::cancelQrLogin() const -> Async::Future<> {
             p.reject(res.error());
             return;
         }
-        NtEventRouter::instance().cancelQrCode(
-                MakeError(ErrorCategory::General, CommonErrorCode::Cancelled, "QR login cancelled"));
+        NtEventRouter::instance().settleQrCode(
+                Unexpected(MakeError(ErrorCategory::General, CommonErrorCode::Cancelled, "QR login cancelled")));
         p.resolve();
     });
 }

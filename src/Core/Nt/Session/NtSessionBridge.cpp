@@ -65,7 +65,6 @@ void NtSessionBridge::stopHeadless() noexcept {
     mSessionReady.store(false, std::memory_order_release);
     mReadyPublished.store(false, std::memory_order_release);
     mLoginConnected.store(false, std::memory_order_release);
-    NtEventRouter::instance().reset();
     NtStore::instance().setOnline(false);
 
     std::vector<std::shared_ptr<PromiseContinuationState>> pendingConts;
@@ -114,6 +113,7 @@ void NtSessionBridge::stopHeadless() noexcept {
         }
         SessionDetail::CancelPendingPromiseContinuations(pendingConts, "QQNT session stopped");
     }
+    NtEventRouter::instance().reset();
 }
 
 auto StartHeadlessSession() -> Expected<void> {

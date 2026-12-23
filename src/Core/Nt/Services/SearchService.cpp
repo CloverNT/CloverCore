@@ -35,7 +35,7 @@ auto SearchService::searchStranger(std::string keyword) const -> Async::Future<s
                             ErrorCategory::Plugin, CommonErrorCode::InvalidState, "SearchService unavailable"));
                     return;
                 }
-                auto resFut = NtEventRouter::instance().awaitStrangerSearch(iso, ctx, contextId, 8000);
+                auto [resFut, cancelWait] = NtEventRouter::instance().awaitStrangerSearch(iso, ctx, contextId, 8000);
 
                 const auto searchInfo = v8::Object::New(iso);
                 SetPropertyStr(ctx, searchInfo, "countryCode", "");
@@ -54,7 +54,7 @@ auto SearchService::searchStranger(std::string keyword) const -> Async::Future<s
                 v8::Local<v8::Value> args[3] = {V8Str(iso, contextId), searchInfo, searchParams};
                 auto                 callRes = CallMethod(ctx, searchSvc, "searchStranger", args);
                 if (!callRes) {
-                    NtEventRouter::instance().cancelStrangerSearch(contextId, callRes.error());
+                    cancelWait(callRes.error());
                     p.reject(callRes.error());
                     return;
                 }
@@ -62,18 +62,18 @@ auto SearchService::searchStranger(std::string keyword) const -> Async::Future<s
                         iso,
                         ctx,
                         *callRes,
-                        [iso, contextId, p, resFut = std::move(resFut)](const v8::Local<v8::Context> c,
-                                                                        const v8::Local<v8::Value>   v) mutable {
+                        [iso, cancelWait, p, resFut = std::move(resFut)](const v8::Local<v8::Context> c,
+                                                                         const v8::Local<v8::Value>   v) mutable {
                             if (auto ok = CheckNtCallResult(iso, c, v, "searchStranger"); !ok) {
-                                NtEventRouter::instance().cancelStrangerSearch(contextId, ok.error());
+                                cancelWait(ok.error());
                                 p.reject(ok.error());
                                 return;
                             }
                             p.resolve(std::move(resFut));
                         },
-                        [contextId, p](const std::string& err) mutable {
+                        [cancelWait, p](const std::string& err) mutable {
                             const auto e = MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, err);
-                            NtEventRouter::instance().cancelStrangerSearch(contextId, e);
+                            cancelWait(e);
                             p.reject(e);
                         });
             });
@@ -97,7 +97,7 @@ auto SearchService::searchGroup(std::string keyword) const -> Async::Future<std:
                             ErrorCategory::Plugin, CommonErrorCode::InvalidState, "SearchService unavailable"));
                     return;
                 }
-                auto resFut = NtEventRouter::instance().awaitGroupSearch(iso, ctx, 8000);
+                auto [resFut, cancelWait] = NtEventRouter::instance().awaitGroupSearch(iso, ctx, keyword, 8000);
 
                 const auto searchInfo = v8::Object::New(iso);
                 SetPropertyStr(ctx, searchInfo, "keyWords", keyword);
@@ -109,7 +109,7 @@ auto SearchService::searchGroup(std::string keyword) const -> Async::Future<std:
                 v8::Local<v8::Value> args[1] = {searchInfo};
                 auto                 callRes = CallMethod(ctx, searchSvc, "searchGroup", args);
                 if (!callRes) {
-                    NtEventRouter::instance().cancelGroupSearch(callRes.error());
+                    cancelWait(callRes.error());
                     p.reject(callRes.error());
                     return;
                 }
@@ -117,18 +117,18 @@ auto SearchService::searchGroup(std::string keyword) const -> Async::Future<std:
                         iso,
                         ctx,
                         *callRes,
-                        [iso, p, resFut = std::move(resFut)](const v8::Local<v8::Context> c,
-                                                             const v8::Local<v8::Value>   v) mutable {
+                        [iso, cancelWait, p, resFut = std::move(resFut)](const v8::Local<v8::Context> c,
+                                                                         const v8::Local<v8::Value>   v) mutable {
                             if (auto ok = CheckNtCallResult(iso, c, v, "searchGroup"); !ok) {
-                                NtEventRouter::instance().cancelGroupSearch(ok.error());
+                                cancelWait(ok.error());
                                 p.reject(ok.error());
                                 return;
                             }
                             p.resolve(std::move(resFut));
                         },
-                        [p](const std::string& err) mutable {
+                        [cancelWait, p](const std::string& err) mutable {
                             const auto e = MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, err);
-                            NtEventRouter::instance().cancelGroupSearch(e);
+                            cancelWait(e);
                             p.reject(e);
                         });
             });
@@ -153,34 +153,57 @@ auto SearchService::searchLocalInfo(std::string keyword, const std::int32_t sear
                             ErrorCategory::Plugin, CommonErrorCode::InvalidState, "SearchService unavailable"));
                     return;
                 }
-                auto resFut = NtEventRouter::instance().awaitLocalInfoSearch(iso, ctx, 8000);
+                NtEventRouter::instance().ensureServiceListenersAttached(iso, ctx);
 
                 const std::int32_t effectiveType =
                         searchType > 0 ? searchType : 4; // 4 = kSearchLocalBusinessTypeDesktopAll
                 v8::Local<v8::Value> args[2] = {V8Str(iso, keyword), v8::Integer::New(iso, effectiveType)};
                 auto                 callRes = CallMethod(ctx, searchSvc, "searchLocalInfo", args);
                 if (!callRes) {
-                    NtEventRouter::instance().cancelLocalInfoSearch(callRes.error());
                     p.reject(callRes.error());
+                    return;
+                }
+                if ((*callRes)->IsNumber() || (*callRes)->IsBigInt()) {
+                    const auto searchId = static_cast<std::uint32_t>(ToInt64(ctx, *callRes, 0));
+                    if (searchId == 0) {
+                        p.reject(MakeError(ErrorCategory::General,
+                                           CommonErrorCode::OperationFailed,
+                                           "searchLocalInfo returned invalid searchId"));
+                        return;
+                    }
+                    p.resolve(NtEventRouter::instance()
+                                      .awaitLocalInfoSearch(iso, ctx, searchId, effectiveType, 8000)
+                                      .future);
                     return;
                 }
                 AttachV8PromiseContinuation(
                         iso,
                         ctx,
                         *callRes,
-                        [iso, p, resFut = std::move(resFut)](const v8::Local<v8::Context> c,
-                                                             const v8::Local<v8::Value>   v) mutable {
+                        [iso, effectiveType, p](const v8::Local<v8::Context> c, const v8::Local<v8::Value> v) mutable {
+                            if (v->IsNumber() || v->IsBigInt()) {
+                                const auto searchId = static_cast<std::uint32_t>(ToInt64(c, v, 0));
+                                if (searchId == 0) {
+                                    p.reject(MakeError(ErrorCategory::General,
+                                                       CommonErrorCode::OperationFailed,
+                                                       "searchLocalInfo returned invalid searchId"));
+                                    return;
+                                }
+                                p.resolve(NtEventRouter::instance()
+                                                  .awaitLocalInfoSearch(iso, c, searchId, effectiveType, 8000)
+                                                  .future);
+                                return;
+                            }
                             if (auto ok = CheckNtCallResult(iso, c, v, "searchLocalInfo"); !ok) {
-                                NtEventRouter::instance().cancelLocalInfoSearch(ok.error());
                                 p.reject(ok.error());
                                 return;
                             }
-                            p.resolve(std::move(resFut));
+                            p.reject(MakeError(ErrorCategory::General,
+                                               CommonErrorCode::OperationFailed,
+                                               "searchLocalInfo did not return a searchId"));
                         },
                         [p](const std::string& err) mutable {
-                            const auto e = MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, err);
-                            NtEventRouter::instance().cancelLocalInfoSearch(e);
-                            p.reject(e);
+                            p.reject(MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, err));
                         });
             });
     if (!waitFut) {

@@ -53,7 +53,7 @@ namespace {
                                                "getGroupFileList returned invalid reqId"));
                             return;
                         }
-                        p.resolve(NtEventRouter::instance().awaitGroupFileList(iso, ctx, reqId, 8000));
+                        p.resolve(NtEventRouter::instance().awaitGroupFileList(iso, ctx, reqId, 8000).future);
                     });
             if (!batchFut) {
                 co_return Unexpected(batchFut.error());

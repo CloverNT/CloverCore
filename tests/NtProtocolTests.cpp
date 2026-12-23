@@ -20,7 +20,9 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <map>
@@ -28,6 +30,7 @@
 #include <print>
 #include <span>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace CloverNT::Plugin {
@@ -1113,23 +1116,56 @@ void TestNtStoreSkeyAndCorrelator() {
 
     KernelCallbackCorrelator corr;
 
-    auto f1 = corr.awaitGroupFileList(101, 2000);
-    auto f2 = corr.awaitGroupFileList(102, 2000);
+    // 1. Keyed group file list correlation + nativeCode error propagation
+    auto                 f1 = corr.awaitGroupFileList(101, 2000).future;
+    auto                 f2 = corr.awaitGroupFileList(102, 2000).future;
     GroupFileBatchResult b2{};
     b2.nextIndex = 42;
-    corr.fulfillGroupFileUpdate(102, b2);
+    corr.settleGroupFileUpdate(102, b2);
     auto r2 = f2.get();
     CHECK(r2.has_value() && r2->nextIndex == 42);
 
-    GroupFileBatchResult b1{};
-    b1.nextIndex = 7;
-    corr.fulfillGroupFileUpdate(101, b1);
+    corr.settleGroupFileUpdate(
+            101, Unexpected(MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, "denied", -1001)));
     auto r1 = f1.get();
-    CHECK(r1.has_value() && r1->nextIndex == 7);
+    CHECK(!r1.has_value() && r1.error().nativeCode == -1001);
 
-    auto shortWait = corr.awaitGroupAnnouncements(888001, 40);
-    auto longWait  = corr.awaitGroupAnnouncements(888001, 2000);
-    auto shortRes  = shortWait.get();
+    // 2. Group file search: exact match isolation, -1 fallback, and searchId < 0 single-bucket fallback
+    {
+        auto gfsId1 = corr.awaitGroupFileSearch(51, 2000).future;
+        auto gfsId2 = corr.awaitGroupFileSearch(52, 2000).future;
+        corr.settleGroupFileSearch(52, std::vector<Nt::GroupFileInfo>{Nt::GroupFileInfo{.fileId = "gf-52"}});
+        CHECK(gfsId2.ready() && !gfsId1.ready());
+        auto res52 = gfsId2.get();
+        CHECK(res52.has_value() && res52->size() == 1 && (*res52)[0].fileId == "gf-52");
+
+        corr.settleGroupFileSearch(51, std::vector<Nt::GroupFileInfo>{Nt::GroupFileInfo{.fileId = "gf-51"}});
+        auto res51 = gfsId1.get();
+        CHECK(res51.has_value() && res51->size() == 1 && (*res51)[0].fileId == "gf-51");
+
+        auto                           gfsFallback = corr.awaitGroupFileSearch(-1, 2000).future;
+        std::vector<Nt::GroupFileInfo> files;
+        files.push_back(Nt::GroupFileInfo{.fileId = "gf-1"});
+        corr.settleGroupFileSearch(77, files);
+        auto res = gfsFallback.get();
+        CHECK(res.has_value() && res->size() == 1 && (*res)[0].fileId == "gf-1");
+
+        auto gfsSingle = corr.awaitGroupFileSearch(88, 2000).future;
+        corr.settleGroupFileSearch(
+                -1, Unexpected(MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, "search err", 500)));
+        auto errRes = gfsSingle.get();
+        CHECK(!errRes.has_value() && errRes.error().nativeCode == 500);
+    }
+
+    // 3. Per-waiter WaitCanceller isolation & timeout isolation on the same key
+    auto shortWait             = corr.awaitGroupAnnouncements(888001, 40).future;
+    auto [cancelMe, cancelAnn] = corr.awaitGroupAnnouncements(888001, 2000);
+    auto longWait              = corr.awaitGroupAnnouncements(888001, 2000).future;
+    cancelAnn(MakeError(ErrorCategory::General, CommonErrorCode::Cancelled, "cancel one only"));
+    auto cancelAnnRes = cancelMe.get();
+    CHECK(!cancelAnnRes.has_value() &&
+          cancelAnnRes.error().code == static_cast<std::int32_t>(CommonErrorCode::Cancelled));
+    auto shortRes = shortWait.get();
     CHECK(!shortRes.has_value() && shortRes.error().code == static_cast<std::int32_t>(CommonErrorCode::Timeout));
     std::vector<Nt::GroupAnnouncementInfo> feeds;
     feeds.push_back(Nt::GroupAnnouncementInfo{.noticeId = "n-ok", .content = "hello"});
@@ -1137,18 +1173,224 @@ void TestNtStoreSkeyAndCorrelator() {
     auto longRes = longWait.get();
     CHECK(longRes.has_value() && longRes->size() == 1 && (*longRes)[0].noticeId == "n-ok");
 
-    auto cancelWait = corr.awaitPttTextTranslation("msg-cancel-1", 5000);
-    corr.cancelPttTextTranslation("msg-cancel-1",
-                                  MakeError(ErrorCategory::General, CommonErrorCode::Cancelled, "manual cancel"));
-    auto cancelRes = cancelWait.get();
+    // 4. Per-waiter cancel on PTT translation
+    auto [pttWait, cancelPtt] = corr.awaitPttTextTranslation("msg-cancel-1", 5000);
+    cancelPtt(MakeError(ErrorCategory::General, CommonErrorCode::Cancelled, "manual cancel"));
+    auto cancelRes = pttWait.get();
     CHECK(!cancelRes.has_value() && cancelRes.error().code == static_cast<std::int32_t>(CommonErrorCode::Cancelled));
 
-    auto pendingQr    = corr.awaitQrCode(5000);
-    auto pendingMedia = corr.awaitRichMediaDownload("m1", "e1", 5000);
+    // 5. Idle-timeout refresh (download + upload), idle waiter cancel, activeRichMediaWaiters & path normalization
+    {
+        CHECK(corr.activeRichMediaWaiters() == std::pair<bool, bool>{false, false});
+        constexpr std::uint32_t kIdleWindowMs = 500;
+        constexpr std::uint32_t kStaleMs      = 50;
+        constexpr std::uint32_t kCancelMs     = 150;
+
+        auto dlKeepAlive          = corr.awaitRichMediaDownload("m_idle", "e1", kIdleWindowMs).future;
+        auto dlStale              = corr.awaitRichMediaDownload("m_stale", "e2", kStaleMs).future;
+        auto [dlCancel, cancelDl] = corr.awaitRichMediaDownload("m_idle", "e1", kCancelMs);
+        auto ulKeepAlive          = corr.awaitRichMediaUpload(R"(C:\temp\demo.png)", kIdleWindowMs).future;
+        auto ulStale              = corr.awaitRichMediaUpload(R"(C:\temp\stale.png)", kStaleMs).future;
+        auto [ulCancel, cancelUl] = corr.awaitRichMediaUpload(R"(C:\temp\cancel.png)", kCancelMs);
+        CHECK(corr.activeRichMediaWaiters() == std::pair<bool, bool>{true, true});
+
+        cancelDl(MakeError(ErrorCategory::General, CommonErrorCode::Cancelled, "cancel idle dl"));
+        cancelUl(MakeError(ErrorCategory::General, CommonErrorCode::Cancelled, "cancel idle ul"));
+        CHECK(dlCancel.ready() && ulCancel.ready());
+        auto cancelDlRes = dlCancel.get();
+        auto cancelUlRes = ulCancel.get();
+        CHECK(!cancelDlRes.has_value() &&
+              cancelDlRes.error().code == static_cast<std::int32_t>(CommonErrorCode::Cancelled) &&
+              cancelDlRes.error().message == "cancel idle dl");
+        CHECK(!cancelUlRes.has_value() &&
+              cancelUlRes.error().code == static_cast<std::int32_t>(CommonErrorCode::Cancelled) &&
+              cancelUlRes.error().message == "cancel idle ul");
+
+        const std::vector<std::string> keepDlKeys = {"m_idle:e1"};
+        const std::vector<std::string> keepUlKeys = {R"(C:\temp\demo.png)"};
+        auto                           staleDlRes = dlStale.get();
+        auto                           staleUlRes = ulStale.get();
+        CHECK(!staleDlRes.has_value() &&
+              staleDlRes.error().code == static_cast<std::int32_t>(CommonErrorCode::Timeout));
+        CHECK(!staleUlRes.has_value() &&
+              staleUlRes.error().code == static_cast<std::int32_t>(CommonErrorCode::Timeout));
+
+        // Keep both download and upload waiters alive past their initial 500ms window and past cancelled deadlines
+        corr.touchRichMediaDownload(keepDlKeys);
+        corr.touchRichMediaUpload(keepUlKeys);
+        for (int i = 0; i < 4; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds{160});
+            corr.touchRichMediaDownload(keepDlKeys);
+            corr.touchRichMediaUpload(keepUlKeys);
+        }
+        CHECK(!dlKeepAlive.ready());
+        CHECK(!ulKeepAlive.ready());
+
+        corr.settleRichMediaDownload(keepDlKeys, std::string{"/tmp/ok.png"});
+        auto keepDlRes = dlKeepAlive.get();
+        CHECK(keepDlRes.has_value() && *keepDlRes == "/tmp/ok.png");
+
+        corr.settleRichMediaUpload(keepUlKeys, UploadedRichMediaResult{.fileId = "fid_ok"});
+        auto keepUlRes = ulKeepAlive.get();
+        CHECK(keepUlRes.has_value() && keepUlRes->fileId == "fid_ok");
+        CHECK(corr.activeRichMediaWaiters() == std::pair<bool, bool>{false, false});
+    }
+
+    // 6. Predicate-matched onAddSendMsg
+    {
+        auto fwdFut = corr.awaitAddedSendMsgIf(
+                                  2,
+                                  "987654",
+                                  [](const Nt::MessageRecord& r) {
+                                      return std::ranges::any_of(r.segments, [](const Nt::MessageSegment& s) {
+                                          return s.is<Nt::ForwardSeg>();
+                                      });
+                                  },
+                                  2000)
+                              .future;
+        auto txtFut = corr.awaitAddedSendMsgIf(2, "987654", {}, 2000).future;
+
+        Nt::MessageRecord textRec{.msgId = "m-text", .chatType = 2, .peerUid = "987654"};
+        textRec.segments.push_back(Nt::ToSegment(Nt::TextSeg{.text = "hi"}));
+        corr.fulfillAddedSendMsg(textRec);
+        CHECK(txtFut.ready() && !fwdFut.ready());
+        auto gotTxt = txtFut.get();
+        CHECK(gotTxt.has_value() && gotTxt->msgId == "m-text");
+
+        Nt::MessageRecord fwdRec{.msgId = "m-fwd", .chatType = 2, .peerUid = "987654"};
+        fwdRec.segments.push_back(Nt::ToSegment(Nt::ForwardSeg{.resId = "r-1"}));
+        corr.fulfillAddedSendMsg(fwdRec);
+        auto gotFwd = fwdFut.get();
+        CHECK(gotFwd.has_value() && gotFwd->msgId == "m-fwd");
+    }
+
+    // 7. Exact sceneId matching on GroupMemberSearch & reqId guards on DoubtBuddyReq
+    {
+        auto gmsFut = corr.awaitGroupMemberSearch("scene-A", 2000).future;
+        corr.fulfillGroupMemberSearch("scene-B", {});
+        CHECK(!gmsFut.ready());
+        std::vector<Nt::GroupMemberInfo> gms;
+        gms.push_back(Nt::GroupMemberInfo{.uin = 10001});
+        corr.fulfillGroupMemberSearch("scene-A", gms);
+        auto gotGms = gmsFut.get();
+        CHECK(gotGms.has_value() && gotGms->size() == 1 && (*gotGms)[0].uin == 10001);
+
+        auto dbFut1 = corr.awaitDoubtBuddyReqChange("req-1", 2000).future;
+        CHECK(corr.hasDoubtBuddyReqWaiter("req-1"));
+        CHECK(!corr.hasDoubtBuddyReqWaiter("req-other"));
+        CHECK(corr.hasDoubtBuddyReqWaiter(""));
+        corr.fulfillDoubtBuddyReqChange("req-other", {});
+        CHECK(!dbFut1.ready());
+        auto dbFut2 = corr.awaitDoubtBuddyReqChange("req-2", 2000).future;
+        CHECK(!corr.hasDoubtBuddyReqWaiter(""));
+        corr.fulfillDoubtBuddyReqChange("req-1", {Nt::FriendRequestInfo{.flag = "f1"}});
+        corr.fulfillDoubtBuddyReqChange("req-2", {Nt::FriendRequestInfo{.flag = "f2"}});
+        CHECK(dbFut1.get()->front().flag == "f1");
+        CHECK(dbFut2.get()->front().flag == "f2");
+    }
+
+    // 8. GroupSearch keyword correlation + FIFO fallback
+    {
+        auto gsA = corr.awaitGroupSearch("alpha", 2000).future;
+        auto gsB = corr.awaitGroupSearch("beta", 2000).future;
+        corr.settleGroupSearch("beta", std::vector<Nt::SearchGroupResult>{Nt::SearchGroupResult{.groupId = 222}});
+        CHECK(gsB.ready() && !gsA.ready());
+        CHECK(gsB.get()->front().groupId == 222);
+        corr.settleGroupSearch(
+                "", Unexpected(MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, "fatal", 257)));
+        auto gsARes = gsA.get();
+        CHECK(!gsARes.has_value() && gsARes.error().nativeCode == 257);
+    }
+
+    // 9. LocalInfoSearch single-type immediate resolve, multi-chunk debounce, and same-id superseding
+    {
+        CHECK(!corr.hasLocalInfoSearchWaiters());
+        auto oldWait    = corr.awaitLocalInfoSearch(42, 5, 2000).future;
+        auto singleWait = corr.awaitLocalInfoSearch(42, 5, 2000).future;
+        auto oldRes     = oldWait.get();
+        CHECK(!oldRes.has_value() && oldRes.error().code == static_cast<std::int32_t>(CommonErrorCode::Cancelled));
+        CHECK(corr.hasLocalInfoSearchWaiters() && corr.hasLocalInfoSearchWaiter(42));
+        corr.appendLocalInfoSearch(42, 1, nlohmann::json{{"count", 3}});
+        auto singleRes = singleWait.get();
+        CHECK(singleRes.has_value());
+        const auto singleJson = nlohmann::json::parse(*singleRes);
+        CHECK(singleJson["id"] == 42 && singleJson["results"]["1"]["count"] == 3);
+
+        auto multiWait = corr.awaitLocalInfoSearch(43, 4, 2000).future;
+        corr.appendLocalInfoSearch(43, 1, nlohmann::json{{"buddies", 2}});
+        corr.appendLocalInfoSearch(43, 2, nlohmann::json{{"groups", 5}});
+        auto multiRes = multiWait.get();
+        CHECK(multiRes.has_value());
+        const auto multiJson = nlohmann::json::parse(*multiRes);
+        CHECK(multiJson["id"] == 43 && multiJson["results"]["1"]["buddies"] == 2 &&
+              multiJson["results"]["2"]["groups"] == 5);
+    }
+
+    // 10. CollectionCreated FIFO single settlement
+    {
+        auto col1 = corr.awaitCollectionCreated(2000).future;
+        auto col2 = corr.awaitCollectionCreated(2000).future;
+        corr.settleCollectionCreated(std::string{"cid-1"});
+        CHECK(col1.ready() && !col2.ready());
+        CHECK(*col1.get() == "cid-1");
+        corr.settleCollectionCreated(std::string{"cid-2"});
+        CHECK(*col2.get() == "cid-2");
+    }
+
+    // 11. NumSettings: updateCachedNumSettings does not settle waiter; timeout resolves; cancel rejects
+    {
+        auto nsTimeout = corr.awaitNumSettings(300).future;
+        corr.updateCachedNumSettings({{100, 7}});
+        CHECK(!nsTimeout.ready());
+        CHECK(corr.getCachedNumSettings().at(100) == 7);
+        CHECK(nsTimeout.get().has_value());
+
+        auto [nsCancel, cancelNs] = corr.awaitNumSettings(2000);
+        cancelNs(MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, "setting err"));
+        CHECK(!nsCancel.get().has_value());
+
+        auto nsFulfill = corr.awaitNumSettings(2000).future;
+        corr.fulfillNumSettings({{101, 9}});
+        CHECK(nsFulfill.get().has_value());
+        CHECK(corr.getCachedNumSettings().at(101) == 9);
+    }
+
+    // 12. reset() cancels all pending waiters across standard, idle, and custom tables
+    auto pendingQr    = corr.awaitQrCode(5000).future;
+    auto pendingMedia = corr.awaitRichMediaDownload("m1", "e1", 5000).future;
+    auto pendingSend  = corr.awaitAddedSendMsgIf(1, "u_1", {}, 5000).future;
+    auto pendingGs    = corr.awaitGroupSearch("kw", 5000).future;
+    auto pendingLoc   = corr.awaitLocalInfoSearch(99, 4, 5000).future;
     corr.reset("session shutdown");
     CHECK(!pendingQr.get().has_value());
     CHECK(!pendingMedia.get().has_value());
+    CHECK(!pendingSend.get().has_value());
+    CHECK(!pendingGs.get().has_value());
+    CHECK(!pendingLoc.get().has_value());
     corr.shutdown();
+
+    // 13. Registering waiters after shutdown() immediately returns ready Cancelled futures
+    {
+        KernelCallbackCorrelator stopped;
+        stopped.shutdown();
+
+        auto checkShutdownRejected = [](auto handle) {
+            CHECK(handle.future.ready());
+            auto res = handle.future.get();
+            CHECK(!res.has_value());
+            CHECK(res.error().category == ErrorCategory::System);
+            CHECK(res.error().code == static_cast<std::int32_t>(CommonErrorCode::Cancelled));
+            CHECK(res.error().message == "QQNT correlator shutting down");
+            handle.cancel(MakeError(ErrorCategory::General, CommonErrorCode::Cancelled, "noop"));
+        };
+
+        checkShutdownRejected(stopped.awaitQrCode(2000));
+        checkShutdownRejected(stopped.awaitGroupFileList(999, 2000));
+        checkShutdownRejected(stopped.awaitRichMediaDownload("m_down", "e_down", 2000));
+        checkShutdownRejected(stopped.awaitRichMediaUpload(R"(C:\temp\down.png)", 2000));
+        checkShutdownRejected(stopped.awaitLocalInfoSearch(777, 4, 2000));
+        checkShutdownRejected(stopped.awaitNumSettings(2000));
+    }
 }
 
 } // namespace

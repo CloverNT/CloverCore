@@ -4,8 +4,11 @@ namespace CloverNT::Core::Nt::RouterDetail {
 
 namespace {
 
-    void
-    upsertAndDiffGroupObject(v8::Isolate* isolate, const v8::Local<v8::Context> ctx, const v8::Local<v8::Object> obj) {
+    void UpsertAndDiffGroupObject(v8::Isolate*                 isolate,
+                                  const v8::Local<v8::Context> ctx,
+                                  const v8::Local<v8::Object>  obj,
+                                  const bool                   fromGroupList,
+                                  const bool                   fulfillDetail) {
         bool       hasRole = false;
         const auto grp     = ParseGroupObject(isolate, ctx, obj, &hasRole);
         if (grp.groupId <= 0) {
@@ -16,11 +19,19 @@ namespace {
             return;
         }
         const auto prev = NtStore::instance().getGroup(grp.groupId);
+        if (!prev && !fromGroupList) {
+            if (fulfillDetail) {
+                NtEventRouter::instance().fulfillGroupDetailChange(grp);
+            }
+            return;
+        }
         NtStore::instance().upsertGroup(grp, hasRole);
-        if (const auto stored = NtStore::instance().getGroup(grp.groupId)) {
-            NtEventRouter::instance().fulfillGroupDetailChange(*stored);
-        } else {
-            NtEventRouter::instance().fulfillGroupDetailChange(grp);
+        if (fulfillDetail) {
+            if (const auto stored = NtStore::instance().getGroup(grp.groupId)) {
+                NtEventRouter::instance().fulfillGroupDetailChange(*stored);
+            } else {
+                NtEventRouter::instance().fulfillGroupDetailChange(grp);
+            }
         }
         if (!prev) {
             return;
@@ -429,7 +440,12 @@ void OnGroupFileInfoUpdateCallback(const v8::FunctionCallbackInfo<v8::Value>& in
         if (msg.empty()) {
             msg = ToUtf8(isolate, GetProperty(ctx, updObj, "retMsg"));
         }
-        NtEventRouter::instance().rejectGroupFileUpdate(reqId, retCode, msg);
+        NtEventRouter::instance().settleGroupFileUpdate(
+                reqId,
+                Unexpected(MakeError(ErrorCategory::General,
+                                     CommonErrorCode::OperationFailed,
+                                     std::format("getGroupFileList failed (retCode={}): {}", retCode, msg),
+                                     retCode)));
         return;
     }
     GroupFileBatchResult batch;
@@ -486,7 +502,7 @@ void OnGroupFileInfoUpdateCallback(const v8::FunctionCallbackInfo<v8::Value>& in
             }
         }
     }
-    NtEventRouter::instance().fulfillGroupFileUpdate(reqId, std::move(batch));
+    NtEventRouter::instance().settleGroupFileUpdate(reqId, std::move(batch));
 }
 
 void OnSearchGroupFileInfoUpdateCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
@@ -496,8 +512,24 @@ void OnSearchGroupFileInfoUpdateCallback(const v8::FunctionCallbackInfo<v8::Valu
     if (info.Length() < 1 || !info[0]->IsObject()) {
         return;
     }
-    const auto                               resObj   = info[0].As<v8::Object>();
-    const auto                               searchId = ToInt32(ctx, GetProperty(ctx, resObj, "reqId"), -1);
+    const auto resObj   = info[0].As<v8::Object>();
+    const auto searchId = ToInt32(ctx, GetProperty(ctx, resObj, "reqId"), -1);
+    if (const auto resVal = GetProperty(ctx, resObj, "result"); !resVal.IsEmpty() && resVal->IsObject()) {
+        const auto rObj = resVal.As<v8::Object>();
+        if (const auto rc = ToInt32(ctx, GetProperty(ctx, rObj, "retCode"), 0); rc != 0) {
+            auto msg = ToUtf8(isolate, GetProperty(ctx, rObj, "clientWording"));
+            if (msg.empty()) {
+                msg = ToUtf8(isolate, GetProperty(ctx, rObj, "retMsg"));
+            }
+            NtEventRouter::instance().settleGroupFileSearch(
+                    searchId,
+                    Unexpected(MakeError(ErrorCategory::General,
+                                         CommonErrorCode::OperationFailed,
+                                         std::format("searchGroupFile failed (retCode={}): {}", rc, msg),
+                                         rc)));
+            return;
+        }
+    }
     std::vector<CloverNT::Nt::GroupFileInfo> files;
     if (const auto items = GetProperty(ctx, resObj, "item"); items->IsArray()) {
         const auto arr = items.As<v8::Array>();
@@ -531,7 +563,7 @@ void OnSearchGroupFileInfoUpdateCallback(const v8::FunctionCallbackInfo<v8::Valu
             });
         }
     }
-    NtEventRouter::instance().fulfillGroupFileSearch(searchId, std::move(files));
+    NtEventRouter::instance().settleGroupFileSearch(searchId, std::move(files));
 }
 
 void OnGroupListUpdateCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
@@ -558,7 +590,7 @@ void OnGroupListUpdateCallback(const v8::FunctionCallbackInfo<v8::Value>& info) 
                         NtStore::instance().removeGroup(gid);
                     }
                 } else {
-                    upsertAndDiffGroupObject(isolate, ctx, gObj);
+                    UpsertAndDiffGroupObject(isolate, ctx, gObj, true, true);
                 }
             }
         }
@@ -570,10 +602,39 @@ void OnGroupDetailInfoChangeCallback(const v8::FunctionCallbackInfo<v8::Value>& 
     auto* const           isolate = info.GetIsolate();
     const v8::HandleScope hs(isolate);
     const auto            ctx = isolate->GetCurrentContext();
-    if (info.Length() >= 1 && info[0]->IsObject() && !info[0]->IsArray()) {
-        upsertAndDiffGroupObject(isolate, ctx, info[0].As<v8::Object>());
-    } else if (info.Length() >= 1 && info[0]->IsArray()) {
-        OnGroupListUpdateCallback(info);
+    if (info.Length() < 1) {
+        return;
+    }
+    if (info[0]->IsObject() && !info[0]->IsArray()) {
+        UpsertAndDiffGroupObject(isolate, ctx, info[0].As<v8::Object>(), false, true);
+    } else if (info[0]->IsArray()) {
+        const auto arr = info[0].As<v8::Array>();
+        for (std::uint32_t i = 0; i < arr->Length(); ++i) {
+            v8::Local<v8::Value> elem;
+            if (arr->Get(ctx, i).ToLocal(&elem) && elem->IsObject()) {
+                UpsertAndDiffGroupObject(isolate, ctx, elem.As<v8::Object>(), false, true);
+            }
+        }
+    }
+}
+
+void OnGroupAllInfoChangeCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+    auto* const           isolate = info.GetIsolate();
+    const v8::HandleScope hs(isolate);
+    const auto            ctx = isolate->GetCurrentContext();
+    if (info.Length() < 1) {
+        return;
+    }
+    if (info[0]->IsArray()) {
+        const auto arr = info[0].As<v8::Array>();
+        for (std::uint32_t i = 0; i < arr->Length(); ++i) {
+            v8::Local<v8::Value> elem;
+            if (arr->Get(ctx, i).ToLocal(&elem) && elem->IsObject()) {
+                UpsertAndDiffGroupObject(isolate, ctx, elem.As<v8::Object>(), false, false);
+            }
+        }
+    } else if (info[0]->IsObject()) {
+        UpsertAndDiffGroupObject(isolate, ctx, info[0].As<v8::Object>(), false, false);
     }
 }
 
@@ -656,7 +717,8 @@ void OnRecentContactListChangedCallback(const v8::FunctionCallbackInfo<v8::Value
 }
 
 void OnGuildSelfTinyIdCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
-    auto* const isolate = info.GetIsolate();
+    auto* const           isolate = info.GetIsolate();
+    const v8::HandleScope hs(isolate);
     if (info.Length() >= 1) {
         if (const auto tinyId = ToUtf8(isolate, info[0]); !tinyId.empty() && tinyId != "0") {
             NtStore::instance().setGuildSelfTinyId(tinyId);
@@ -784,7 +846,20 @@ void OnSearchGroupResultCallback(const v8::FunctionCallbackInfo<v8::Value>& info
     if (info.Length() < 1 || !info[0]->IsObject()) {
         return;
     }
-    const auto                                   sr = info[0].As<v8::Object>();
+    const auto sr = info[0].As<v8::Object>();
+    const auto kw = ToUtf8(isolate, GetProperty(ctx, sr, "keyWord"));
+    const auto ec = static_cast<std::uint32_t>(ToInt64(ctx, GetProperty(ctx, sr, "errorode"), 0));
+    static constexpr std::array<std::uint32_t, 13> kGroupSearchFatalErrors = {
+            1, 2, 3, 257, 258, 260, 513, 514, 769, 1281, 1282, 1297, 1298};
+    if (std::ranges::find(kGroupSearchFatalErrors, ec) != kGroupSearchFatalErrors.end()) {
+        NtEventRouter::instance().settleGroupSearch(
+                kw,
+                Unexpected(MakeError(ErrorCategory::General,
+                                     CommonErrorCode::OperationFailed,
+                                     std::format("searchGroup failed (errorode={})", ec),
+                                     ec)));
+        return;
+    }
     std::vector<CloverNT::Nt::SearchGroupResult> out;
     if (const auto arrVal = GetProperty(ctx, sr, "groupInfos"); arrVal->IsArray()) {
         const auto arr = arrVal.As<v8::Array>();
@@ -813,17 +888,27 @@ void OnSearchGroupResultCallback(const v8::FunctionCallbackInfo<v8::Value>& info
             out.push_back(std::move(res));
         }
     }
-    NtEventRouter::instance().fulfillGroupSearch(std::move(out));
+    NtEventRouter::instance().settleGroupSearch(kw, std::move(out));
 }
 
 void OnSearchLocalInfoResultCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+    auto& router = NtEventRouter::instance();
+    if (!router.hasLocalInfoSearchWaiters()) {
+        return;
+    }
     auto* const           isolate = info.GetIsolate();
     const v8::HandleScope hs(isolate);
     const auto            ctx = isolate->GetCurrentContext();
-    if (info.Length() < 1) {
+    if (info.Length() < 1 || !info[0]->IsObject()) {
         return;
     }
-    NtEventRouter::instance().fulfillLocalInfoSearch(V8ToJson(isolate, ctx, info[0]).dump());
+    const auto r  = info[0].As<v8::Object>();
+    const auto id = static_cast<std::uint32_t>(ToInt64(ctx, GetProperty(ctx, r, "id"), 0));
+    if (!router.hasLocalInfoSearchWaiter(id)) {
+        return;
+    }
+    const auto type = ToInt32(ctx, GetProperty(ctx, r, "type"), 0);
+    router.appendLocalInfoSearch(id, type, V8ToJson(isolate, ctx, r));
 }
 
 void OnCreateNewCollectionItemSuccessCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
@@ -844,7 +929,14 @@ void OnCreateNewCollectionItemSuccessCallback(const v8::FunctionCallbackInfo<v8:
         if (!cid.empty())
             break;
     }
-    NtEventRouter::instance().fulfillCollectionCreated(std::move(cid));
+    if (cid.empty()) {
+        NtEventRouter::instance().settleCollectionCreated(
+                Unexpected(MakeError(ErrorCategory::General,
+                                     CommonErrorCode::OperationFailed,
+                                     "onCreateNewCollectionItemSuccess returned empty cid")));
+        return;
+    }
+    NtEventRouter::instance().settleCollectionCreated(std::move(cid));
 }
 
 void OnNumSettingChangedCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {

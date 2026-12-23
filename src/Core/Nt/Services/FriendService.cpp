@@ -654,10 +654,10 @@ auto FriendService::getPendingRequests() const -> Async::Future<std::vector<Frie
                             ErrorCategory::Plugin, CommonErrorCode::InvalidState, "BuddyService unavailable"));
                     return;
                 }
-                auto       waitFut = NtEventRouter::instance().awaitBuddyReqChange(iso, ctx, 3000);
-                const auto res     = CallMethod(ctx, buddySvc, "getBuddyReq");
+                auto [waitFut, cancelWait] = NtEventRouter::instance().awaitBuddyReqChange(iso, ctx, 3000);
+                const auto res             = CallMethod(ctx, buddySvc, "getBuddyReq");
                 if (!res) {
-                    NtEventRouter::instance().cancelBuddyReqChange(res.error());
+                    cancelWait(res.error());
                     p.reject(res.error());
                     return;
                 }
@@ -665,10 +665,10 @@ auto FriendService::getPendingRequests() const -> Async::Future<std::vector<Frie
                         iso,
                         ctx,
                         *res,
-                        [iso, waitFut = std::move(waitFut), p](const v8::Local<v8::Context> c,
-                                                               const v8::Local<v8::Value>   v) mutable {
+                        [iso, cancelWait, waitFut = std::move(waitFut), p](const v8::Local<v8::Context> c,
+                                                                           const v8::Local<v8::Value>   v) mutable {
                             if (auto ok = CheckNtCallResult(iso, c, v, "getBuddyReq"); !ok) {
-                                NtEventRouter::instance().cancelBuddyReqChange(ok.error());
+                                cancelWait(ok.error());
                                 p.reject(ok.error());
                                 return;
                             }
@@ -680,10 +680,10 @@ auto FriendService::getPendingRequests() const -> Async::Future<std::vector<Frie
                                 }
                             });
                         },
-                        [p](const std::string& errStr) mutable {
+                        [cancelWait, p](const std::string& errStr) mutable {
                             const auto err =
                                     MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, errStr);
-                            NtEventRouter::instance().cancelBuddyReqChange(err);
+                            cancelWait(err);
                             p.reject(err);
                         });
             });
@@ -792,7 +792,7 @@ auto FriendService::getDoubtPendingRequests(const std::int32_t count) const
                             ErrorCategory::Plugin, CommonErrorCode::InvalidState, "BuddyService unavailable"));
                     return;
                 }
-                auto waitFut = NtEventRouter::instance().awaitDoubtBuddyReqChange(iso, ctx, reqId, 5000);
+                auto [waitFut, cancelWait] = NtEventRouter::instance().awaitDoubtBuddyReqChange(iso, ctx, reqId, 5000);
                 v8::Local<v8::Value> args[3] = {
                         V8Str(iso, reqId),
                         v8::Integer::New(iso, reqNum),
@@ -800,7 +800,7 @@ auto FriendService::getDoubtPendingRequests(const std::int32_t count) const
                 };
                 const auto res = CallMethod(ctx, buddySvc, "getDoubtBuddyReq", args);
                 if (!res) {
-                    NtEventRouter::instance().cancelDoubtBuddyReqChange(reqId, res.error());
+                    cancelWait(res.error());
                     p.reject(res.error());
                     return;
                 }
@@ -808,25 +808,29 @@ auto FriendService::getDoubtPendingRequests(const std::int32_t count) const
                         iso,
                         ctx,
                         *res,
-                        [iso, reqId, waitFut = std::move(waitFut), p](const v8::Local<v8::Context> c,
-                                                                      const v8::Local<v8::Value>   v) mutable {
+                        [iso, reqNum, cancelWait, waitFut = std::move(waitFut), p](
+                                const v8::Local<v8::Context> c, const v8::Local<v8::Value> v) mutable {
                             if (auto ok = CheckNtCallResult(iso, c, v, "getDoubtBuddyReq"); !ok) {
-                                NtEventRouter::instance().cancelDoubtBuddyReqChange(reqId, ok.error());
+                                cancelWait(ok.error());
                                 p.reject(ok.error());
                                 return;
                             }
-                            waitFut.then([p](Expected<std::vector<FriendRequestInfo>> evRes) mutable {
+                            waitFut.then([reqNum, p](Expected<std::vector<FriendRequestInfo>> evRes) mutable {
                                 if (evRes) {
                                     p.resolve(std::move(*evRes));
                                 } else {
-                                    p.resolve(NtStore::instance().listDoubtFriendRequests());
+                                    auto all = NtStore::instance().listDoubtFriendRequests();
+                                    if (all.size() > static_cast<std::size_t>(reqNum)) {
+                                        all.resize(static_cast<std::size_t>(reqNum));
+                                    }
+                                    p.resolve(std::move(all));
                                 }
                             });
                         },
-                        [reqId, p](const std::string& errStr) mutable {
+                        [cancelWait, p](const std::string& errStr) mutable {
                             const auto err =
                                     MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, errStr);
-                            NtEventRouter::instance().cancelDoubtBuddyReqChange(reqId, err);
+                            cancelWait(err);
                             p.reject(err);
                         });
             });

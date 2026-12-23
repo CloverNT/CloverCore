@@ -2,20 +2,26 @@
 
 #include <CloverNT/API/Events/EventBus.hpp>
 #include <CloverNT/API/Events/NtEvents.hpp>
+#include <CloverNT/API/Expected.hpp>
 #include <CloverNT/API/Future.hpp>
 #include <CloverNT/Core/Nt/Session/KernelCallbackCorrelator.hpp>
 #include <CloverNT/Core/Platform/V8NodeHeaders.hpp>
 #include <CloverNT/Core/Subsystems/KernelPublishAccess.hpp>
 #include <CloverNT/Nt/Types.hpp>
 
+#include <nlohmann/json.hpp>
+
+#include <atomic>
 #include <cstdint>
 #include <deque>
 #include <format>
+#include <functional>
 #include <mutex>
 #include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace CloverNT::Core::Nt {
@@ -133,188 +139,164 @@ public:
     [[nodiscard]] auto awaitGroupFileList(v8::Isolate*,
                                           v8::Local<v8::Context>,
                                           const std::int32_t  reqId,
-                                          const std::uint32_t timeoutMs = 8000) -> Async::Future<GroupFileBatchResult> {
+                                          const std::uint32_t timeoutMs = 8000) -> WaitHandle<GroupFileBatchResult> {
         return mCorrelator.awaitGroupFileList(reqId, timeoutMs);
-    }
-    void cancelGroupFileList(const std::int32_t reqId, const Error& err) {
-        mCorrelator.cancelGroupFileList(reqId, err);
     }
     [[nodiscard]] auto awaitGroupFileSearch(v8::Isolate*,
                                             v8::Local<v8::Context>,
                                             const std::int32_t  searchId,
                                             const std::uint32_t timeoutMs = 8000)
-            -> Async::Future<std::vector<CloverNT::Nt::GroupFileInfo>> {
+            -> WaitHandle<std::vector<CloverNT::Nt::GroupFileInfo>> {
         return mCorrelator.awaitGroupFileSearch(searchId, timeoutMs);
     }
     [[nodiscard]] auto awaitGroupAnnouncements(v8::Isolate*,
                                                v8::Local<v8::Context>,
                                                const std::int64_t  groupId,
                                                const std::uint32_t timeoutMs = 8000)
-            -> Async::Future<std::vector<CloverNT::Nt::GroupAnnouncementInfo>> {
+            -> WaitHandle<std::vector<CloverNT::Nt::GroupAnnouncementInfo>> {
         return mCorrelator.awaitGroupAnnouncements(groupId, timeoutMs);
-    }
-    void cancelGroupAnnouncements(const std::int64_t groupId, const Error& err) {
-        mCorrelator.cancelGroupAnnouncements(groupId, err);
     }
     [[nodiscard]] auto awaitRichMediaDownload(v8::Isolate*,
                                               v8::Local<v8::Context>,
                                               std::string         msgId,
                                               std::string         elementId,
-                                              const std::uint32_t timeoutMs = 30000) -> Async::Future<std::string> {
+                                              const std::uint32_t timeoutMs = 30000) -> WaitHandle<std::string> {
         return mCorrelator.awaitRichMediaDownload(std::move(msgId), std::move(elementId), timeoutMs);
     }
-    void cancelRichMediaDownload(const std::string_view msgId, const std::string_view elementId, const Error& err) {
-        mCorrelator.cancelRichMediaDownload(msgId, elementId, err);
+    void touchRichMediaDownload(const std::span<const std::string> keys) {
+        mCorrelator.touchRichMediaDownload(keys);
     }
     [[nodiscard]] auto awaitRichMediaUpload(v8::Isolate*,
                                             v8::Local<v8::Context>,
                                             const std::string&  transferKey,
                                             const std::uint32_t timeoutMs = 30000)
-            -> Async::Future<UploadedRichMediaResult> {
+            -> WaitHandle<UploadedRichMediaResult> {
         return mCorrelator.awaitRichMediaUpload(transferKey, timeoutMs);
     }
-    void cancelRichMediaUpload(const std::string_view transferKey, const Error& err) {
-        mCorrelator.cancelRichMediaUpload(transferKey, err);
+    void touchRichMediaUpload(const std::span<const std::string> keys) {
+        mCorrelator.touchRichMediaUpload(keys);
+    }
+    [[nodiscard]] auto activeRichMediaWaiters() const -> std::pair<bool, bool> {
+        return mCorrelator.activeRichMediaWaiters();
     }
     [[nodiscard]] auto awaitEmojiDownload(v8::Isolate*,
                                           v8::Local<v8::Context>,
                                           std::string         emojiKey,
-                                          const std::uint32_t timeoutMs = 15000) -> Async::Future<std::string> {
+                                          const std::uint32_t timeoutMs = 15000) -> WaitHandle<std::string> {
         return mCorrelator.awaitEmojiDownload(std::move(emojiKey), timeoutMs);
-    }
-    void cancelEmojiDownload(const std::string_view emojiKey, const Error& err) {
-        mCorrelator.cancelEmojiDownload(emojiKey, err);
     }
     [[nodiscard]] auto awaitPttTextTranslation(v8::Isolate*,
                                                v8::Local<v8::Context>,
                                                std::string         msgId,
-                                               const std::uint32_t timeoutMs = 15000) -> Async::Future<std::string> {
+                                               const std::uint32_t timeoutMs = 15000) -> WaitHandle<std::string> {
         return mCorrelator.awaitPttTextTranslation(std::move(msgId), timeoutMs);
     }
-    void cancelPttTextTranslation(const std::string_view msgId, const Error& err) {
-        mCorrelator.cancelPttTextTranslation(msgId, err);
-    }
     [[nodiscard]] auto awaitQrCode(v8::Isolate*, v8::Local<v8::Context>, const std::uint32_t timeoutMs = 10000)
-            -> Async::Future<CloverNT::Nt::QrCodeInfo> {
+            -> WaitHandle<CloverNT::Nt::QrCodeInfo> {
         return mCorrelator.awaitQrCode(timeoutMs);
     }
-    void cancelQrCode(const Error& err) {
-        mCorrelator.cancelQrCode(err);
-    }
-    [[nodiscard]] auto awaitAddedSendMsg(v8::Isolate*,
-                                         v8::Local<v8::Context>,
-                                         const std::int32_t  chatType,
-                                         std::string         peerUid,
-                                         const std::uint32_t timeoutMs = 10000)
-            -> Async::Future<CloverNT::Nt::MessageRecord> {
-        return mCorrelator.awaitAddedSendMsg(chatType, std::move(peerUid), timeoutMs);
-    }
-    void cancelAddedSendMsg(const std::int32_t chatType, const std::string_view peerUid, const Error& err) {
-        mCorrelator.cancelAddedSendMsg(chatType, peerUid, err);
+    [[nodiscard]] auto awaitAddedSendMsgIf(v8::Isolate*,
+                                           v8::Local<v8::Context>,
+                                           const std::int32_t                                      chatType,
+                                           std::string                                             peerUid,
+                                           std::function<bool(const CloverNT::Nt::MessageRecord&)> predicate,
+                                           const std::uint32_t                                     timeoutMs = 10000)
+            -> WaitHandle<CloverNT::Nt::MessageRecord> {
+        return mCorrelator.awaitAddedSendMsgIf(chatType, std::move(peerUid), std::move(predicate), timeoutMs);
     }
     [[nodiscard]] auto awaitGroupListUpdate(v8::Isolate*, v8::Local<v8::Context>, const std::uint32_t timeoutMs = 8000)
-            -> Async::Future<std::vector<CloverNT::Nt::GroupInfo>> {
+            -> WaitHandle<std::vector<CloverNT::Nt::GroupInfo>> {
         return mCorrelator.awaitGroupListUpdate(timeoutMs);
-    }
-    void cancelGroupListUpdate(const Error& err) {
-        mCorrelator.cancelGroupListUpdate(err);
     }
     [[nodiscard]] auto awaitGroupDetailChange(v8::Isolate*,
                                               v8::Local<v8::Context>,
                                               const std::int64_t  groupId,
                                               const std::uint32_t timeoutMs = 8000)
-            -> Async::Future<CloverNT::Nt::GroupInfo> {
+            -> WaitHandle<CloverNT::Nt::GroupInfo> {
         return mCorrelator.awaitGroupDetailChange(groupId, timeoutMs);
-    }
-    void cancelGroupDetailChange(const std::int64_t groupId, const Error& err) {
-        mCorrelator.cancelGroupDetailChange(groupId, err);
     }
     [[nodiscard]] auto awaitGroupShutUpList(v8::Isolate*,
                                             v8::Local<v8::Context>,
                                             const std::int64_t  groupId,
                                             const std::uint32_t timeoutMs = 8000)
-            -> Async::Future<std::vector<CloverNT::Nt::GroupMemberInfo>> {
+            -> WaitHandle<std::vector<CloverNT::Nt::GroupMemberInfo>> {
         return mCorrelator.awaitGroupShutUpList(groupId, timeoutMs);
-    }
-    void cancelGroupShutUpList(const std::int64_t groupId, const Error& err) {
-        mCorrelator.cancelGroupShutUpList(groupId, err);
     }
     [[nodiscard]] auto awaitGroupMemberSearch(v8::Isolate*,
                                               v8::Local<v8::Context>,
                                               std::string         sceneId,
                                               const std::uint32_t timeoutMs = 8000)
-            -> Async::Future<std::vector<CloverNT::Nt::GroupMemberInfo>> {
+            -> WaitHandle<std::vector<CloverNT::Nt::GroupMemberInfo>> {
         return mCorrelator.awaitGroupMemberSearch(std::move(sceneId), timeoutMs);
     }
-    void cancelGroupMemberSearch(const std::string_view sceneId, const Error& err) {
-        mCorrelator.cancelGroupMemberSearch(sceneId, err);
-    }
     [[nodiscard]] auto awaitBuddyReqChange(v8::Isolate*, v8::Local<v8::Context>, const std::uint32_t timeoutMs = 8000)
-            -> Async::Future<std::vector<CloverNT::Nt::FriendRequestInfo>> {
+            -> WaitHandle<std::vector<CloverNT::Nt::FriendRequestInfo>> {
         return mCorrelator.awaitBuddyReqChange(timeoutMs);
-    }
-    void cancelBuddyReqChange(const Error& err) {
-        mCorrelator.cancelBuddyReqChange(err);
     }
     [[nodiscard]] auto awaitDoubtBuddyReqChange(v8::Isolate*,
                                                 v8::Local<v8::Context>,
                                                 std::string         reqId,
                                                 const std::uint32_t timeoutMs = 8000)
-            -> Async::Future<std::vector<CloverNT::Nt::FriendRequestInfo>> {
+            -> WaitHandle<std::vector<CloverNT::Nt::FriendRequestInfo>> {
         return mCorrelator.awaitDoubtBuddyReqChange(std::move(reqId), timeoutMs);
     }
-    void cancelDoubtBuddyReqChange(const std::string_view reqId, const Error& err) {
-        mCorrelator.cancelDoubtBuddyReqChange(reqId, err);
-    }
-    [[nodiscard]] auto awaitSelfStatus(v8::Isolate*, v8::Local<v8::Context>, const std::uint32_t timeoutMs = 5000)
-            -> Async::Future<CloverNT::Nt::UserStatusDetail> {
-        return mCorrelator.awaitSelfStatus(timeoutMs);
-    }
-    void cancelSelfStatus(const Error& err) {
-        mCorrelator.cancelSelfStatus(err);
+    [[nodiscard]] bool hasDoubtBuddyReqWaiter(const std::string_view reqId) const {
+        return mCorrelator.hasDoubtBuddyReqWaiter(reqId);
     }
     [[nodiscard]] auto
-    awaitUserStatus(v8::Isolate*, v8::Local<v8::Context>, std::string uid, const std::uint32_t timeoutMs = 5000)
-            -> Async::Future<CloverNT::Nt::UserStatusDetail> {
+    awaitSelfStatus(v8::Isolate* isolate, const v8::Local<v8::Context> ctx, const std::uint32_t timeoutMs = 5000)
+            -> WaitHandle<CloverNT::Nt::UserStatusDetail> {
+        ensureServiceListenersAttached(isolate, ctx);
+        return mCorrelator.awaitSelfStatus(timeoutMs);
+    }
+    [[nodiscard]] auto awaitUserStatus(v8::Isolate*                 isolate,
+                                       const v8::Local<v8::Context> ctx,
+                                       std::string                  uid,
+                                       const std::uint32_t          timeoutMs = 5000)
+            -> WaitHandle<CloverNT::Nt::UserStatusDetail> {
+        ensureServiceListenersAttached(isolate, ctx);
         return mCorrelator.awaitUserStatus(std::move(uid), timeoutMs);
     }
-    void cancelUserStatus(const std::string_view uid, const Error& err) {
-        mCorrelator.cancelUserStatus(uid, err);
-    }
-    [[nodiscard]] auto awaitStrangerSearch(v8::Isolate*,
-                                           v8::Local<v8::Context>,
-                                           std::string         contextId,
-                                           const std::uint32_t timeoutMs = 8000)
-            -> Async::Future<std::vector<CloverNT::Nt::SearchUserResult>> {
+    [[nodiscard]] auto awaitStrangerSearch(v8::Isolate*                 isolate,
+                                           const v8::Local<v8::Context> ctx,
+                                           std::string                  contextId,
+                                           const std::uint32_t          timeoutMs = 8000)
+            -> WaitHandle<std::vector<CloverNT::Nt::SearchUserResult>> {
+        ensureServiceListenersAttached(isolate, ctx);
         return mCorrelator.awaitStrangerSearch(std::move(contextId), timeoutMs);
     }
-    void cancelStrangerSearch(const std::string_view contextId, const Error& err) {
-        mCorrelator.cancelStrangerSearch(contextId, err);
+    [[nodiscard]] auto awaitGroupSearch(v8::Isolate*                 isolate,
+                                        const v8::Local<v8::Context> ctx,
+                                        std::string                  keyword,
+                                        const std::uint32_t          timeoutMs = 8000)
+            -> WaitHandle<std::vector<CloverNT::Nt::SearchGroupResult>> {
+        ensureServiceListenersAttached(isolate, ctx);
+        return mCorrelator.awaitGroupSearch(std::move(keyword), timeoutMs);
     }
-    [[nodiscard]] auto awaitGroupSearch(v8::Isolate*, v8::Local<v8::Context>, const std::uint32_t timeoutMs = 8000)
-            -> Async::Future<std::vector<CloverNT::Nt::SearchGroupResult>> {
-        return mCorrelator.awaitGroupSearch(timeoutMs);
+    [[nodiscard]] auto awaitLocalInfoSearch(v8::Isolate*                 isolate,
+                                            const v8::Local<v8::Context> ctx,
+                                            const std::uint32_t          searchId,
+                                            const std::int32_t           searchType,
+                                            const std::uint32_t          timeoutMs = 8000) -> WaitHandle<std::string> {
+        ensureServiceListenersAttached(isolate, ctx);
+        return mCorrelator.awaitLocalInfoSearch(searchId, searchType, timeoutMs);
     }
-    void cancelGroupSearch(const Error& err) {
-        mCorrelator.cancelGroupSearch(err);
+    [[nodiscard]] bool hasLocalInfoSearchWaiters() const {
+        return mCorrelator.hasLocalInfoSearchWaiters();
     }
-    [[nodiscard]] auto awaitLocalInfoSearch(v8::Isolate*, v8::Local<v8::Context>, const std::uint32_t timeoutMs = 8000)
-            -> Async::Future<std::string> {
-        return mCorrelator.awaitLocalInfoSearch(timeoutMs);
+    [[nodiscard]] bool hasLocalInfoSearchWaiter(const std::uint32_t searchId) const {
+        return mCorrelator.hasLocalInfoSearchWaiter(searchId);
     }
-    void cancelLocalInfoSearch(const Error& err) {
-        mCorrelator.cancelLocalInfoSearch(err);
-    }
-    [[nodiscard]] auto awaitCollectionCreated(v8::Isolate*,
-                                              v8::Local<v8::Context>,
-                                              const std::uint32_t timeoutMs = 8000) -> Async::Future<std::string> {
+    [[nodiscard]] auto awaitCollectionCreated(v8::Isolate*                 isolate,
+                                              const v8::Local<v8::Context> ctx,
+                                              const std::uint32_t timeoutMs = 8000) -> WaitHandle<std::string> {
+        ensureServiceListenersAttached(isolate, ctx);
         return mCorrelator.awaitCollectionCreated(timeoutMs);
     }
-    void cancelCollectionCreated(const Error& err) {
-        mCorrelator.cancelCollectionCreated(err);
-    }
-    [[nodiscard]] auto awaitNumSettings(v8::Isolate*, v8::Local<v8::Context>, const std::uint32_t timeoutMs = 3000)
-            -> Async::Future<void> {
+    [[nodiscard]] auto awaitNumSettings(v8::Isolate*                 isolate,
+                                        const v8::Local<v8::Context> ctx,
+                                        const std::uint32_t          timeoutMs = 3000) -> WaitHandle<void> {
+        ensureServiceListenersAttached(isolate, ctx);
         return mCorrelator.awaitNumSettings(timeoutMs);
     }
     void updateCachedNumSettings(const std::unordered_map<std::int32_t, std::int32_t>& patch) {
@@ -324,46 +306,31 @@ public:
         return mCorrelator.getCachedNumSettings();
     }
 
-    void fulfillGroupFileUpdate(const std::int32_t reqId, GroupFileBatchResult batch) {
-        mCorrelator.fulfillGroupFileUpdate(reqId, std::move(batch));
+    void settleGroupFileUpdate(const std::int32_t reqId, Expected<GroupFileBatchResult> outcome) {
+        mCorrelator.settleGroupFileUpdate(reqId, std::move(outcome));
     }
-    void rejectGroupFileUpdate(const std::int32_t reqId, const std::int32_t retCode, const std::string_view errMsg) {
-        mCorrelator.rejectGroupFileUpdate(reqId, retCode, errMsg);
+    void settleGroupFileSearch(const std::int32_t                                 searchId,
+                               Expected<std::vector<CloverNT::Nt::GroupFileInfo>> outcome) {
+        mCorrelator.settleGroupFileSearch(searchId, std::move(outcome));
     }
-    void fulfillGroupFileSearch(const std::int32_t searchId, std::vector<CloverNT::Nt::GroupFileInfo> files) {
-        mCorrelator.fulfillGroupFileSearch(searchId, std::move(files));
+    void fulfillGroupAnnouncements(const std::int64_t                                      groupId,
+                                   const std::vector<CloverNT::Nt::GroupAnnouncementInfo>& list) {
+        mCorrelator.fulfillGroupAnnouncements(groupId, list);
     }
-    void fulfillGroupAnnouncements(const std::int64_t groupId, std::vector<CloverNT::Nt::GroupAnnouncementInfo> list) {
-        mCorrelator.fulfillGroupAnnouncements(groupId, std::move(list));
+    void settleRichMediaDownload(const std::span<const std::string> keys, Expected<std::string> outcome) {
+        mCorrelator.settleRichMediaDownload(keys, std::move(outcome));
     }
-    void fulfillRichMediaDownload(const std::span<const std::string> keys, std::string filePath) {
-        mCorrelator.fulfillRichMediaDownload(keys, std::move(filePath));
+    void settleRichMediaUpload(const std::span<const std::string> keys, Expected<UploadedRichMediaResult> outcome) {
+        mCorrelator.settleRichMediaUpload(keys, std::move(outcome));
     }
-    void rejectRichMediaDownload(const std::span<const std::string> keys,
-                                 const std::int64_t                 errCode,
-                                 const std::string_view             errMsg) {
-        mCorrelator.rejectRichMediaDownload(keys, errCode, errMsg);
+    void settleEmojiDownload(const std::span<const std::string> keys, Expected<std::string> outcome) {
+        mCorrelator.settleEmojiDownload(keys, std::move(outcome));
     }
-    void fulfillRichMediaUpload(const std::span<const std::string> keys, const UploadedRichMediaResult& result) {
-        mCorrelator.fulfillRichMediaUpload(keys, result);
+    void settlePttTextTranslation(const std::string_view msgId, Expected<std::string> outcome) {
+        mCorrelator.settlePttTextTranslation(msgId, std::move(outcome));
     }
-    void fulfillEmojiDownload(const std::span<const std::string> keys, std::string filePath) {
-        mCorrelator.fulfillEmojiDownload(keys, std::move(filePath));
-    }
-    void rejectEmojiDownload(const std::span<const std::string> keys,
-                             const std::int32_t                 errCode,
-                             const std::string_view             errMsg) {
-        mCorrelator.rejectEmojiDownload(keys, errCode, errMsg);
-    }
-    void fulfillPttTextTranslation(const std::string_view msgId, std::string text) {
-        mCorrelator.fulfillPttTextTranslation(msgId, std::move(text));
-    }
-    void rejectPttTextTranslation(const std::string_view msgId, const std::string_view errMsg) {
-        mCorrelator.cancelPttTextTranslation(
-                msgId, MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, std::string{errMsg}));
-    }
-    void fulfillQrCode(const CloverNT::Nt::QrCodeInfo& info) {
-        mCorrelator.fulfillQrCode(info);
+    void settleQrCode(Expected<CloverNT::Nt::QrCodeInfo> outcome) {
+        mCorrelator.settleQrCode(std::move(outcome));
     }
     void fulfillAddedSendMsg(const CloverNT::Nt::MessageRecord& rec) {
         mCorrelator.fulfillAddedSendMsg(rec);
@@ -391,27 +358,25 @@ public:
     void fulfillSelfStatus(const CloverNT::Nt::UserStatusDetail& st) {
         mCorrelator.fulfillSelfStatus(st);
     }
-    void fulfillUserStatus(const std::string_view uid, CloverNT::Nt::UserStatusDetail st) {
-        if (st.uid.empty()) {
-            st.uid = std::string{uid};
-        }
-        mCorrelator.fulfillUserStatus(st);
+    void fulfillUserStatus(const std::string_view uid, const CloverNT::Nt::UserStatusDetail& st) {
+        mCorrelator.fulfillUserStatus(uid, st);
     }
     void fulfillStrangerSearch(const std::string_view                             contextId,
                                const std::vector<CloverNT::Nt::SearchUserResult>& list) {
         mCorrelator.fulfillStrangerSearch(contextId, list);
     }
-    void fulfillGroupSearch(const std::vector<CloverNT::Nt::SearchGroupResult>& list) {
-        mCorrelator.fulfillGroupSearch(list);
+    void settleGroupSearch(const std::string_view                                 keyword,
+                           Expected<std::vector<CloverNT::Nt::SearchGroupResult>> outcome) {
+        mCorrelator.settleGroupSearch(keyword, std::move(outcome));
     }
-    void fulfillLocalInfoSearch(const std::string& json) {
-        mCorrelator.fulfillLocalInfoSearch(json);
+    void appendLocalInfoSearch(const std::uint32_t searchId, const std::int32_t resultType, nlohmann::json payload) {
+        mCorrelator.appendLocalInfoSearch(searchId, resultType, std::move(payload));
     }
-    void fulfillCollectionCreated(const std::string& cid) {
-        mCorrelator.fulfillCollectionCreated(cid);
+    void settleCollectionCreated(Expected<std::string> outcome) {
+        mCorrelator.settleCollectionCreated(std::move(outcome));
     }
     void fulfillNumSettings(const std::unordered_map<std::int32_t, std::int32_t>& patch) {
-        mCorrelator.updateCachedNumSettings(patch);
+        mCorrelator.fulfillNumSettings(patch);
     }
 
 private:
@@ -422,12 +387,12 @@ private:
     BoundedDedupRing          mGroupNotifySeen;
     BoundedDedupRing          mFriendReqSeen;
     BoundedDedupRing          mGroupMuteSeen;
-    bool                      mAttached{false};
-    bool                      mProfileAttached{false};
-    bool                      mSearchAttached{false};
-    bool                      mCollectionAttached{false};
-    bool                      mSettingAttached{false};
-    bool                      mVasAttached{false};
+    std::atomic<bool>         mAttached{false};
+    std::atomic<bool>         mProfileAttached{false};
+    std::atomic<bool>         mSearchAttached{false};
+    std::atomic<bool>         mCollectionAttached{false};
+    std::atomic<bool>         mSettingAttached{false};
+    std::atomic<bool>         mVasAttached{false};
 };
 
 } // namespace CloverNT::Core::Nt

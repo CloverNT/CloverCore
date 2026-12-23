@@ -188,7 +188,7 @@ auto CollectionService::createTextCollection(std::string text) const -> Async::F
                             ErrorCategory::Plugin, CommonErrorCode::InvalidState, "CollectionService unavailable"));
                     return;
                 }
-                auto cidFut = NtEventRouter::instance().awaitCollectionCreated(iso, ctx, 8000);
+                auto [cidFut, cancelWait] = NtEventRouter::instance().awaitCollectionCreated(iso, ctx, 8000);
 
                 const auto nowStr = std::to_string(NowEpochMillis());
                 const auto author = v8::Object::New(iso);
@@ -238,7 +238,7 @@ auto CollectionService::createTextCollection(std::string text) const -> Async::F
                 v8::Local<v8::Value> args[1] = {req};
                 auto                 callRes = CallMethod(ctx, collSvc, "createNewCollectionItem", args);
                 if (!callRes) {
-                    NtEventRouter::instance().cancelCollectionCreated(callRes.error());
+                    cancelWait(callRes.error());
                     p.reject(callRes.error());
                     return;
                 }
@@ -246,18 +246,18 @@ auto CollectionService::createTextCollection(std::string text) const -> Async::F
                         iso,
                         ctx,
                         *callRes,
-                        [iso, p, cidFut = std::move(cidFut)](const v8::Local<v8::Context> c,
-                                                             const v8::Local<v8::Value>   v) mutable {
+                        [iso, cancelWait, p, cidFut = std::move(cidFut)](const v8::Local<v8::Context> c,
+                                                                         const v8::Local<v8::Value>   v) mutable {
                             if (auto ok = CheckNtCallResult(iso, c, v, "createNewCollectionItem"); !ok) {
-                                NtEventRouter::instance().cancelCollectionCreated(ok.error());
+                                cancelWait(ok.error());
                                 p.reject(ok.error());
                                 return;
                             }
                             p.resolve(std::move(cidFut));
                         },
-                        [p](const std::string& err) mutable {
+                        [cancelWait, p](const std::string& err) mutable {
                             const auto e = MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, err);
-                            NtEventRouter::instance().cancelCollectionCreated(e);
+                            cancelWait(e);
                             p.reject(e);
                         });
             });

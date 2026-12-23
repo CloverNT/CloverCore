@@ -668,7 +668,6 @@ void OnDoubtBuddyReqChangeCallback(const v8::FunctionCallbackInfo<v8::Value>& in
     }
     const auto data   = info[0].As<v8::Object>();
     const auto reqId  = ToUtf8(isolate, GetProperty(ctx, data, "reqId"));
-    const auto cookie = ToUtf8(isolate, GetProperty(ctx, data, "cookie"));
     const auto arrVal = GetProperty(ctx, data, "doubtList");
     if (!arrVal->IsArray()) {
         return;
@@ -706,8 +705,10 @@ void OnDoubtBuddyReqChangeCallback(const v8::FunctionCallbackInfo<v8::Value>& in
         };
         parsed.push_back(std::move(req));
     }
-    if (cookie.empty()) {
+    auto& router = NtEventRouter::instance();
+    if (router.hasDoubtBuddyReqWaiter(reqId)) {
         NtStore::instance().replaceDoubtFriendRequests(parsed, std::move(groupCodes));
+        router.fulfillDoubtBuddyReqChange(reqId, parsed);
     } else {
         for (const auto& req: parsed) {
             const auto gcIt = groupCodes.find(req.initiatorUid);
@@ -715,7 +716,6 @@ void OnDoubtBuddyReqChangeCallback(const v8::FunctionCallbackInfo<v8::Value>& in
                     req, gcIt != groupCodes.end() ? std::string_view{gcIt->second} : std::string_view{});
         }
     }
-    NtEventRouter::instance().fulfillDoubtBuddyReqChange(reqId, NtStore::instance().listDoubtFriendRequests());
 }
 
 void OnBuddyDeletedCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
@@ -809,15 +809,80 @@ void OnMsgInfoListUpdateCallback(const v8::FunctionCallbackInfo<v8::Value>& info
                     const int  trSt   = ToInt32(ctx, GetProperty(ctx, pttObj, "translateStatus"), 0);
                     if (const auto text = ToUtf8(isolate, GetProperty(ctx, pttObj, "text"));
                         trSt == 2 && !text.empty()) {
-                        NtEventRouter::instance().fulfillPttTextTranslation(msgId, text);
+                        NtEventRouter::instance().settlePttTextTranslation(msgId, text);
                     } else if (trSt == 3) {
-                        NtEventRouter::instance().rejectPttTextTranslation(msgId, "PTT translation failed");
+                        NtEventRouter::instance().settlePttTextTranslation(
+                                msgId,
+                                Unexpected(MakeError(ErrorCategory::General,
+                                                     CommonErrorCode::OperationFailed,
+                                                     "PTT translation failed")));
                     }
                 }
             }
         }
     }
 }
+
+namespace {
+
+    [[nodiscard]] auto CollectRichMediaUploadKeys(v8::Isolate*                 isolate,
+                                                  const v8::Local<v8::Context> ctx,
+                                                  const v8::Local<v8::Object>  obj) -> std::vector<std::string> {
+        static constexpr std::array kFields = {"fileModelId", "msgElementId", "msgId", "fileId", "filePath"};
+        std::vector<std::string>    keys;
+        keys.reserve(kFields.size());
+        for (const char* k: kFields) {
+            if (auto s = ToUtf8(isolate, GetProperty(ctx, obj, k)); !s.empty() && s != "0") {
+                keys.push_back(std::move(s));
+            }
+        }
+        return keys;
+    }
+
+    [[nodiscard]] auto CollectRichMediaDownloadKeys(v8::Isolate*                 isolate,
+                                                    const v8::Local<v8::Context> ctx,
+                                                    const v8::Local<v8::Object>  obj,
+                                                    const bool                   isThumb) -> std::vector<std::string> {
+        constexpr std::size_t    kMaxOriginalKeys = 6;
+        std::vector<std::string> keys;
+        keys.reserve(isThumb ? 1 : kMaxOriginalKeys);
+        const auto msgId  = ToUtf8(isolate, GetProperty(ctx, obj, "msgId"));
+        const auto elemId = ToUtf8(isolate, GetProperty(ctx, obj, "msgElementId"));
+        if (isThumb) {
+            if (!msgId.empty() && msgId != "0" && !elemId.empty() && elemId != "0") {
+                const auto thumbSz = ToInt32(ctx, GetProperty(ctx, obj, "thumbSize"), 0);
+                keys.push_back(std::format("{}:{}:thumb:{}", msgId, elemId, thumbSz));
+            }
+            return keys;
+        }
+        if (!msgId.empty() && msgId != "0") {
+            if (!elemId.empty() && elemId != "0") {
+                keys.push_back(std::format("{}:{}", msgId, elemId));
+            }
+            keys.push_back(msgId);
+        }
+        const auto fileId  = ToUtf8(isolate, GetProperty(ctx, obj, "fileId"));
+        const auto modelId = ToUtf8(isolate, GetProperty(ctx, obj, "fileModelId"));
+        if (!fileId.empty()) {
+            keys.push_back(std::format("file:{}", fileId));
+        }
+        if (!modelId.empty() && modelId != "0") {
+            keys.push_back(std::format("model:{}", modelId));
+        }
+        if (const auto cfi = GetProperty(ctx, obj, "commonFileInfo"); !cfi.IsEmpty() && cfi->IsObject()) {
+            const auto cfiObj = cfi.As<v8::Object>();
+            if (const auto uuid = ToUtf8(isolate, GetProperty(ctx, cfiObj, "uuid")); !uuid.empty() && uuid != fileId) {
+                keys.push_back(std::format("file:{}", uuid));
+            }
+            if (const auto cModel = ToUtf8(isolate, GetProperty(ctx, cfiObj, "fileModelId"));
+                !cModel.empty() && cModel != "0" && cModel != modelId) {
+                keys.push_back(std::format("model:{}", cModel));
+            }
+        }
+        return keys;
+    }
+
+} // namespace
 
 void OnRichMediaUploadCompleteCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* const           isolate = info.GetIsolate();
@@ -862,17 +927,17 @@ void OnRichMediaUploadCompleteCallback(const v8::FunctionCallbackInfo<v8::Value>
         }
     }
 
-    std::vector<std::string> keys;
-    for (const char* k: {"fileModelId", "msgElementId", "msgId", "fileId", "filePath"}) {
-        auto s = ToUtf8(isolate, GetProperty(ctx, obj, k));
-        if (!s.empty() && s != "0") {
-            if (std::string_view{k} == "filePath") {
-                keys.push_back(NormalizePathKey(s));
-            }
-            keys.push_back(std::move(s));
-        }
+    const auto keys = CollectRichMediaUploadKeys(isolate, ctx, obj);
+    if (res.errCode != 0) {
+        NtEventRouter::instance().settleRichMediaUpload(
+                keys,
+                Unexpected(MakeError(ErrorCategory::General,
+                                     CommonErrorCode::OperationFailed,
+                                     std::format("RichMedia upload failed (code={}): {}", res.errCode, res.errMsg),
+                                     res.errCode)));
+        return;
     }
-    NtEventRouter::instance().fulfillRichMediaUpload(keys, res);
+    NtEventRouter::instance().settleRichMediaUpload(keys, std::move(res));
 }
 
 void OnRichMediaDownloadCompleteCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
@@ -882,50 +947,69 @@ void OnRichMediaDownloadCompleteCallback(const v8::FunctionCallbackInfo<v8::Valu
     if (info.Length() < 1 || !info[0]->IsObject()) {
         return;
     }
-    const auto obj     = info[0].As<v8::Object>();
-    const auto errCode = ToInt64(ctx, GetProperty(ctx, obj, "fileErrCode"), 0);
-    const auto errMsg  = ToUtf8(isolate, GetProperty(ctx, obj, "fileErrMsg"));
-    const auto msgId   = ToUtf8(isolate, GetProperty(ctx, obj, "msgId"));
-    const auto elemId  = ToUtf8(isolate, GetProperty(ctx, obj, "msgElementId"));
-    const auto fileId  = ToUtf8(isolate, GetProperty(ctx, obj, "fileId"));
-    const auto modelId = ToUtf8(isolate, GetProperty(ctx, obj, "fileModelId"));
-    auto       path    = ToUtf8(isolate, GetProperty(ctx, obj, "filePath"));
+    const auto obj      = info[0].As<v8::Object>();
+    const auto errCode  = ToInt64(ctx, GetProperty(ctx, obj, "fileErrCode"), 0);
+    const auto errMsg   = ToUtf8(isolate, GetProperty(ctx, obj, "fileErrMsg"));
+    const auto msgId    = ToUtf8(isolate, GetProperty(ctx, obj, "msgId"));
+    const auto elemId   = ToUtf8(isolate, GetProperty(ctx, obj, "msgElementId"));
+    const auto downType = ToInt32(ctx, GetProperty(ctx, obj, "fileDownType"), 0);
+    const bool isThumb  = downType == 2;
+    auto       path     = ToUtf8(isolate, GetProperty(ctx, obj, "filePath"));
     if (path.empty()) {
         path = ToUtf8(isolate, GetProperty(ctx, obj, "saveAsPath"));
     }
 
-    std::vector<std::string> keys;
-    if (!msgId.empty() && msgId != "0") {
-        if (!elemId.empty() && elemId != "0") {
-            keys.push_back(std::format("{}:{}", msgId, elemId));
-        }
-        keys.push_back(msgId);
-    }
-    if (!fileId.empty()) {
-        keys.push_back(std::format("file:{}", fileId));
-    }
-    if (!modelId.empty() && modelId != "0") {
-        keys.push_back(std::format("model:{}", modelId));
-    }
-    if (const auto cfi = GetProperty(ctx, obj, "commonFileInfo"); cfi->IsObject()) {
-        const auto cfiObj = cfi.As<v8::Object>();
-        if (const auto uuid = ToUtf8(isolate, GetProperty(ctx, cfiObj, "uuid")); !uuid.empty() && uuid != fileId) {
-            keys.push_back(std::format("file:{}", uuid));
-        }
-        if (const auto cModel = ToUtf8(isolate, GetProperty(ctx, cfiObj, "fileModelId"));
-            !cModel.empty() && cModel != "0" && cModel != modelId) {
-            keys.push_back(std::format("model:{}", cModel));
-        }
-    }
-
+    const auto keys = CollectRichMediaDownloadKeys(isolate, ctx, obj, isThumb);
     if (errCode != 0) {
-        NtEventRouter::instance().rejectRichMediaDownload(keys, errCode, errMsg);
+        NtEventRouter::instance().settleRichMediaDownload(
+                keys,
+                Unexpected(MakeError(ErrorCategory::General,
+                                     CommonErrorCode::OperationFailed,
+                                     std::format("RichMedia download failed (code={}): {}", errCode, errMsg),
+                                     errCode)));
         return;
     }
-    if (!msgId.empty() && msgId != "0" && !path.empty()) {
+    if (path.empty()) {
+        NtEventRouter::instance().settleRichMediaDownload(
+                keys,
+                Unexpected(MakeError(ErrorCategory::General,
+                                     CommonErrorCode::OperationFailed,
+                                     "onRichMediaDownloadComplete returned empty filePath")));
+        return;
+    }
+    if (!isThumb && !msgId.empty() && msgId != "0") {
         NtStore::instance().updateMediaElementPath(msgId, elemId, path);
     }
-    NtEventRouter::instance().fulfillRichMediaDownload(keys, std::move(path));
+    NtEventRouter::instance().settleRichMediaDownload(keys, std::move(path));
+}
+
+void OnRichMediaProgressUpdateCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+    auto& router                        = NtEventRouter::instance();
+    const auto [hasDownload, hasUpload] = router.activeRichMediaWaiters();
+    if (!hasDownload && !hasUpload) {
+        return;
+    }
+    auto* const           isolate = info.GetIsolate();
+    const v8::HandleScope hs(isolate);
+    const auto            ctx = isolate->GetCurrentContext();
+    if (info.Length() < 1 || !info[0]->IsObject()) {
+        return;
+    }
+    const auto obj = info[0].As<v8::Object>();
+    if (ToInt64(ctx, GetProperty(ctx, obj, "fileErrCode"), 0) != 0) {
+        return;
+    }
+    if (hasDownload) {
+        const bool isThumb = ToInt32(ctx, GetProperty(ctx, obj, "fileDownType"), 0) == 2;
+        if (const auto dlKeys = CollectRichMediaDownloadKeys(isolate, ctx, obj, isThumb); !dlKeys.empty()) {
+            router.touchRichMediaDownload(dlKeys);
+        }
+    }
+    if (hasUpload) {
+        if (const auto ulKeys = CollectRichMediaUploadKeys(isolate, ctx, obj); !ulKeys.empty()) {
+            router.touchRichMediaUpload(ulKeys);
+        }
+    }
 }
 
 void OnEmojiDownloadCompleteCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
@@ -948,10 +1032,24 @@ void OnEmojiDownloadCompleteCallback(const v8::FunctionCallbackInfo<v8::Value>& 
         return;
     }
     if (errCode != 0) {
-        NtEventRouter::instance().rejectEmojiDownload(keys, errCode, errMsg);
+        NtEventRouter::instance().settleEmojiDownload(
+                keys,
+                Unexpected(MakeError(ErrorCategory::General,
+                                     CommonErrorCode::OperationFailed,
+                                     std::format("Emoji download failed (code={}): {}", errCode, errMsg),
+                                     errCode)));
         return;
     }
-    NtEventRouter::instance().fulfillEmojiDownload(keys, ToUtf8(isolate, GetProperty(ctx, obj, "path")));
+    auto path = ToUtf8(isolate, GetProperty(ctx, obj, "path"));
+    if (path.empty()) {
+        NtEventRouter::instance().settleEmojiDownload(
+                keys,
+                Unexpected(MakeError(ErrorCategory::General,
+                                     CommonErrorCode::OperationFailed,
+                                     "Emoji download completed with empty path")));
+        return;
+    }
+    NtEventRouter::instance().settleEmojiDownload(keys, std::move(path));
 }
 
 } // namespace CloverNT::Core::Nt::RouterDetail

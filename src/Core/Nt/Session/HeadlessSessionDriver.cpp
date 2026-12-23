@@ -435,7 +435,7 @@ void NtSessionBridge::startHeadlessLoginFlow(v8::Isolate*                 isolat
                             .terminalText  = std::move(terminalQr),
                     };
                     NtStore::instance().setLastQrCode(qrInfo);
-                    NtEventRouter::instance().fulfillQrCode(qrInfo);
+                    NtEventRouter::instance().settleQrCode(qrInfo);
                     Host::SetPhase("waiting-qrcode");
                     (void) NtEventRouterAccess::publish<Event::Events::LoginQrCode>(Event::LoginQrCodeEvent{
                             .pngBase64     = b64Clean,

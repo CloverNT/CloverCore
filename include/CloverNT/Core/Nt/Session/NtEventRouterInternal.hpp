@@ -79,15 +79,6 @@ MarkGroupNotifySeen(const std::int64_t groupId, const std::string_view seq, cons
     return NtEventRouter::instance().markGroupMuteSeen(groupId, uid, muted, NowUnixSeconds() / 2);
 }
 
-[[nodiscard]] inline auto NormalizePathKey(const std::string_view raw) -> std::string {
-    std::string out;
-    out.reserve(raw.size());
-    for (const char ch: raw) {
-        out.push_back(ch == '\\' ? '/' : ch);
-    }
-    return out;
-}
-
 [[nodiscard]] inline auto SanitizeEventText(const std::string_view text, const std::size_t maxLen = 512)
         -> std::string {
     std::string out;
@@ -316,11 +307,13 @@ void OnSearchMemberChangeCallback(const v8::FunctionCallbackInfo<v8::Value>& inf
 void OnMsgInfoListUpdateCallback(const v8::FunctionCallbackInfo<v8::Value>& info);
 void OnRichMediaUploadCompleteCallback(const v8::FunctionCallbackInfo<v8::Value>& info);
 void OnRichMediaDownloadCompleteCallback(const v8::FunctionCallbackInfo<v8::Value>& info);
+void OnRichMediaProgressUpdateCallback(const v8::FunctionCallbackInfo<v8::Value>& info);
 void OnEmojiDownloadCompleteCallback(const v8::FunctionCallbackInfo<v8::Value>& info);
 void OnGroupFileInfoUpdateCallback(const v8::FunctionCallbackInfo<v8::Value>& info);
 void OnSearchGroupFileInfoUpdateCallback(const v8::FunctionCallbackInfo<v8::Value>& info);
 void OnGroupListUpdateCallback(const v8::FunctionCallbackInfo<v8::Value>& info);
 void OnGroupDetailInfoChangeCallback(const v8::FunctionCallbackInfo<v8::Value>& info);
+void OnGroupAllInfoChangeCallback(const v8::FunctionCallbackInfo<v8::Value>& info);
 void OnGetGroupBulletinListResultCallback(const v8::FunctionCallbackInfo<v8::Value>& info);
 void OnRecentContactListChangedCallback(const v8::FunctionCallbackInfo<v8::Value>& info);
 void OnGuildSelfTinyIdCallback(const v8::FunctionCallbackInfo<v8::Value>& info);

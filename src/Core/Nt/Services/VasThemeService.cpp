@@ -16,7 +16,7 @@ auto VasService::getSelfVasSettings() const -> Async::Future<SelfVasSettings> {
                         p.resolve(imm.future());
                         return;
                     }
-                    auto waiter = NtEventRouter::instance().awaitNumSettings(iso, ctx, 1500);
+                    auto [settingsFut, cancelWait] = NtEventRouter::instance().awaitNumSettings(iso, ctx, 1500);
 
                     static constexpr std::array kKeys  = {kSettingKeyFont,
                                                           kSettingKeyUseMyFont,
@@ -54,9 +54,14 @@ auto VasService::getSelfVasSettings() const -> Async::Future<SelfVasSettings> {
                                         NtEventRouter::instance().fulfillNumSettings(patch);
                                     }
                                 },
-                                [](const std::string&) {});
+                                [cancelWait](const std::string& err) {
+                                    cancelWait(
+                                            MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, err));
+                                });
+                    } else if (!res) {
+                        cancelWait(res.error());
                     }
-                    p.resolve(std::move(waiter));
+                    p.resolve(std::move(settingsFut));
                 });
         if (waitFut) {
             (void) co_await std::move(*waitFut);

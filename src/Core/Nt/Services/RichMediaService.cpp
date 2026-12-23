@@ -5,6 +5,47 @@ namespace CloverNT::Nt {
 using namespace Core::Nt;
 using namespace Core::Nt::FileMediaDetail;
 
+namespace {
+
+    auto CancelTimedOutRichMediaElement(const StoredMediaElement& idx) -> Async::Future<> {
+        return CallKernelVoid(
+                "MsgService",
+                "cancelGetRichMediaElement",
+                [idx](v8::Isolate* iso, const v8::Local<v8::Context> ctx, std::vector<v8::Local<v8::Value>>& args) {
+                    const auto req = v8::Object::New(iso);
+                    SetPropertyStr(ctx, req, "msgId", idx.msgId);
+                    SetPropertyInt(ctx, req, "chatType", idx.chatType);
+                    SetPropertyStr(ctx, req, "peerUid", idx.peerUid);
+                    SetPropertyStr(ctx, req, "elementId", idx.elementId);
+                    SetPropertyInt(ctx, req, "downloadType", 1);
+                    SetPropertyInt(ctx, req, "thumbSize", 0);
+                    SetPropertyStr(ctx, req, "filePath", "");
+                    SetPropertyStr(ctx, req, "fileModelId", "0");
+                    SetPropertyInt(ctx, req, "downSourceType", 1);
+                    SetPropertyInt(ctx, req, "triggerType", 0);
+                    args.emplace_back(req);
+                },
+                NtCallOptions{.policy = NtPolicy::ignore, .timeoutMs = 3000});
+    }
+
+    auto CancelTimedOutTransferTask(Peer peer, std::string modelId) -> Async::Future<> {
+        return CallKernelVoid(
+                "RichMediaService",
+                "cancelTransferTask",
+                [peer = std::move(peer), modelId = std::move(modelId)](
+                        v8::Isolate* iso, const v8::Local<v8::Context> ctx, std::vector<v8::Local<v8::Value>>& args) {
+                    const std::array models = {modelId};
+                    const auto       tt     = v8::Array::New(iso, 1);
+                    (void) tt->Set(ctx, 0, v8::Integer::New(iso, 2));
+                    args.emplace_back(MakeV8Peer(iso, ctx, peer));
+                    args.emplace_back(MakeV8StringArray(iso, ctx, models));
+                    args.emplace_back(tt);
+                },
+                NtCallOptions{.policy = NtPolicy::ignore, .timeoutMs = 3000});
+    }
+
+} // namespace
+
 auto RichMediaService::downloadMessageMedia(Peer               peer,
                                             std::string        msgId,
                                             std::string        elementId,
@@ -24,7 +65,12 @@ auto RichMediaService::downloadMessageMedia(Peer               peer,
                     p.reject(MakeError(ErrorCategory::Plugin, CommonErrorCode::InvalidState, "MsgService unavailable"));
                     return;
                 }
-                auto waitFut = NtEventRouter::instance().awaitRichMediaDownload(iso, ctx, msgId, elementId, 30000);
+                const std::int32_t dlType = downloadType > 0 ? downloadType : 1;
+                const std::int32_t tSize  = thumbSize >= 0 ? thumbSize : 0;
+                const std::string  waitElem =
+                        (dlType == 2 && !elementId.empty()) ? std::format("{}:thumb:{}", elementId, tSize) : elementId;
+                auto [waitFut, cancelWait] =
+                        NtEventRouter::instance().awaitRichMediaDownload(iso, ctx, msgId, waitElem, 30000);
 
                 const auto getReq = v8::Object::New(iso);
                 SetPropertyStr(ctx, getReq, "msgId", msgId);
@@ -34,8 +80,8 @@ auto RichMediaService::downloadMessageMedia(Peer               peer,
                     SetPropertyStr(ctx, getReq, "guildId", !peer.guildId.empty() ? peer.guildId : peer.peerUid);
                 }
                 SetPropertyStr(ctx, getReq, "elementId", elementId);
-                SetPropertyInt(ctx, getReq, "downloadType", downloadType > 0 ? downloadType : 1);
-                SetPropertyInt(ctx, getReq, "thumbSize", thumbSize >= 0 ? thumbSize : 0);
+                SetPropertyInt(ctx, getReq, "downloadType", dlType);
+                SetPropertyInt(ctx, getReq, "thumbSize", tSize);
                 SetPropertyStr(ctx, getReq, "filePath", savePath);
                 SetPropertyStr(ctx, getReq, "fileModelId", "0");
                 SetPropertyInt(ctx, getReq, "downSourceType", 1);
@@ -43,11 +89,11 @@ auto RichMediaService::downloadMessageMedia(Peer               peer,
 
                 v8::Local<v8::Value> args[1] = {getReq};
                 if (auto res = CallMethod(ctx, msgSvc, "downloadRichMedia", args); !res) {
-                    NtEventRouter::instance().cancelRichMediaDownload(msgId, elementId, res.error());
+                    cancelWait(res.error());
                     p.reject(res.error());
                     return;
                 }
-                std::move(waitFut).then([msgId, elementId, savePath, p](Expected<std::string> done) mutable {
+                std::move(waitFut).then([msgId, elementId, savePath, dlType, p](Expected<std::string> done) mutable {
                     if (!done) {
                         p.reject(done.error());
                         return;
@@ -68,7 +114,9 @@ auto RichMediaService::downloadMessageMedia(Peer               peer,
                         }
                         finalPath = savePath;
                     }
-                    NtStore::instance().updateMediaElementPath(msgId, elementId, finalPath);
+                    if (dlType != 2) {
+                        NtStore::instance().updateMediaElementPath(msgId, elementId, finalPath);
+                    }
                     p.resolve(std::move(finalPath));
                 });
             });
@@ -134,8 +182,8 @@ auto RichMediaService::uploadFileWithoutMsg(Peer peer, std::string filePath, con
                             ErrorCategory::Plugin, CommonErrorCode::InvalidState, "RichMediaService unavailable"));
                     return;
                 }
-                auto       doneFut = NtEventRouter::instance().awaitRichMediaUpload(iso, ctx, localPath, 30000);
-                const auto params  = v8::Object::New(iso);
+                auto [doneFut, cancelWait] = NtEventRouter::instance().awaitRichMediaUpload(iso, ctx, localPath, 30000);
+                const auto params          = v8::Object::New(iso);
                 SetProperty(ctx, params, "transferId", v8::Integer::NewFromUnsigned(iso, transferId));
                 SetPropertyInt(ctx, params, "bizType", actualBiz);
                 SetPropertyStr(ctx, params, "filePath", localPath);
@@ -143,7 +191,7 @@ auto RichMediaService::uploadFileWithoutMsg(Peer peer, std::string filePath, con
                 SetPropertyBool(ctx, params, "useNTV2", true);
                 v8::Local<v8::Value> args[1] = {params};
                 if (auto res = CallMethod(ctx, rmSvc, "uploadRMFileWithoutMsg", args); !res) {
-                    NtEventRouter::instance().cancelRichMediaUpload(localPath, res.error());
+                    cancelWait(res.error());
                     p.reject(res.error());
                     return;
                 }
@@ -215,8 +263,12 @@ auto RichMediaService::downloadGroupFile(const std::int64_t groupId,
 
     if (const auto indexed = NtStore::instance().lookupMediaElement(fileId, 3);
         indexed && !indexed->msgId.empty() && !indexed->elementId.empty()) {
-        if (auto byMsg = co_await DownloadMediaByTokenImpl(fileId, savePath, 3); byMsg && !byMsg->path.empty()) {
+        auto byMsg = co_await DownloadMediaByTokenImpl(fileId, savePath, 3);
+        if (byMsg && !byMsg->path.empty()) {
             co_return std::move(*byMsg);
+        }
+        if (!byMsg && byMsg.error().code == static_cast<std::int32_t>(CommonErrorCode::Timeout)) {
+            (void) co_await CancelTimedOutRichMediaElement(*indexed);
         }
     }
 
@@ -273,7 +325,8 @@ auto RichMediaService::downloadGroupFile(const std::int64_t groupId,
                                 ErrorCategory::Plugin, CommonErrorCode::InvalidState, "RichMediaService unavailable"));
                         return;
                     }
-                    auto waitFut = NtEventRouter::instance().awaitRichMediaDownload(iso, ctx, "model", modelId, 60000);
+                    auto [waitFut, cancelWait] =
+                            NtEventRouter::instance().awaitRichMediaDownload(iso, ctx, "model", modelId, 60000);
                     const std::array     models  = {modelId};
                     v8::Local<v8::Value> args[3] = {
                             MakeV8Peer(iso, ctx, Peer::groupPeer(std::to_string(groupId))),
@@ -282,7 +335,7 @@ auto RichMediaService::downloadGroupFile(const std::int64_t groupId,
                     };
                     auto callRes = CallMethod(ctx, rmSvc, "downloadFileForModelId", args);
                     if (!callRes) {
-                        NtEventRouter::instance().cancelRichMediaDownload("model", modelId, callRes.error());
+                        cancelWait(callRes.error());
                         p.reject(callRes.error());
                         return;
                     }
@@ -290,16 +343,13 @@ auto RichMediaService::downloadGroupFile(const std::int64_t groupId,
                             iso,
                             ctx,
                             *callRes,
-                            [iso, modelId](const v8::Local<v8::Context> c, const v8::Local<v8::Value> v) {
+                            [iso, cancelWait](const v8::Local<v8::Context> c, const v8::Local<v8::Value> v) {
                                 if (auto ok = CheckNtCallResult(iso, c, v, "downloadFileForModelId"); !ok) {
-                                    NtEventRouter::instance().cancelRichMediaDownload("model", modelId, ok.error());
+                                    cancelWait(ok.error());
                                 }
                             },
-                            [modelId](const std::string& err) {
-                                NtEventRouter::instance().cancelRichMediaDownload(
-                                        "model",
-                                        modelId,
-                                        MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, err));
+                            [cancelWait](const std::string& err) {
+                                cancelWait(MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, err));
                             });
                     std::move(waitFut).then([targetPathStr, p](Expected<std::string> done) mutable {
                         if (!done) {
@@ -324,6 +374,8 @@ auto RichMediaService::downloadGroupFile(const std::int64_t groupId,
                 });
         if (dlByModel) {
             downloadedPath = std::move(*dlByModel);
+        } else if (dlByModel.error().code == static_cast<std::int32_t>(CommonErrorCode::Timeout)) {
+            (void) co_await CancelTimedOutTransferTask(Peer::groupPeer(std::to_string(groupId)), modelId);
         }
     }
 
@@ -365,8 +417,13 @@ auto RichMediaService::downloadPrivateFile(const std::int64_t userUin,
     std::string  cachedUid;
     if (const auto indexed = NtStore::instance().lookupMediaElement(fileUuid, 3)) {
         if (!indexed->sourcePath.empty() || (!indexed->msgId.empty() && !indexed->elementId.empty())) {
-            if (auto byMsg = co_await DownloadMediaByTokenImpl(fileUuid, savePath, 3); byMsg && !byMsg->path.empty()) {
+            auto byMsg = co_await DownloadMediaByTokenImpl(fileUuid, savePath, 3);
+            if (byMsg && !byMsg->path.empty()) {
                 co_return std::move(*byMsg);
+            }
+            if (!byMsg && byMsg.error().code == static_cast<std::int32_t>(CommonErrorCode::Timeout) &&
+                !indexed->msgId.empty() && !indexed->elementId.empty()) {
+                (void) co_await CancelTimedOutRichMediaElement(*indexed);
             }
         }
         if (fileName.empty()) {
@@ -420,7 +477,8 @@ auto RichMediaService::downloadPrivateFile(const std::int64_t userUin,
                             ErrorCategory::Plugin, CommonErrorCode::InvalidState, "RichMediaService unavailable"));
                     return;
                 }
-                auto waitFut = NtEventRouter::instance().awaitRichMediaDownload(iso, ctx, "file", fileUuid, 60000);
+                auto [waitFut, cancelWait] =
+                        NtEventRouter::instance().awaitRichMediaDownload(iso, ctx, "file", fileUuid, 60000);
 
                 const auto param = v8::Object::New(iso);
                 SetPropertyStr(ctx, param, "fileId", fileUuid);
@@ -436,7 +494,7 @@ auto RichMediaService::downloadPrivateFile(const std::int64_t userUin,
                         paramArr,
                 };
                 if (auto res = CallMethod(ctx, rmSvc, "downloadFileForFileUuid", args); !res) {
-                    NtEventRouter::instance().cancelRichMediaDownload("file", fileUuid, res.error());
+                    cancelWait(res.error());
                     p.reject(res.error());
                     return;
                 }
@@ -465,14 +523,20 @@ auto RichMediaService::downloadPrivateFile(const std::int64_t userUin,
     std::string finalPath;
     if (dlPath) {
         finalPath = std::move(*dlPath);
-    } else if (auto urlRes = co_await Client().file().getPrivateFileUrl(userUin, fileUuid, fileHash); urlRes) {
-        if (auto httpDl = co_await Client().file().downloadUrl(*urlRes, targetPathStr); httpDl) {
-            finalPath = std::move(*httpDl);
-        } else {
-            co_return Unexpected(httpDl.error());
-        }
     } else {
-        co_return Unexpected(dlPath.error());
+        if (dlPath.error().code == static_cast<std::int32_t>(CommonErrorCode::Timeout) && !modelId.empty() &&
+            modelId != "0") {
+            (void) co_await CancelTimedOutTransferTask(Peer::privatePeer(targetUid), modelId);
+        }
+        if (auto urlRes = co_await Client().file().getPrivateFileUrl(userUin, fileUuid, fileHash); urlRes) {
+            if (auto httpDl = co_await Client().file().downloadUrl(*urlRes, targetPathStr); httpDl) {
+                finalPath = std::move(*httpDl);
+            } else {
+                co_return Unexpected(httpDl.error());
+            }
+        } else {
+            co_return Unexpected(dlPath.error());
+        }
     }
 
     MediaResourceInfo info{};
@@ -639,31 +703,39 @@ auto RichMediaService::searchGroupFiles(std::vector<std::int64_t> groupIds,
                                            "searchGroupFile returned invalid searchId"));
                         return;
                     }
-                    p.resolve(NtEventRouter::instance().awaitGroupFileSearch(iso, ctx, reqId, 8000));
+                    p.resolve(NtEventRouter::instance().awaitGroupFileSearch(iso, ctx, reqId, 8000).future);
                     return;
                 }
-                auto fallbackWait = NtEventRouter::instance().awaitGroupFileSearch(iso, ctx, -1, 8000);
+                auto [fallbackFut, cancelFallback] = NtEventRouter::instance().awaitGroupFileSearch(iso, ctx, -1, 8000);
                 AttachV8PromiseContinuation(
                         iso,
                         ctx,
                         *res,
-                        [iso, p, fallbackWait = std::move(fallbackWait)](const v8::Local<v8::Context> c,
-                                                                         const v8::Local<v8::Value>   v) mutable {
+                        [iso, p, cancelFallback, fallbackFut = std::move(fallbackFut)](
+                                const v8::Local<v8::Context> c, const v8::Local<v8::Value> v) mutable {
                             if (v->IsNumber() || v->IsBigInt()) {
-                                const auto reqId = ToInt32(c, v, -1);
-                                p.resolve(reqId >= 0
-                                                  ? NtEventRouter::instance().awaitGroupFileSearch(iso, c, reqId, 8000)
-                                                  : std::move(fallbackWait));
+                                if (const auto reqId = ToInt32(c, v, -1); reqId >= 0 && !fallbackFut.ready()) {
+                                    cancelFallback(MakeError(ErrorCategory::General,
+                                                             CommonErrorCode::Cancelled,
+                                                             "replaced by concrete searchId"));
+                                    p.resolve(
+                                            NtEventRouter::instance().awaitGroupFileSearch(iso, c, reqId, 8000).future);
+                                } else {
+                                    p.resolve(std::move(fallbackFut));
+                                }
                                 return;
                             }
                             if (auto ok = CheckNtCallResult(iso, c, v, "searchGroupFile"); !ok) {
+                                cancelFallback(ok.error());
                                 p.reject(ok.error());
                                 return;
                             }
-                            p.resolve(std::move(fallbackWait));
+                            p.resolve(std::move(fallbackFut));
                         },
-                        [p](const std::string& err) mutable {
-                            p.reject(MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, err));
+                        [p, cancelFallback](const std::string& err) mutable {
+                            const auto e = MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, err);
+                            cancelFallback(e);
+                            p.reject(e);
                         });
             });
     if (!waitFut) {

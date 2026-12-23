@@ -477,8 +477,8 @@ auto EmojiService::fetchMarketFaceInfo(std::string emojiId, std::string key, con
                                 ErrorCategory::Plugin, CommonErrorCode::InvalidState, "MsgService unavailable"));
                         return;
                     }
-                    auto       waitFut = NtEventRouter::instance().awaitEmojiDownload(iso, c, emojiId, 15000);
-                    const auto req     = v8::Object::New(iso);
+                    auto [waitFut, cancelWait] = NtEventRouter::instance().awaitEmojiDownload(iso, c, emojiId, 15000);
+                    const auto req             = v8::Object::New(iso);
                     SetPropertyStr(c, req, "eId", emojiId);
                     SetPropertyInt(c, req, "epId", epId);
                     SetPropertyStr(c, req, "name", "");
@@ -488,17 +488,11 @@ auto EmojiService::fetchMarketFaceInfo(std::string emojiId, std::string key, con
                     SetPropertyStr(c, req, "encryptKey", resolvedKey);
                     v8::Local<v8::Value> fArgs[1] = {req};
                     if (const auto fRes = CallMethod(c, mSvc, "fetchMarketEmoticonAioImage", fArgs); !fRes) {
-                        NtEventRouter::instance().cancelEmojiDownload(emojiId, fRes.error());
+                        cancelWait(fRes.error());
                         p.reject(fRes.error());
                         return;
                     }
-                    std::move(waitFut).then([p](Expected<std::string> done) mutable {
-                        if (!done) {
-                            p.reject(done.error());
-                        } else {
-                            p.resolve(std::move(*done));
-                        }
-                    });
+                    std::move(waitFut).then([p](Expected<std::string> done) mutable { p.settle(std::move(done)); });
                 };
 
                 if (!encKey.empty() || epId <= 0) {

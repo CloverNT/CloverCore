@@ -214,8 +214,17 @@ auto MessageService::sendMessage(Peer peer, SendableMessage content) const -> As
                                     }
                                     (void) infoArr->Set(ctx, i, itemObj);
                                 }
-                                auto waitFut = NtEventRouter::instance().awaitAddedSendMsg(
-                                        iso, ctx, dst.chatType, dst.peerUid, 10000);
+                                auto [waitFut, cancelWait] = NtEventRouter::instance().awaitAddedSendMsgIf(
+                                        iso,
+                                        ctx,
+                                        dst.chatType,
+                                        dst.peerUid,
+                                        [](const MessageRecord& r) {
+                                            return std::ranges::any_of(r.segments, [](const MessageSegment& s) {
+                                                return s.is<ForwardSeg>();
+                                            });
+                                        },
+                                        10000);
                                 UiTelemetrySimulator::instance().beforeSelectorOrForward(iso, ctx);
                                 v8::Local<v8::Value> args[5] = {
                                         infoArr,
@@ -227,8 +236,7 @@ auto MessageService::sendMessage(Peer peer, SendableMessage content) const -> As
                                 const auto res = CallMethod(ctx, msgSvc, "multiForwardMsgWithComment", args);
                                 if (!res) {
                                     UiTelemetrySimulator::instance().afterSelectorOrForward(iso, ctx);
-                                    NtEventRouter::instance().cancelAddedSendMsg(
-                                            dst.chatType, dst.peerUid, res.error());
+                                    cancelWait(res.error());
                                     p.reject(res.error());
                                     return;
                                 }
@@ -236,13 +244,12 @@ auto MessageService::sendMessage(Peer peer, SendableMessage content) const -> As
                                         iso,
                                         ctx,
                                         *res,
-                                        [iso, dst, waitFut = std::move(waitFut), p](
+                                        [iso, dst, cancelWait, waitFut = std::move(waitFut), p](
                                                 const v8::Local<v8::Context> c, const v8::Local<v8::Value> v) mutable {
                                             UiTelemetrySimulator::instance().afterSelectorOrForward(iso, c);
                                             if (auto ok = CheckNtCallResult(iso, c, v, "multiForwardMsgWithComment");
                                                 !ok) {
-                                                NtEventRouter::instance().cancelAddedSendMsg(
-                                                        dst.chatType, dst.peerUid, ok.error());
+                                                cancelWait(ok.error());
                                                 p.reject(ok.error());
                                                 return;
                                             }
@@ -274,14 +281,13 @@ auto MessageService::sendMessage(Peer peer, SendableMessage content) const -> As
                                                 }
                                             });
                                         },
-                                        [iso, dst, p](const std::string& errStr) mutable {
+                                        [iso, cancelWait, p](const std::string& errStr) mutable {
                                             if (const auto c = iso->GetCurrentContext(); !c.IsEmpty()) {
                                                 UiTelemetrySimulator::instance().afterSelectorOrForward(iso, c);
                                             }
                                             const auto err = MakeError(
                                                     ErrorCategory::General, CommonErrorCode::OperationFailed, errStr);
-                                            NtEventRouter::instance().cancelAddedSendMsg(
-                                                    dst.chatType, dst.peerUid, err);
+                                            cancelWait(err);
                                             p.reject(err);
                                         });
                             });

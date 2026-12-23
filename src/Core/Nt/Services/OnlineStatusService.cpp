@@ -77,10 +77,10 @@ auto OnlineStatusService::getSelfStatus() const -> Async::Future<UserStatusDetai
                             ErrorCategory::Plugin, CommonErrorCode::InvalidState, "ProfileService unavailable"));
                     return;
                 }
-                auto waitFut = NtEventRouter::instance().awaitSelfStatus(iso, ctx, 2000);
-                auto res     = CallMethod(ctx, profSvc, "getSelfStatus");
+                auto [waitFut, cancelWait] = NtEventRouter::instance().awaitSelfStatus(iso, ctx, 2000);
+                auto res                   = CallMethod(ctx, profSvc, "getSelfStatus");
                 if (!res) {
-                    NtEventRouter::instance().cancelSelfStatus(res.error());
+                    cancelWait(res.error());
                     p.reject(res.error());
                     return;
                 }
@@ -88,10 +88,10 @@ auto OnlineStatusService::getSelfStatus() const -> Async::Future<UserStatusDetai
                         iso,
                         ctx,
                         *res,
-                        [iso, self, waitFut = std::move(waitFut), p](const v8::Local<v8::Context> c,
-                                                                     const v8::Local<v8::Value>   v) mutable {
+                        [iso, self, cancelWait, waitFut = std::move(waitFut), p](const v8::Local<v8::Context> c,
+                                                                                 const v8::Local<v8::Value> v) mutable {
                             if (auto ok = CheckNtCallResult(iso, c, v, "getSelfStatus"); !ok) {
-                                NtEventRouter::instance().cancelSelfStatus(ok.error());
+                                cancelWait(ok.error());
                                 p.reject(ok.error());
                                 return;
                             }
@@ -153,10 +153,10 @@ auto OnlineStatusService::getSelfStatus() const -> Async::Future<UserStatusDetai
                                 }
                             });
                         },
-                        [p](const std::string& errStr) mutable {
+                        [cancelWait, p](const std::string& errStr) mutable {
                             const auto err =
                                     MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, errStr);
-                            NtEventRouter::instance().cancelSelfStatus(err);
+                            cancelWait(err);
                             p.reject(err);
                         });
             });
@@ -203,11 +203,11 @@ auto OnlineStatusService::getUserStatus(const std::int64_t userUin, const bool f
                         }
                     }
                 }
-                auto                 waitFut = NtEventRouter::instance().awaitUserStatus(iso, ctx, uid, 2500);
+                auto [waitFut, cancelWait]   = NtEventRouter::instance().awaitUserStatus(iso, ctx, uid, 2500);
                 v8::Local<v8::Value> args[2] = {V8Str(iso, uid), v8::Boolean::New(iso, forceRefresh)};
                 const auto           res     = CallMethod(ctx, profSvc, "getStatus", args);
                 if (!res) {
-                    NtEventRouter::instance().cancelUserStatus(uid, res.error());
+                    cancelWait(res.error());
                     p.reject(res.error());
                     return;
                 }
@@ -215,10 +215,10 @@ auto OnlineStatusService::getUserStatus(const std::int64_t userUin, const bool f
                         iso,
                         ctx,
                         *res,
-                        [iso, uid, userUin, waitFut = std::move(waitFut), p](const v8::Local<v8::Context> c,
-                                                                             const v8::Local<v8::Value>   v) mutable {
+                        [iso, uid, userUin, cancelWait, waitFut = std::move(waitFut), p](
+                                const v8::Local<v8::Context> c, const v8::Local<v8::Value> v) mutable {
                             if (auto ok = CheckNtCallResult(iso, c, v, "getStatus"); !ok) {
-                                NtEventRouter::instance().cancelUserStatus(uid, ok.error());
+                                cancelWait(ok.error());
                                 p.reject(ok.error());
                                 return;
                             }
@@ -270,10 +270,10 @@ auto OnlineStatusService::getUserStatus(const std::int64_t userUin, const bool f
                                 }
                             });
                         },
-                        [uid, p](const std::string& errStr) mutable {
+                        [cancelWait, p](const std::string& errStr) mutable {
                             const auto err =
                                     MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, errStr);
-                            NtEventRouter::instance().cancelUserStatus(uid, err);
+                            cancelWait(err);
                             p.reject(err);
                         });
             });

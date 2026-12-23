@@ -552,11 +552,11 @@ auto MessageService::translateVoiceToText(Peer peer, std::string msgId) const ->
                         return;
                     }
 
-                    auto                 waitFut    = NtEventRouter::instance().awaitPttTextTranslation(iso, c, msgId);
+                    auto [waitFut, cancelWait]      = NtEventRouter::instance().awaitPttTextTranslation(iso, c, msgId);
                     v8::Local<v8::Value> sttArgs[3] = {V8Str(iso, msgId), MakeV8Peer(iso, c, peer), pttElem};
                     const auto           sttRes     = CallMethod(c, msgSvc2, "translatePtt2Text", sttArgs);
                     if (!sttRes) {
-                        NtEventRouter::instance().cancelPttTextTranslation(msgId, sttRes.error());
+                        cancelWait(sttRes.error());
                         p.reject(sttRes.error());
                         return;
                     }
@@ -564,25 +564,19 @@ auto MessageService::translateVoiceToText(Peer peer, std::string msgId) const ->
                             iso,
                             c,
                             *sttRes,
-                            [iso, msgId, waitFut = std::move(waitFut), p](const v8::Local<v8::Context> c2,
-                                                                          const v8::Local<v8::Value>   v2) mutable {
+                            [iso, cancelWait, waitFut = std::move(waitFut), p](const v8::Local<v8::Context> c2,
+                                                                               const v8::Local<v8::Value> v2) mutable {
                                 if (auto ok2 = CheckNtCallResult(iso, c2, v2, "translatePtt2Text"); !ok2) {
-                                    NtEventRouter::instance().cancelPttTextTranslation(msgId, ok2.error());
+                                    cancelWait(ok2.error());
                                     p.reject(ok2.error());
                                     return;
                                 }
-                                waitFut.then([p](Expected<std::string> evRes) mutable {
-                                    if (evRes) {
-                                        p.resolve(std::move(*evRes));
-                                    } else {
-                                        p.reject(evRes.error());
-                                    }
-                                });
+                                waitFut.then([p](Expected<std::string> evRes) mutable { p.settle(std::move(evRes)); });
                             },
-                            [msgId, p](const std::string& errStr) mutable {
+                            [cancelWait, p](const std::string& errStr) mutable {
                                 const auto err =
                                         MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, errStr);
-                                NtEventRouter::instance().cancelPttTextTranslation(msgId, err);
+                                cancelWait(err);
                                 p.reject(err);
                             });
                 },

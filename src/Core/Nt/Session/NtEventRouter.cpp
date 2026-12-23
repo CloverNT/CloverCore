@@ -397,16 +397,16 @@ void NtEventRouter::reset() noexcept {
     mGroupNotifySeen.clear();
     mFriendReqSeen.clear();
     mGroupMuteSeen.clear();
-    mAttached           = false;
-    mProfileAttached    = false;
-    mSearchAttached     = false;
-    mCollectionAttached = false;
-    mSettingAttached    = false;
-    mVasAttached        = false;
+    mAttached.store(false, std::memory_order_release);
+    mProfileAttached.store(false, std::memory_order_release);
+    mSearchAttached.store(false, std::memory_order_release);
+    mCollectionAttached.store(false, std::memory_order_release);
+    mSettingAttached.store(false, std::memory_order_release);
+    mVasAttached.store(false, std::memory_order_release);
 }
 
 void NtEventRouter::ensureServiceListenersAttached(v8::Isolate* isolate, const v8::Local<v8::Context> ctx) {
-    if (!mProfileAttached) {
+    if (!mProfileAttached.load(std::memory_order_acquire)) {
         if (const auto profSvc = ResolveKernelService(isolate, ctx, "ProfileService"); !profSvc.IsEmpty()) {
             const auto handlers = v8::Object::New(isolate);
             bindFnProp(isolate, ctx, handlers, "onSelfStatusChanged", &OnSelfStatusChangedCallback);
@@ -414,11 +414,11 @@ void NtEventRouter::ensureServiceListenersAttached(v8::Isolate* isolate, const v
             bindFnProp(isolate, ctx, handlers, "onProfileSimpleChanged", &OnProfileSimpleChangedCallback);
             v8::Local<v8::Value> args[1] = {CreateJsListenerProxy(isolate, ctx, handlers)};
             if (CallMethod(ctx, profSvc, "addKernelProfileListener", args)) {
-                mProfileAttached = true;
+                mProfileAttached.store(true, std::memory_order_release);
             }
         }
     }
-    if (!mSearchAttached) {
+    if (!mSearchAttached.load(std::memory_order_acquire)) {
         if (const auto searchSvc = ResolveKernelService(isolate, ctx, "SearchService"); !searchSvc.IsEmpty()) {
             const auto handlers = v8::Object::New(isolate);
             bindFnProp(isolate, ctx, handlers, "onSearchResult", &OnSearchResultCallback);
@@ -426,11 +426,11 @@ void NtEventRouter::ensureServiceListenersAttached(v8::Isolate* isolate, const v
             bindFnProp(isolate, ctx, handlers, "onSearchLocalInfoResult", &OnSearchLocalInfoResultCallback);
             v8::Local<v8::Value> args[1] = {CreateJsListenerProxy(isolate, ctx, handlers)};
             if (CallMethod(ctx, searchSvc, "addKernelSearchListener", args)) {
-                mSearchAttached = true;
+                mSearchAttached.store(true, std::memory_order_release);
             }
         }
     }
-    if (!mCollectionAttached) {
+    if (!mCollectionAttached.load(std::memory_order_acquire)) {
         if (const auto collSvc = ResolveKernelService(isolate, ctx, "CollectionService"); !collSvc.IsEmpty()) {
             const auto handlers = v8::Object::New(isolate);
             bindFnProp(isolate,
@@ -440,21 +440,21 @@ void NtEventRouter::ensureServiceListenersAttached(v8::Isolate* isolate, const v
                        &OnCreateNewCollectionItemSuccessCallback);
             v8::Local<v8::Value> args[1] = {CreateJsListenerProxy(isolate, ctx, handlers)};
             if (CallMethod(ctx, collSvc, "addKernelCollectionListener", args)) {
-                mCollectionAttached = true;
+                mCollectionAttached.store(true, std::memory_order_release);
             }
         }
     }
-    if (!mSettingAttached) {
+    if (!mSettingAttached.load(std::memory_order_acquire)) {
         if (const auto setSvc = ResolveKernelService(isolate, ctx, "SettingService"); !setSvc.IsEmpty()) {
             const auto handlers = v8::Object::New(isolate);
             bindFnProp(isolate, ctx, handlers, "onNumSettingChanged", &OnNumSettingChangedCallback);
             v8::Local<v8::Value> args[1] = {CreateJsListenerProxy(isolate, ctx, handlers)};
             if (CallMethod(ctx, setSvc, "addKernelSettingListener", args)) {
-                mSettingAttached = true;
+                mSettingAttached.store(true, std::memory_order_release);
             }
         }
     }
-    if (!mVasAttached) {
+    if (!mVasAttached.load(std::memory_order_acquire)) {
         int vasCount = 0;
         if (const auto clubSvc = ResolveKernelService(isolate, ctx, "VasClubService"); !clubSvc.IsEmpty()) {
             const auto handlers = v8::Object::New(isolate);
@@ -489,7 +489,7 @@ void NtEventRouter::ensureServiceListenersAttached(v8::Isolate* isolate, const v
             }
         }
         if (vasCount > 0) {
-            mVasAttached = true;
+            mVasAttached.store(true, std::memory_order_release);
         }
     }
 }
@@ -497,10 +497,9 @@ void NtEventRouter::ensureServiceListenersAttached(v8::Isolate* isolate, const v
 void NtEventRouter::attachToSession(v8::Isolate*                 isolate,
                                     const v8::Local<v8::Context> ctx,
                                     v8::Local<v8::Object>        sessionObj) {
-    if (mAttached || sessionObj.IsEmpty()) {
+    if (sessionObj.IsEmpty() || mAttached.exchange(true, std::memory_order_acq_rel)) {
         return;
     }
-    mAttached = true;
 
     int attachedServices = 0;
 
@@ -516,6 +515,7 @@ void NtEventRouter::attachToSession(v8::Isolate*                 isolate,
         bindFnProp(isolate, ctx, handlers, "onKickedOffLine", &OnKickedOffLineCallback);
         bindFnProp(isolate, ctx, handlers, "onRichMediaUploadComplete", &OnRichMediaUploadCompleteCallback);
         bindFnProp(isolate, ctx, handlers, "onRichMediaDownloadComplete", &OnRichMediaDownloadCompleteCallback);
+        bindFnProp(isolate, ctx, handlers, "onRichMediaProgerssUpdate", &OnRichMediaProgressUpdateCallback);
         bindFnProp(isolate, ctx, handlers, "onEmojiDownloadComplete", &OnEmojiDownloadCompleteCallback);
         bindFnProp(isolate, ctx, handlers, "onGroupFileInfoUpdate", &OnGroupFileInfoUpdateCallback);
         bindFnProp(isolate, ctx, handlers, "onSearchGroupFileInfoUpdate", &OnSearchGroupFileInfoUpdateCallback);
@@ -539,8 +539,8 @@ void NtEventRouter::attachToSession(v8::Isolate*                 isolate,
         bindFnProp(isolate, ctx, handlers, "onGroupListUpdate", &OnGroupListUpdateCallback);
         bindFnProp(isolate, ctx, handlers, "onGroupDetailInfoChange", &OnGroupDetailInfoChangeCallback);
         bindFnProp(isolate, ctx, handlers, "onGroupDetailInfoListChange", &OnGroupDetailInfoChangeCallback);
-        bindFnProp(isolate, ctx, handlers, "onGroupAllInfoChange", &OnGroupDetailInfoChangeCallback);
-        bindFnProp(isolate, ctx, handlers, "onGroupAllInfoListChange", &OnGroupListUpdateCallback);
+        bindFnProp(isolate, ctx, handlers, "onGroupAllInfoChange", &OnGroupAllInfoChangeCallback);
+        bindFnProp(isolate, ctx, handlers, "onGroupAllInfoListChange", &OnGroupAllInfoChangeCallback);
         bindFnProp(isolate, ctx, handlers, "onMemberInfoChange", &OnMemberInfoChangeCallback);
         bindFnProp(isolate, ctx, handlers, "onShutUpMemberListChanged", &OnShutUpMemberListChangedCallback);
         bindFnProp(isolate, ctx, handlers, "onSearchMemberChange", &OnSearchMemberChangeCallback);

@@ -195,11 +195,11 @@ auto GroupService::getList(const bool forceRefresh) const -> Async::Future<std::
                             ErrorCategory::Plugin, CommonErrorCode::InvalidState, "GroupService unavailable"));
                     return;
                 }
-                auto                 waitFut = NtEventRouter::instance().awaitGroupListUpdate(iso, ctx, 5000);
+                auto [waitFut, cancelWait]   = NtEventRouter::instance().awaitGroupListUpdate(iso, ctx, 5000);
                 v8::Local<v8::Value> args[1] = {v8::Boolean::New(iso, forceRefresh)};
                 const auto           res     = CallMethod(ctx, grpSvc, "getGroupList", args);
                 if (!res) {
-                    NtEventRouter::instance().cancelGroupListUpdate(res.error());
+                    cancelWait(res.error());
                     p.reject(res.error());
                     return;
                 }
@@ -207,10 +207,10 @@ auto GroupService::getList(const bool forceRefresh) const -> Async::Future<std::
                         iso,
                         ctx,
                         *res,
-                        [iso, waitFut = std::move(waitFut), p](const v8::Local<v8::Context> c,
-                                                               const v8::Local<v8::Value>   v) mutable {
+                        [iso, cancelWait, waitFut = std::move(waitFut), p](const v8::Local<v8::Context> c,
+                                                                           const v8::Local<v8::Value>   v) mutable {
                             if (auto ok = CheckNtCallResult(iso, c, v, "getGroupList"); !ok) {
-                                NtEventRouter::instance().cancelGroupListUpdate(ok.error());
+                                cancelWait(ok.error());
                                 p.reject(ok.error());
                                 return;
                             }
@@ -222,10 +222,10 @@ auto GroupService::getList(const bool forceRefresh) const -> Async::Future<std::
                                 }
                             });
                         },
-                        [p](const std::string& errStr) mutable {
+                        [cancelWait, p](const std::string& errStr) mutable {
                             const auto err =
                                     MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, errStr);
-                            NtEventRouter::instance().cancelGroupListUpdate(err);
+                            cancelWait(err);
                             p.reject(err);
                         });
             });
@@ -290,12 +290,12 @@ auto GroupService::getInfo(const std::int64_t groupId, const bool forceRefresh) 
                             ErrorCategory::Plugin, CommonErrorCode::InvalidState, "GroupService unavailable"));
                     return;
                 }
-                auto waitFut = NtEventRouter::instance().awaitGroupDetailChange(iso, ctx, groupId, 3000);
+                auto [waitFut, cancelWait] = NtEventRouter::instance().awaitGroupDetailChange(iso, ctx, groupId, 3000);
                 v8::Local<v8::Value> args[2] = {V8Str(iso, grpCode),
                                                 v8::Integer::New(iso, 2 /* GroupInfoSource.kDataCard */)};
                 const auto           res     = CallMethod(ctx, grpSvc, "getGroupDetailInfo", args);
                 if (!res) {
-                    NtEventRouter::instance().cancelGroupDetailChange(groupId, res.error());
+                    cancelWait(res.error());
                     p.reject(res.error());
                     return;
                 }
@@ -303,10 +303,10 @@ auto GroupService::getInfo(const std::int64_t groupId, const bool forceRefresh) 
                         iso,
                         ctx,
                         *res,
-                        [iso, groupId, waitFut = std::move(waitFut), p](const v8::Local<v8::Context> c,
-                                                                        const v8::Local<v8::Value>   v) mutable {
+                        [iso, cancelWait, waitFut = std::move(waitFut), p](const v8::Local<v8::Context> c,
+                                                                           const v8::Local<v8::Value>   v) mutable {
                             if (auto ok = CheckNtCallResult(iso, c, v, "getGroupDetailInfo"); !ok) {
-                                NtEventRouter::instance().cancelGroupDetailChange(groupId, ok.error());
+                                cancelWait(ok.error());
                                 p.reject(ok.error());
                                 return;
                             }
@@ -318,10 +318,10 @@ auto GroupService::getInfo(const std::int64_t groupId, const bool forceRefresh) 
                                 }
                             });
                         },
-                        [groupId, p](const std::string& errStr) mutable {
+                        [cancelWait, p](const std::string& errStr) mutable {
                             const auto err =
                                     MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, errStr);
-                            NtEventRouter::instance().cancelGroupDetailChange(groupId, err);
+                            cancelWait(err);
                             p.reject(err);
                         });
             });

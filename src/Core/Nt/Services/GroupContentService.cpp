@@ -242,7 +242,7 @@ auto GroupService::getAnnouncements(const std::int64_t groupId) const
                             ErrorCategory::Plugin, CommonErrorCode::InvalidState, "GroupService unavailable"));
                     return;
                 }
-                auto waitFut = NtEventRouter::instance().awaitGroupAnnouncements(iso, ctx, groupId, 8000);
+                auto [waitFut, cancelWait] = NtEventRouter::instance().awaitGroupAnnouncements(iso, ctx, groupId, 8000);
 
                 const auto req = v8::Object::New(iso);
                 SetPropertyInt(ctx, req, "startIndex", -1);
@@ -257,7 +257,7 @@ auto GroupService::getAnnouncements(const std::int64_t groupId) const
                 };
                 const auto res = CallMethod(ctx, grpSvc, "getGroupBulletinList", listArgs);
                 if (!res) {
-                    NtEventRouter::instance().cancelGroupAnnouncements(groupId, res.error());
+                    cancelWait(res.error());
                     p.reject(res.error());
                     return;
                 }
@@ -265,25 +265,21 @@ auto GroupService::getAnnouncements(const std::int64_t groupId) const
                         iso,
                         ctx,
                         *res,
-                        [iso, groupId, waitFut = std::move(waitFut), p](const v8::Local<v8::Context> c,
-                                                                        const v8::Local<v8::Value>   v) mutable {
+                        [iso, cancelWait, waitFut = std::move(waitFut), p](const v8::Local<v8::Context> c,
+                                                                           const v8::Local<v8::Value>   v) mutable {
                             if (auto ok = CheckNtCallResult(iso, c, v, "getGroupBulletinList"); !ok) {
-                                NtEventRouter::instance().cancelGroupAnnouncements(groupId, ok.error());
+                                cancelWait(ok.error());
                                 p.reject(ok.error());
                                 return;
                             }
                             waitFut.then([p](Expected<std::vector<GroupAnnouncementInfo>> evRes) mutable {
-                                if (evRes) {
-                                    p.resolve(std::move(*evRes));
-                                } else {
-                                    p.reject(evRes.error());
-                                }
+                                p.settle(std::move(evRes));
                             });
                         },
-                        [groupId, p](const std::string& errStr) mutable {
+                        [cancelWait, p](const std::string& errStr) mutable {
                             const auto err =
                                     MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, errStr);
-                            NtEventRouter::instance().cancelGroupAnnouncements(groupId, err);
+                            cancelWait(err);
                             p.reject(err);
                         });
             });
