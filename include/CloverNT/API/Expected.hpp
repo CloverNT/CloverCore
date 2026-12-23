@@ -1,5 +1,7 @@
 #pragma once
 
+#include <CloverNT/API/Macros.hpp>
+
 #include <cstdint>
 #include <exception>
 #include <expected>
@@ -134,6 +136,30 @@ struct Error {
     }
 };
 
+class CloverNT_TYPE_VISIBLE ErrorException : public std::exception {
+public:
+    explicit ErrorException(Error error) noexcept : mError(std::move(error)) {}
+
+    [[nodiscard]] auto what() const noexcept -> const char* override {
+        return mError.message.c_str();
+    }
+
+    [[nodiscard]] auto error() const noexcept -> const Error& {
+        return mError;
+    }
+
+    [[nodiscard]] auto category() const noexcept -> ErrorCategory {
+        return mError.category;
+    }
+
+    [[nodiscard]] auto code() const noexcept -> std::int32_t {
+        return mError.code;
+    }
+
+private:
+    Error mError;
+};
+
 template <class T>
 using Expected = std::expected<T, Error>;
 
@@ -250,6 +276,9 @@ template <ErrorCodeEnum Code>
                                         const ErrorCategory   category = ErrorCategory::General,
                                         const std::int32_t    code     = static_cast<std::int32_t>(CommonErrorCode::OperationFailed))
         -> Error {
+    if (const auto* errEx = dynamic_cast<ErrorException const*>(&exception); errEx != nullptr) {
+        return errEx->error();
+    }
     return MakeError(category, code, exception.what());
 }
 
@@ -257,7 +286,7 @@ template <ErrorCodeEnum Code>
 [[nodiscard]] inline auto FromException(std::exception const& exception,
                                         const ErrorCategory   category,
                                         const Code            code) -> Error {
-    return MakeError(category, code, exception.what());
+    return FromException(exception, category, static_cast<std::int32_t>(code));
 }
 
 [[nodiscard]] inline auto FromCurrentException(
@@ -269,6 +298,8 @@ template <ErrorCodeEnum Code>
     }
     try {
         std::rethrow_exception(exceptionPtr);
+    } catch (ErrorException const& exception) {
+        return exception.error();
     } catch (std::exception const& exception) {
         return FromException(exception, category, code);
     } catch (...) {

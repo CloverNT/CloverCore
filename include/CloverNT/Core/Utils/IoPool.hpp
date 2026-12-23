@@ -51,6 +51,8 @@ public:
                     } else {
                         p.resolve(std::move(*res));
                     }
+                } catch (const ErrorException& ex) {
+                    p.reject(ex.error());
                 } catch (const std::exception& ex) {
                     p.reject(MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, ex.what()));
                 } catch (...) {
@@ -73,6 +75,8 @@ public:
                     } else {
                         p.resolve(fn());
                     }
+                } catch (const ErrorException& ex) {
+                    p.reject(ex.error());
                 } catch (const std::exception& ex) {
                     p.reject(MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, ex.what()));
                 } catch (...) {

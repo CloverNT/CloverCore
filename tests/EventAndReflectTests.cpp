@@ -1,6 +1,7 @@
 #include "TestHarness.hpp"
 
 #include <CloverNT/API/Events/Event.hpp>
+#include <CloverNT/API/Exception.hpp>
 #include <CloverNT/API/Future.hpp>
 #include <CloverNT/API/Logger.hpp>
 #include <CloverNT/API/Plugin/PluginManager.hpp>
@@ -11,6 +12,7 @@
 #include <CloverNT/Core/Subsystems/EventRuntime.hpp>
 #include <CloverNT/Core/Subsystems/KernelPublishAccess.hpp>
 #include <CloverNT/Core/Subsystems/SubsystemManager.hpp>
+#include <CloverNT/Core/Utils/IoPool.hpp>
 
 #include <atomic>
 #include <cstdint>
@@ -546,6 +548,45 @@ auto asyncStepFail() -> Reflect::Async<int> {
     co_return v;
 }
 
+auto asyncVoidFailWithError() -> Reflect::Async<void> {
+    auto [f, r] = Reflect::MakeAsync<void>();
+    r.reject(MakeError(ErrorCategory::General, CommonErrorCode::Timeout, "kernel timed out", 20010));
+    if (const auto res = co_await f; !res) {
+        throw ErrorException(res.error());
+    }
+    co_return {};
+}
+
+auto asyncVoidFailWithInvalidArg() -> Reflect::Async<void> {
+    auto [f, r] = Reflect::MakeAsync<void>();
+    r.resolve();
+    (void) co_await f;
+    throw InvalidArgumentException("bad input");
+}
+
+auto asyncVoidFailWithException() -> Reflect::Async<void> {
+    auto [f, r] = Reflect::MakeAsync<void>();
+    r.resolve();
+    (void) co_await f;
+    throw Exception(MakeError(ErrorCategory::System, CommonErrorCode::Timeout, "disk stalled", std::int64_t{408}));
+}
+
+auto futureVoidFailWithError(const ErrorDomain& domain) -> Async::Future<void> {
+    auto [f, p] = Async::MakePromise<void>();
+    p.reject(MakeError(domain, 77, "future kernel timed out", std::int64_t{20011}));
+    if (const auto res = co_await f; !res) {
+        throw ErrorException(res.error());
+    }
+    co_return {};
+}
+
+auto futureVoidFailWithException() -> Async::Future<void> {
+    auto [f, p] = Async::MakePromise<void>();
+    p.resolve();
+    (void) co_await f;
+    throw InvalidArgumentException("bad future input");
+}
+
 void testCallableAndAsync() {
     Reflect::MarshalContext ctx{};
     Reflect::BridgeValue    escapedFn;
@@ -590,6 +631,78 @@ void testCallableAndAsync() {
         settledFail = true;
     });
     CHECK(settledFail);
+
+    auto voidFailTask    = asyncVoidFailWithError();
+    bool settledVoidFail = false;
+    voidFailTask.then([&](const Expected<void>& res) {
+        CHECK(!res.has_value());
+        CHECK(res.error().category == ErrorCategory::General);
+        CHECK(res.error().code == static_cast<std::int32_t>(CommonErrorCode::Timeout));
+        CHECK(res.error().message == "kernel timed out");
+        CHECK(res.error().nativeCode == 20010);
+        settledVoidFail = true;
+    });
+    CHECK(settledVoidFail);
+
+    auto invalidArgTask    = asyncVoidFailWithInvalidArg();
+    bool settledInvalidArg = false;
+    invalidArgTask.then([&](const Expected<void>& res) {
+        CHECK(!res.has_value());
+        CHECK(res.error().category == ErrorCategory::Argument);
+        CHECK(res.error().code == static_cast<std::int32_t>(CommonErrorCode::InvalidArgument));
+        CHECK(res.error().message == "invalid argument: bad input");
+        CHECK(!res.error().nativeCode.has_value());
+        settledInvalidArg = true;
+    });
+    CHECK(settledInvalidArg);
+
+    auto exceptionTask    = asyncVoidFailWithException();
+    bool settledException = false;
+    exceptionTask.then([&](const Expected<void>& res) {
+        CHECK(!res.has_value());
+        CHECK(res.error().category == ErrorCategory::System);
+        CHECK(res.error().code == static_cast<std::int32_t>(CommonErrorCode::Timeout));
+        CHECK(res.error().message == "disk stalled");
+        CHECK(res.error().nativeCode == 408);
+        settledException = true;
+    });
+    CHECK(settledException);
+
+    static constexpr auto kFutureErrDomain = ErrorDomain::Make("test.future.err");
+    auto                  futErrRes        = futureVoidFailWithError(kFutureErrDomain).get();
+    CHECK(!futErrRes.has_value());
+    CHECK(futErrRes.error().category == ErrorCategory::Custom);
+    CHECK(futErrRes.error().code == 77);
+    CHECK(futErrRes.error().message == "future kernel timed out");
+    CHECK(futErrRes.error().nativeCode == 20011);
+    CHECK(futErrRes.error().inDomain(kFutureErrDomain));
+
+    auto futExRes = futureVoidFailWithException().get();
+    CHECK(!futExRes.has_value());
+    CHECK(futExRes.error().category == ErrorCategory::Argument);
+    CHECK(futExRes.error().code == static_cast<std::int32_t>(CommonErrorCode::InvalidArgument));
+    CHECK(futExRes.error().message == "invalid argument: bad future input");
+    CHECK(!futExRes.error().nativeCode.has_value());
+
+    {
+        Core::Utils::IoPool pool{1};
+        auto                expRes =
+                pool.submit([]() -> Expected<int> {
+                        throw ErrorException(MakeError(
+                                ErrorCategory::Nt, CommonErrorCode::Timeout, "io expected err", std::int64_t{301}));
+                    }).get();
+        CHECK(!expRes.has_value());
+        CHECK(expRes.error().category == ErrorCategory::Nt);
+        CHECK(expRes.error().code == static_cast<std::int32_t>(CommonErrorCode::Timeout));
+        CHECK(expRes.error().message == "io expected err");
+        CHECK(expRes.error().nativeCode == 301);
+
+        auto rawRes = pool.submit([]() -> int { throw InvalidArgumentException("io raw err"); }).get();
+        CHECK(!rawRes.has_value());
+        CHECK(rawRes.error().category == ErrorCategory::Argument);
+        CHECK(rawRes.error().code == static_cast<std::int32_t>(CommonErrorCode::InvalidArgument));
+        CHECK(rawRes.error().message == "invalid argument: io raw err");
+    }
 }
 
 void testErrorNormalizationAndNoNesting() {
@@ -613,6 +726,42 @@ void testErrorNormalizationAndNoNesting() {
     CHECK(customErr.code == 42);
     CHECK(customErr.domainName() == "demo.custom");
     CHECK(customErr.inDomain(kCustomDomain));
+
+    try {
+        throw ErrorException(MakeError(kCustomDomain, 99, "domain throw", std::int64_t{196}));
+    } catch (...) {
+        const auto captured = FromCurrentException();
+        CHECK(captured.category == ErrorCategory::Custom);
+        CHECK(captured.code == 99);
+        CHECK(captured.message == "domain throw");
+        CHECK(captured.nativeCode == 196);
+        CHECK(captured.inDomain(kCustomDomain));
+    }
+
+    try {
+        throw InvalidArgumentException("missing uid");
+    } catch (const std::exception& ex) {
+        const auto fromEx  = FromException(ex);
+        const auto fromCur = FromCurrentException();
+        CHECK(fromEx.category == ErrorCategory::Argument);
+        CHECK(fromEx.code == static_cast<std::int32_t>(CommonErrorCode::InvalidArgument));
+        CHECK(fromEx.message == "invalid argument: missing uid");
+        CHECK(!fromEx.nativeCode.has_value());
+        CHECK(fromCur.category == fromEx.category);
+        CHECK(fromCur.code == fromEx.code);
+        CHECK(fromCur.message == fromEx.message);
+    }
+
+    try {
+        throw Exception(
+                MakeError(ErrorCategory::System, CommonErrorCode::Timeout, "channel stalled", std::int64_t{504}));
+    } catch (...) {
+        const auto captured = FromCurrentException();
+        CHECK(captured.category == ErrorCategory::System);
+        CHECK(captured.code == static_cast<std::int32_t>(CommonErrorCode::Timeout));
+        CHECK(captured.message == "channel stalled");
+        CHECK(captured.nativeCode == 504);
+    }
 
     // UniqueHandle RAII test
     static int closedCount = 0;

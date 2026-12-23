@@ -389,6 +389,8 @@ namespace Detail {
                         auto ret = std::apply([&](auto&... a) { return callable(std::move(a)...); }, *decodedArgs);
                         return Reflect::EncodeWire(ret);
                     }
+                } catch (const ErrorException& ex) {
+                    return Unexpected(ex.error());
                 } catch (const std::exception& ex) {
                     return Reflect::BridgeUnexpected(Reflect::BridgeErrorCode::ExecutionFailed, ex.what());
                 } catch (...) {
@@ -457,6 +459,9 @@ namespace Detail {
                             outState->reject(std::move(bv).error());
                         }
                     });
+                    return outState;
+                } catch (const ErrorException& ex) {
+                    outState->reject(ex.error());
                     return outState;
                 } catch (const std::exception& ex) {
                     outState->reject(Reflect::BridgeError(Reflect::BridgeErrorCode::ExecutionFailed, ex.what()));

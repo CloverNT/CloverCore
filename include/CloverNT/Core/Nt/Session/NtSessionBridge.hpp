@@ -139,6 +139,8 @@ public:
                                                                                    v8::Local<v8::Context> ctx) mutable {
             try {
                 fn(iso, ctx, *promise);
+            } catch (const ErrorException& ex) {
+                promise->reject(ex.error());
             } catch (const std::exception& ex) {
                 promise->reject(MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, ex.what()));
             } catch (...) {

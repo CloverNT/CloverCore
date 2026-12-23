@@ -48,7 +48,7 @@ private:
     std::vector<const void*> mAddresses;
 };
 
-class CloverNT_API Exception : public std::exception {
+class CloverNT_API Exception : public ErrorException {
 public:
     explicit Exception(const std::string& message,
                        ErrorCategory      category = ErrorCategory::General,
@@ -56,17 +56,12 @@ public:
 
     explicit Exception(Error error);
 
-    [[nodiscard]] auto what() const noexcept -> const char* override;
+    Exception(const Exception&)                = default;
+    Exception& operator=(const Exception&)     = default;
+    Exception(Exception&&) noexcept            = default;
+    Exception& operator=(Exception&&) noexcept = default;
+    ~Exception() noexcept override;
 
-    [[nodiscard]] auto error() const noexcept -> const Error& {
-        return mError;
-    }
-    [[nodiscard]] auto category() const noexcept -> ErrorCategory {
-        return mError.category;
-    }
-    [[nodiscard]] auto code() const noexcept -> std::int32_t {
-        return mError.code;
-    }
     [[nodiscard]] auto stackTrace() const noexcept -> const StackTrace& {
         return mStackTrace;
     }
@@ -79,7 +74,6 @@ protected:
     Exception(Error error, StackTrace trace);
 
 private:
-    Error      mError;
     StackTrace mStackTrace;
 };
 

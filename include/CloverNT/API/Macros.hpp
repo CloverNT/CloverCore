@@ -5,9 +5,11 @@
 #ifdef CloverNT_SYSTEM_WINDOWS
     #define CloverNT_EXPORT __declspec(dllexport)
     #define CloverNT_IMPORT __declspec(dllimport)
+    #define CloverNT_TYPE_VISIBLE
 #elif defined(CloverNT_SYSTEM_LINUX) || defined(CloverNT_SYSTEM_MACOS)
     #define CloverNT_EXPORT __attribute__((visibility("default")))
     #define CloverNT_IMPORT
+    #define CloverNT_TYPE_VISIBLE __attribute__((visibility("default")))
 #else
     #error "Unsupported platform"
 #endif

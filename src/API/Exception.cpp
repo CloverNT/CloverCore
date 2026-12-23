@@ -81,18 +81,16 @@ auto StackTrace::toString(const std::size_t maxFrames) const -> std::string {
 }
 
 Exception::Exception(const std::string& message, const ErrorCategory category, const std::int32_t code)
-    : mError(MakeError(category, message, code)), mStackTrace(StackTrace::capture(1)) {}
+    : ErrorException(MakeError(category, message, code)), mStackTrace(StackTrace::capture(1)) {}
 
-Exception::Exception(Error error) : mError(std::move(error)), mStackTrace(StackTrace::capture(1)) {}
+Exception::Exception(Error error) : ErrorException(std::move(error)), mStackTrace(StackTrace::capture(1)) {}
 
-Exception::Exception(Error error, StackTrace trace) : mError(std::move(error)), mStackTrace(std::move(trace)) {}
+Exception::Exception(Error error, StackTrace trace) : ErrorException(std::move(error)), mStackTrace(std::move(trace)) {}
 
-auto Exception::what() const noexcept -> const char* {
-    return mError.message.c_str();
-}
+Exception::~Exception() noexcept = default;
 
 auto Exception::describe(const std::size_t maxFrames) const -> std::string {
-    std::string out = mError.message;
+    std::string out = error().message;
     if (!mStackTrace.empty()) {
         out += "\nstack trace:\n";
         out += mStackTrace.toString(maxFrames);
@@ -101,7 +99,7 @@ auto Exception::describe(const std::size_t maxFrames) const -> std::string {
 }
 
 void Exception::log(const Logger& logger, const LogLevel level, const std::size_t maxFrames) const {
-    logger.log(level, "exception: {}", mError.message);
+    logger.log(level, "exception: {}", error().message);
     const auto resolved = mStackTrace.frames();
     if (resolved.empty()) {
         return;
