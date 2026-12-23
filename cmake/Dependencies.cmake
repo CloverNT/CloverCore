@@ -71,7 +71,7 @@ set(ALKA_BUILD_ENGINE OFF CACHE BOOL "" FORCE)
 set(ALKA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(ALKA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(ALKA_INSTALL OFF CACHE BOOL "" FORCE)
-set(ALKA_GIT_TAG "ae3f3e60f15f519bda0a5c39e9839dc9e7001322" CACHE STRING "Pinned Alka git commit")
+set(ALKA_GIT_TAG "790637b1ea58c565ab7ef36ebdbd1e3ab462594b" CACHE STRING "Pinned Alka git commit")
 FetchContent_Declare(
         Alka
         GIT_REPOSITORY https://github.com/SingerBallad/Alka.git
