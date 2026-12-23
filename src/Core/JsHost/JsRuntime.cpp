@@ -5,6 +5,7 @@
 #include <CloverNT/API/Plugin/PluginManager.hpp>
 #include <CloverNT/API/Utils/System.hpp>
 #include <CloverNT/Core/Bindings/Registry.hpp>
+#include <CloverNT/Core/Bindings/RuntimeBinding.hpp>
 #include <CloverNT/Core/JsHost/Binding.hpp>
 #include <CloverNT/Core/JsHost/EsmLoader.hpp>
 #include <CloverNT/Core/JsHost/EventDecoratorRegistry.hpp>

@@ -1,7 +1,7 @@
 #include <CloverNT/API/Events/BuiltInEvents.hpp>
 #include <CloverNT/API/Future.hpp>
 #include <CloverNT/API/Reflect/Reflect.hpp>
-#include <CloverNT/Core/Bindings/Registry.hpp>
+#include <CloverNT/Core/Bindings/Module.hpp>
 
 #include <Alka/Ts/Generator.hpp>
 

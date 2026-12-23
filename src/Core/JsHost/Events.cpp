@@ -1,5 +1,5 @@
 #include <CloverNT/API/Events/EventBus.hpp>
-#include <CloverNT/Core/Bindings/Registry.hpp>
+#include <CloverNT/Core/Bindings/EventBinding.hpp>
 #include <CloverNT/Core/JsHost/EventDecoratorRegistry.hpp>
 #include <CloverNT/Core/JsHost/Events.hpp>
 #include <CloverNT/Core/JsHost/ReflectBridge.hpp>

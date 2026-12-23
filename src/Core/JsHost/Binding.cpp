@@ -7,6 +7,8 @@
 #include <CloverNT/Runtime/Kernel.hpp>
 #include <CloverNT/Runtime/Nt.h>
 #include <CloverNT/Core/Bindings/Registry.hpp>
+#include <CloverNT/Core/Bindings/RuntimeBinding.hpp>
+#include <CloverNT/Core/Bindings/StorageBinding.hpp>
 #include <CloverNT/Core/JsHost/Binding.hpp>
 #include <CloverNT/Core/JsHost/HostPlatform.hpp>
 #include <CloverNT/Core/JsHost/ReflectBridge.hpp>

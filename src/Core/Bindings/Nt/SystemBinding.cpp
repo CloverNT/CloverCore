@@ -1,4 +1,5 @@
 #include <CloverNT/Core/Bindings/Nt/SystemBinding.hpp>
+#include <CloverNT/Core/Nt/Bindings/NtModuleBindings.hpp>
 #include <CloverNT/Core/Nt/Session/NtKernelDispatcher.hpp>
 #include <CloverNT/Core/Nt/Session/NtSessionBridge.hpp>
 
@@ -108,6 +109,34 @@ auto NtClientApi::callWrapperService(std::string                serviceGetter,
         throw Alka::JsException(res.error().message);
     }
     return Alka::Value{cx, *res};
+}
+
+void RegisterNtAlkaClasses(v8::Isolate* isolate) {
+    Alka::registerClass<NtAuthApi,
+                        NtTicketApi,
+                        NtMessageApi,
+                        NtRichMediaApi,
+                        NtGroupApi,
+                        NtFriendApi,
+                        NtFileApi,
+                        NtUserApi,
+                        NtOnlineStatusApi,
+                        NtRecentApi,
+                        NtAvatarApi,
+                        NtEmojiApi,
+                        NtOcrApi,
+                        NtSearchApi,
+                        NtCollectionApi,
+                        NtAlbumApi,
+                        NtFileAssistantApi,
+                        NtFlashTransferApi,
+                        NtSettingApi,
+                        NtCacheCleanApi,
+                        NtRobotApi,
+                        NtGuildApi,
+                        NtVasApi,
+                        NtSystemApi,
+                        NtClientApi>(isolate);
 }
 
 } // namespace CloverNT::Core::Bindings

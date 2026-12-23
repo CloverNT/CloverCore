@@ -229,6 +229,8 @@ endif ()
 
 clover_add_module(CloverJsHost
         SOURCES
+        Core/Bindings/Nt/SystemBinding.cpp
+        Core/Bindings/Registry.cpp
         ${_clover_mode_host_sources}
         Core/Bootstrap.cpp
         Core/Plugin/ManifestScanner.cpp
@@ -258,7 +260,6 @@ clover_add_module(CloverJsHost
         $<$<PLATFORM_ID:Windows>:Core/Platform/NativeImage.Windows.cpp>
         $<$<PLATFORM_ID:Linux>:Core/Platform/NativeImage.Linux.cpp>
         $<$<PLATFORM_ID:Darwin>:Core/Platform/NativeImage.Darwin.cpp>
-        Core/Bindings/Registry.cpp
         Core/Bindings/RuntimeBinding.cpp
         Core/Bindings/EventBinding.cpp
         Core/Bindings/BridgeBinding.cpp
@@ -280,7 +281,6 @@ clover_add_module(CloverJsHost
         Core/Bindings/Nt/SettingBinding.cpp
         Core/Bindings/Nt/RobotGuildBinding.cpp
         Core/Bindings/Nt/VasBinding.cpp
-        Core/Bindings/Nt/SystemBinding.cpp
         PUBLIC_DEPS
         CloverPluginModel
         CloverEsmResolver

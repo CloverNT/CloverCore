@@ -1,6 +1,7 @@
 #pragma once
 
 #include <CloverNT/Core/Bindings/Nt/SystemBinding.hpp>
+#include <CloverNT/Nt/Packet.hpp>
 
 #include <Alka/Alka.hpp>
 
@@ -118,32 +119,6 @@ inline constexpr auto kNtModuleMembers = Alka::members(Alka::enumType<Nt::Encryp
                                                        Alka::type<NtSystemApi>,
                                                        Alka::type<NtClientApi>);
 
-inline void RegisterNtAlkaClasses(v8::Isolate* isolate) {
-    Alka::registerClass<NtAuthApi,
-                        NtTicketApi,
-                        NtMessageApi,
-                        NtRichMediaApi,
-                        NtGroupApi,
-                        NtFriendApi,
-                        NtFileApi,
-                        NtUserApi,
-                        NtOnlineStatusApi,
-                        NtRecentApi,
-                        NtAvatarApi,
-                        NtEmojiApi,
-                        NtOcrApi,
-                        NtSearchApi,
-                        NtCollectionApi,
-                        NtAlbumApi,
-                        NtFileAssistantApi,
-                        NtFlashTransferApi,
-                        NtSettingApi,
-                        NtCacheCleanApi,
-                        NtRobotApi,
-                        NtGuildApi,
-                        NtVasApi,
-                        NtSystemApi,
-                        NtClientApi>(isolate);
-}
+void RegisterNtAlkaClasses(v8::Isolate* isolate);
 
 } // namespace CloverNT::Core::Bindings

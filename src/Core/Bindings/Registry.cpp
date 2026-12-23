@@ -1,7 +1,14 @@
 #include <CloverNT/API/HostEnv.hpp>
 #include <CloverNT/API/Utils/String.hpp>
+#include <CloverNT/Core/Bindings/BridgeBinding.hpp>
+#include <CloverNT/Core/Bindings/EventBinding.hpp>
+#include <CloverNT/Core/Bindings/Nt/SystemBinding.hpp>
+#include <CloverNT/Core/Bindings/PacketBinding.hpp>
 #include <CloverNT/Core/Bindings/Registry.hpp>
+#include <CloverNT/Core/Bindings/RuntimeBinding.hpp>
+#include <CloverNT/Core/Bindings/StorageBinding.hpp>
 #include <CloverNT/Core/JsHost/JsRuntimeState.hpp>
+#include <CloverNT/Core/Nt/Bindings/NtModuleBindings.hpp>
 #include <CloverNT/Core/Plugin/PluginOwner.hpp>
 
 #include <Alka/Alka.hpp>
