@@ -88,13 +88,8 @@ auto OnlineStatusService::getSelfStatus() const -> Async::Future<UserStatusDetai
                         iso,
                         ctx,
                         *res,
-                        [iso, self, cancelWait, waitFut = std::move(waitFut), p](const v8::Local<v8::Context> c,
-                                                                                 const v8::Local<v8::Value> v) mutable {
-                            if (auto ok = CheckNtCallResult(iso, c, v, "getSelfStatus"); !ok) {
-                                cancelWait(ok.error());
-                                p.reject(ok.error());
-                                return;
-                            }
+                        [self, waitFut = std::move(waitFut), p](const v8::Local<v8::Context>,
+                                                                const v8::Local<v8::Value>) mutable {
                             waitFut.then([self, p](Expected<UserStatusDetail> evRes) mutable {
                                 if (evRes) {
                                     auto st = std::move(*evRes);
@@ -167,6 +162,10 @@ auto OnlineStatusService::getUserStatus(const std::int64_t userUin, const bool f
     if (userUin <= 0) {
         co_return Unexpected(MakeError(ErrorCategory::Plugin, CommonErrorCode::InvalidArgument, "Invalid userUin"));
     }
+    const auto self = NtStore::instance().getSelfAccount();
+    if (self.uin > 0 && self.uin == userUin) {
+        co_return co_await getSelfStatus();
+    }
     auto uidRes = co_await Client().user().resolveUid(userUin);
     if (!uidRes) {
         co_return Unexpected(uidRes.error());
@@ -174,6 +173,9 @@ auto OnlineStatusService::getUserStatus(const std::int64_t userUin, const bool f
     if (uidRes->empty()) {
         co_return Unexpected(
                 MakeError(ErrorCategory::General, CommonErrorCode::NotFound, "Unable to resolve UID for userUin"));
+    }
+    if (!self.uid.empty() && *uidRes == self.uid) {
+        co_return co_await getSelfStatus();
     }
     co_return co_await NtSessionBridge::instance().runAsync<UserStatusDetail>(
             [userUin, uid = std::move(*uidRes), forceRefresh](
@@ -217,10 +219,22 @@ auto OnlineStatusService::getUserStatus(const std::int64_t userUin, const bool f
                         *res,
                         [iso, uid, userUin, cancelWait, waitFut = std::move(waitFut), p](
                                 const v8::Local<v8::Context> c, const v8::Local<v8::Value> v) mutable {
-                            if (auto ok = CheckNtCallResult(iso, c, v, "getStatus"); !ok) {
-                                cancelWait(ok.error());
-                                p.reject(ok.error());
-                                return;
+                            if (const auto ok = CheckNtCallResult(iso, c, v, "getStatus"); !ok) {
+                                if (ok.error().nativeCode == 160121004) {
+                                    cancelWait(ok.error());
+                                    p.resolve(UserStatusDetail{
+                                            .uid       = uid,
+                                            .uin       = userUin,
+                                            .status    = 0,
+                                            .extStatus = 0,
+                                    });
+                                    return;
+                                }
+                                if (ok.error().nativeCode != 3) {
+                                    cancelWait(ok.error());
+                                    p.reject(ok.error());
+                                    return;
+                                }
                             }
                             waitFut.then([uid, userUin, p](Expected<UserStatusDetail> evRes) mutable {
                                 if (evRes) {

@@ -267,17 +267,44 @@ auto CollectionService::createTextCollection(std::string text) const -> Async::F
     co_return co_await std::move(*waitFut);
 }
 
-auto CollectionService::deleteCollections(std::vector<std::string> cidList) const -> Async::Future<void> {
+auto CollectionService::deleteCollections(std::vector<std::string> cidList) const -> Async::Future<> {
     if (cidList.empty()) {
-        return Async::Future<void>::resolved();
+        return Async::Future<>::resolved();
     }
-    return CallKernelVoid("CollectionService",
-                          "deleteCollectionItemList",
-                          [cidList = std::move(cidList)](v8::Isolate*                       iso,
-                                                         const v8::Local<v8::Context>       ctx,
-                                                         std::vector<v8::Local<v8::Value>>& args) {
-                              args.emplace_back(MakeV8StringArray(iso, ctx, cidList));
-                          });
+    const auto total = cidList.size();
+    return CallKernel<void>(
+            "CollectionService",
+            "deleteCollectionItemList",
+            [cidList = std::move(cidList)](
+                    v8::Isolate* iso, const v8::Local<v8::Context> ctx, std::vector<v8::Local<v8::Value>>& args) {
+                args.emplace_back(MakeV8StringArray(iso, ctx, cidList));
+            },
+            [total](v8::Isolate*, const v8::Local<v8::Context> ctx, const v8::Local<v8::Value> val) -> Expected<void> {
+                const auto rl = (!val.IsEmpty() && val->IsObject())
+                                        ? GetProperty(ctx, val.As<v8::Object>(), "resultList")
+                                        : v8::Local<v8::Value>{};
+                if (rl.IsEmpty() || !rl->IsArray()) {
+                    return {};
+                }
+                const auto arr = rl.As<v8::Array>();
+                for (std::size_t i = 0; i < total; ++i) {
+                    v8::Local<v8::Value> elem;
+                    if (i >= arr->Length() || !arr->Get(ctx, static_cast<std::uint32_t>(i)).ToLocal(&elem)) {
+                        return Unexpected(MakeError(
+                                ErrorCategory::General,
+                                CommonErrorCode::OperationFailed,
+                                std::format("deleteCollectionItemList missing result at index {}/{}", i, total)));
+                    }
+                    if (const auto code = ToInt64(ctx, elem, -1); code != 0) {
+                        return Unexpected(MakeError(
+                                ErrorCategory::General,
+                                CommonErrorCode::OperationFailed,
+                                std::format("deleteCollectionItemList failed at index {}/{} (code={})", i, total, code),
+                                code));
+                    }
+                }
+                return {};
+            });
 }
 
 auto CollectionService::searchCollections(std::string keyword) const

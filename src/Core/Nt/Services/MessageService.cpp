@@ -838,7 +838,12 @@ auto MessageService::queryFirstMsgSeq(Peer peer, const std::int64_t timestampSec
 }
 
 auto MessageService::setDraft(Peer peer, SendableMessage content) const -> Async::Future<> {
-    peer          = SanitizePeerForContact(std::move(peer));
+    peer = SanitizePeerForContact(std::move(peer));
+    if (!IsKernelDraftChatType(peer.chatType, DraftOp::Set)) {
+        co_return Unexpected(MakeError(ErrorCategory::General,
+                                       CommonErrorCode::InvalidArgument,
+                                       std::format("setDraft: chatType {} not supported by kernel", peer.chatType)));
+    }
     auto segments = std::move(content).take();
     if (segments.empty()) {
         co_return co_await deleteDraft(std::move(peer));
@@ -853,71 +858,51 @@ auto MessageService::setDraft(Peer peer, SendableMessage content) const -> Async
         co_return Unexpected(preparedMediaRes.error());
     }
 
-    auto res = co_await NtSessionBridge::instance().runAsync<void>(
+    co_return co_await CallKernelVoid(
+            "MsgService",
+            "setDraft",
             [peer = std::move(peer), segments = std::move(segments), preparedMedia = std::move(*preparedMediaRes)](
-                    v8::Isolate* iso, const v8::Local<v8::Context> ctx, const Async::Promise<>& p) {
-                const auto msgSvc = NtSessionBridge::instance().getService(iso, ctx, "getMsgService");
-                if (msgSvc.IsEmpty()) {
-                    p.reject(MakeError(ErrorCategory::Plugin, CommonErrorCode::InvalidState, "MsgService unavailable"));
-                    return;
-                }
-                auto pkts = Codec::CompileOutboundPackets(iso, ctx, peer, segments, preparedMedia.get());
+                    v8::Isolate*                       iso,
+                    const v8::Local<v8::Context>       ctx,
+                    std::vector<v8::Local<v8::Value>>& args) -> Expected<void> {
+                const auto pkts = Codec::CompileOutboundPackets(iso, ctx, peer, segments, preparedMedia.get());
                 if (!pkts) {
-                    p.reject(pkts.error());
-                    return;
+                    return Unexpected(pkts.error());
                 }
-                const auto           elems   = FlattenCompiledPackets(iso, ctx, *pkts);
-                v8::Local<v8::Value> args[2] = {MakeV8Peer(iso, ctx, peer), elems};
-                const auto           r       = CallMethod(ctx, msgSvc, "setDraft", args);
-                if (!r) {
-                    p.reject(r.error());
-                    return;
-                }
-                AttachV8PromiseContinuation(
-                        iso,
-                        ctx,
-                        *r,
-                        [iso, p](const v8::Local<v8::Context> c, const v8::Local<v8::Value> v) mutable {
-                            if (auto ok = CheckNtCallResult(iso, c, v, "setDraft"); !ok) {
-                                p.reject(ok.error());
-                            } else {
-                                p.resolve();
-                            }
-                        },
-                        [p](const std::string& err) mutable {
-                            p.reject(MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, err));
-                        });
-            });
-    co_return res;
+                args.emplace_back(MakeV8Peer(iso, ctx, peer));
+                args.emplace_back(FlattenCompiledPackets(iso, ctx, *pkts));
+                return {};
+            },
+            NtCallOptions{.timeoutMs = 3000});
 }
 
 auto MessageService::getDraft(Peer peer) const -> Async::Future<std::string> {
     peer = SanitizePeerForContact(std::move(peer));
+    if (peer.chatType == 3) { // kDisc: DraftStore.getDraft returns empty draft without calling kernel
+        return Async::Future<std::string>::resolved(std::string{});
+    }
+    if (!IsKernelDraftChatType(peer.chatType, DraftOp::Get)) {
+        return Async::Future<std::string>::rejected(
+                MakeError(ErrorCategory::General,
+                          CommonErrorCode::InvalidArgument,
+                          std::format("getDraft: chatType {} not supported by kernel", peer.chatType)));
+    }
     return CallKernel<std::string>(
             "MsgService",
             "getDraft",
             [peer](v8::Isolate* iso, const v8::Local<v8::Context> ctx, std::vector<v8::Local<v8::Value>>& args) {
                 args.emplace_back(MakeV8Peer(iso, ctx, peer));
             },
-            [peer](v8::Isolate*                 iso,
-                   const v8::Local<v8::Context> ctx,
-                   const v8::Local<v8::Value>   val) -> Expected<std::string> {
-                if (!val->IsObject()) {
+            [peer](v8::Isolate* iso, const v8::Local<v8::Context> ctx, const v8::Local<v8::Value> val) -> std::string {
+                if (val.IsEmpty() || !val->IsObject()) {
                     return std::string{};
                 }
-                const auto o   = val.As<v8::Object>();
-                const auto res = ToInt32(ctx, GetProperty(ctx, o, "result"), 0);
-                if (res == 4) {
+                const auto o = val.As<v8::Object>();
+                if (ToInt32(ctx, GetProperty(ctx, o, "result"), 0) == 4) {
                     return std::string{};
-                }
-                if (res != 0) {
-                    const auto errMsg = ToUtf8(iso, GetProperty(ctx, o, "errMsg"));
-                    return Unexpected(MakeError(ErrorCategory::General,
-                                                CommonErrorCode::OperationFailed,
-                                                std::format("getDraft failed (result={}): {}", res, errMsg)));
                 }
                 const auto elems = GetProperty(ctx, o, "msgElements");
-                if (!elems->IsArray() || elems.As<v8::Array>()->Length() == 0) {
+                if (elems.IsEmpty() || !elems->IsArray() || elems.As<v8::Array>()->Length() == 0) {
                     return std::string{};
                 }
                 const auto fakeMsg = v8::Object::New(iso);
@@ -926,18 +911,25 @@ auto MessageService::getDraft(Peer peer) const -> Async::Future<std::string> {
                 SetProperty(ctx, fakeMsg, "elements", elems);
                 return Codec::HydrateMessageRecord(iso, ctx, fakeMsg, false).rawText;
             },
-            false);
+            NtCallOptions{.policy = NtPolicy::okCodes<0, 4>, .timeoutMs = 3000});
 }
 
 auto MessageService::deleteDraft(Peer peer) const -> Async::Future<> {
     peer = SanitizePeerForContact(std::move(peer));
-    return CallKernelVoid("MsgService",
-                          "deleteDraft",
-                          [peer = std::move(peer)](v8::Isolate*                       iso,
-                                                   const v8::Local<v8::Context>       ctx,
-                                                   std::vector<v8::Local<v8::Value>>& args) {
-                              args.emplace_back(MakeV8Peer(iso, ctx, peer));
-                          });
+    if (!IsKernelDraftChatType(peer.chatType, DraftOp::Delete)) {
+        return Async::Future<>::rejected(
+                MakeError(ErrorCategory::General,
+                          CommonErrorCode::InvalidArgument,
+                          std::format("deleteDraft: chatType {} not supported by kernel", peer.chatType)));
+    }
+    return CallKernelVoid(
+            "MsgService",
+            "deleteDraft",
+            [peer = std::move(peer)](
+                    v8::Isolate* iso, const v8::Local<v8::Context> ctx, std::vector<v8::Local<v8::Value>>& args) {
+                args.emplace_back(MakeV8Peer(iso, ctx, peer));
+            },
+            NtCallOptions{.timeoutMs = 3000});
 }
 
 } // namespace CloverNT::Nt

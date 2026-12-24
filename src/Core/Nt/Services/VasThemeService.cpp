@@ -400,8 +400,24 @@ auto VasService::getThemeFromImage(std::string imagePath) const -> Async::Future
                     v8::Isolate* iso, v8::Local<v8::Context>, std::vector<v8::Local<v8::Value>>& args) {
                 args.emplace_back(V8Str(iso, imagePath));
             },
-            [](v8::Isolate* iso, const v8::Local<v8::Context> ctx, const v8::Local<v8::Value> val) {
-                return val->IsObject() ? ParseSkinThemeInfoV8(iso, ctx, val.As<v8::Object>()) : SkinThemeInfo{};
+            [](v8::Isolate*                 iso,
+               const v8::Local<v8::Context> ctx,
+               const v8::Local<v8::Value>   val) -> Expected<SkinThemeInfo> {
+                if (val.IsEmpty() || !val->IsObject()) {
+                    return Unexpected(MakeError(ErrorCategory::General,
+                                                CommonErrorCode::OperationFailed,
+                                                "getThemeInfoFromImage: bad result"));
+                }
+                const auto o  = val.As<v8::Object>();
+                const auto ti = GetProperty(ctx, o, "themeInfo");
+                if (ti.IsEmpty() || !ti->IsObject() || ti->IsArray()) {
+                    const auto rc = ToInt32(ctx, GetProperty(ctx, o, "result"), -1);
+                    return Unexpected(MakeError(ErrorCategory::General,
+                                                CommonErrorCode::OperationFailed,
+                                                std::format("getThemeInfoFromImage failed (result={})", rc),
+                                                rc));
+                }
+                return ParseSkinThemeInfoV8(iso, ctx, ti.As<v8::Object>());
             },
             false);
 }
@@ -480,13 +496,33 @@ auto VasService::upgradeGroup(const std::int64_t groupId, const std::int32_t lev
         return Async::Future<>::rejected(
                 MakeError(ErrorCategory::General, CommonErrorCode::InvalidArgument, "groupId must be positive"));
     }
-    return CallKernelVoid(
+    return CallKernel<void>(
             "VasGroupService",
             "upgradeGroupV2",
             [groupId, levelType](v8::Isolate* iso, v8::Local<v8::Context>, std::vector<v8::Local<v8::Value>>& args) {
                 args.emplace_back(V8Str(iso, std::to_string(groupId)));
                 args.emplace_back(v8::Integer::New(iso, levelType));
-            });
+            },
+            [](v8::Isolate* iso, const v8::Local<v8::Context> ctx, const v8::Local<v8::Value> val) -> Expected<void> {
+                const auto inner = (!val.IsEmpty() && val->IsObject())
+                                           ? GetProperty(ctx, val.As<v8::Object>(), "result")
+                                           : v8::Local<v8::Value>{};
+                if (inner.IsEmpty() || !inner->IsObject() || inner->IsArray()) {
+                    return Unexpected(MakeError(
+                            ErrorCategory::General, CommonErrorCode::OperationFailed, "upgradeGroupV2: bad result"));
+                }
+                const auto o = inner.As<v8::Object>();
+                if (const auto url = ToUtf8(iso, GetProperty(ctx, o, "verifyUrl")); !url.empty()) {
+                    return Unexpected(MakeError(
+                            ErrorCategory::General, CommonErrorCode::OperationFailed, "verification required: " + url));
+                }
+                if (!ToBool(iso, GetProperty(ctx, o, "success"), false)) {
+                    return Unexpected(MakeError(
+                            ErrorCategory::General, CommonErrorCode::OperationFailed, "upgradeGroupV2 not success"));
+                }
+                return {};
+            },
+            NtCallOptions{.policy = NtPolicy::extraCodePaths<"result.result">});
 }
 
 auto VasService::getGroupSkinInfo(const std::int64_t groupId) const -> Async::Future<GroupSkinInfo> {

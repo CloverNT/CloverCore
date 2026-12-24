@@ -676,23 +676,24 @@ auto GroupService::requestJoinGroup(const std::int64_t groupId, std::string comm
         return Async::Future<>::rejected(
                 MakeError(ErrorCategory::Plugin, CommonErrorCode::InvalidArgument, "Invalid groupId"));
     }
-    return CallKernelVoid("GroupService",
-                          "reqToJoinGroup",
-                          [groupId, comment = std::move(comment)](v8::Isolate*                       iso,
-                                                                  const v8::Local<v8::Context>       ctx,
-                                                                  std::vector<v8::Local<v8::Value>>& args) {
-                              const auto reqInfo = v8::Object::New(iso);
-                              SetPropertyStr(ctx, reqInfo, "groupCode", std::to_string(groupId));
-                              SetPropertyStr(ctx, reqInfo, "applyMsg", comment);
-                              SetPropertyStr(ctx, reqInfo, "auth", "");
-                              SetPropertyInt(ctx, reqInfo, "sourceId", 30010);
-                              SetPropertyInt(ctx, reqInfo, "sourceSubId", 3);
-                              SetProperty(ctx, reqInfo, "richMsg", MakeV8Uint8Array(iso, {}));
-                              SetPropertyStr(ctx, reqInfo, "token", "");
-                              SetPropertyStr(ctx, reqInfo, "noVerifyAuth", "");
-                              SetProperty(ctx, reqInfo, "transInfo", MakeV8Uint8Array(iso, {}));
-                              args.emplace_back(reqInfo);
-                          });
+    return CallKernelVoid(
+            "GroupService",
+            "reqToJoinGroup",
+            [groupId, comment = std::move(comment)](
+                    v8::Isolate* iso, const v8::Local<v8::Context> ctx, std::vector<v8::Local<v8::Value>>& args) {
+                const auto reqInfo = v8::Object::New(iso);
+                SetPropertyStr(ctx, reqInfo, "groupCode", std::to_string(groupId));
+                SetPropertyStr(ctx, reqInfo, "applyMsg", comment);
+                SetPropertyStr(ctx, reqInfo, "auth", "");
+                SetPropertyInt(ctx, reqInfo, "sourceId", 30010);
+                SetPropertyInt(ctx, reqInfo, "sourceSubId", 3);
+                SetProperty(ctx, reqInfo, "richMsg", MakeV8Uint8Array(iso, {}));
+                SetPropertyStr(ctx, reqInfo, "token", "");
+                SetPropertyStr(ctx, reqInfo, "noVerifyAuth", "");
+                SetProperty(ctx, reqInfo, "transInfo", MakeV8Uint8Array(iso, {}));
+                args.emplace_back(reqInfo);
+            },
+            NtCallOptions{.policy = NtPolicy::okCodes<0, 1>});
 }
 
 auto GroupService::getShareCardArkJson(const std::int64_t groupId) const -> Async::Future<std::string> {

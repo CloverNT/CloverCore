@@ -172,7 +172,8 @@ auto FlashTransferService::getFileSetList(const std::int32_t sceneType) const
                     }
                 }
                 return out;
-            });
+            },
+            NtCallOptions{.policy = NtPolicy::extraCodePaths<"rsp.result">});
 }
 
 auto FlashTransferService::getFileSetInfo(std::string fileSetId) const

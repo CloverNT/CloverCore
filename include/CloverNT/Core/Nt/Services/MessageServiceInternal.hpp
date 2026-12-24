@@ -32,6 +32,45 @@ namespace CloverNT::Core::Nt::MessageDetail {
     return chatType >= 99 && chatType <= 117;
 }
 
+enum class DraftOp : std::uint8_t {
+    Set,
+    Get,
+    Delete,
+};
+
+[[nodiscard]] constexpr bool IsKernelDraftChatType(const std::int32_t chatType, const DraftOp op) noexcept {
+    switch (chatType) {
+    case 1:
+    case 2:
+    case 4:
+    case 8:
+    case 42:
+    case 100:
+    case 101:
+    case 102:
+    case 103:
+    case 104:
+    case 105:
+    case 106:
+    case 107:
+    case 108:
+    case 111:
+    case 113:
+    case 114:
+    case 115:
+    case 116:
+    case 117:
+    case 118:
+    case 119:
+    case 201:
+        return true;
+    case 134:
+        return op != DraftOp::Get;
+    default:
+        return false;
+    }
+}
+
 [[nodiscard]] inline auto SanitizePeerForContact(CloverNT::Nt::Peer peer) -> CloverNT::Nt::Peer {
     if (peer.chatType != 4) {
         peer.guildId.clear();

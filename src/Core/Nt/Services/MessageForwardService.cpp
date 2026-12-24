@@ -412,24 +412,31 @@ auto MessageService::getForwardMessages(std::string resId) const -> Async::Futur
                 [](v8::Isolate* iso, const v8::Local<v8::Context> c, const v8::Local<v8::Value> v) {
                     return ExtractMessageRecordList(iso, c, v);
                 });
-        if (kernelRes && !kernelRes->empty()) {
-            for (const auto& rec: *kernelRes) {
-                for (const auto& s: rec.segments) {
-                    if (const auto* fwd = s.asIf<ForwardSeg>();
-                        fwd != nullptr && !fwd->resId.empty() && IsPositiveNumericId(rec.msgId)) {
-                        NtStore::instance().recordForwardResId(fwd->resId,
-                                                               StoredForwardRef{
-                                                                       .chatType    = contact.chatType,
-                                                                       .peerUid     = contact.peerUid,
-                                                                       .rootMsgId   = fwdRef->rootMsgId,
-                                                                       .parentMsgId = rec.msgId,
-                                                                       .senderUid   = rec.senderUid,
-                                                               });
-                    }
+        if (!kernelRes) {
+            if (kernelRes.error().nativeCode == 196) {
+                co_return Unexpected(MakeError(ErrorCategory::General,
+                                               CommonErrorCode::NotFound,
+                                               "getMultiMsg failed (code=196): forward message expired",
+                                               std::int64_t{196}));
+            }
+            co_return Unexpected(kernelRes.error());
+        }
+        for (const auto& rec: *kernelRes) {
+            for (const auto& s: rec.segments) {
+                if (const auto* fwd = s.asIf<ForwardSeg>();
+                    fwd != nullptr && !fwd->resId.empty() && IsPositiveNumericId(rec.msgId)) {
+                    NtStore::instance().recordForwardResId(fwd->resId,
+                                                           StoredForwardRef{
+                                                                   .chatType    = contact.chatType,
+                                                                   .peerUid     = contact.peerUid,
+                                                                   .rootMsgId   = fwdRef->rootMsgId,
+                                                                   .parentMsgId = rec.msgId,
+                                                                   .senderUid   = rec.senderUid,
+                                                           });
                 }
             }
-            co_return RecordsToForwardItems(std::move(*kernelRes));
         }
+        co_return RecordsToForwardItems(std::move(*kernelRes));
     }
 
     auto ssoRes = co_await Protocol::FetchMultiForwardByResId(resId);
