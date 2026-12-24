@@ -8,6 +8,7 @@
 #include <CloverNT/API/Storage/StorageTypes.hpp>
 #include <CloverNT/API/Utils/String.hpp>
 #include <CloverNT/Core/Storage/DocumentEngine.hpp>
+#include <CloverNT/Core/Storage/StorageJson.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -624,6 +625,33 @@ void TestDirectSqlStructQueryAndTypedStorageGet() {
     CHECK(threwOnBadOperand);
 }
 
+void TestStorageJsonEscapedKvMetadata() {
+    using namespace CloverNT;
+    using namespace CloverNT::Core::Storage;
+
+    StorageSnapshot escapedOnly;
+    escapedOnly.kv.emplace("$cloverCustom", Reflect::BridgeValue{std::string{"v1"}});
+
+    const auto escapedJson = SnapshotToJson(escapedOnly);
+    CHECK(escapedJson.contains(std::string{kEscapedKvKey}));
+    CHECK(escapedJson[std::string{kEscapedKvKey}].at("$cloverCustom") == "v1");
+    CHECK(escapedJson.contains(std::string{kMetaKey}));
+    CHECK(escapedJson[std::string{kMetaKey}].at("version") == 2);
+    CHECK(escapedJson[std::string{kMetaKey}].at("updatedAtMs").get<std::int64_t>() > 0);
+
+    const auto roundTripped = JsonToSnapshot(escapedJson);
+    CHECK(roundTripped.has_value());
+    CHECK(roundTripped->kv.contains("$cloverCustom"));
+    const auto* roundTrippedVal = std::get_if<std::string>(&roundTripped->kv.at("$cloverCustom").data);
+    CHECK(roundTrippedVal != nullptr && *roundTrippedVal == "v1");
+    CHECK(roundTripped->updatedAtMs > 0);
+
+    const StorageSnapshot emptySnap;
+    const auto            emptyJson = SnapshotToJson(emptySnap);
+    CHECK(!emptyJson.contains(std::string{kEscapedKvKey}));
+    CHECK(!emptyJson.contains(std::string{kMetaKey}));
+}
+
 } // namespace
 
 int main() {
@@ -634,5 +662,6 @@ int main() {
         TestUnicodePathFileLockReleaseAndRawSql();
         TestStorageLifecycleSafetyAndEdgeCases();
         TestDirectSqlStructQueryAndTypedStorageGet();
+        TestStorageJsonEscapedKvMetadata();
     });
 }

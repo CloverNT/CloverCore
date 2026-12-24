@@ -14,8 +14,10 @@
 #include <Alka/Alka.hpp>
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -94,6 +96,24 @@ namespace {
             api = it->second.get();
         }
         return ToJsValue(context, api);
+    }
+
+    [[nodiscard]] auto MakeBindingKey(const std::initializer_list<std::string_view> parts) -> std::string {
+        std::size_t totalSize = parts.size() > 1 ? parts.size() - 1 : 0;
+        for (const auto part: parts) {
+            totalSize += part.size();
+        }
+        std::string key;
+        key.reserve(totalSize);
+        bool first = true;
+        for (const auto part: parts) {
+            if (!first) {
+                key.push_back('\0');
+            }
+            first = false;
+            key.append(part);
+        }
+        return key;
     }
 
     [[nodiscard]] bool KeyMatchesLogicalPlugin(const std::string_view key,
@@ -207,10 +227,11 @@ auto MintStorage(const v8::Local<v8::Context>             context,
     } else {
         resolvedOpts.filePath = resolvedOpts.filePath.lexically_normal();
     }
-    const std::string cacheKey = logical + '\0' + Utils::PathToUtf8(resolvedOpts.filePath) + '\0' +
-                                 (resolvedOpts.backend.has_value()
-                                          ? std::string(CloverNT::Storage::StorageBackendName(*resolvedOpts.backend))
-                                          : std::string{"auto"});
+    const std::string cacheKey = MakeBindingKey({logical,
+                                                 Utils::PathToUtf8(resolvedOpts.filePath),
+                                                 resolvedOpts.backend.has_value()
+                                                         ? CloverNT::Storage::StorageBackendName(*resolvedOpts.backend)
+                                                         : std::string_view{"auto"}});
     PluginStorageApi* api;
     {
         auto& [mutex, instances] = Registry();
@@ -242,7 +263,7 @@ auto MintSqlite(const v8::Local<v8::Context> context,
             if (!db) {
                 throw Alka::JsException(db.error().message);
             }
-            const std::string  key = logical + "\0default\0" + Utils::PathToUtf8((*db)->filePath());
+            const std::string  key = MakeBindingKey({logical, "default", Utils::PathToUtf8((*db)->filePath())});
             SqliteDatabaseApi* api;
             {
                 auto& [mutex, instances] = Registry();
@@ -266,7 +287,7 @@ auto MintSqlite(const v8::Local<v8::Context> context,
             throw Alka::JsException(opened.error().message);
         }
         static std::atomic<std::uint64_t> sMemSeq{0};
-        const std::string                 memKey = logical + "\0:memory:\0" + std::to_string(++sMemSeq);
+        const std::string                 memKey = MakeBindingKey({logical, ":memory:", std::to_string(++sMemSeq)});
         return MintKeyed(&StateBindings::sqliteDatabases, context, state, memKey, [&] {
             return std::make_unique<SqliteDatabaseApi>(std::move(*opened));
         });
@@ -286,8 +307,7 @@ auto MintSqlite(const v8::Local<v8::Context> context,
         targetPath = targetPath.lexically_normal();
     }
 
-    const std::string cacheKey = logical + '\0' + Utils::PathToUtf8(targetPath) +
-                                 (readOnly ? std::string{"\0ro", 3} : std::string{"\0rw", 3});
+    const std::string cacheKey = MakeBindingKey({logical, Utils::PathToUtf8(targetPath), readOnly ? "ro" : "rw"});
 
     SqliteDatabaseApi* api;
     {
@@ -343,11 +363,7 @@ auto AcquireBridgePeer(JsHost::JsRuntimeState* state, const std::string& callerO
     if (targetPlugin.empty()) {
         throw Alka::JsException("peer plugin name cannot be empty");
     }
-    std::string key;
-    key.reserve(callerOwner.size() + 1 + targetPlugin.size());
-    key.append(callerOwner);
-    key.push_back('\0');
-    key.append(targetPlugin);
+    std::string key = MakeBindingKey({callerOwner, targetPlugin});
 
     auto&                 reg = Registry();
     const std::lock_guard lock(reg.mutex);

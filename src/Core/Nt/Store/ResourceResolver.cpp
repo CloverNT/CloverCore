@@ -275,14 +275,14 @@ ResolvedResource& ResolvedResource::operator=(ResolvedResource&& other) noexcept
 
 auto DownloadHttpToFile(const std::string_view url, const std::filesystem::path& destPath)
         -> Expected<std::filesystem::path> {
-    return DownloadHttpToFile(url, destPath);
+    return Core::Utils::DownloadHttpToFile(url, destPath);
 }
 
 auto HttpRequestUtf8(const std::string_view                                     url,
                      const std::string_view                                     method,
                      const std::span<const std::pair<std::string, std::string>> headers,
                      const std::string_view                                     body) -> Expected<std::string> {
-    return HttpRequestUtf8(url, method, headers, body);
+    return Core::Utils::HttpRequestUtf8(url, method, headers, body);
 }
 
 auto ResolveMediaResource(const std::string_view input, const std::string_view defaultExt)

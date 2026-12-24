@@ -245,7 +245,8 @@ inline auto WriteJsonAtomic(const std::filesystem::path& path, const nlohmann::j
             root[k] = BridgeToJson(v);
         }
     }
-    if (!esc.empty()) {
+    const bool hasEsc = !esc.empty();
+    if (hasEsc) {
         root[std::string{kEscapedKvKey}] = std::move(esc);
     }
     if (!snap.collections.empty()) {
@@ -270,7 +271,7 @@ inline auto WriteJsonAtomic(const std::filesystem::path& path, const nlohmann::j
         }
         root[std::string{kCollectionsKey}] = std::move(cols);
     }
-    if (snap.updatedAtMs > 0 || !snap.collections.empty() || !esc.empty()) {
+    if (snap.updatedAtMs > 0 || !snap.collections.empty() || hasEsc) {
         root[std::string{kMetaKey}] = nlohmann::json{
                 {"version", 2},
                 {"updatedAtMs", snap.updatedAtMs > 0 ? snap.updatedAtMs : NowUnixMs()},

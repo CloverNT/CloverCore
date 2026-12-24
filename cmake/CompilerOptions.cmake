@@ -12,10 +12,13 @@ if (CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
             $<$<COMPILE_LANGUAGE:CXX>:/Zc:__cplusplus>
             $<$<COMPILE_LANGUAGE:CXX>:/bigobj>
             $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:Clang>>:/clang:-Werror=return-type>
-            $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:MSVC>>:/we4715>)
+            $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:Clang>>:/clang:-Werror=infinite-recursion>
+            $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:MSVC>>:/we4715>
+            $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:MSVC>>:/we4717>)
 else ()
     target_compile_options(CloverCompileOptions INTERFACE
-            $<$<COMPILE_LANGUAGE:CXX>:-Werror=return-type>)
+            $<$<COMPILE_LANGUAGE:CXX>:-Werror=return-type>
+            $<$<COMPILE_LANGUAGE:CXX>:-Werror=infinite-recursion>)
 endif ()
 
 target_compile_definitions(CloverCompileOptions INTERFACE

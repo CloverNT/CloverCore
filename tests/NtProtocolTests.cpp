@@ -222,6 +222,13 @@ void testHashesMediaAndQrRenderer() {
         CHECK(uri.starts_with("file:///"));
     }
     CHECK(!std::filesystem::exists(stagedPath));
+
+    const auto badDownload = DownloadHttpToFile("not-a-valid-url", stagedPath);
+    CHECK(!badDownload.has_value() && badDownload.error().category == ErrorCategory::System);
+    CHECK(!std::filesystem::exists(stagedPath));
+
+    const auto badRequest = HttpRequestUtf8("not-a-valid-url");
+    CHECK(!badRequest.has_value() && badRequest.error().category == ErrorCategory::System);
 }
 
 void testNtStoreMediaIndexAndSnapshots() {
