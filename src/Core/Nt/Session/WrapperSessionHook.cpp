@@ -50,32 +50,27 @@ void NtSessionBridge::onWrapperExportsAvailable(v8::Isolate*           isolate,
         return;
     }
     {
+        Alka::Value     prevExports;
         std::lock_guard lock(mMutex);
-        mIsolate.store(isolate, std::memory_order_release);
-        installCleanupHookLocked(isolate);
-        mContext.Reset(isolate, context);
-        mWrapperExports.Reset(isolate, exports);
-        mDispatcher = Alka::Dispatcher{isolate};
+        attachIsolateLocked(isolate, context);
+        (void) storeHandleLocked(isolate, context, mWrapperExports, exports, prevExports);
     }
 
     if (const auto engineCls = GetProperty(context, exports, "NodeIQQNTWrapperEngine"); engineCls->IsObject()) {
         if (auto eInst = CallMethod(context, engineCls.As<v8::Object>(), "get"); eInst && (*eInst)->IsObject()) {
-            std::lock_guard lock(mMutex);
-            mEngine.Reset(isolate, (*eInst).As<v8::Object>());
+            (void) storeHandle(isolate, context, mEngine, *eInst);
         }
     }
 
     if (const auto o3Cls = GetProperty(context, exports, "NodeIO3MiscService"); o3Cls->IsObject()) {
         if (auto o3Inst = CallMethod(context, o3Cls.As<v8::Object>(), "get"); o3Inst && (*o3Inst)->IsObject()) {
-            std::lock_guard lock(mMutex);
-            mO3Service.Reset(isolate, (*o3Inst).As<v8::Object>());
+            (void) storeHandle(isolate, context, mO3Service, *o3Inst);
         }
     }
 
     if (const auto loginCls = GetProperty(context, exports, "NodeIKernelLoginService"); loginCls->IsObject()) {
         if (auto lInst = CallMethod(context, loginCls.As<v8::Object>(), "get"); lInst && (*lInst)->IsObject()) {
-            std::lock_guard lock(mMutex);
-            mLoginService.Reset(isolate, (*lInst).As<v8::Object>());
+            (void) storeHandle(isolate, context, mLoginService, *lInst);
         }
     }
 
@@ -224,7 +219,7 @@ void NtSessionBridge::onWrapperExportsAvailable(v8::Isolate*           isolate,
                  +[](const v8::FunctionCallbackInfo<v8::Value>& info) {
                      auto* const iso = info.GetIsolate();
                      const auto  ctx = iso->GetCurrentContext();
-                     if (info.Length() < 1 || !info[0]->IsObject()) {
+                     if (info.Length() < 1 || !info[0]->IsObject() || ctx.IsEmpty() || instance().isolate() != iso) {
                          return;
                      }
                      const auto curSelf = NtStore::instance().getSelfAccount();
@@ -259,14 +254,20 @@ void NtSessionBridge::onWrapperExportsAvailable(v8::Isolate*           isolate,
                  context,
                  +[](const v8::FunctionCallbackInfo<v8::Value>& info) {
                      auto* const iso = info.GetIsolate();
-                     if (info.Length() >= 1 && info[0]->IsObject()) {
-                         auto&           self = NtSessionBridge::instance();
-                         std::lock_guard lock(self.mMutex);
-                         self.mSessionGpro.Reset(iso, info[0].As<v8::Object>());
+                     if (instance().isolate() != iso) {
+                         return;
+                     }
+                     const auto c = iso->GetCurrentContext();
+                     if (info.Length() >= 1 && info[0]->IsObject() && !c.IsEmpty()) {
+                         std::string sid;
                          if (info.Length() >= 2 && info[1]->IsString()) {
-                             if (auto sid = ToUtf8(iso, info[1]); !sid.empty()) {
-                                 self.mGproSessionId = std::move(sid);
-                             }
+                             sid = ToUtf8(iso, info[1]);
+                         }
+                         auto&           self = instance();
+                         Alka::Value     prevGpro;
+                         std::lock_guard lock(self.mMutex);
+                         if (self.storeHandleLocked(iso, c, self.mSessionGpro, info[0], prevGpro) && !sid.empty()) {
+                             self.mGproSessionId = std::move(sid);
                          }
                      }
                      if (info.Length() >= 3 && info[2]->IsString()) {
@@ -290,9 +291,8 @@ void NtSessionBridge::onWrapperExportsAvailable(v8::Isolate*           isolate,
 void NtSessionBridge::onSessionInitialized(v8::Isolate*           isolate,
                                            v8::Local<v8::Context> context,
                                            v8::Local<v8::Object>  sessionObj) {
-    {
-        std::lock_guard lock(mMutex);
-        mSession.Reset(isolate, sessionObj);
+    if (!storeHandle(isolate, context, mSession, sessionObj)) {
+        return;
     }
     if (!Host::IsHeadless()) {
         static std::atomic sTpSigInited{false};
@@ -385,7 +385,7 @@ void NtSessionBridge::onSessionInitialized(v8::Isolate*           isolate,
         std::string gproSid;
         {
             std::lock_guard lock(mMutex);
-            needGproLookup = mSessionGpro.IsEmpty() && !mGproSessionId.empty();
+            needGproLookup = (!mSessionGpro.valid() || !mSessionGpro.belongsTo(isolate)) && !mGproSessionId.empty();
             gproSid        = mGproSessionId;
         }
         if (needGproLookup) {
@@ -395,8 +395,7 @@ void NtSessionBridge::onSessionInitialized(v8::Isolate*           isolate,
                     v8::Local<v8::Value> gArgs[1] = {V8Str(isolate, gproSid)};
                     if (auto gpSess = CallMethod(context, gpSessCls.As<v8::Object>(), "getGProWrapperSession", gArgs);
                         gpSess && (*gpSess)->IsObject()) {
-                        std::lock_guard lock(mMutex);
-                        mSessionGpro.Reset(isolate, gpSess->As<v8::Object>());
+                        (void) storeHandle(isolate, context, mSessionGpro, *gpSess);
                     }
                 }
             }

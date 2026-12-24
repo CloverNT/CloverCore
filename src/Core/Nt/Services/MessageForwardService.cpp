@@ -1,5 +1,7 @@
 #include <CloverNT/Core/Nt/Services/MessageServiceInternal.hpp>
 
+#include <Alka/Js/Value.hpp>
+
 namespace CloverNT::Nt {
 
 using namespace Core::Nt;
@@ -24,6 +26,63 @@ namespace {
         }
         return out;
     }
+
+    struct AddLocalRecordState final : std::enable_shared_from_this<AddLocalRecordState> {
+        v8::Isolate*             iso{};
+        Peer                     peer;
+        Async::Promise<>         promise;
+        std::vector<Alka::Value> elements;
+        std::size_t              index{0};
+
+        void step(const v8::Local<v8::Context> c) {
+            const auto msgSvc = NtSessionBridge::instance().getService(iso, c, "getMsgService");
+            if (msgSvc.IsEmpty()) {
+                promise.reject(
+                        MakeError(ErrorCategory::Plugin, CommonErrorCode::InvalidState, "MsgService unavailable"));
+                return;
+            }
+            const auto elemVal = elements[index].local(iso);
+            if (elemVal.IsEmpty() || !elemVal->IsObject()) {
+                promise.reject(MakeError(ErrorCategory::Plugin, CommonErrorCode::InvalidState, "QQNT session stopped"));
+                return;
+            }
+            const auto           elemLocal = elemVal.As<v8::Object>();
+            const int            elType    = ToInt32(c, GetProperty(c, elemLocal, "elementType"), 1);
+            const int            msgType   = MapElementTypeToMsgType(elType);
+            v8::Local<v8::Value> args[5]   = {
+                    MakeV8Peer(iso, c, peer),
+                    v8::Integer::New(iso, msgType),
+                    elemLocal,
+                    v8::Map::New(iso),
+                    v8::Boolean::New(iso, false),
+            };
+            const auto res = CallMethod(c, msgSvc, "addLocalRecordMsg", args);
+            if (!res) {
+                promise.reject(res.error());
+                return;
+            }
+            AttachV8PromiseContinuation(
+                    iso,
+                    c,
+                    *res,
+                    [self = shared_from_this()](const v8::Local<v8::Context> c2, const v8::Local<v8::Value> v) {
+                        if (const auto ok = CheckNtCallResult(self->iso, c2, v, "addLocalRecordMsg"); !ok) {
+                            self->promise.reject(ok.error());
+                            return;
+                        }
+                        ++self->index;
+                        if (self->index < self->elements.size()) {
+                            self->step(c2);
+                        } else {
+                            self->elements.clear();
+                            self->promise.resolve();
+                        }
+                    },
+                    [promise = promise](const std::string& err) {
+                        promise.reject(MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, err));
+                    });
+        }
+    };
 
 } // namespace
 
@@ -129,9 +188,7 @@ auto MessageService::forwardMessageWithComment(Peer                     srcPeer,
                             p.resolve();
                         },
                         [iso, p](const std::string& err) mutable {
-                            if (const auto c = iso->GetCurrentContext(); !c.IsEmpty()) {
-                                UiTelemetrySimulator::instance().afterSelectorOrForward(iso, c);
-                            }
+                            UiTelemetrySimulator::instance().afterSelectorOrForwardIfCurrent(iso);
                             p.reject(MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, err));
                         });
             });
@@ -287,9 +344,7 @@ auto MessageService::sendForwardNodes(Peer                     peer,
                                 });
                             },
                             [iso, cancelWait, p](const std::string& errStr) mutable {
-                                if (const auto c = iso->GetCurrentContext(); !c.IsEmpty()) {
-                                    UiTelemetrySimulator::instance().afterSelectorOrForward(iso, c);
-                                }
+                                UiTelemetrySimulator::instance().afterSelectorOrForwardIfCurrent(iso);
                                 const auto err =
                                         MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, errStr);
                                 cancelWait(err);
@@ -427,75 +482,23 @@ auto MessageService::addLocalRecordMessage(Peer peer, SendableMessage content) c
             return;
         }
 
-        auto elemsGlobal = std::make_shared<std::vector<v8::Global<v8::Object>>>();
-        elemsGlobal->reserve(flat->Length());
+        Alka::ConvertCtx cx{iso, ctx};
+        const auto       state = std::make_shared<AddLocalRecordState>();
+        state->iso             = iso;
+        state->peer            = peer;
+        state->promise         = p;
+        state->elements.reserve(flat->Length());
         for (std::uint32_t i = 0; i < flat->Length(); ++i) {
             v8::Local<v8::Value> elVal;
             if (flat->Get(ctx, i).ToLocal(&elVal) && elVal->IsObject()) {
-                elemsGlobal->emplace_back(iso, elVal.As<v8::Object>());
+                state->elements.emplace_back(cx, elVal);
             }
         }
-        if (elemsGlobal->empty()) {
+        if (state->elements.empty()) {
             p.reject(MakeError(ErrorCategory::General, CommonErrorCode::InvalidArgument, "empty local message"));
             return;
         }
-
-        auto idxPtr  = std::make_shared<std::size_t>(0);
-        auto addNext = std::make_shared<std::function<void()>>();
-        auto cleanup = [elemsGlobal, addNext]() noexcept {
-            elemsGlobal->clear();
-            *addNext = nullptr;
-        };
-
-        *addNext = [iso, peer, elemsGlobal, idxPtr, addNext, cleanup, p]() mutable {
-            const auto c      = iso->GetCurrentContext();
-            const auto msgSvc = NtSessionBridge::instance().getService(iso, c, "getMsgService");
-            if (msgSvc.IsEmpty()) {
-                cleanup();
-                p.reject(MakeError(ErrorCategory::Plugin, CommonErrorCode::InvalidState, "MsgService unavailable"));
-                return;
-            }
-            const auto           elemLocal = (*elemsGlobal)[*idxPtr].Get(iso);
-            const int            elType    = ToInt32(c, GetProperty(c, elemLocal, "elementType"), 1);
-            const int            msgType   = MapElementTypeToMsgType(elType);
-            v8::Local<v8::Value> args[5]   = {
-                    MakeV8Peer(iso, c, peer),
-                    v8::Integer::New(iso, msgType),
-                    elemLocal,
-                    v8::Map::New(iso),
-                    v8::Boolean::New(iso, false),
-            };
-            const auto res = CallMethod(c, msgSvc, "addLocalRecordMsg", args);
-            if (!res) {
-                cleanup();
-                p.reject(res.error());
-                return;
-            }
-            AttachV8PromiseContinuation(
-                    iso,
-                    c,
-                    *res,
-                    [iso, elemsGlobal, idxPtr, addNext, cleanup, p](const v8::Local<v8::Context> c2,
-                                                                    const v8::Local<v8::Value>   v) mutable {
-                        if (auto ok = CheckNtCallResult(iso, c2, v, "addLocalRecordMsg"); !ok) {
-                            cleanup();
-                            p.reject(ok.error());
-                            return;
-                        }
-                        ++*idxPtr;
-                        if (*idxPtr < elemsGlobal->size()) {
-                            (*addNext)();
-                        } else {
-                            cleanup();
-                            p.resolve();
-                        }
-                    },
-                    [cleanup, p](const std::string& err) mutable {
-                        cleanup();
-                        p.reject(MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, err));
-                    });
-        };
-        (*addNext)();
+        state->step(ctx);
     });
 }
 

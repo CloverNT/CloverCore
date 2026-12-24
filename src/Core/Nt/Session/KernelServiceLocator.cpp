@@ -40,9 +40,17 @@ bool NtSessionBridge::isOnJsThread() const noexcept {
     return iso != nullptr && v8::Isolate::TryGetCurrent() == iso;
 }
 
-auto NtSessionBridge::wrapperExports(v8::Isolate* isolate) const -> v8::Local<v8::Object> {
+auto NtSessionBridge::context(v8::Isolate* isolate) const -> v8::Local<v8::Context> {
+    if (isolate == nullptr || v8::Isolate::TryGetCurrent() != isolate) {
+        return {};
+    }
     std::lock_guard lock(mMutex);
-    return mWrapperExports.IsEmpty() ? v8::Local<v8::Object>{} : mWrapperExports.Get(isolate);
+    return mIsolate.load(std::memory_order_acquire) == isolate ? mContext.creationContext(isolate)
+                                                               : v8::Local<v8::Context>{};
+}
+
+auto NtSessionBridge::wrapperExports(v8::Isolate* isolate) const -> v8::Local<v8::Object> {
+    return loadObject(isolate, mWrapperExports);
 }
 
 auto NtSessionBridge::wrapperUtil(v8::Isolate* isolate, const v8::Local<v8::Context> ctx) const
@@ -56,11 +64,8 @@ auto NtSessionBridge::wrapperUtil(v8::Isolate* isolate, const v8::Local<v8::Cont
 }
 
 auto NtSessionBridge::engine(v8::Isolate* isolate) const -> v8::Local<v8::Object> {
-    {
-        std::lock_guard lock(mMutex);
-        if (!mEngine.IsEmpty()) {
-            return mEngine.Get(isolate);
-        }
+    if (const auto obj = loadObject(isolate, mEngine); !obj.IsEmpty()) {
+        return obj;
     }
     if (isolate != nullptr && v8::Isolate::TryGetCurrent() == isolate) {
         const auto ctx = isolate->GetCurrentContext();
@@ -76,19 +81,17 @@ auto NtSessionBridge::engine(v8::Isolate* isolate) const -> v8::Local<v8::Object
 }
 
 auto NtSessionBridge::loginService(v8::Isolate* isolate) const -> v8::Local<v8::Object> {
-    {
-        std::lock_guard lock(mMutex);
-        if (!mLoginService.IsEmpty()) {
-            return mLoginService.Get(isolate);
-        }
+    if (const auto obj = loadObject(isolate, mLoginService); !obj.IsEmpty()) {
+        return obj;
     }
     if (isolate != nullptr && v8::Isolate::TryGetCurrent() == isolate) {
         const auto ctx = isolate->GetCurrentContext();
         const auto exp = wrapperExports(isolate);
         if (!ctx.IsEmpty() && !exp.IsEmpty()) {
             if (const auto loginCls = GetProperty(ctx, exp, "NodeIKernelLoginService"); loginCls->IsObject()) {
-                if (auto lInst = CallMethod(ctx, loginCls.As<v8::Object>(), "get"); lInst && (*lInst)->IsObject()) {
-                    return (*lInst).As<v8::Object>();
+                if (const auto lInst = CallMethod(ctx, loginCls.As<v8::Object>(), "get");
+                    lInst && (*lInst)->IsObject()) {
+                    return lInst->As<v8::Object>();
                 }
             }
         }
@@ -97,16 +100,15 @@ auto NtSessionBridge::loginService(v8::Isolate* isolate) const -> v8::Local<v8::
 }
 
 auto NtSessionBridge::session(v8::Isolate* isolate) const -> v8::Local<v8::Object> {
-    std::lock_guard lock(mMutex);
-    return mSession.IsEmpty() ? v8::Local<v8::Object>{} : mSession.Get(isolate);
+    return loadObject(isolate, mSession);
 }
 
 auto NtSessionBridge::gproSession(v8::Isolate* isolate) const -> v8::Local<v8::Object> {
     std::string gproSid;
     {
         std::lock_guard lock(mMutex);
-        if (!mSessionGpro.IsEmpty()) {
-            return mSessionGpro.Get(isolate);
+        if (const auto obj = SessionDetail::AsV8Object(mSessionGpro, isolate); !obj.IsEmpty()) {
+            return obj;
         }
         gproSid = mGproSessionId;
     }
@@ -127,8 +129,7 @@ auto NtSessionBridge::gproSession(v8::Isolate* isolate) const -> v8::Local<v8::O
 }
 
 auto NtSessionBridge::o3Service(v8::Isolate* isolate) const -> v8::Local<v8::Object> {
-    std::lock_guard lock(mMutex);
-    return mO3Service.IsEmpty() ? v8::Local<v8::Object>{} : mO3Service.Get(isolate);
+    return loadObject(isolate, mO3Service);
 }
 
 auto NtSessionBridge::getService(v8::Isolate*                 isolate,
@@ -138,8 +139,8 @@ auto NtSessionBridge::getService(v8::Isolate*                 isolate,
     if (sess.IsEmpty()) {
         return {};
     }
-    if (auto svc = CallMethod(ctx, sess, getterName); svc && !svc->IsEmpty() && (*svc)->IsObject()) {
-        return (*svc).As<v8::Object>();
+    if (const auto svc = CallMethod(ctx, sess, getterName); svc && !svc->IsEmpty() && (*svc)->IsObject()) {
+        return svc->As<v8::Object>();
     }
     return {};
 }
@@ -151,8 +152,8 @@ auto NtSessionBridge::getEngineService(v8::Isolate*                 isolate,
     if (eng.IsEmpty()) {
         return {};
     }
-    if (auto svc = CallMethod(ctx, eng, getterName); svc && !svc->IsEmpty() && (*svc)->IsObject()) {
-        return (*svc).As<v8::Object>();
+    if (const auto svc = CallMethod(ctx, eng, getterName); svc && !svc->IsEmpty() && (*svc)->IsObject()) {
+        return svc->As<v8::Object>();
     }
     return {};
 }
@@ -185,58 +186,5 @@ void NtSessionBridge::reportO3Action(v8::Isolate*                 isolate,
         UiTelemetrySimulator::instance().afterSendMessage(isolate, ctx, 0, param);
     }
 }
-
-auto NtSessionBridge::executeOnJsThread(std::function<void(v8::Isolate*, v8::Local<v8::Context>)> task) -> bool {
-    auto* const iso = mIsolate.load(std::memory_order_acquire);
-    if (iso == nullptr) {
-        return false;
-    }
-    if (v8::Isolate::TryGetCurrent() == iso) {
-        const v8::HandleScope  hs(iso);
-        v8::Local<v8::Context> ctx;
-        {
-            std::lock_guard lock(mMutex);
-            if (!mContext.IsEmpty()) {
-                ctx = mContext.Get(iso);
-            }
-        }
-        if (ctx.IsEmpty()) {
-            ctx = iso->GetCurrentContext();
-        }
-        if (ctx.IsEmpty()) {
-            return false;
-        }
-        const v8::Context::Scope cs(ctx);
-        task(iso, ctx);
-        return true;
-    }
-
-    Alka::Dispatcher disp;
-    {
-        std::lock_guard lock(mMutex);
-        disp = mDispatcher;
-    }
-    return disp.post([this, task = std::move(task)]() mutable {
-        auto* const liveIso = mIsolate.load(std::memory_order_acquire);
-        if (liveIso == nullptr) {
-            return;
-        }
-        const v8::Isolate::Scope is(liveIso);
-        const v8::HandleScope    hs(liveIso);
-        v8::Local<v8::Context>   ctx;
-        {
-            std::lock_guard lock(mMutex);
-            if (!mContext.IsEmpty()) {
-                ctx = mContext.Get(liveIso);
-            }
-        }
-        if (ctx.IsEmpty()) {
-            return;
-        }
-        const v8::Context::Scope cs(ctx);
-        task(liveIso, ctx);
-    });
-}
-
 
 } // namespace CloverNT::Core::Nt

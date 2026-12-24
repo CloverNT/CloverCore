@@ -4,6 +4,8 @@
 #include <CloverNT/Core/Nt/Session/NtSessionBridge.hpp>
 #include <CloverNT/Runtime/Host.h>
 
+#include <Alka/Js/Value.hpp>
+
 #include <memory>
 #include <optional>
 #include <span>
@@ -13,6 +15,23 @@
 namespace CloverNT::Core::Nt::SessionDetail {
 
 [[nodiscard]] auto BridgeLogger() -> Logger&;
+
+[[nodiscard]] inline auto
+WrapV8Value(v8::Isolate* isolate, const v8::Local<v8::Context> ctx, const v8::Local<v8::Value> val) -> Alka::Value {
+    if (isolate == nullptr || ctx.IsEmpty() || val.IsEmpty()) {
+        return {};
+    }
+    Alka::ConvertCtx cx{isolate, ctx};
+    return {cx, val};
+}
+
+[[nodiscard]] inline auto AsV8Object(const Alka::Value& val, v8::Isolate* isolate) -> v8::Local<v8::Object> {
+    if (isolate == nullptr || v8::Isolate::TryGetCurrent() != isolate) {
+        return {};
+    }
+    const auto local = val.local(isolate);
+    return !local.IsEmpty() && local->IsObject() ? local.As<v8::Object>() : v8::Local<v8::Object>{};
+}
 
 void CancelPendingPromiseContinuations(
         std::span<const std::shared_ptr<NtSessionBridge::PromiseContinuationState>> pending,

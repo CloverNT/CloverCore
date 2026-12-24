@@ -3,6 +3,7 @@
 #include <CloverNT/Core/Nt/NtSubsystem.hpp>
 #include <CloverNT/Core/Nt/Protocol/MediaInspector.hpp>
 #include <CloverNT/Core/Nt/Session/NtSessionBridge.hpp>
+#include <CloverNT/Core/Nt/Session/NtSessionBridgeInternal.hpp>
 #include <CloverNT/Core/Nt/Session/UiTelemetrySimulator.hpp>
 #include <CloverNT/Runtime/Host.h>
 
@@ -12,6 +13,7 @@
 #include <cmath>
 #include <cstring>
 #include <format>
+#include <optional>
 
 namespace CloverNT::Core::Nt {
 
@@ -138,7 +140,7 @@ auto UiTelemetrySimulator::instance() noexcept -> UiTelemetrySimulator& {
 
 auto UiTelemetrySimulator::rawService(v8::Isolate* isolate) const -> v8::Local<v8::Object> {
     std::lock_guard lock(mMutex);
-    return mO3Service.IsEmpty() ? v8::Local<v8::Object>{} : mO3Service.Get(isolate);
+    return SessionDetail::AsV8Object(mO3Service, isolate);
 }
 
 void UiTelemetrySimulator::initialize(v8::Isolate*           isolate,
@@ -162,12 +164,14 @@ void UiTelemetrySimulator::initialize(v8::Isolate*           isolate,
     }
 
     {
+        Alka::Value     prevSvc;
         std::lock_guard lock(mMutex);
         mAppId = std::move(appId);
-        if (!mO3Service.IsEmpty() && !mListenerId.IsEmpty()) {
+        if (mO3Service.valid() && mO3Service.belongsTo(isolate) && mListenerId.valid() &&
+            mListenerId.belongsTo(isolate)) {
             return;
         }
-        mO3Service.Reset(isolate, svcObj);
+        prevSvc               = std::exchange(mO3Service, SessionDetail::WrapV8Value(isolate, ctx, svcObj));
         mLoginMountedReported = false;
         mLoginClosedReported  = false;
         mActiveAio.reset();
@@ -189,35 +193,37 @@ void UiTelemetrySimulator::initialize(v8::Isolate*           isolate,
 
     v8::Local<v8::Value> addArgs[1] = {CreateJsListenerProxy(isolate, ctx, handlers)};
     if (const auto idRes = CallMethod(ctx, svcObj, "addO3MiscListener", addArgs); idRes && !(*idRes).IsEmpty()) {
-        std::lock_guard lock(mMutex);
-        mListenerId.Reset(isolate, *idRes);
-        O3Logger().debug("O3 listener registered (listenerId={})", ToUtf8(isolate, *idRes));
+        const auto prevListener = [&]() -> std::optional<Alka::Value> {
+            std::lock_guard lock(mMutex);
+            if (!mO3Service.belongsTo(isolate)) {
+                return std::nullopt;
+            }
+            return std::exchange(mListenerId, SessionDetail::WrapV8Value(isolate, ctx, *idRes));
+        }();
+        if (prevListener.has_value()) {
+            O3Logger().debug("O3 listener registered (listenerId={})", ToUtf8(isolate, *idRes));
+        }
     }
 }
 
 void UiTelemetrySimulator::reset(v8::Isolate* isolate, v8::Local<v8::Context> ctx) noexcept {
-    v8::Local<v8::Object> svcObj;
-    v8::Local<v8::Value>  listenerId;
+    Alka::Value svcHandle;
+    Alka::Value listenerHandle;
     {
         std::lock_guard lock(mMutex);
-        if (isolate != nullptr) {
-            if (!mO3Service.IsEmpty()) {
-                svcObj = mO3Service.Get(isolate);
-            }
-            if (!mListenerId.IsEmpty()) {
-                listenerId = mListenerId.Get(isolate);
-            }
-        }
-        mListenerId.Reset();
-        mO3Service.Reset();
+        svcHandle      = std::exchange(mO3Service, {});
+        listenerHandle = std::exchange(mListenerId, {});
         mActiveAio.reset();
         mLoginMountedReported = false;
         mLoginClosedReported  = false;
     }
-    if (isolate != nullptr && !ctx.IsEmpty() && !svcObj.IsEmpty() && !listenerId.IsEmpty() &&
-        !listenerId->IsUndefined() && !listenerId->IsNull()) {
-        v8::Local<v8::Value> rmArgs[1] = {listenerId};
-        (void) CallMethod(ctx, svcObj, "removeO3MiscListener", rmArgs);
+    if (isolate != nullptr && !ctx.IsEmpty() && v8::Isolate::TryGetCurrent() == isolate) {
+        const auto svcObj     = SessionDetail::AsV8Object(svcHandle, isolate);
+        const auto listenerId = listenerHandle.local(isolate);
+        if (!svcObj.IsEmpty() && !listenerId.IsEmpty() && !listenerId->IsUndefined() && !listenerId->IsNull()) {
+            v8::Local<v8::Value> rmArgs[1] = {listenerId};
+            (void) CallMethod(ctx, svcObj, "removeO3MiscListener", rmArgs);
+        }
     }
 }
 
@@ -229,12 +235,12 @@ void UiTelemetrySimulator::handleAmgomDataPieceRequest(v8::Isolate*           is
     std::uint64_t         count;
     {
         std::lock_guard lock(mMutex);
-        if (mO3Service.IsEmpty() || mAppId.empty()) {
+        svcObj = SessionDetail::AsV8Object(mO3Service, isolate);
+        if (svcObj.IsEmpty() || mAppId.empty()) {
             return;
         }
-        svcObj = mO3Service.Get(isolate);
-        appId  = mAppId;
-        count  = ++mHandshakeCount;
+        appId = mAppId;
+        count = ++mHandshakeCount;
     }
 
     std::string reqId;
@@ -490,10 +496,10 @@ bool UiTelemetrySimulator::reportBehavior(v8::Isolate*           isolate,
     std::int64_t          reportTsMs = NowEpochMillis();
     {
         std::lock_guard lock(mMutex);
-        if (mO3Service.IsEmpty()) {
+        svcObj = SessionDetail::AsV8Object(mO3Service, isolate);
+        if (svcObj.IsEmpty()) {
             return false;
         }
-        svcObj = mO3Service.Get(isolate);
         if (reportTsMs <= mLastReportMs) {
             reportTsMs = mLastReportMs + randomIntLocked(14, 52);
         }
@@ -635,10 +641,10 @@ void UiTelemetrySimulator::reportLoginClosed(v8::Isolate* isolate, v8::Local<v8:
     }
 }
 
-void UiTelemetrySimulator::beforeSendMessage(v8::Isolate*           isolate,
-                                             v8::Local<v8::Context> ctx,
-                                             const std::int32_t     chatType,
-                                             const std::string_view peerUid) {
+void UiTelemetrySimulator::beforeSendMessage(v8::Isolate*                 isolate,
+                                             const v8::Local<v8::Context> ctx,
+                                             const std::int32_t           chatType,
+                                             const std::string_view       peerUid) {
     if (!Host::IsHeadless()) {
         return;
     }
@@ -647,7 +653,7 @@ void UiTelemetrySimulator::beforeSendMessage(v8::Isolate*           isolate,
     const std::int64_t now   = NowEpochMillis();
 
     enum class AioTransition { FirstOpen, SwitchSession, RefocusEditor, None };
-    AioTransition  transition = AioTransition::None;
+    auto           transition = AioTransition::None;
     std::string    oldScene;
     TelemetryPoint leavePt{};
     TelemetryPoint listPt{};
@@ -655,7 +661,7 @@ void UiTelemetrySimulator::beforeSendMessage(v8::Isolate*           isolate,
 
     {
         std::lock_guard lock(mMutex);
-        if (mO3Service.IsEmpty()) {
+        if (!mO3Service.valid()) {
             return;
         }
         (void) focusWindowLocked(TelemetryWindowId::Main);
@@ -727,7 +733,7 @@ void UiTelemetrySimulator::afterSendMessage(v8::Isolate*           isolate,
     TelemetryPoint pt;
     {
         std::lock_guard lock(mMutex);
-        if (mO3Service.IsEmpty()) {
+        if (!mO3Service.valid()) {
             return;
         }
         const bool useButton = randomIntLocked(0, 99) < 35;
@@ -745,7 +751,7 @@ void UiTelemetrySimulator::beforeSelectorOrForward(v8::Isolate* isolate, const v
     TelemetryPoint confirmPt;
     {
         std::lock_guard lock(mMutex);
-        if (mO3Service.IsEmpty()) {
+        if (!mO3Service.valid()) {
             return;
         }
         (void) focusWindowLocked(TelemetryWindowId::Main);
@@ -764,12 +770,21 @@ void UiTelemetrySimulator::afterSelectorOrForward(v8::Isolate* isolate, const v8
     TelemetryPoint closePt;
     {
         std::lock_guard lock(mMutex);
-        if (mO3Service.IsEmpty()) {
+        if (!mO3Service.valid()) {
             return;
         }
         closePt = nudgeCursorLocked(TelemetryWindowId::Main, 3, 2);
     }
     (void) reportBehavior(isolate, ctx, "g_new", "d2", closePt);
+}
+
+void UiTelemetrySimulator::afterSelectorOrForwardIfCurrent(v8::Isolate* isolate) {
+    if (!Host::IsHeadless() || isolate == nullptr || NtSessionBridge::instance().isolate() != isolate ||
+        v8::Isolate::TryGetCurrent() != isolate || !isolate->InContext()) {
+        return;
+    }
+    const v8::HandleScope hs(isolate);
+    afterSelectorOrForward(isolate, isolate->GetCurrentContext());
 }
 
 } // namespace CloverNT::Core::Nt

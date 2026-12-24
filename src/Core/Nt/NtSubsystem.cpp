@@ -3,6 +3,7 @@
 #include <CloverNT/Core/Nt/NtSubsystem.hpp>
 #include <CloverNT/Core/Nt/Store/NtStore.hpp>
 #include <CloverNT/Core/Platform/NodeEnvironment.hpp>
+#include <CloverNT/Core/Utils/System.hpp>
 
 #include <exception>
 #include <mutex>
@@ -125,7 +126,7 @@ namespace {
 
 std::atomic<NtSubsystem*> NtSubsystem::sActive{nullptr};
 
-NtSubsystem::NtSubsystem() : mIoPool(4), mEventRouter(mCorrelator) {}
+NtSubsystem::NtSubsystem() : mIoPool(4), mEventRouter(mCorrelator), mSessionBridge(this) {}
 
 NtSubsystem::~NtSubsystem() noexcept {
     if (mMessageEventDecoratorId != 0) {
@@ -159,7 +160,9 @@ auto NtSubsystem::onEnable() -> Expected<void> {
 auto NtSubsystem::onDisable() -> Expected<void> {
     onNodeEnvironmentDetaching();
     mCorrelator.reset("NtSubsystem disabled");
-    NtStore::instance().setOnline(false);
+    if (!Utils::System::IsProcessShuttingDown()) {
+        NtStore::instance().setOnline(false);
+    }
     return {};
 }
 
@@ -172,7 +175,9 @@ auto NtSubsystem::onUnload() -> Expected<void> {
     mSessionBridge.stopHeadless();
     mCorrelator.shutdown();
     mIoPool.shutdown();
-    NtStore::instance().reset();
+    if (!Utils::System::IsProcessShuttingDown()) {
+        NtStore::instance().reset();
+    }
     NtSubsystem* expected = this;
     (void) sActive.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
     return {};

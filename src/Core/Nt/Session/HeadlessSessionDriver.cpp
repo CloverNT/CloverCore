@@ -124,10 +124,7 @@ auto NtSessionBridge::startHeadless() -> Expected<void> {
     const v8::Context::Scope cs(ctx);
     {
         std::lock_guard lock(mMutex);
-        mIsolate.store(isolate, std::memory_order_release);
-        installCleanupHookLocked(isolate);
-        mContext.Reset(isolate, ctx);
-        mDispatcher = Alka::Dispatcher{isolate};
+        attachIsolateLocked(isolate, ctx);
     }
 
     const auto  snapOpt         = SessionDetail::ReadHeadlessSnapshot();
@@ -180,20 +177,16 @@ auto NtSessionBridge::startHeadless() -> Expected<void> {
     const auto exports = exportsVal.As<v8::Object>();
     onWrapperExportsAvailable(isolate, ctx, exports);
 
-    const auto engineCls = GetProperty(ctx, exports, "NodeIQQNTWrapperEngine");
-    if (!engineCls->IsObject()) {
-        return Unexpected(MakeError(
-                ErrorCategory::Plugin, CommonErrorCode::NotFound, "NodeIQQNTWrapperEngine missing on wrapper.node"));
-    }
-    auto engineVal = CallMethod(ctx, engineCls.As<v8::Object>(), "get");
-    if (!engineVal || !(*engineVal)->IsObject()) {
+    const auto engine = loadObject(isolate, mEngine);
+    if (engine.IsEmpty()) {
+        const auto engineCls = GetProperty(ctx, exports, "NodeIQQNTWrapperEngine");
+        if (engineCls.IsEmpty() || !engineCls->IsObject()) {
+            return Unexpected(MakeError(ErrorCategory::Plugin,
+                                        CommonErrorCode::NotFound,
+                                        "NodeIQQNTWrapperEngine missing on wrapper.node"));
+        }
         return Unexpected(MakeError(
                 ErrorCategory::Plugin, CommonErrorCode::OperationFailed, "NodeIQQNTWrapperEngine.get failed"));
-    }
-    const auto engine = (*engineVal).As<v8::Object>();
-    {
-        std::lock_guard lock(mMutex);
-        mEngine.Reset(isolate, engine);
     }
 
     const auto meta = SessionDetail::ResolveHeadlessRuntimeMetadata(isolate, ctx, loginService(isolate), snapOpt);
@@ -322,39 +315,41 @@ auto NtSessionBridge::startHeadless() -> Expected<void> {
         if (auto startupVal = CallMethod(ctx, startupCls.As<v8::Object>(), "create");
             startupVal && (*startupVal)->IsObject()) {
             const auto startupObj = startupVal->As<v8::Object>();
-            {
-                std::lock_guard lock(mMutex);
-                mStartupSession.Reset(isolate, startupObj);
-            }
-            mNtSessionId   = "nt_1";
-            mGproSessionId = "gpro_1";
+            (void) storeHandle(isolate, ctx, mStartupSession, startupObj);
+            std::string ntSid   = "nt_1";
+            std::string gproSid = "gpro_1";
             if (auto idListVal = CallMethod(ctx, startupObj, "getSessionIdList"); idListVal && (*idListVal)->IsMap()) {
                 const auto           idMap = (*idListVal).As<v8::Map>();
                 v8::Local<v8::Value> ntIdVal;
                 if (idMap->Get(ctx, V8Str(isolate, "nt")).ToLocal(&ntIdVal) && ntIdVal->IsString()) {
                     if (const auto s = ToUtf8(isolate, ntIdVal); !s.empty())
-                        mNtSessionId = s;
+                        ntSid = s;
                 }
                 v8::Local<v8::Value> gpIdVal;
                 if (idMap->Get(ctx, V8Str(isolate, "gpro")).ToLocal(&gpIdVal) && gpIdVal->IsString()) {
                     if (const auto s = ToUtf8(isolate, gpIdVal); !s.empty())
-                        mGproSessionId = s;
+                        gproSid = s;
+                }
+            }
+            {
+                std::lock_guard lock(mMutex);
+                if (mIsolate.load(std::memory_order_acquire) == isolate) {
+                    mNtSessionId   = ntSid;
+                    mGproSessionId = gproSid;
                 }
             }
             if (const auto ntSessCls = GetProperty(ctx, exports, "NodeIQQNTWrapperSession"); ntSessCls->IsObject()) {
-                v8::Local<v8::Value> sArgs[1] = {V8Str(isolate, mNtSessionId)};
+                v8::Local<v8::Value> sArgs[1] = {V8Str(isolate, ntSid)};
                 if (auto ntSess = CallMethod(ctx, ntSessCls.As<v8::Object>(), "getNTWrapperSession", sArgs);
                     ntSess && (*ntSess)->IsObject()) {
-                    std::lock_guard lock(mMutex);
-                    mSession.Reset(isolate, ntSess->As<v8::Object>());
+                    (void) storeHandle(isolate, ctx, mSession, *ntSess);
                 }
             }
             if (const auto gpSessCls = GetProperty(ctx, exports, "NodeIQQGProWrapperSession"); gpSessCls->IsObject()) {
-                v8::Local<v8::Value> gArgs[1] = {V8Str(isolate, mGproSessionId)};
+                v8::Local<v8::Value> gArgs[1] = {V8Str(isolate, gproSid)};
                 if (auto gpSess = CallMethod(ctx, gpSessCls.As<v8::Object>(), "getGProWrapperSession", gArgs);
                     gpSess && (*gpSess)->IsObject()) {
-                    std::lock_guard lock(mMutex);
-                    mSessionGpro.Reset(isolate, gpSess->As<v8::Object>());
+                    (void) storeHandle(isolate, ctx, mSessionGpro, *gpSess);
                 }
             }
         }
@@ -398,7 +393,10 @@ void NtSessionBridge::startHeadlessLoginFlow(v8::Isolate*                 isolat
                 ctx,
                 +[](const v8::FunctionCallbackInfo<v8::Value>& info) {
                     auto* const iso = info.GetIsolate();
-                    const auto  c   = iso->GetCurrentContext();
+                    if (instance().isolate() != iso) {
+                        return;
+                    }
+                    const auto c = iso->GetCurrentContext();
                     if (info.Length() < 1 || !info[0]->IsObject())
                         return;
                     auto obj = info[0].As<v8::Object>();
@@ -453,7 +451,10 @@ void NtSessionBridge::startHeadlessLoginFlow(v8::Isolate*                 isolat
                 ctx,
                 +[](const v8::FunctionCallbackInfo<v8::Value>& info) {
                     auto* const iso = info.GetIsolate();
-                    const auto  c   = iso->GetCurrentContext();
+                    if (instance().isolate() != iso) {
+                        return;
+                    }
+                    const auto  c = iso->GetCurrentContext();
                     std::string avatar;
                     if (info.Length() >= 2 && info[1]->IsString()) {
                         avatar = ToUtf8(iso, info[1]);
@@ -476,7 +477,10 @@ void NtSessionBridge::startHeadlessLoginFlow(v8::Isolate*                 isolat
     v8::Local<v8::Function> connectedFn;
     if (v8::Function::New(
                 ctx,
-                +[](const v8::FunctionCallbackInfo<v8::Value>&) {
+                +[](const v8::FunctionCallbackInfo<v8::Value>& info) {
+                    if (instance().isolate() != info.GetIsolate()) {
+                        return;
+                    }
                     instance().mLoginConnected.store(true, std::memory_order_release);
                     (void) NtEventRouterAccess::publish<Event::Events::LoginConnected>(
                             Event::LoginConnectedEvent{.timestamp = NowUnixSeconds()});
@@ -489,8 +493,14 @@ void NtSessionBridge::startHeadlessLoginFlow(v8::Isolate*                 isolat
     if (v8::Function::New(
                 ctx,
                 +[](const v8::FunctionCallbackInfo<v8::Value>& info) {
-                    auto* const  iso = info.GetIsolate();
-                    const auto   c   = iso->GetCurrentContext();
+                    auto* const iso = info.GetIsolate();
+                    if (instance().isolate() != iso) {
+                        return;
+                    }
+                    const auto c = iso->GetCurrentContext();
+                    if (c.IsEmpty()) {
+                        return;
+                    }
                     std::int64_t uin = 0;
                     std::string  uid;
                     std::string  nick;
@@ -526,9 +536,8 @@ void NtSessionBridge::startHeadlessLoginFlow(v8::Isolate*                 isolat
     }
 
     const auto listenerProxy = CreateJsListenerProxy(isolate, ctx, handlers);
-    {
-        std::lock_guard lock(mMutex);
-        mLoginListener.Reset(isolate, listenerProxy);
+    if (!storeHandle(isolate, ctx, mLoginListener, listenerProxy)) {
+        return;
     }
     v8::Local<v8::Value> addArgs[1] = {listenerProxy};
     (void) CallMethod(ctx, loginSvc, "addKernelLoginListener", addArgs);
@@ -658,16 +667,18 @@ void NtSessionBridge::startHeadlessLoginFlow(v8::Isolate*                 isolat
             v8::Function::New(
                     ctx,
                     +[](const v8::FunctionCallbackInfo<v8::Value>& info) {
-                        info.GetReturnValue().Set(instance().mLoginConnected.load(std::memory_order_acquire));
+                        info.GetReturnValue().Set(instance().isolate() == info.GetIsolate() &&
+                                                  instance().mLoginConnected.load(std::memory_order_acquire));
                     })
                     .ToLocal(&isConnCb) &&
             v8::Function::New(
                     ctx,
                     +[](const v8::FunctionCallbackInfo<v8::Value>& info) {
                         auto* const iso = info.GetIsolate();
-                        const auto  c   = iso->GetCurrentContext();
-                        if (info.Length() < 3)
+                        if (info.Length() < 3 || instance().isolate() != iso) {
                             return;
+                        }
+                        const auto c    = iso->GetCurrentContext();
                         const auto uin  = ToInt64(c, info[0]);
                         const auto uid  = ToUtf8(iso, info[1]);
                         const auto nick = ToUtf8(iso, info[2]);
@@ -680,9 +691,10 @@ void NtSessionBridge::startHeadlessLoginFlow(v8::Isolate*                 isolat
                     ctx,
                     +[](const v8::FunctionCallbackInfo<v8::Value>& info) {
                         auto* const iso = info.GetIsolate();
-                        const auto  c   = iso->GetCurrentContext();
-                        if (info.Length() < 2)
+                        if (info.Length() < 2 || instance().isolate() != iso) {
                             return;
+                        }
+                        const auto c    = iso->GetCurrentContext();
                         const auto uin  = ToInt64(c, info[0]);
                         const auto uid  = ToUtf8(iso, info[1]);
                         const auto nick = info.Length() >= 3 ? ToUtf8(iso, info[2]) : std::string{};
@@ -695,6 +707,9 @@ void NtSessionBridge::startHeadlessLoginFlow(v8::Isolate*                 isolat
                     ctx,
                     +[](const v8::FunctionCallbackInfo<v8::Value>& info) {
                         auto* const iso = info.GetIsolate();
+                        if (instance().isolate() != iso || !iso->InContext()) {
+                            return;
+                        }
                         UiTelemetrySimulator::instance().reportQuickLoginClick(iso, iso->GetCurrentContext());
                     })
                     .ToLocal(&quickO3Cb) &&
@@ -702,6 +717,9 @@ void NtSessionBridge::startHeadlessLoginFlow(v8::Isolate*                 isolat
                     ctx,
                     +[](const v8::FunctionCallbackInfo<v8::Value>& info) {
                         auto* const iso = info.GetIsolate();
+                        if (instance().isolate() != iso || !iso->InContext()) {
+                            return;
+                        }
                         UiTelemetrySimulator::instance().reportPasswordLoginSequence(iso, iso->GetCurrentContext());
                     })
                     .ToLocal(&pwdO3Cb)) {
@@ -731,6 +749,9 @@ void NtSessionBridge::bootstrapHeadlessSession(v8::Isolate*                 isol
                                                const std::int64_t           uin,
                                                const std::string&           uid,
                                                const std::string&           nick) {
+    if (isolate == nullptr || ctx.IsEmpty() || mIsolate.load(std::memory_order_acquire) != isolate) {
+        return;
+    }
     const auto prevSelf     = NtStore::instance().getSelfAccount();
     const auto resolvedNick = !nick.empty() ? nick : prevSelf.uin == uin ? prevSelf.nickname : std::string{};
     NtStore::instance().setSelfAccount(uin, uid, resolvedNick, true);
@@ -754,14 +775,19 @@ void NtSessionBridge::bootstrapHeadlessSession(v8::Isolate*                 isol
         if (!sessCls->IsObject()) {
             return;
         }
-        v8::Local<v8::Value> getArgs[1] = {V8Str(isolate, mNtSessionId)};
+        const auto ntSid = [&] {
+            std::lock_guard lock(mMutex);
+            return mNtSessionId;
+        }();
+        v8::Local<v8::Value> getArgs[1] = {V8Str(isolate, ntSid)};
         auto                 sessVal    = CallMethod(ctx, sessCls.As<v8::Object>(), "getNTWrapperSession", getArgs);
         if (!sessVal || !(*sessVal)->IsObject()) {
             return;
         }
         sessObj = sessVal->As<v8::Object>();
-        std::lock_guard lock(mMutex);
-        mSession.Reset(isolate, sessObj);
+        if (!storeHandle(isolate, ctx, mSession, sessObj)) {
+            return;
+        }
     }
 
     auto nonEmptyOr = [](const char* s, std::string fallback) -> std::string {
@@ -874,7 +900,10 @@ void NtSessionBridge::bootstrapHeadlessSession(v8::Isolate*                 isol
                 ctx,
                 +[](const v8::FunctionCallbackInfo<v8::Value>& info) {
                     auto* const iso = info.GetIsolate();
-                    const auto  c   = iso->GetCurrentContext();
+                    if (instance().isolate() != iso) {
+                        return;
+                    }
+                    const auto  c = iso->GetCurrentContext();
                     std::string capturedUid;
                     std::string capturedVer;
                     if (!info.Data().IsEmpty() && info.Data()->IsObject()) {
@@ -909,10 +938,8 @@ void NtSessionBridge::bootstrapHeadlessSession(v8::Isolate*                 isol
     v8::Local<v8::Object> startupObj;
     {
         std::lock_guard lock(mMutex);
-        if (!mSessionGpro.IsEmpty())
-            gpObj = mSessionGpro.Get(isolate);
-        if (!mStartupSession.IsEmpty())
-            startupObj = mStartupSession.Get(isolate);
+        gpObj      = SessionDetail::AsV8Object(mSessionGpro, isolate);
+        startupObj = SessionDetail::AsV8Object(mStartupSession, isolate);
     }
     if (!gpObj.IsEmpty()) {
         const auto gpCfg = v8::Object::New(isolate);
@@ -929,6 +956,9 @@ void NtSessionBridge::bootstrapHeadlessSession(v8::Isolate*                 isol
                     ctx,
                     +[](const v8::FunctionCallbackInfo<v8::Value>& info) {
                         auto* const iso = info.GetIsolate();
+                        if (instance().isolate() != iso) {
+                            return;
+                        }
                         if (info.Length() >= 1) {
                             if (const auto tinyId = ToUtf8(iso, info[0]); !tinyId.empty() && tinyId != "0") {
                                 NtStore::instance().setGuildSelfTinyId(tinyId);
@@ -943,7 +973,10 @@ void NtSessionBridge::bootstrapHeadlessSession(v8::Isolate*                 isol
                     ctx,
                     +[](const v8::FunctionCallbackInfo<v8::Value>& info) {
                         auto* const iso = info.GetIsolate();
-                        const auto  c   = iso->GetCurrentContext();
+                        if (instance().isolate() != iso || !iso->InContext()) {
+                            return;
+                        }
+                        const auto c = iso->GetCurrentContext();
                         if (const auto gp = instance().gproSession(iso); !gp.IsEmpty()) {
                             (void) CallMethod(c, gp, "start");
                         }
@@ -972,17 +1005,8 @@ void NtSessionBridge::initializePostLoginFacilities(v8::Isolate*                
                                                     v8::Local<v8::Object>        sessObj,
                                                     const std::string&           uid,
                                                     const std::string&           qqVer) {
-    {
-        v8::Local<v8::Object> eng;
-        {
-            std::lock_guard lock(mMutex);
-            if (!mEngine.IsEmpty()) {
-                eng = mEngine.Get(isolate);
-            }
-        }
-        if (!eng.IsEmpty()) {
-            (void) CallMethod(ctx, eng, "readyToShow");
-        }
+    if (const auto eng = loadObject(isolate, mEngine); !eng.IsEmpty()) {
+        (void) CallMethod(ctx, eng, "readyToShow");
     }
 
     UiTelemetrySimulator::instance().reportLoginClosed(isolate, ctx);
@@ -1113,27 +1137,33 @@ void NtSessionBridge::initializePostLoginFacilities(v8::Isolate*                
 #endif
 }
 
-void NtSessionBridge::disposeLoginAfterSessionReady(v8::Isolate* isolate, const v8::Local<v8::Context> ctx) noexcept {
-    v8::Local<v8::Object> loginSvc;
-    v8::Local<v8::Value>  listener;
-    {
-        std::lock_guard lock(mMutex);
-        if (!mLoginService.IsEmpty()) {
-            loginSvc = mLoginService.Get(isolate);
-        }
-        if (!mLoginListener.IsEmpty()) {
-            listener = mLoginListener.Get(isolate);
-        }
-        mLoginListener.Reset();
-        mLoginService.Reset();
+void NtSessionBridge::disposeLoginHandles(v8::Isolate*                 isolate,
+                                          const v8::Local<v8::Context> ctx,
+                                          const Alka::Value&           loginSvcHandle,
+                                          const Alka::Value&           listenerHandle) noexcept {
+    if (isolate == nullptr || ctx.IsEmpty()) {
+        return;
     }
+    const auto loginSvc = SessionDetail::AsV8Object(loginSvcHandle, isolate);
     if (!loginSvc.IsEmpty()) {
-        if (!listener.IsEmpty() && !listener->IsUndefined() && !listener->IsNull()) {
+        if (const auto listener = listenerHandle.local(isolate);
+            !listener.IsEmpty() && !listener->IsUndefined() && !listener->IsNull()) {
             v8::Local<v8::Value> rmArgs[1] = {listener};
             (void) CallMethod(ctx, loginSvc, "removeKernelLoginListener", rmArgs);
         }
         (void) CallMethod(ctx, loginSvc, "destroy");
     }
+}
+
+void NtSessionBridge::disposeLoginAfterSessionReady(v8::Isolate* isolate, const v8::Local<v8::Context> ctx) noexcept {
+    Alka::Value loginSvcHandle;
+    Alka::Value listenerHandle;
+    {
+        std::lock_guard lock(mMutex);
+        loginSvcHandle = std::exchange(mLoginService, {});
+        listenerHandle = std::exchange(mLoginListener, {});
+    }
+    disposeLoginHandles(isolate, ctx, loginSvcHandle, listenerHandle);
 }
 
 } // namespace CloverNT::Core::Nt

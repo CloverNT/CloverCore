@@ -158,6 +158,26 @@ namespace {
         InvokePromiseRejection(cbs->onRejected, "NT promise timed out");
     }
 
+    template <class Fn>
+    void InvokeInBridgeContext(const std::shared_ptr<NtSessionBridge::PromiseContinuationState>& state,
+                               Fn&&                                                              fn) noexcept {
+        if (!state || state->settled.load(std::memory_order_acquire)) {
+            return;
+        }
+        if (auto* const iso = v8::Isolate::TryGetCurrent(); iso != nullptr) {
+            const v8::HandleScope hs(iso);
+            const v8::TryCatch    tc(iso);
+            if (const auto ctx = NtSessionBridge::instance().context(iso); !ctx.IsEmpty()) {
+                const v8::Context::Scope cs(ctx);
+                fn();
+            } else {
+                fn();
+            }
+            return;
+        }
+        fn();
+    }
+
     void OnPromiseContWeakGc(const v8::WeakCallbackInfo<PromiseContinuationHandle>& data) {
         const std::unique_ptr<PromiseContinuationHandle> handle{data.GetParameter()};
         if (!handle) {
@@ -171,7 +191,9 @@ namespace {
         try {
             const auto disp = state->dispatcher;
             (void) disp.post([state = std::move(state)] {
-                RejectPromiseState(state, true, "NT promise was garbage-collected before settling");
+                InvokeInBridgeContext(state, [&] {
+                    RejectPromiseState(state, true, "NT promise was garbage-collected before settling");
+                });
             });
         } catch (...) {}
     }
@@ -696,7 +718,7 @@ void AttachV8PromiseContinuation(v8::Isolate*                                   
             if (!live || live->settled.load(std::memory_order_acquire)) {
                 return;
             }
-            if (const auto dp = live->dispatcher; !dp.post([live] { TimeoutPromiseState(live); })) {
+            if (!live->dispatcher.post([live] { InvokeInBridgeContext(live, [&] { TimeoutPromiseState(live); }); })) {
                 TimeoutPromiseState(live);
             }
         });

@@ -60,8 +60,8 @@ private:
     Transport::PacketEventAdapter mPacketAdapter;
     KernelCallbackCorrelator      mCorrelator;
     NtEventRouter                 mEventRouter;
-    NtSessionBridge               mSessionBridge;
     UiTelemetrySimulator          mTelemetry;
+    NtSessionBridge               mSessionBridge;
     std::uint64_t                 mMessageEventDecoratorId{0};
 };
 

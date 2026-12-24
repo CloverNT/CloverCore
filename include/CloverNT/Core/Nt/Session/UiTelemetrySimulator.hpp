@@ -2,6 +2,8 @@
 
 #include <CloverNT/Core/Platform/V8NodeHeaders.hpp>
 
+#include <Alka/Js/Value.hpp>
+
 #include <cstdint>
 #include <mutex>
 #include <optional>
@@ -62,13 +64,14 @@ public:
 
     void beforeSelectorOrForward(v8::Isolate* isolate, v8::Local<v8::Context> ctx);
     void afterSelectorOrForward(v8::Isolate* isolate, v8::Local<v8::Context> ctx);
+    void afterSelectorOrForwardIfCurrent(v8::Isolate* isolate);
 
     [[nodiscard]] auto rawService(v8::Isolate* isolate) const -> v8::Local<v8::Object>;
 
 private:
     struct WindowState {
         TelemetryBounds bounds{};
-        TelemetryPoint  cursor{0, 0};
+        TelemetryPoint  cursor{.x = 0, .y = 0};
         bool     isOpen{false};
         bool     isFocused{false};
         bool     hasMouseMoved{false};
@@ -110,11 +113,11 @@ private:
 
     mutable std::mutex            mMutex;
     std::mt19937                  mRng;
-    v8::Global<v8::Object>        mO3Service;
-    v8::Global<v8::Value>         mListenerId;
+    Alka::Value                   mO3Service;
+    Alka::Value                   mListenerId;
     std::string                   mAppId;
     WindowState                   mWindows[5]{};
-    TelemetryWindowId                    mFocusedWindow{TelemetryWindowId::Login};
+    TelemetryWindowId             mFocusedWindow{TelemetryWindowId::Login};
     std::optional<ActiveAioState> mActiveAio;
     bool                          mLoginMountedReported{false};
     bool                          mLoginClosedReported{false};

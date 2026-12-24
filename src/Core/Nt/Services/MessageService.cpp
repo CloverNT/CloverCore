@@ -1,9 +1,188 @@
 #include <CloverNT/Core/Nt/Services/MessageServiceInternal.hpp>
 
+#include <Alka/Js/Value.hpp>
+
 namespace CloverNT::Nt {
 
 using namespace Core::Nt;
 using namespace Core::Nt::MessageDetail;
+
+namespace {
+
+    struct SendLoopState final : std::enable_shared_from_this<SendLoopState> {
+        v8::Isolate*                      iso{};
+        Peer                              peer;
+        Async::Promise<SendMessageResult> promise;
+        std::vector<Alka::Value>          packets;
+        std::vector<std::string>          packetFwdResIds;
+        Alka::Value                       v8Peer;
+        Alka::Value                       attrMap;
+        std::size_t                       index{0};
+
+        void step(const v8::Local<v8::Context> c) {
+            const auto msgSvc = NtSessionBridge::instance().getService(iso, c, "getMsgService");
+            if (msgSvc.IsEmpty()) {
+                promise.reject(MakeError(ErrorCategory::Plugin, CommonErrorCode::InvalidState, "MsgService lost"));
+                return;
+            }
+            const auto msgIdRes = GenerateMsgId(iso, c, msgSvc, peer.chatType);
+            if (!msgIdRes) {
+                promise.reject(msgIdRes.error());
+                return;
+            }
+            const auto peerLocal = v8Peer.local(iso);
+            const auto pktLocal  = packets[index].local(iso);
+            const auto attrLocal = attrMap.local(iso);
+            if (peerLocal.IsEmpty() || pktLocal.IsEmpty() || attrLocal.IsEmpty()) {
+                promise.reject(MakeError(ErrorCategory::Plugin, CommonErrorCode::InvalidState, "QQNT session stopped"));
+                return;
+            }
+            const auto&          msgId    = *msgIdRes;
+            const auto           pktResId = packetFwdResIds[index];
+            v8::Local<v8::Value> args[4]  = {
+                    V8Str(iso, msgId),
+                    peerLocal,
+                    pktLocal,
+                    attrLocal,
+            };
+            const auto callRes = CallMethod(c, msgSvc, "sendMsg", args);
+            if (!callRes) {
+                promise.reject(callRes.error());
+                return;
+            }
+            AttachV8PromiseContinuation(
+                    iso,
+                    c,
+                    *callRes,
+                    [self = shared_from_this(), pktResId, msgId](const v8::Local<v8::Context> c2,
+                                                                 const v8::Local<v8::Value>   v) {
+                        auto* const curIso = self->iso;
+                        if (const auto ok = CheckNtCallResult(curIso, c2, v, "sendMsg"); !ok) {
+                            self->promise.reject(ok.error());
+                            return;
+                        }
+
+                        std::int64_t groupId = 0;
+                        if (self->peer.chatType == 2) {
+                            (void) IsPositiveNumericId(self->peer.peerUid, &groupId);
+                        }
+                        const auto selfAcc = NtStore::instance().getSelfAccount();
+                        const auto now     = NowUnixSeconds();
+                        NtStore::instance().cacheMessage(CachedMessageMeta{
+                                .chatType  = self->peer.chatType,
+                                .peerUid   = self->peer.peerUid,
+                                .groupId   = groupId,
+                                .msgId     = msgId,
+                                .senderUin = selfAcc.uin,
+                                .senderUid = selfAcc.uid,
+                                .timestamp = now,
+                        });
+                        if (!pktResId.empty()) {
+                            NtStore::instance().recordForwardResId(pktResId,
+                                                                   StoredForwardRef{
+                                                                           .chatType    = self->peer.chatType,
+                                                                           .peerUid     = self->peer.peerUid,
+                                                                           .rootMsgId   = msgId,
+                                                                           .parentMsgId = msgId,
+                                                                           .senderUid   = selfAcc.uid,
+                                                                   });
+                        }
+
+                        ++self->index;
+                        if (self->index < self->packets.size()) {
+                            self->step(c2);
+                            return;
+                        }
+
+                        const auto v8PeerLocal = self->v8Peer.local(curIso);
+                        self->packets.clear();
+                        self->v8Peer  = {};
+                        self->attrMap = {};
+                        UiTelemetrySimulator::instance().afterSendMessage(
+                                curIso, c2, self->peer.chatType, self->peer.peerUid);
+                        self->resolveAfterSend(c2, v8PeerLocal, pktResId, msgId, now);
+                    },
+                    [promise = promise](const std::string& err) {
+                        promise.reject(MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, err));
+                    });
+        }
+
+        void resolveAfterSend(const v8::Local<v8::Context> c2,
+                              const v8::Local<v8::Value>   v8PeerLocal,
+                              const std::string&           pktResId,
+                              const std::string&           msgId,
+                              const std::int64_t           now) const {
+            const auto resolveFallback = [peer = peer, pktResId, msgId, now, p = promise]() {
+                const auto stored = NtStore::instance().lookupMessageByMsgId(peer.chatType, peer.peerUid, msgId);
+                p.resolve(SendMessageResult{
+                        .msgId        = msgId,
+                        .msgSeq       = stored ? stored->msgSeq : 0,
+                        .timestamp    = stored && stored->timestamp > 0 ? stored->timestamp : now,
+                        .chatType     = peer.chatType,
+                        .peerUid      = peer.peerUid,
+                        .forwardResId = pktResId,
+                });
+            };
+
+            const auto ms2 = NtSessionBridge::instance().getService(iso, c2, "getMsgService");
+            if (ms2.IsEmpty() || v8PeerLocal.IsEmpty()) {
+                resolveFallback();
+                return;
+            }
+            const std::array     ids      = {msgId};
+            v8::Local<v8::Value> qArgs[2] = {
+                    v8PeerLocal,
+                    MakeV8StringArray(iso, c2, ids),
+            };
+            const auto qRes = CallMethod(c2, ms2, "getMsgsByMsgId", qArgs);
+            if (!qRes) {
+                resolveFallback();
+                return;
+            }
+            AttachV8PromiseContinuation(
+                    iso,
+                    c2,
+                    *qRes,
+                    [iso = iso, peer = peer, pktResId, msgId, resolveFallback, p = promise](
+                            const v8::Local<v8::Context> c3, const v8::Local<v8::Value> qv) {
+                        if (CheckNtCallResult(iso, c3, qv, "getMsgsByMsgId")) {
+                            if (const auto list = ExtractMessageRecordList(iso, c3, qv); !list.empty()) {
+                                const auto& rec   = list[0];
+                                auto        fwdId = ExtractForwardResIdFromRecord(rec);
+                                if (fwdId.empty()) {
+                                    fwdId = pktResId;
+                                }
+                                const auto finalMsgId    = !rec.msgId.empty() ? rec.msgId : msgId;
+                                const auto finalChatType = rec.chatType != 0 ? rec.chatType : peer.chatType;
+                                const auto finalPeerUid  = !rec.peerUid.empty() ? rec.peerUid : peer.peerUid;
+                                if (!fwdId.empty()) {
+                                    NtStore::instance().recordForwardResId(fwdId,
+                                                                           StoredForwardRef{
+                                                                                   .chatType    = finalChatType,
+                                                                                   .peerUid     = finalPeerUid,
+                                                                                   .rootMsgId   = finalMsgId,
+                                                                                   .parentMsgId = finalMsgId,
+                                                                                   .senderUid   = rec.senderUid,
+                                                                           });
+                                }
+                                p.resolve(SendMessageResult{
+                                        .msgId        = finalMsgId,
+                                        .msgSeq       = rec.msgSeq,
+                                        .timestamp    = rec.timestamp > 0 ? rec.timestamp : NowUnixSeconds(),
+                                        .chatType     = finalChatType,
+                                        .peerUid      = finalPeerUid,
+                                        .forwardResId = std::move(fwdId),
+                                });
+                                return;
+                            }
+                        }
+                        resolveFallback();
+                    },
+                    [resolveFallback](const std::string&) { resolveFallback(); });
+        }
+    };
+
+} // namespace
 
 auto MessageService::prepareTempChat(const std::int64_t groupId,
                                      const std::int64_t userUin,
@@ -282,9 +461,7 @@ auto MessageService::sendMessage(Peer peer, SendableMessage content) const -> As
                                             });
                                         },
                                         [iso, cancelWait, p](const std::string& errStr) mutable {
-                                            if (const auto c = iso->GetCurrentContext(); !c.IsEmpty()) {
-                                                UiTelemetrySimulator::instance().afterSelectorOrForward(iso, c);
-                                            }
+                                            UiTelemetrySimulator::instance().afterSelectorOrForwardIfCurrent(iso);
                                             const auto err = MakeError(
                                                     ErrorCategory::General, CommonErrorCode::OperationFailed, errStr);
                                             cancelWait(err);
@@ -374,221 +551,51 @@ auto MessageService::sendMessage(Peer peer, SendableMessage content) const -> As
         co_return Unexpected(preparedMediaRes.error());
     }
 
-    co_return co_await NtSessionBridge::instance().runAsync<SendMessageResult>([peer     = std::move(peer),
-                                                                                segments = std::move(segments),
-                                                                                preparedMedia =
-                                                                                        std::move(*preparedMediaRes),
-                                                                                fallbackForwardResId = std::move(
-                                                                                        fallbackForwardResId)](
-                                                                                       v8::Isolate*                 iso,
-                                                                                       const v8::Local<v8::Context> ctx,
-                                                                                       Async::Promise<SendMessageResult>
-                                                                                               p) {
-        if (const auto msgSvc = NtSessionBridge::instance().getService(iso, ctx, "getMsgService"); msgSvc.IsEmpty()) {
-            p.reject(MakeError(ErrorCategory::Plugin, CommonErrorCode::InvalidState, "MsgService unavailable"));
-            return;
-        }
+    co_return co_await NtSessionBridge::instance().runAsync<SendMessageResult>(
+            [peer                 = std::move(peer),
+             segments             = std::move(segments),
+             preparedMedia        = std::move(*preparedMediaRes),
+             fallbackForwardResId = std::move(fallbackForwardResId)](
+                    v8::Isolate* iso, const v8::Local<v8::Context> ctx, const Async::Promise<SendMessageResult>& p) {
+                if (const auto msgSvc = NtSessionBridge::instance().getService(iso, ctx, "getMsgService");
+                    msgSvc.IsEmpty()) {
+                    p.reject(MakeError(ErrorCategory::Plugin, CommonErrorCode::InvalidState, "MsgService unavailable"));
+                    return;
+                }
 
-        auto packets = Codec::CompileOutboundPackets(iso, ctx, peer, segments, preparedMedia.get());
-        if (!packets) {
-            p.reject(packets.error());
-            return;
-        }
-        if (packets->empty()) {
-            p.reject(MakeError(
-                    ErrorCategory::General, CommonErrorCode::InvalidArgument, "message compiled to 0 elements"));
-            return;
-        }
+                const auto packets = Codec::CompileOutboundPackets(iso, ctx, peer, segments, preparedMedia.get());
+                if (!packets) {
+                    p.reject(packets.error());
+                    return;
+                }
+                if (packets->empty()) {
+                    p.reject(MakeError(ErrorCategory::General,
+                                       CommonErrorCode::InvalidArgument,
+                                       "message compiled to 0 elements"));
+                    return;
+                }
 
-        UiTelemetrySimulator::instance().beforeSendMessage(iso, ctx, peer.chatType, peer.peerUid);
+                UiTelemetrySimulator::instance().beforeSendMessage(iso, ctx, peer.chatType, peer.peerUid);
 
-        const auto v8Peer  = MakeV8Peer(iso, ctx, peer);
-        const auto attrMap = v8::Map::New(iso);
-
-        auto idxPtr         = std::make_shared<std::size_t>(0);
-        auto globalPkts     = std::make_shared<std::vector<v8::Global<v8::Array>>>();
-        auto packetFwdResId = std::make_shared<std::vector<std::string>>();
-        globalPkts->reserve(packets->size());
-        packetFwdResId->reserve(packets->size());
-        for (const auto& arr: *packets) {
-            auto pktResId = ExtractForwardResIdFromV8Packet(iso, ctx, arr);
-            if (pktResId.empty() && packets->size() == 1) {
-                pktResId = fallbackForwardResId;
-            }
-            packetFwdResId->push_back(std::move(pktResId));
-            globalPkts->emplace_back(iso, arr);
-        }
-        auto v8PeerGlobal  = std::make_shared<v8::Global<v8::Object>>(iso, v8Peer);
-        auto attrMapGlobal = std::make_shared<v8::Global<v8::Map>>(iso, attrMap);
-
-        auto sendNext         = std::make_shared<std::function<void()>>();
-        auto releaseJsHandles = [globalPkts, v8PeerGlobal, attrMapGlobal, sendNext]() noexcept {
-            globalPkts->clear();
-            v8PeerGlobal->Reset();
-            attrMapGlobal->Reset();
-            *sendNext = nullptr;
-        };
-        *sendNext = [iso,
-                     peer,
-                     idxPtr,
-                     globalPkts,
-                     packetFwdResId,
-                     v8PeerGlobal,
-                     attrMapGlobal,
-                     sendNext,
-                     releaseJsHandles,
-                     p]() mutable {
-            const auto c      = iso->GetCurrentContext();
-            const auto msgSvc = NtSessionBridge::instance().getService(iso, c, "getMsgService");
-            if (msgSvc.IsEmpty()) {
-                releaseJsHandles();
-                p.reject(MakeError(ErrorCategory::Plugin, CommonErrorCode::InvalidState, "MsgService lost"));
-                return;
-            }
-            const auto curIdx   = *idxPtr;
-            const auto msgIdRes = GenerateMsgId(iso, c, msgSvc, peer.chatType);
-            if (!msgIdRes) {
-                releaseJsHandles();
-                p.reject(msgIdRes.error());
-                return;
-            }
-            const auto&          msgId    = *msgIdRes;
-            const auto           pktResId = (*packetFwdResId)[curIdx];
-            v8::Local<v8::Value> args[4]  = {
-                    V8Str(iso, msgId),
-                    v8PeerGlobal->Get(iso),
-                    (*globalPkts)[curIdx].Get(iso),
-                    attrMapGlobal->Get(iso),
-            };
-            auto callRes = CallMethod(c, msgSvc, "sendMsg", args);
-            if (!callRes) {
-                releaseJsHandles();
-                p.reject(callRes.error());
-                return;
-            }
-            AttachV8PromiseContinuation(
-                    iso,
-                    c,
-                    *callRes,
-                    [iso, peer, pktResId, msgId, idxPtr, globalPkts, v8PeerGlobal, sendNext, releaseJsHandles, p](
-                            const v8::Local<v8::Context> c2, const v8::Local<v8::Value> v) mutable {
-                        if (auto ok = CheckNtCallResult(iso, c2, v, "sendMsg"); !ok) {
-                            releaseJsHandles();
-                            p.reject(ok.error());
-                            return;
-                        }
-
-                        std::int64_t groupId = 0;
-                        if (peer.chatType == 2) {
-                            (void) IsPositiveNumericId(peer.peerUid, &groupId);
-                        }
-                        const auto self = NtStore::instance().getSelfAccount();
-                        const auto now  = NowUnixSeconds();
-                        NtStore::instance().cacheMessage(CachedMessageMeta{
-                                .chatType  = peer.chatType,
-                                .peerUid   = peer.peerUid,
-                                .groupId   = groupId,
-                                .msgId     = msgId,
-                                .senderUin = self.uin,
-                                .senderUid = self.uid,
-                                .timestamp = now,
-                        });
-                        if (!pktResId.empty()) {
-                            NtStore::instance().recordForwardResId(pktResId,
-                                                                   StoredForwardRef{
-                                                                           .chatType    = peer.chatType,
-                                                                           .peerUid     = peer.peerUid,
-                                                                           .rootMsgId   = msgId,
-                                                                           .parentMsgId = msgId,
-                                                                           .senderUid   = self.uid,
-                                                                   });
-                        }
-
-                        ++*idxPtr;
-                        if (*idxPtr < globalPkts->size()) {
-                            (*sendNext)();
-                            return;
-                        }
-                        const auto v8PeerLocal = v8PeerGlobal->Get(iso);
-                        releaseJsHandles();
-                        UiTelemetrySimulator::instance().afterSendMessage(iso, c2, peer.chatType, peer.peerUid);
-
-                        auto resolveFallback = [peer, pktResId, msgId, now, p]() mutable {
-                            const auto stored = NtStore::instance().lookupMessageByMsgId(peer.chatType, peer.peerUid, msgId);
-                            p.resolve(SendMessageResult{
-                                    .msgId        = msgId,
-                                    .msgSeq       = stored ? stored->msgSeq : 0,
-                                    .timestamp    = stored && stored->timestamp > 0 ? stored->timestamp : now,
-                                    .chatType     = peer.chatType,
-                                    .peerUid      = peer.peerUid,
-                                    .forwardResId = pktResId,
-                            });
-                        };
-
-                        const auto ms2 = NtSessionBridge::instance().getService(iso, c2, "getMsgService");
-                        if (ms2.IsEmpty()) {
-                            resolveFallback();
-                            return;
-                        }
-                        const std::array     ids      = {msgId};
-                        v8::Local<v8::Value> qArgs[2] = {
-                                v8PeerLocal,
-                                MakeV8StringArray(iso, c2, ids),
-                        };
-                        auto qRes = CallMethod(c2, ms2, "getMsgsByMsgId", qArgs);
-                        if (!qRes) {
-                            resolveFallback();
-                            return;
-                        }
-                        AttachV8PromiseContinuation(
-                                iso,
-                                c2,
-                                *qRes,
-                                [iso, peer, pktResId, msgId, resolveFallback, p](
-                                        const v8::Local<v8::Context> c3, const v8::Local<v8::Value> qv) mutable {
-                                    if (CheckNtCallResult(iso, c3, qv, "getMsgsByMsgId")) {
-                                        if (const auto list = ExtractMessageRecordList(iso, c3, qv); !list.empty()) {
-                                            const auto& rec   = list[0];
-                                            auto        fwdId = ExtractForwardResIdFromRecord(rec);
-                                            if (fwdId.empty()) {
-                                                fwdId = pktResId;
-                                            }
-                                            const auto finalMsgId    = !rec.msgId.empty() ? rec.msgId : msgId;
-                                            const auto finalChatType = rec.chatType != 0 ? rec.chatType : peer.chatType;
-                                            const auto finalPeerUid  = !rec.peerUid.empty() ? rec.peerUid : peer.peerUid;
-                                            if (!fwdId.empty()) {
-                                                NtStore::instance().recordForwardResId(
-                                                        fwdId,
-                                                        StoredForwardRef{
-                                                                .chatType    = finalChatType,
-                                                                .peerUid     = finalPeerUid,
-                                                                .rootMsgId   = finalMsgId,
-                                                                .parentMsgId = finalMsgId,
-                                                                .senderUid   = rec.senderUid,
-                                                        });
-                                            }
-                                            p.resolve(SendMessageResult{
-                                                    .msgId        = finalMsgId,
-                                                    .msgSeq       = rec.msgSeq,
-                                                    .timestamp    = rec.timestamp > 0 ? rec.timestamp : NowUnixSeconds(),
-                                                    .chatType     = finalChatType,
-                                                    .peerUid      = finalPeerUid,
-                                                    .forwardResId = std::move(fwdId),
-                                            });
-                                            return;
-                                        }
-                                    }
-                                    resolveFallback();
-                                },
-                                [resolveFallback](const std::string&) mutable { resolveFallback(); });
-                    },
-                    [releaseJsHandles, p](const std::string& err) mutable {
-                        releaseJsHandles();
-                        p.reject(MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, err));
-                    });
-        };
-        (*sendNext)();
-    });
+                Alka::ConvertCtx cx{iso, ctx};
+                const auto       state = std::make_shared<SendLoopState>();
+                state->iso             = iso;
+                state->peer            = peer;
+                state->promise         = p;
+                state->v8Peer          = Alka::Value{cx, MakeV8Peer(iso, ctx, peer)};
+                state->attrMap         = Alka::Value{cx, v8::Map::New(iso)};
+                state->packets.reserve(packets->size());
+                state->packetFwdResIds.reserve(packets->size());
+                for (const auto& arr: *packets) {
+                    auto pktResId = ExtractForwardResIdFromV8Packet(iso, ctx, arr);
+                    if (pktResId.empty() && packets->size() == 1) {
+                        pktResId = fallbackForwardResId;
+                    }
+                    state->packetFwdResIds.push_back(std::move(pktResId));
+                    state->packets.emplace_back(cx, arr);
+                }
+                state->step(ctx);
+            });
 }
 
 auto MessageService::recallMessage(Peer peer, std::string msgId) const -> Async::Future<> {

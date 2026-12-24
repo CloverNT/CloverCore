@@ -145,8 +145,7 @@ auto GuildService::getSelfProfile() const -> Async::Future<GuildSelfProfile> {
                         iso,
                         ctx,
                         *fetchRes,
-                        [iso, prof = std::move(prof), p](const v8::Local<v8::Context> c,
-                                                         const v8::Local<v8::Value>   v) mutable {
+                        [iso, prof, p](const v8::Local<v8::Context> c, const v8::Local<v8::Value> v) mutable {
                             if (const auto curTiny = NtStore::instance().getGuildSelfTinyId();
                                 !curTiny.empty() && curTiny != "0") {
                                 prof.tinyId = curTiny;
@@ -351,7 +350,7 @@ auto GuildService::getBatchUserAvatarPendantUrls(std::vector<std::string> tinyId
                     return;
                 }
                 v8::Local<v8::Value> args[1]  = {MakeV8StringArray(iso, ctx, tinyIds)};
-                const auto           parseMap = [&](const v8::Local<v8::Context> c, const v8::Local<v8::Value> val) {
+                const auto           parseMap = [iso](const v8::Local<v8::Context> c, const v8::Local<v8::Value> val) {
                     std::map<std::string, std::string> m;
                     auto                               src = val;
                     if (val->IsObject() && !val->IsMap()) {

@@ -5,6 +5,7 @@
 #include <CloverNT/API/Utils/FixedString.hpp>
 #include <CloverNT/Core/Platform/V8NodeHeaders.hpp>
 
+#include <Alka/Js/Value.hpp>
 #include <Alka/Runtime/Dispatcher.hpp>
 
 #include <array>
@@ -22,6 +23,8 @@
 #include <vector>
 
 namespace CloverNT::Core::Nt {
+
+class NtSubsystem;
 
 [[nodiscard]] auto V8Str(v8::Isolate* isolate, std::string_view text) -> v8::Local<v8::String>;
 [[nodiscard]] auto ToUtf8(v8::Isolate* isolate, v8::Local<v8::Value> val) -> std::string;
@@ -109,6 +112,9 @@ struct NtCallOptions {
                                      std::string_view       opName,
                                      const NtResultPolicy&  policy = {}) -> Expected<void>;
 
+// Note: onRejected/onTimeout may run off the JS thread during session teardown or dispatcher shutdown, and all three
+// callbacks (onFulfilled, onRejected, onTimeout) may have their captures/destructors run off the JS thread; guard any
+// V8 access and avoid raw v8::Global or JS-thread-only destructors in all three callbacks.
 void AttachV8PromiseContinuation(v8::Isolate*                                                      isolate,
                                  v8::Local<v8::Context>                                            ctx,
                                  v8::Local<v8::Value>                                              maybePromise,
@@ -137,7 +143,7 @@ struct CachedBaseProfile {
 
 class NtSessionBridge {
 public:
-    NtSessionBridge() = default;
+    explicit NtSessionBridge(NtSubsystem* owner = nullptr);
     ~NtSessionBridge() noexcept;
 
     NtSessionBridge(const NtSessionBridge&)            = delete;
@@ -162,6 +168,7 @@ public:
         return mIsolate.load(std::memory_order_acquire);
     }
 
+    [[nodiscard]] auto context(v8::Isolate* isolate) const -> v8::Local<v8::Context>;
     [[nodiscard]] auto wrapperExports(v8::Isolate* isolate) const -> v8::Local<v8::Object>;
     [[nodiscard]] auto wrapperUtil(v8::Isolate* isolate, v8::Local<v8::Context> ctx) const -> v8::Local<v8::Object>;
     [[nodiscard]] auto engine(v8::Isolate* isolate) const -> v8::Local<v8::Object>;
@@ -187,23 +194,38 @@ public:
 
     template <class T, class Fn>
     [[nodiscard]] auto runAsync(Fn&& fn) -> Async::Future<T> {
-        auto       promise = std::make_shared<Async::Promise<T>>();
-        auto       future  = promise->future();
-        const bool posted = executeOnJsThread([promise, fn = std::forward<Fn>(fn)](v8::Isolate*           iso,
-                                                                                   v8::Local<v8::Context> ctx) mutable {
+        struct RunAsyncState {
+            Async::Promise<T> promise;
+            bool              entered{false};
+
+            ~RunAsyncState() noexcept {
+                if (!entered) {
+                    try {
+                        promise.reject(MakeError(
+                                ErrorCategory::Plugin, CommonErrorCode::InvalidState, "QQNT session stopped"));
+                    } catch (...) {}
+                }
+            }
+        };
+        const auto state  = std::make_shared<RunAsyncState>();
+        auto       future = state->promise.future();
+        const bool posted = executeOnJsThread([state, fn = std::forward<Fn>(fn)](v8::Isolate*           iso,
+                                                                                 v8::Local<v8::Context> ctx) mutable {
+            state->entered = true;
             try {
-                fn(iso, ctx, *promise);
+                fn(iso, ctx, state->promise);
             } catch (const ErrorException& ex) {
-                promise->reject(ex.error());
+                state->promise.reject(ex.error());
             } catch (const std::exception& ex) {
-                promise->reject(MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, ex.what()));
+                state->promise.reject(MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, ex.what()));
             } catch (...) {
-                promise->reject(MakeError(
+                state->promise.reject(MakeError(
                         ErrorCategory::General, CommonErrorCode::OperationFailed, "NT async operation faulted"));
             }
         });
         if (!posted) {
-            promise->reject(
+            state->entered = true;
+            state->promise.reject(
                     MakeError(ErrorCategory::Plugin, CommonErrorCode::InvalidState, "JS/NT runtime is not attached"));
         }
         return future;
@@ -215,8 +237,20 @@ public:
     void               untrackPromiseContinuation(const std::shared_ptr<PromiseContinuationState>& state);
 
 private:
+    struct CleanupCell;
+    struct CleanupHookEntry;
+
     static void onNodeCleanup(void* arg);
-    void        installCleanupHookLocked(v8::Isolate* isolate);
+    void        installCleanupHookLocked(v8::Isolate* isolate, v8::Local<v8::Context> ctx);
+    void        removeCleanupHookOnJsThread() noexcept;
+    void        attachIsolateLocked(v8::Isolate* isolate, v8::Local<v8::Context> ctx);
+    bool        storeHandleLocked(v8::Isolate*           isolate,
+                                  v8::Local<v8::Context> ctx,
+                                  Alka::Value&           slot,
+                                  v8::Local<v8::Value>   val,
+                                  Alka::Value&           previous);
+    bool storeHandle(v8::Isolate* isolate, v8::Local<v8::Context> ctx, Alka::Value& slot, v8::Local<v8::Value> val);
+    [[nodiscard]] auto loadObject(v8::Isolate* isolate, const Alka::Value& slot) const -> v8::Local<v8::Object>;
 
     void startHeadlessLoginFlow(v8::Isolate* isolate, v8::Local<v8::Context> ctx, const std::string& qqVer);
     void bootstrapHeadlessSession(v8::Isolate*           isolate,
@@ -229,29 +263,36 @@ private:
                                        v8::Local<v8::Object>  sessObj,
                                        const std::string&     uid,
                                        const std::string&     qqVer);
-    void disposeLoginAfterSessionReady(v8::Isolate* isolate, v8::Local<v8::Context> ctx) noexcept;
+    static void disposeLoginHandles(v8::Isolate*           isolate,
+                                    v8::Local<v8::Context> ctx,
+                                    const Alka::Value&     loginSvcHandle,
+                                    const Alka::Value&     listenerHandle) noexcept;
+    void        disposeLoginAfterSessionReady(v8::Isolate* isolate, v8::Local<v8::Context> ctx) noexcept;
 
-    mutable std::mutex                      mMutex;
-    std::atomic<v8::Isolate*>               mIsolate{nullptr};
-    v8::Isolate*                            mCleanupHookIsolate{nullptr};
-    std::atomic<bool>                       mSessionBootstrapping{false};
-    std::atomic<bool>                       mSessionReady{false};
-    std::atomic<bool>                       mReadyPublished{false};
-    std::atomic<bool>                       mLoginConnected{false};
+    NtSubsystem*                                                  mOwner{nullptr};
+    mutable std::mutex                                            mMutex;
+    std::shared_ptr<CleanupCell>                                  mCleanupCell;
+    std::atomic<v8::Isolate*>                                     mIsolate{nullptr};
+    CleanupHookEntry*                                             mCleanupHookEntry{nullptr};
+    v8::Isolate*                                                  mDisposeHookIsolate{nullptr};
+    std::atomic<bool>                                             mSessionBootstrapping{false};
+    std::atomic<bool>                                             mSessionReady{false};
+    std::atomic<bool>                                             mReadyPublished{false};
+    std::atomic<bool>                                             mLoginConnected{false};
     Alka::Dispatcher                                              mDispatcher;
     std::unordered_set<std::shared_ptr<PromiseContinuationState>> mPendingPromiseConts;
 
-    v8::Global<v8::Context> mContext;
-    v8::Global<v8::Object>  mWrapperExports;
-    v8::Global<v8::Object>  mEngine;
-    v8::Global<v8::Object>  mStartupSession;
-    v8::Global<v8::Object>  mLoginService;
-    v8::Global<v8::Value>   mLoginListener;
-    v8::Global<v8::Object>  mSession;
-    v8::Global<v8::Object>  mSessionGpro;
-    v8::Global<v8::Object>  mO3Service;
-    std::string             mNtSessionId;
-    std::string             mGproSessionId;
+    Alka::Value mContext;
+    Alka::Value mWrapperExports;
+    Alka::Value mEngine;
+    Alka::Value mStartupSession;
+    Alka::Value mLoginService;
+    Alka::Value mLoginListener;
+    Alka::Value mSession;
+    Alka::Value mSessionGpro;
+    Alka::Value mO3Service;
+    std::string mNtSessionId;
+    std::string mGproSessionId;
 };
 
 [[nodiscard]] auto StartHeadlessSession() -> Expected<void>;
