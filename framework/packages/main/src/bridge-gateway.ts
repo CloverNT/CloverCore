@@ -27,9 +27,16 @@ export function installBridgeGateway(
     const router = externalRouter ?? createBridgeStreamRouter(binding);
     const subOwner = new Map<number, WebContents>();
     const wcSubs = new Map<number, Set<number>>();
-    const hookedWebContents = new WeakSet<WebContents>();
+    const wcLifecycleCleanups = new Map<number, () => void>();
 
-    const cleanupWebContents = (wcId: number): void => {
+    const cleanupWebContents = (wcId: number, detachLifecycle = false): void => {
+        if (detachLifecycle) {
+            const detach = wcLifecycleCleanups.get(wcId);
+            if (detach) {
+                wcLifecycleCleanups.delete(wcId);
+                detach();
+            }
+        }
         const subs = wcSubs.get(wcId);
         if (!subs) {
             return;
@@ -39,6 +46,41 @@ export function installBridgeGateway(
             subOwner.delete(subId);
             router.unsubscribe(subId);
         }
+    };
+
+    const ensureWebContentsLifecycleHook = (sender: WebContents): void => {
+        const senderId = sender.id;
+        if (wcLifecycleCleanups.has(senderId)) {
+            return;
+        }
+        const onDestroyed = (): void => cleanupWebContents(senderId, true);
+        const onDidStartNavigation = (
+            _event: unknown,
+            _url: string,
+            isInPlace: boolean,
+            isMainFrame: boolean,
+        ): void => {
+            if (isMainFrame && !isInPlace) {
+                cleanupWebContents(senderId);
+            }
+        };
+        const onRenderProcessGone = (): void => cleanupWebContents(senderId);
+
+        const emitter = sender as unknown as {
+            once?: (event: string, listener: (...args: any[]) => void) => void;
+            on?: (event: string, listener: (...args: any[]) => void) => void;
+            removeListener?: (event: string, listener: (...args: any[]) => void) => void;
+        };
+
+        emitter.once?.("destroyed", onDestroyed);
+        emitter.on?.("did-start-navigation", onDidStartNavigation);
+        emitter.on?.("render-process-gone", onRenderProcessGone);
+
+        wcLifecycleCleanups.set(senderId, () => {
+            emitter.removeListener?.("destroyed", onDestroyed);
+            emitter.removeListener?.("did-start-navigation", onDidStartNavigation);
+            emitter.removeListener?.("render-process-gone", onRenderProcessGone);
+        });
     };
 
     registerHandler(Channel.BridgeInvoke, (_event, targetPlugin, name, callArgs) => {
@@ -74,7 +116,7 @@ export function installBridgeGateway(
                 return;
             }
             if (wc.isDestroyed()) {
-                cleanupWebContents(wc.id);
+                cleanupWebContents(wc.id, true);
                 return;
             }
             wc.send(Channel.BridgeStreamBatch, subId, batch);
@@ -88,11 +130,7 @@ export function installBridgeGateway(
         }
         set.add(subId);
 
-        if (!hookedWebContents.has(sender)) {
-            hookedWebContents.add(sender);
-            const senderId = sender.id;
-            sender.once("destroyed", () => cleanupWebContents(senderId));
-        }
+        ensureWebContentsLifecycleHook(sender);
 
         return subId;
     });
@@ -117,6 +155,12 @@ export function installBridgeGateway(
     });
 
     return () => {
+        for (const detach of [
+            ...wcLifecycleCleanups.values(),
+        ]) {
+            detach();
+        }
+        wcLifecycleCleanups.clear();
         for (const subId of [
             ...subOwner.keys(),
         ]) {

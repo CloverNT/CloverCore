@@ -101,7 +101,7 @@ function createPluginAbortController(): PluginAbortController {
 
 interface ActiveRendererPlugin {
     epoch: number;
-    cleanups: Array<() => unknown>;
+    cleanups: Set<() => unknown>;
     abortController: PluginAbortController;
 }
 
@@ -230,19 +230,43 @@ function trackCleanup<T extends Cleanup | CloverStyleHandle>(fn: T, boundOwner?:
         return fn;
     }
     const active = activePlugins.get(owner);
-    if (active) {
-        active.cleanups.push(fn);
-    }
-    else if (boundOwner) {
-        // Plugin already unloaded while an async task was in flight; clean up immediately.
-        try {
-            fn();
+    if (!active) {
+        if (boundOwner) {
+            // Plugin already unloaded while an async task was in flight; clean up immediately.
+            try {
+                fn();
+            }
+            catch {
+                // ignore immediate cleanup error
+            }
         }
-        catch {
-            // ignore immediate cleanup error
+        return fn;
+    }
+
+    let disposed = false;
+    const wrapped = (() => {
+        if (disposed) {
+            return;
+        }
+        disposed = true;
+        active.cleanups.delete(wrapped);
+        fn();
+    }) as T;
+
+    // Preserve extra handle properties (e.g. CloverStyleHandle.update / .element).
+    const descriptors = Object.getOwnPropertyDescriptors(fn);
+    for (const key of Reflect.ownKeys(descriptors)) {
+        if (key === "length" || key === "name" || key === "prototype") {
+            continue;
+        }
+        const desc = descriptors[key as keyof typeof descriptors];
+        if (desc) {
+            Object.defineProperty(wrapped, key, desc);
         }
     }
-    return fn;
+
+    active.cleanups.add(wrapped);
+    return wrapped;
 }
 
 const win = window as unknown as {
@@ -280,8 +304,11 @@ function createScopedUi(boundOwner?: string): CloverUiApi {
         },
         mount(container, options) {
             const handle = rawUi.mount(container, options);
-            trackCleanup(() => handle.dispose(), boundOwner);
-            return handle;
+            const trackedDispose = trackCleanup(() => handle.dispose(), boundOwner);
+            return {
+                ...handle,
+                dispose: trackedDispose,
+            };
         },
         setHost(host: CloverSettingsHost | null, options) {
             rawUi.setHost(host, options);
@@ -420,7 +447,9 @@ async function unloadRendererPlugin(name: string): Promise<void> {
     }
     activePlugins.delete(name);
     existing.abortController.abort(new Error(`Plugin '${name}' unloaded`));
-    for (const cleanup of existing.cleanups.toReversed()) {
+    const pending = [...existing.cleanups].toReversed();
+    existing.cleanups.clear();
+    for (const cleanup of pending) {
         try {
             await cleanup();
         }
@@ -444,7 +473,7 @@ async function runSingleRendererEntry(entry: RendererEntry): Promise<void> {
 
     const state: ActiveRendererPlugin = {
         epoch,
-        cleanups: [],
+        cleanups: new Set(),
         abortController: createPluginAbortController(),
     };
     activePlugins.set(entry.name, state);
@@ -467,18 +496,16 @@ async function runSingleRendererEntry(entry: RendererEntry): Promise<void> {
                 return;
             }
             active = false;
+            state.cleanups.delete(wrapped);
             return fn();
         };
-        state.cleanups.push(wrapped);
+        state.cleanups.add(wrapped);
         return () => {
             if (!active) {
                 return;
             }
             active = false;
-            const idx = state.cleanups.indexOf(wrapped);
-            if (idx >= 0) {
-                state.cleanups.splice(idx, 1);
-            }
+            state.cleanups.delete(wrapped);
         };
     };
     const pluginCtx: typeof cloverntGlobal | CloverRendererContext = entry.name === "clovernt-ui"
@@ -509,24 +536,26 @@ async function runSingleRendererEntry(entry: RendererEntry): Promise<void> {
             const prevHookOwner = currentEvaluatingOwner;
             currentEvaluatingOwner = entry.name;
             try {
+                let registeredUnload: unknown = null;
                 if (typeof candidate === "function") {
                     const ret = await (candidate as (ctx: typeof pluginCtx) => unknown)(pluginCtx);
                     if (typeof ret === "function") {
-                        state.cleanups.push(ret as () => unknown);
+                        state.cleanups.add(ret as () => unknown);
                     }
                 }
                 else if (candidate && typeof candidate === "object" && typeof (candidate as { onLoad?: unknown }).onLoad === "function") {
                     const obj = candidate as { onLoad: (ctx: typeof pluginCtx) => unknown; onUnload?: () => unknown };
                     await obj.onLoad(pluginCtx);
                     if (typeof obj.onUnload === "function") {
-                        state.cleanups.push(() => obj.onUnload!());
+                        registeredUnload = obj.onUnload;
+                        state.cleanups.add(() => obj.onUnload!());
                     }
                 }
                 else if (typeof ns.onLoad === "function") {
                     await (ns.onLoad as (ctx: typeof pluginCtx) => unknown)(pluginCtx);
                 }
-                if (typeof ns.onUnload === "function") {
-                    state.cleanups.push(() => (ns.onUnload as () => unknown)());
+                if (typeof ns.onUnload === "function" && ns.onUnload !== registeredUnload) {
+                    state.cleanups.add(() => (ns.onUnload as () => unknown)());
                 }
             }
             finally {
@@ -544,7 +573,7 @@ async function runSingleRendererEntry(entry: RendererEntry): Promise<void> {
                 const factory = (0, eval)(`(function(clovernt){\n${entry.source}\n})\n//# sourceURL=${sourceUrl}`) as (ctx: typeof pluginCtx) => unknown;
                 const ret = await factory(pluginCtx);
                 if (typeof ret === "function") {
-                    state.cleanups.push(ret as () => unknown);
+                    state.cleanups.add(ret as () => unknown);
                 }
             }
             finally {

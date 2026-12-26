@@ -37,6 +37,16 @@ function isDescendantOf(node: Node, root: ParentNode | null): boolean {
     return typeof asNode.contains !== "function" || asNode.contains(node);
 }
 
+function isElementConnected(el: HTMLElement): boolean {
+    if (typeof el.isConnected === "boolean") {
+        return el.isConnected;
+    }
+    if (typeof document !== "undefined" && document.documentElement) {
+        return document.documentElement.contains(el);
+    }
+    return el.parentElement !== null;
+}
+
 function shouldEnableStyle(info: CloverPageInfo, options?: CloverStyleOptions): boolean {
     if (options?.kinds) {
         const kinds: readonly CloverWindowKind[] = Array.isArray(options.kinds)
@@ -81,6 +91,9 @@ export function createDomHook(pageController: PageHookController): CloverDomApi 
         }
         catch {
             // isolate observer callback error
+        }
+        if (!isElementConnected(el) || !isDescendantOf(el, rule.root)) {
+            leaveElement(rule, el);
         }
     }
 
@@ -133,36 +146,21 @@ export function createDomHook(pageController: PageHookController): CloverDomApi 
         }
     }
 
-    function leaveAllRulesForElement(el: HTMLElement): void {
-        const ownerRules = trackedByElement.get(el);
-        if (!ownerRules) {
-            return;
-        }
-        for (const rule of [...ownerRules]) {
-            leaveElement(rule, el);
-        }
-    }
-
-    function isElementConnected(el: HTMLElement): boolean {
-        if (typeof el.isConnected === "boolean") {
-            return el.isConnected;
-        }
-        if (typeof document !== "undefined" && document.documentElement) {
-            return document.documentElement.contains(el);
-        }
-        return el.parentElement !== null;
-    }
-
     function sweepDisconnectedElements(): void {
         if (trackedByElement.size === 0) {
             return;
         }
-        for (const el of [
-            ...trackedByElement.keys(),
-        ]) {
-            if (!isElementConnected(el)) {
-                leaveAllRulesForElement(el);
+        const pendingLeaves: Array<[ObserveRule, HTMLElement]> = [];
+        for (const [el, ownerRules] of trackedByElement) {
+            const connected = isElementConnected(el);
+            for (const rule of ownerRules) {
+                if (!connected || !isDescendantOf(el, rule.root)) {
+                    pendingLeaves.push([rule, el]);
+                }
             }
+        }
+        for (const [rule, el] of pendingLeaves) {
+            leaveElement(rule, el);
         }
     }
 
@@ -245,6 +243,7 @@ export function createDomHook(pageController: PageHookController): CloverDomApi 
                 for (const el of [...rule.tracked].toReversed()) {
                     leaveElement(rule, el);
                 }
+                rule.root = null;
                 maybeStopObserver();
             };
         },
@@ -256,6 +255,7 @@ export function createDomHook(pageController: PageHookController): CloverDomApi 
             let styleEl: HTMLStyleElement | null = null;
             let currentCss = css;
             let unsubPage: Cleanup | null = null;
+            let waitingDomReady = false;
             let disposed = false;
 
             const syncEnabled = (info: CloverPageInfo): void => {
@@ -269,6 +269,7 @@ export function createDomHook(pageController: PageHookController): CloverDomApi 
             };
 
             const mountStyle = (): void => {
+                waitingDomReady = false;
                 if (disposed || styleEl || typeof document === "undefined") {
                     return;
                 }
@@ -288,6 +289,7 @@ export function createDomHook(pageController: PageHookController): CloverDomApi 
 
             mountStyle();
             if (!styleEl && typeof document !== "undefined" && typeof document.addEventListener === "function") {
+                waitingDomReady = true;
                 document.addEventListener("DOMContentLoaded", mountStyle, { once: true });
             }
 
@@ -300,13 +302,21 @@ export function createDomHook(pageController: PageHookController): CloverDomApi 
                     return;
                 }
                 disposed = true;
+                if (waitingDomReady && typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+                    waitingDomReady = false;
+                    document.removeEventListener("DOMContentLoaded", mountStyle);
+                }
                 unsubPage?.();
                 unsubPage = null;
                 styleEl?.remove();
                 styleEl = null;
+                currentCss = "";
             }) as CloverStyleHandle;
 
             dispose.update = (nextCss: string) => {
+                if (disposed) {
+                    return;
+                }
                 currentCss = nextCss;
                 if (styleEl) {
                     styleEl.textContent = nextCss;

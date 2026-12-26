@@ -157,6 +157,35 @@ export function createVueHook(): CloverVueApi {
 
     const componentRules: ComponentRule[] = [];
     let nextRuleId = 1;
+    let mountsSincePrune = 0;
+
+    function pruneUnmountedComponents(): void {
+        mountsSincePrune = 0;
+        for (const comp of [...liveComponents]) {
+            if (comp.isUnmounted) {
+                liveComponents.delete(comp);
+            }
+        }
+        for (const rule of componentRules) {
+            if (rule.mountedCleanups.size === 0) {
+                continue;
+            }
+            for (const [comp, cleanup] of [
+                ...rule.mountedCleanups.entries(),
+            ]) {
+                if (!comp.isUnmounted) {
+                    continue;
+                }
+                rule.mountedCleanups.delete(comp);
+                try {
+                    cleanup();
+                }
+                catch {
+                    // isolate cleanup error
+                }
+            }
+        }
+    }
 
     function wrapInstance(raw: RawVueComponentInstance): CloverVueInstance {
         const cached = wrappedInstances.get(raw);
@@ -312,7 +341,9 @@ export function createVueHook(): CloverVueApi {
         if (!markStageOnce(raw, "beforeCreate")) {
             return;
         }
-        liveComponents.add(raw);
+        if (!raw.isUnmounted) {
+            liveComponents.add(raw);
+        }
         const inst = wrapInstance(raw);
         for (const rule of componentRules) {
             if (rule.hooks.beforeCreate && matchesComponent(inst, rule.match, true)) {
@@ -333,7 +364,9 @@ export function createVueHook(): CloverVueApi {
         if (!markStageOnce(raw, "created")) {
             return;
         }
-        liveComponents.add(raw);
+        if (!raw.isUnmounted) {
+            liveComponents.add(raw);
+        }
         if (componentRules.some(r => Boolean(r.hooks.beforeRender))) {
             ensureRenderWrapped(raw);
         }
@@ -351,7 +384,14 @@ export function createVueHook(): CloverVueApi {
     }
 
     function handleMounted(raw: RawVueComponentInstance): void {
+        if (raw.isUnmounted) {
+            liveComponents.delete(raw);
+            return;
+        }
         liveComponents.add(raw);
+        if (++mountsSincePrune >= 256) {
+            pruneUnmountedComponents();
+        }
         indexInstanceElements(raw);
         if (componentRules.length === 0) {
             return;
@@ -600,6 +640,12 @@ export function createVueHook(): CloverVueApi {
         onInternal("app:init", (app: unknown) => {
             captureVueApp(app);
         });
+        onInternal("app:unmount", (app: unknown) => {
+            if (app && typeof app === "object") {
+                capturedApps.delete(app);
+                pruneUnmountedComponents();
+            }
+        });
         onInternal("component:added", (_app: unknown, _uid: unknown, _parentUid: unknown, component: unknown) => {
             if (component && typeof component === "object") {
                 handleMounted(component as RawVueComponentInstance);
@@ -834,6 +880,8 @@ export function createVueHook(): CloverVueApi {
             };
             componentRules.push(rule);
 
+            pruneUnmountedComponents();
+
             if (hooks.beforeRender) {
                 for (const comp of liveComponents) {
                     ensureRenderWrapped(comp);
@@ -919,6 +967,7 @@ export function createVueHook(): CloverVueApi {
 
         forceUpdate(match: VueComponentMatcher): number {
             ensureVueHooksInstalled();
+            pruneUnmountedComponents();
             let count = 0;
             for (const comp of [...liveComponents]) {
                 if (comp.isUnmounted) {

@@ -103,15 +103,31 @@ function matchesStoreQuery<T = unknown>(
 
 export function createStoresHook(webpack: CloverWebpackApi, vue: CloverVueApi): CloverStoresApi {
     const containers = new Set<DiContainer>();
-    const discoveredStores = new Map<object, unknown>();
+    const discoveredStoreHints = new WeakMap<object, unknown>();
+    const discoveredStoreRefs = new Set<WeakRef<object>>();
+    const storeFinalizer = typeof FinalizationRegistry === "function"
+        ? new FinalizationRegistry<WeakRef<object>>(ref => {
+                discoveredStoreRefs.delete(ref);
+            })
+        : null;
     const readySubscribers = new Set<ReadySubscriber>();
     const waiters = new Set<StoreWaiter>();
     let containerGetterFn: (() => DiContainer | undefined) | null = null;
 
-    function notifyCandidate(store: object, idHint?: unknown): void {
-        if (!discoveredStores.has(store)) {
-            discoveredStores.set(store, idHint);
+    function rememberDiscoveredStore(store: object, idHint?: unknown): void {
+        if (!discoveredStoreHints.has(store)) {
+            discoveredStoreHints.set(store, idHint);
+            const ref = new WeakRef(store);
+            discoveredStoreRefs.add(ref);
+            storeFinalizer?.register(store, ref);
         }
+        else if (idHint !== undefined && discoveredStoreHints.get(store) === undefined) {
+            discoveredStoreHints.set(store, idHint);
+        }
+    }
+
+    function notifyCandidate(store: object, idHint?: unknown): void {
+        rememberDiscoveredStore(store, idHint);
         for (const waiter of [...waiters]) {
             if (matchesStoreQuery(store, waiter.query, idHint)) {
                 waiter.cleanup();
@@ -344,7 +360,13 @@ export function createStoresHook(webpack: CloverWebpackApi, vue: CloverVueApi): 
     const api: CloverStoresApi = {
         get<T = unknown>(query: string | StoreMatcher<T>): T | undefined {
             ensureActivated();
-            for (const [store, idHint] of discoveredStores) {
+            for (const ref of [...discoveredStoreRefs]) {
+                const store = ref.deref();
+                if (!store) {
+                    discoveredStoreRefs.delete(ref);
+                    continue;
+                }
+                const idHint = discoveredStoreHints.get(store);
                 if (matchesStoreQuery(store, query, idHint)) {
                     return store;
                 }

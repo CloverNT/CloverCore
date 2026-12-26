@@ -1234,3 +1234,127 @@ void test("chat.registerMenu consumes context target one-shot and does not leak 
     offMsgMenu();
     offAvatarMenu();
 });
+
+void test("manually disposed tracked cleanups do not accumulate or re-run on unload, while preserving style handles", async () => {
+    const env = createDomSandbox("#/main/message", "MainWindow");
+    const events: string[] = [];
+    env.ctx.__testEvents = events;
+
+    await env.ctx.__cloverntLoadRendererEntries__!([
+        {
+            name: "ChurnPlugin",
+            mode: "script",
+            epoch: 1,
+            source: `
+                const style = clovernt.dom.injectStyle(".a { color: red; }", { id: "churn-style" });
+                window.__testEvents.push("mounted:" + Boolean(style.element));
+                style.update(".a { color: blue; }");
+                window.__testEvents.push("updated:" + (style.element ? style.element.textContent : ""));
+                style();
+                style.update(".a { color: green; }");
+                window.__testEvents.push("after-dispose:" + Boolean(style.element));
+
+                const offObs = clovernt.dom.observe(".churn-item", () => {
+                    return () => window.__testEvents.push("obs-leave");
+                });
+                offObs();
+
+                let rawCleanupCalls = 0;
+                const offRaw = clovernt.on("custom:tick", () => {});
+                offRaw();
+                const cancelUnload = clovernt.onUnload(() => {
+                    rawCleanupCalls++;
+                    window.__testEvents.push("manual-unload:" + rawCleanupCalls);
+                });
+                cancelUnload();
+                window.__testEvents.push("done-init");
+            `,
+        },
+    ]);
+
+    assert.equal(env.document.getElementById("clovernt-style-churn-style"), null, "style removed on manual dispose");
+    assert.deepEqual(events, [
+        "mounted:true",
+        "updated:.a { color: blue; }",
+        "after-dispose:false",
+        "done-init",
+    ]);
+
+    await env.ctx.__cloverntApplyRendererUpdate__!({ action: "unload", name: "ChurnPlugin" });
+    assert.deepEqual(events, [
+        "mounted:true",
+        "updated:.a { color: blue; }",
+        "after-dispose:false",
+        "done-init",
+    ], "already-disposed handles and cancelled onUnload callbacks do not re-run on unload");
+});
+
+void test("dom.observe leaves elements moved outside a custom root and vue prunes unmounted components on app:unmount", () => {
+    const env = createDomSandbox("#/main/message", "MainWindow");
+    const { dom, vue } = env.ctx.clovernt;
+
+    const customRoot = new env.FakeHTMLElement("section");
+    const otherHost = new env.FakeHTMLElement("section");
+    env.document.body.append(customRoot);
+    env.document.body.append(otherHost);
+
+    const log: string[] = [];
+    const offObs = dom.observe(
+        ".scoped-node",
+        el => {
+            log.push(`enter:${el.id}`);
+            return () => log.push(`leave:${el.id}`);
+        },
+        { root: customRoot as unknown as ParentNode },
+    );
+
+    const node = new env.FakeHTMLElement("div");
+    node.id = "n1";
+    node.className = "scoped-node";
+    customRoot.append(node);
+    assert.deepEqual(log, ["enter:n1"]);
+
+    node.remove();
+    otherHost.append(node);
+    assert.deepEqual(log, ["enter:n1", "leave:n1"], "moving node outside custom root invokes cleanup");
+    offObs();
+
+    const vueEvents: string[] = [];
+    const offVue = vue.onComponent(
+        { name: "OrphanComp" },
+        {
+            mounted(inst) {
+                vueEvents.push(`mounted:${inst.uid}`);
+                return () => vueEvents.push(`cleanup:${inst.uid}`);
+            },
+        },
+    );
+
+    const fakeCompEl = new env.FakeHTMLElement("div");
+    env.document.body.append(fakeCompEl);
+    const orphanComp = {
+        uid: 99,
+        type: { name: "OrphanComp" },
+        props: {},
+        setupState: {},
+        vnode: { el: fakeCompEl },
+        subTree: { el: fakeCompEl },
+        isUnmounted: false,
+    };
+    const fakeApp = {
+        version: "3.4.21",
+        _instance: orphanComp,
+        mixin() {},
+        provide() {},
+    };
+    env.ctx.__VUE_DEVTOOLS_GLOBAL_HOOK__!.emit("app:init", fakeApp, "3.4.21");
+    assert.deepEqual(vueEvents, ["mounted:99"]);
+
+    // Simulate unmount where mixin unmounted hook did not fire (pre-existing walked component).
+    orphanComp.isUnmounted = true;
+    env.ctx.__VUE_DEVTOOLS_GLOBAL_HOOK__!.emit("app:unmount", fakeApp);
+    assert.deepEqual(vueEvents, ["mounted:99", "cleanup:99"], "app:unmount prunes unmounted components and runs mounted cleanups");
+    assert.equal(vue.forceUpdate({ name: "OrphanComp" }), 0);
+
+    offVue();
+});

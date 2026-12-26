@@ -519,3 +519,63 @@ void test("ipc.onPush mutates or cancels outgoing NTKernel push events", () => {
     assert.equal(wc.sent.length, 3, "owner cleanup removed push listener");
     offPush();
 });
+
+void test("nt-ipc clears pending response records when WebContents is destroyed or last onResponse hook unloads", () => {
+    const wc = createMockWebContents(91);
+    mockElectron.allContents.push(wc);
+    mockElectron.app.emit("web-contents-created", {}, wc);
+
+    const api = hooksMain.createScopedIpcApi("PluginPendingCleanup");
+    let responseCalls = 0;
+    const off = api.intercept("nodeIKernelMsgService/getTemp", {
+        onResponse(res) {
+            responseCalls++;
+            return { ...(res as Record<string, unknown>), patched: true };
+        },
+    });
+
+    // Request recorded in pendingCalls; WebContents destroyed before response arrives.
+    mockElectron.ipcMain.emit(
+        "IPC_UP_91",
+        { sender: wc },
+        { type: "request", callbackId: "cb-destroyed", eventName: "ns-ntApi-91" },
+        [
+            { cmdName: "nodeIKernelMsgService/getTemp", payload: [] },
+        ],
+    );
+    wc.destroy();
+
+    // Even if a stale response were sent later on a live mock, pending entry was purged on destroy.
+    (wc as unknown as { destroyed: boolean }).destroyed = false;
+    wc.send(
+        "IPC_DOWN_91",
+        { type: "response", callbackId: "cb-destroyed", eventName: "ns-ntApi-91" },
+        { ok: true },
+    );
+    assert.equal(responseCalls, 0, "destroyed WebContents pending call was evicted");
+
+    // Request recorded in pendingCalls, then last onResponse rule removed before response arrives.
+    mockElectron.ipcMain.emit(
+        "IPC_UP_91",
+        { sender: wc },
+        { type: "request", callbackId: "cb-unloaded", eventName: "ns-ntApi-91" },
+        [
+            { cmdName: "nodeIKernelMsgService/getTemp", payload: [] },
+        ],
+    );
+    off();
+    // Registering a new rule later must not replay stale pending calls from before unload.
+    const off2 = api.intercept("nodeIKernelMsgService/getTemp", {
+        onResponse(res) {
+            responseCalls++;
+            return res;
+        },
+    });
+    wc.send(
+        "IPC_DOWN_91",
+        { type: "response", callbackId: "cb-unloaded", eventName: "ns-ntApi-91" },
+        { ok: true },
+    );
+    assert.equal(responseCalls, 0, "pending call map cleared when last onResponse rule was removed");
+    off2();
+});

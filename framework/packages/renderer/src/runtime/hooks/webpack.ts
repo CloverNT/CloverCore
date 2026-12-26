@@ -94,6 +94,7 @@ export interface WebpackHookController {
 }
 
 const DIAGNOSTIC_TIMEOUT_MS = 15_000;
+const MAX_FACTORY_SOURCE_CACHE = 512;
 
 function findPropertyDescriptorInChain(
     obj: object,
@@ -184,6 +185,8 @@ export function createWebpackHook(onDiagnostic?: (message: string) => void): Web
         const key = String(moduleId);
         const cached = factorySourceCache.get(key);
         if (cached !== undefined) {
+            factorySourceCache.delete(key);
+            factorySourceCache.set(key, cached);
             return cached;
         }
         const raw = rawFactories.get(key) ?? webpackReq?.m?.[moduleId];
@@ -192,6 +195,13 @@ export function createWebpackHook(onDiagnostic?: (message: string) => void): Web
         }
         const src = Function.prototype.toString.call(raw);
         factorySourceCache.set(key, src);
+        while (factorySourceCache.size > MAX_FACTORY_SOURCE_CACHE) {
+            const oldestKey = factorySourceCache.keys().next().value;
+            if (oldestKey === undefined) {
+                break;
+            }
+            factorySourceCache.delete(oldestKey);
+        }
         return src;
     }
 
@@ -1085,6 +1095,8 @@ export function createWebpackHook(onDiagnostic?: (message: string) => void): Web
                     exportPatchEpoch++;
                 }
                 for (const slot of trackedExportSlots) {
+                    slot.cacheRaw = undefined;
+                    slot.cachePatched = undefined;
                     slot.cacheRuleStamp = 0;
                 }
             };

@@ -119,6 +119,23 @@ function sweepExpiredCalls(now: number): void {
     }
 }
 
+function clearPendingCallsForWebContents(webContentsId: number): void {
+    for (const [key, entry] of pendingCalls) {
+        if (entry.webContentsId === webContentsId) {
+            pendingCalls.delete(key);
+        }
+    }
+}
+
+function maybeClearOrphanedPendingCalls(): void {
+    if (pendingCalls.size === 0) {
+        return;
+    }
+    if (!interceptRules.some(rule => Boolean(rule.hooks.onResponse))) {
+        pendingCalls.clear();
+    }
+}
+
 function insertSorted<T extends { priority: number; seq: number }>(list: T[], item: T): void {
     let idx = list.findIndex(existing => item.priority < existing.priority || item.priority === existing.priority && item.seq < existing.seq);
     if (idx < 0) {
@@ -488,6 +505,13 @@ function patchWebContentsSend(contents: WebContents): void {
     const origSend = contents.send.bind(contents);
     rawSendByContents.set(contents, origSend);
 
+    if (typeof contents.once === "function") {
+        const contentsId = typeof contents.id === "number"
+            ? contents.id
+            : 0;
+        contents.once("destroyed", () => clearPendingCallsForWebContents(contentsId));
+    }
+
     contents.send = ((channel: string, ...sendArgs: unknown[]) => {
         if (interceptRules.length === 0 && pushRules.length === 0) {
             origSend(channel, ...sendArgs);
@@ -772,6 +796,7 @@ export function clearNtIpcOwner(ownerKey: string): void {
             pushRules.splice(i, 1);
         }
     }
+    maybeClearOrphanedPendingCalls();
 }
 
 export function createScopedIpcApi(
@@ -816,6 +841,7 @@ export function createScopedIpcApi(
                 if (idx >= 0) {
                     interceptRules.splice(idx, 1);
                 }
+                maybeClearOrphanedPendingCalls();
             };
             if (registerCleanup && !registerCleanup(cleanup)) {
                 cleanup();

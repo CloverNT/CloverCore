@@ -347,3 +347,93 @@ void test("installBridgeGateway and createPluginBridgeApi support call, 0-unpack
 
     disposeGateway();
 });
+
+void test("installBridgeGateway cleans up stream subscriptions on main-frame reload and render-process-gone but preserves SPA in-place navigation", () => {
+    const handlers = new Map<string, GatewayHandler>();
+    const unsubscribedIds: number[] = [];
+    let nextSubId = 200;
+
+    const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
+    const mockWc = {
+        id: 88,
+        isDestroyed: () => false,
+        once(ev: string, fn: (...args: unknown[]) => void) {
+            const wrapped = (...args: unknown[]): void => {
+                mockWc.removeListener(ev, wrapped);
+                fn(...args);
+            };
+            mockWc.on(ev, wrapped);
+        },
+        on(ev: string, fn: (...args: unknown[]) => void) {
+            let set = listeners.get(ev);
+            if (!set) {
+                set = new Set();
+                listeners.set(ev, set);
+            }
+            set.add(fn);
+        },
+        removeListener(ev: string, fn: (...args: unknown[]) => void) {
+            listeners.get(ev)?.delete(fn);
+        },
+        emit(ev: string, ...args: unknown[]) {
+            const set = listeners.get(ev);
+            if (!set) {
+                return;
+            }
+            for (const fn of [...set]) {
+                fn(...args);
+            }
+        },
+        send() {},
+    };
+
+    const mockBinding: BridgeBinding = {
+        setBridgeStreamSink() {},
+        async bridgeInvoke() {
+            return null;
+        },
+        async bridgeInvokeWire() {
+            return new Uint8Array();
+        },
+        bridgeSubscribe() {
+            return ++nextSubId;
+        },
+        bridgeUnsubscribe(subId: number) {
+            unsubscribedIds.push(subId);
+            return true;
+        },
+    };
+
+    const disposeGateway = installBridgeGateway(
+        mockBinding,
+        ((ch: string, h: GatewayHandler) => {
+            handlers.set(ch, h);
+        }) as Parameters<BridgeWireEntry["installBridgeGateway"]>[1],
+    );
+
+    const subscribe = handlers.get(Channel.BridgeSubscribe)!;
+    const sub1 = subscribe({ sender: mockWc }, "PluginA", "stream1");
+    assert.equal(sub1, 201);
+
+    // In-place hash/SPA navigation must keep the subscription active.
+    mockWc.emit("did-start-navigation", {}, "app://./index.html#/main/contact", true, true);
+    assert.deepEqual(unsubscribedIds, []);
+
+    // Sub-frame navigation must also keep the subscription active.
+    mockWc.emit("did-start-navigation", {}, "https://example.com", false, false);
+    assert.deepEqual(unsubscribedIds, []);
+
+    // Full main-frame reload must unsubscribe stale streams.
+    mockWc.emit("did-start-navigation", {}, "app://./index.html#/main/message", false, true);
+    assert.deepEqual(unsubscribedIds, [201]);
+
+    // After reload, new subscriptions re-attach and clean up on render-process-gone.
+    const sub2 = subscribe({ sender: mockWc }, "PluginA", "stream1");
+    assert.equal(sub2, 202);
+    mockWc.emit("render-process-gone", {}, { reason: "crashed" });
+    assert.deepEqual(unsubscribedIds, [201, 202]);
+
+    disposeGateway();
+    assert.equal(listeners.get("did-start-navigation")?.size ?? 0, 0, "gateway dispose detaches navigation listener");
+    assert.equal(listeners.get("render-process-gone")?.size ?? 0, 0, "gateway dispose detaches crash listener");
+});
