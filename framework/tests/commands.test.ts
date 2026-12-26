@@ -22,6 +22,8 @@ interface MockNode {
     customPrefixes: string[];
     priority: number;
     hidden: boolean;
+    requireMention: boolean;
+    replyOnError?: boolean;
     guards: Array<(...args: any[]) => unknown>;
     overloads: CommandOverloadInput[];
     subcommands: MockNode[];
@@ -68,6 +70,8 @@ function createMockNativeCommands() {
                 customPrefixes: [],
                 priority: 0,
                 hidden: false,
+                requireMention: false,
+                replyOnError: undefined,
                 guards: [],
                 overloads: [],
                 subcommands: [],
@@ -151,6 +155,18 @@ function createMockNativeCommands() {
                 node.hidden = hidden;
             }
         },
+        setRequireMention(nodeId, requireMention) {
+            const node = nodes.get(nodeId);
+            if (node) {
+                node.requireMention = requireMention;
+            }
+        },
+        setReplyOnError(nodeId, replyOnError) {
+            const node = nodes.get(nodeId);
+            if (node) {
+                node.replyOnError = replyOnError;
+            }
+        },
         setGuard(nodeId, guard) {
             nodes.get(nodeId)?.guards.push(guard);
         },
@@ -173,6 +189,8 @@ function createMockNativeCommands() {
                 customPrefixes: [],
                 priority: 0,
                 hidden: parent.hidden,
+                requireMention: parent.requireMention,
+                replyOnError: parent.replyOnError,
                 guards: [...parent.guards],
                 overloads: [],
                 subcommands: [],
@@ -196,6 +214,30 @@ function createMockNativeCommands() {
             return parent
                 ? `Demo:${parent.name} ${node.name}`
                 : `Demo:${node.name}`;
+        },
+        getMeta(nodeId) {
+            const r = nodes.get(nodeId);
+            if (!r) {
+                return;
+            }
+            return {
+                name: r.name,
+                pluginName: "Demo",
+                qualifiedName: `Demo:${r.name}`,
+                description: r.description,
+                aliases: r.aliases,
+                scopes: r.scopes,
+                minRole: r.role,
+                permission: r.permission,
+                prefixMode: r.prefixMode,
+                customPrefixes: r.customPrefixes,
+                priority: r.priority,
+                hidden: r.hidden,
+                requireMention: r.requireMention,
+                replyOnError: r.replyOnError,
+                overloads: [],
+                subcommands: [],
+            };
         },
         registerSoftEnum(name, initialValues = []) {
             softEnums.set(name, [...initialValues]);
@@ -292,9 +334,17 @@ function createMockNativeCommands() {
                 customPrefixes: r.customPrefixes,
                 priority: r.priority,
                 hidden: r.hidden,
+                requireMention: r.requireMention,
+                replyOnError: r.replyOnError,
                 overloads: [],
                 subcommands: [],
             }));
+        },
+        find(nameOrQualified) {
+            const r = roots.find(n => n.name === nameOrQualified || `Demo:${n.name}` === nameOrQualified);
+            return r
+                ? native.getMeta(r.id)
+                : undefined;
         },
         config() {
             return currentConfig;
@@ -464,4 +514,15 @@ void test("createCommandsFacade wires schemas, defaults, flags, custom parsers, 
     assert.equal(res.ok, true);
     assert.equal(res.plainText, "exec:/status");
     assert.equal(commands.complete("/st")[0].value, "/stcomplete");
+
+    const quietCmd = commands.command("quiet", "Silent mention-only command")
+        .requireMention()
+        .silentOnError()
+        .execute(() => {});
+    const quietMeta = quietCmd.meta();
+    assert.ok(quietMeta);
+    assert.equal(quietMeta.requireMention, true);
+    assert.equal(quietMeta.replyOnError, false);
+    assert.equal(commands.find("quiet")?.qualifiedName, "Demo:quiet");
+    assert.equal(commands.find("nonexistent"), undefined);
 });

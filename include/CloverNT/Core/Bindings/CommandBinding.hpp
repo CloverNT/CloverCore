@@ -64,6 +64,8 @@ struct CommandMetaDto {
     std::vector<std::string>            customPrefixes;
     std::int32_t                        priority{0};
     bool                                hidden{false};
+    bool                                requireMention{false};
+    std::optional<bool>                 replyOnError;
     std::vector<CommandOverloadMetaDto> overloads;
     JsAny                               subcommands;
 };
@@ -84,6 +86,7 @@ struct CommandOriginInputDto {
     std::optional<std::string>                     selfUid;
     std::optional<std::string>                     msgId;
     std::optional<std::int64_t>                    msgSeq;
+    std::optional<std::int64_t>                    timestamp;
     std::optional<std::string>                     sourcePlugin;
     std::optional<Nt::QuotedMessage>               quote;
     std::optional<std::vector<Nt::MessageSegment>> quotedSegments;
@@ -187,12 +190,15 @@ public:
     void               setCustomPrefixes(double nodeId, std::vector<std::string> prefixes);
     void               setPriority(double nodeId, std::int32_t priority);
     void               setHidden(double nodeId, bool hidden);
+    void               setRequireMention(double nodeId, bool requireMention);
+    void               setReplyOnError(double nodeId, std::optional<bool> replyOnError);
     void               setGuard(double nodeId, JsEventCallback guardFn);
     [[nodiscard]] auto createSubcommand(double                     parentId,
                                         std::string                name,
                                         std::optional<std::string> description = std::nullopt) -> double;
     void               addOverload(double nodeId, CommandOverloadInputDto spec);
     [[nodiscard]] auto getQualifiedName(double nodeId) const -> std::string;
+    [[nodiscard]] auto getMeta(const Alka::CallInfo& call, double nodeId) const -> std::optional<CommandMetaDto>;
 
     void registerSoftEnum(std::string name, std::optional<std::vector<std::string>> initialValues = std::nullopt);
     void setSoftEnum(std::string name, std::vector<std::string> values);
@@ -222,6 +228,11 @@ public:
     [[nodiscard]] auto list(const Alka::CallInfo&                call,
                             std::optional<CommandOriginInputDto> filterOrigin = std::nullopt) const
             -> std::vector<CommandMetaDto>;
+
+    [[nodiscard]] auto find(const Alka::CallInfo&                call,
+                            std::string                          nameOrQualified,
+                            std::optional<CommandOriginInputDto> filterOrigin = std::nullopt) const
+            -> std::optional<CommandMetaDto>;
 
     [[nodiscard]] auto config() const -> CommandConfigDto;
     void               setConfig(CommandConfigDto cfg, std::optional<bool> persist = std::nullopt);
@@ -300,6 +311,8 @@ struct Alka::Bind<CloverNT::Core::Bindings::CommandMetaDto>
                                                   Alka::prop<&T::customPrefixes>(readonly),
                                                   Alka::prop<&T::priority>(readonly),
                                                   Alka::prop<&T::hidden>(readonly),
+                                                  Alka::prop<&T::requireMention>(readonly),
+                                                  Alka::prop<&T::replyOnError>(readonly),
                                                   Alka::prop<&T::overloads>(readonly),
                                                   Alka::prop<&T::subcommands>(readonly));
 };
@@ -324,6 +337,7 @@ struct Alka::Bind<CloverNT::Core::Bindings::CommandOriginInputDto>
                                                   Alka::prop<&T::selfUid>(),
                                                   Alka::prop<&T::msgId>(),
                                                   Alka::prop<&T::msgSeq>(Alka::int64As<Int64Mode::Auto>),
+                                                  Alka::prop<&T::timestamp>(Alka::int64As<Int64Mode::Auto>),
                                                   Alka::prop<&T::sourcePlugin>(),
                                                   Alka::prop<&T::quote>(),
                                                   Alka::prop<&T::quotedSegments>());
@@ -444,10 +458,13 @@ struct Alka::Bind<CloverNT::Core::Bindings::CommandsApi>
                           Alka::method<&C::setCustomPrefixes>(arg("nodeId"), arg("prefixes")),
                           Alka::method<&C::setPriority>(arg("nodeId"), arg("priority")),
                           Alka::method<&C::setHidden>(arg("nodeId"), arg("hidden")),
+                          Alka::method<&C::setRequireMention>(arg("nodeId"), arg("requireMention")),
+                          Alka::method<&C::setReplyOnError>(arg("nodeId"), arg("replyOnError")),
                           Alka::method<&C::setGuard>(arg("nodeId"), arg("guard")),
                           Alka::method<&C::createSubcommand>(arg("parentId"), arg("name"), arg("description")),
                           Alka::method<&C::addOverload>(arg("nodeId"), arg("spec")),
                           Alka::method<&C::getQualifiedName>(arg("nodeId")),
+                          Alka::method<&C::getMeta>(arg("nodeId")),
                           Alka::method<&C::registerSoftEnum>(arg("name"), arg("initialValues")),
                           Alka::method<&C::setSoftEnum>(arg("name"), arg("values")),
                           Alka::method<&C::addSoftEnum>(arg("name"), arg("values")),
@@ -462,6 +479,7 @@ struct Alka::Bind<CloverNT::Core::Bindings::CommandsApi>
                           Alka::method<&C::executeSegments>(arg("segments"), arg("origin")),
                           Alka::method<&C::complete>(arg("line"), arg("cursor"), arg("origin")),
                           Alka::method<&C::list>(arg("filterOrigin")),
+                          Alka::method<&C::find>(arg("nameOrQualified"), arg("filterOrigin")),
                           Alka::method<&C::config>(),
                           Alka::method<&C::setConfig>(arg("config"), arg("persist")),
                           Alka::method<&C::reloadConfig>(),

@@ -137,6 +137,8 @@ namespace Detail {
             -> Expected<void>;
     CloverNT_API auto SetNodePriority(CommandHandleId nodeId, std::int32_t priority) -> Expected<void>;
     CloverNT_API auto SetNodeHidden(CommandHandleId nodeId, bool hidden) -> Expected<void>;
+    CloverNT_API auto SetNodeRequireMention(CommandHandleId nodeId, bool requireMention) -> Expected<void>;
+    CloverNT_API auto SetNodeReplyOnError(CommandHandleId nodeId, std::optional<bool> replyOnError) -> Expected<void>;
     CloverNT_API auto SetNodeGuard(CommandHandleId nodeId, CommandGuardFn guard) -> Expected<void>;
     CloverNT_API auto CreateSubcommandNode(CommandHandleId  parentId,
                                            std::string_view name,
@@ -145,8 +147,12 @@ namespace Detail {
     CloverNT_API auto AddDynamicOverloadToNode(CommandHandleId nodeId, DynamicOverloadSpec spec) -> Expected<void>;
     CloverNT_API auto GetNodeQualifiedName(CommandHandleId nodeId) -> std::string;
     CloverNT_API auto GetNodeName(CommandHandleId nodeId) -> std::string;
+    CloverNT_API auto GetNodeMeta(CommandHandleId nodeId) -> std::optional<CommandMeta>;
+    CloverNT_API bool UnregisterNodeById(CommandHandleId nodeId);
 
 } // namespace Detail
+
+class ScopedCommand;
 
 class CloverNT_API SoftEnumHandle final {
 public:
@@ -204,6 +210,16 @@ public:
     [[nodiscard]] auto qualifiedName() const -> std::string {
         return Detail::GetNodeQualifiedName(mId);
     }
+
+    [[nodiscard]] auto meta() const -> std::optional<CommandMeta> {
+        return Detail::GetNodeMeta(mId);
+    }
+
+    bool unregister() const {
+        return Detail::UnregisterNodeById(mId);
+    }
+
+    [[nodiscard]] auto scoped() const noexcept -> ScopedCommand;
 
     auto alias(const std::string_view aliasName) -> CommandHandle& {
         (void) Detail::AddAliasToNode(mId, aliasName);
@@ -266,6 +282,21 @@ public:
 
     auto hidden(const bool value = true) -> CommandHandle& {
         (void) Detail::SetNodeHidden(mId, value);
+        return *this;
+    }
+
+    auto requireMention(const bool value = true) -> CommandHandle& {
+        (void) Detail::SetNodeRequireMention(mId, value);
+        return *this;
+    }
+
+    auto replyOnError(const bool value) -> CommandHandle& {
+        (void) Detail::SetNodeReplyOnError(mId, value);
+        return *this;
+    }
+
+    auto silentOnError() -> CommandHandle& {
+        (void) Detail::SetNodeReplyOnError(mId, false);
         return *this;
     }
 
@@ -574,6 +605,63 @@ private:
     std::vector<CommandFlagSchema>            mFlags;
     std::string                               mDescription;
 };
+
+class ScopedCommand final {
+public:
+    ScopedCommand() noexcept = default;
+    explicit ScopedCommand(const CommandHandle handle) noexcept : mId(handle.id()) {}
+    explicit ScopedCommand(const CommandHandleId id) noexcept : mId(id) {}
+
+    ~ScopedCommand() {
+        reset();
+    }
+
+    ScopedCommand(const ScopedCommand&)            = delete;
+    ScopedCommand& operator=(const ScopedCommand&) = delete;
+
+    ScopedCommand(ScopedCommand&& other) noexcept : mId(std::exchange(other.mId, kInvalidCommandHandleId)) {}
+
+    ScopedCommand& operator=(ScopedCommand&& other) noexcept {
+        if (this != &other) {
+            reset();
+            mId = std::exchange(other.mId, kInvalidCommandHandleId);
+        }
+        return *this;
+    }
+
+    [[nodiscard]] bool valid() const noexcept {
+        return mId != kInvalidCommandHandleId;
+    }
+
+    [[nodiscard]] explicit operator bool() const noexcept {
+        return valid();
+    }
+
+    [[nodiscard]] auto id() const noexcept -> CommandHandleId {
+        return mId;
+    }
+
+    [[nodiscard]] auto handle() const noexcept -> CommandHandle {
+        return CommandHandle{mId};
+    }
+
+    [[nodiscard]] auto release() noexcept -> CommandHandle {
+        return CommandHandle{std::exchange(mId, kInvalidCommandHandleId)};
+    }
+
+    void reset() noexcept {
+        if (mId != kInvalidCommandHandleId) {
+            (void) Detail::UnregisterNodeById(std::exchange(mId, kInvalidCommandHandleId));
+        }
+    }
+
+private:
+    CommandHandleId mId{kInvalidCommandHandleId};
+};
+
+inline auto CommandHandle::scoped() const noexcept -> ScopedCommand {
+    return ScopedCommand{mId};
+}
 
 inline auto CommandHandle::overload() -> InlineOverloadBuilder<> {
     return InlineOverloadBuilder{mId};

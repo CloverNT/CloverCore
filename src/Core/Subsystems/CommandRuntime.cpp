@@ -57,8 +57,11 @@ auto CommandRuntime::onUnload() -> Expected<void> {
     }
     {
         std::lock_guard lock(mHookMutex);
-        mChatSender           = {};
-        mQuotedMessageFetcher = {};
+        mChatSender                = {};
+        mForwardSender             = {};
+        mReactionSender            = {};
+        mQuotedMessageFetcher      = {};
+        mQuotedMessageBySeqFetcher = {};
     }
     return {};
 }
@@ -156,9 +159,24 @@ void CommandRuntime::setChatSender(ChatSenderFn sender) {
     mChatSender = std::move(sender);
 }
 
+void CommandRuntime::setForwardSender(ForwardSenderFn sender) {
+    std::lock_guard lock(mHookMutex);
+    mForwardSender = std::move(sender);
+}
+
+void CommandRuntime::setReactionSender(ReactionSenderFn sender) {
+    std::lock_guard lock(mHookMutex);
+    mReactionSender = std::move(sender);
+}
+
 void CommandRuntime::setQuotedMessageFetcher(QuotedMessageFetcherFn fetcher) {
     std::lock_guard lock(mHookMutex);
     mQuotedMessageFetcher = std::move(fetcher);
+}
+
+void CommandRuntime::setQuotedMessageBySeqFetcher(QuotedMessageBySeqFetcherFn fetcher) {
+    std::lock_guard lock(mHookMutex);
+    mQuotedMessageBySeqFetcher = std::move(fetcher);
 }
 
 void CommandRuntime::registerBuiltinHelpCommand() {

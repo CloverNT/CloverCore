@@ -7,6 +7,8 @@ import type {
     CommandOutputEntry,
     CommandOverloadMeta,
     CommandParamSchema,
+    ForwardNode,
+    MessageRecord,
     MessageSegment,
     CommandConfig as NativeCommandConfig,
     CommandMeta as NativeCommandMeta,
@@ -131,11 +133,13 @@ export interface CommandOrigin {
     readonly selfUid: string;
     readonly msgId: string;
     readonly msgSeq: number;
+    readonly timestamp: number;
     readonly rawLine: string;
     readonly prefix: string;
     readonly commandName: string;
     readonly sourcePlugin: string;
     readonly triggeredByMention: boolean;
+    readonly hasQuote: boolean;
     readonly isChat: boolean;
     readonly isGroup: boolean;
     readonly isPrivate: boolean;
@@ -165,6 +169,14 @@ export interface CommandContext<TFlags extends Record<string, unknown> = Record<
     readonly flags: Readonly<TFlags>;
     readonly hasFlag: (name: string) => boolean;
     readonly reply: (content: Sendable, quote?: boolean) => Promise<SendMessageResult>;
+    readonly replyForward: (
+        nodes: readonly ForwardNode[],
+        prompt?: string,
+        summary?: string,
+        source?: string,
+    ) => Promise<SendMessageResult>;
+    readonly react: (emojiId: string | number, preferQuote?: boolean, set?: boolean) => Promise<void>;
+    readonly fetchQuotedMessage: () => Promise<MessageRecord | undefined>;
 }
 
 export interface CommandMiddlewareContext {
@@ -320,7 +332,11 @@ export interface CommandBuilder {
     noPrefix: () => CommandBuilder;
     priority: (value: number) => CommandBuilder;
     hidden: (value?: boolean) => CommandBuilder;
+    requireMention: (value?: boolean) => CommandBuilder;
+    replyOnError: (value?: boolean) => CommandBuilder;
+    silentOnError: () => CommandBuilder;
     guard: (fn: CommandGuard) => CommandBuilder;
+    meta: () => CommandMeta | undefined;
     subcommand: (name: string, description?: string) => CommandBuilder;
     overload: {
         (description?: string): OverloadBuilder<Record<string, never>, Record<string, never>>;
@@ -353,6 +369,7 @@ export interface CloverCommands {
     executeSegments: (segments: MessageSegment[], origin?: CommandOriginInput) => Promise<CommandExecutionResult>;
     complete: (line: string, cursor?: number, origin?: CommandOriginInput) => CommandCompletion[];
     list: (filterOrigin?: CommandOriginInput) => CommandMeta[];
+    find: (nameOrQualified: string, filterOrigin?: CommandOriginInput) => CommandMeta | undefined;
     config: () => CommandConfig;
     setConfig: (config: CommandConfig, persist?: boolean) => void;
     reloadConfig: () => CommandConfig;
@@ -776,6 +793,9 @@ function decorateCommandContext<TFlags extends Record<string, unknown>>(
             return val !== undefined && val !== null;
         },
         reply: base.reply,
+        replyForward: base.replyForward,
+        react: base.react,
+        fetchQuotedMessage: base.fetchQuotedMessage,
     };
 }
 
@@ -945,9 +965,24 @@ function createCommandBuilder(native: NativeCommands, nodeId: number): CommandBu
             native.setHidden(nodeId, value);
             return builder;
         },
+        requireMention(value = true) {
+            native.setRequireMention(nodeId, value);
+            return builder;
+        },
+        replyOnError(value?: boolean) {
+            native.setReplyOnError(nodeId, value);
+            return builder;
+        },
+        silentOnError() {
+            native.setReplyOnError(nodeId, false);
+            return builder;
+        },
         guard(fn: CommandGuard) {
             native.setGuard(nodeId, fn);
             return builder;
+        },
+        meta() {
+            return native.getMeta(nodeId);
         },
         subcommand(name: string, description?: string) {
             const subId = native.createSubcommand(nodeId, name, description);
@@ -1058,6 +1093,9 @@ export function createCommandsFacade(native: NativeCommands | CloverCommands): C
         },
         list(filterOrigin?: CommandOriginInput): CommandMeta[] {
             return raw.list(filterOrigin);
+        },
+        find(nameOrQualified: string, filterOrigin?: CommandOriginInput): CommandMeta | undefined {
+            return raw.find(nameOrQualified, filterOrigin);
         },
         config(): CommandConfig {
             return raw.config() as CommandConfig;

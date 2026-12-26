@@ -145,6 +145,17 @@ public:
         return CommandRegistryT::unregisterCommand(nameOrQualified, mOwnerKey);
     }
 
+    bool unregisterCommandById(const std::uint64_t id) const {
+        const ScopedOwnerPlugin guard(mOwnerKey);
+        return CommandRegistryT::unregisterCommandById(id);
+    }
+
+    template <class Values = std::vector<std::string>>
+    [[nodiscard]] auto registerSoftEnum(const std::string_view name, Values&& initialValues = {}) const {
+        const ScopedOwnerPlugin guard(mOwnerKey);
+        return CommandRegistryT::registerSoftEnum(name, std::forward<Values>(initialValues), mOwnerKey);
+    }
+
     template <class Values = std::vector<std::string>>
     [[nodiscard]] auto softEnum(const std::string_view name, Values&& initialValues = {}) const {
         const ScopedOwnerPlugin guard(mOwnerKey);
@@ -163,6 +174,11 @@ public:
         return CommandRegistryT::use(0, std::forward<Fn>(middleware), mOwnerKey);
     }
 
+    bool removeMiddleware(const std::uint64_t id) const {
+        const ScopedOwnerPlugin guard(mOwnerKey);
+        return CommandRegistryT::removeMiddleware(id);
+    }
+
     template <class Fn>
     auto setPermissionResolver(const std::int32_t priority, Fn&& resolver) const {
         const ScopedOwnerPlugin guard(mOwnerKey);
@@ -173,6 +189,11 @@ public:
     auto setPermissionResolver(Fn&& resolver) const {
         const ScopedOwnerPlugin guard(mOwnerKey);
         return CommandRegistryT::setPermissionResolver(0, std::forward<Fn>(resolver), mOwnerKey);
+    }
+
+    bool removePermissionResolver(const std::uint64_t id) const {
+        const ScopedOwnerPlugin guard(mOwnerKey);
+        return CommandRegistryT::removePermissionResolver(id);
     }
 
     template <class... Args>
@@ -199,8 +220,25 @@ public:
         return CommandRegistryT::list(std::forward<Args>(args)...);
     }
 
+    template <class... Args>
+    [[nodiscard]] auto find(Args&&... args) const {
+        const ScopedOwnerPlugin guard(mOwnerKey);
+        return CommandRegistryT::find(std::forward<Args>(args)...);
+    }
+
     [[nodiscard]] auto config() const {
         return CommandRegistryT::config();
+    }
+
+    template <class... Args>
+    auto setConfig(Args&&... args) const {
+        const ScopedOwnerPlugin guard(mOwnerKey);
+        return CommandRegistryT::setConfig(std::forward<Args>(args)...);
+    }
+
+    auto reloadConfig() const {
+        const ScopedOwnerPlugin guard(mOwnerKey);
+        return CommandRegistryT::reloadConfig();
     }
 
     [[nodiscard]] auto effectiveChatMode() const {

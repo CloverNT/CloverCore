@@ -512,6 +512,8 @@ struct CommandMeta {
     std::vector<std::string>         customPrefixes;
     std::int32_t                     priority{0};
     bool                             hidden{false};
+    bool                             requireMention{false};
+    std::optional<bool>              replyOnError;
     std::vector<CommandOverloadMeta> overloads;
     std::vector<CommandMeta>         subcommands;
 };
@@ -532,6 +534,7 @@ struct CommandOrigin {
     std::string                        selfUid;
     std::string                        msgId;
     std::int64_t                       msgSeq{};
+    std::int64_t                       timestamp{};
     std::string                        rawLine;
     std::string                        prefix;
     std::string                        commandName;
@@ -570,6 +573,10 @@ struct CommandOrigin {
     [[nodiscard]] bool isSystem() const noexcept {
         return kind == CommandOriginKind::Console || kind == CommandOriginKind::Programmatic ||
                kind == CommandOriginKind::RemoteDebug;
+    }
+
+    [[nodiscard]] bool hasQuote() const noexcept {
+        return quote.has_value();
     }
 
     [[nodiscard]] auto peer() const -> Nt::Peer {
@@ -739,6 +746,10 @@ private:
 class CloverNT_API CommandContext final {
 public:
     using ReplyCallback = std::function<Async::Future<Nt::SendMessageResult>(Nt::SendableMessage, std::optional<bool>)>;
+    using ForwardCallback     = std::function<Async::Future<Nt::SendMessageResult>(
+            std::vector<Nt::ForwardNode>, std::string, std::string, std::string)>;
+    using ReactCallback       = std::function<Async::Future<>(std::string, bool, bool)>;
+    using FetchQuotedCallback = std::function<Async::Future<std::optional<Nt::MessageRecord>>()>;
 
     CommandContext(CommandOrigin                          origin,
                    std::string                            commandName,
@@ -746,7 +757,10 @@ public:
                    std::string                            pluginName,
                    std::string                            subcommandPath,
                    Utils::StringMap<Reflect::BridgeValue> flags,
-                   ReplyCallback                          replyCallback = {});
+                   ReplyCallback                          replyCallback       = {},
+                   ForwardCallback                        forwardCallback     = {},
+                   ReactCallback                          reactCallback       = {},
+                   FetchQuotedCallback                    fetchQuotedCallback = {});
 
     [[nodiscard]] auto origin() const noexcept -> const CommandOrigin& {
         return mOrigin;
@@ -799,6 +813,15 @@ public:
     [[nodiscard]] auto reply(Nt::SendableMessage content, std::optional<bool> quote = std::nullopt)
             -> Async::Future<Nt::SendMessageResult>;
 
+    [[nodiscard]] auto replyForward(std::vector<Nt::ForwardNode> nodes,
+                                    std::string                  prompt  = {},
+                                    std::string                  summary = {},
+                                    std::string                  source  = {}) -> Async::Future<Nt::SendMessageResult>;
+
+    [[nodiscard]] auto react(std::string_view emojiId, bool preferQuote = false, bool set = true) -> Async::Future<>;
+
+    [[nodiscard]] auto fetchQuotedMessage() -> Async::Future<std::optional<Nt::MessageRecord>>;
+
     [[nodiscard]] bool hasImmediateReplies() const noexcept {
         return mImmediateReplyCount > 0;
     }
@@ -812,6 +835,9 @@ private:
     std::string                            mSubcommandPath;
     Utils::StringMap<Reflect::BridgeValue> mFlags;
     ReplyCallback                          mReplyCallback;
+    ForwardCallback                        mForwardCallback;
+    ReactCallback                          mReactCallback;
+    FetchQuotedCallback                    mFetchQuotedCallback;
     std::size_t                            mImmediateReplyCount{0};
 };
 

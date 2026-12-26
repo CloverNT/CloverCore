@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <limits>
 #include <optional>
 #include <regex>
@@ -332,12 +333,12 @@ auto ParseInt32Param(ParseContext& ctx) -> Expected<std::int32_t> {
     if (ctx.schema.minValue.has_value() && static_cast<double>(value) < *ctx.schema.minValue) {
         return Unexpected(ErrorCategory::Command,
                           CommonErrorCode::ParseFailed,
-                          ParamLabel(ctx.schema) + " must be >= " + std::to_string(*ctx.schema.minValue));
+                          ParamLabel(ctx.schema) + " must be >= " + std::format("{:g}", *ctx.schema.minValue));
     }
     if (ctx.schema.maxValue.has_value() && static_cast<double>(value) > *ctx.schema.maxValue) {
         return Unexpected(ErrorCategory::Command,
                           CommonErrorCode::ParseFailed,
-                          ParamLabel(ctx.schema) + " must be <= " + std::to_string(*ctx.schema.maxValue));
+                          ParamLabel(ctx.schema) + " must be <= " + std::format("{:g}", *ctx.schema.maxValue));
     }
     (void) ctx.consume();
     return value;
@@ -365,12 +366,12 @@ auto ParseInt64Param(ParseContext& ctx) -> Expected<std::int64_t> {
     if (ctx.schema.minValue.has_value() && static_cast<double>(value) < *ctx.schema.minValue) {
         return Unexpected(ErrorCategory::Command,
                           CommonErrorCode::ParseFailed,
-                          ParamLabel(ctx.schema) + " must be >= " + std::to_string(*ctx.schema.minValue));
+                          ParamLabel(ctx.schema) + " must be >= " + std::format("{:g}", *ctx.schema.minValue));
     }
     if (ctx.schema.maxValue.has_value() && static_cast<double>(value) > *ctx.schema.maxValue) {
         return Unexpected(ErrorCategory::Command,
                           CommonErrorCode::ParseFailed,
-                          ParamLabel(ctx.schema) + " must be <= " + std::to_string(*ctx.schema.maxValue));
+                          ParamLabel(ctx.schema) + " must be <= " + std::format("{:g}", *ctx.schema.maxValue));
     }
     (void) ctx.consume();
     return value;
@@ -398,12 +399,12 @@ auto ParseDoubleParam(ParseContext& ctx) -> Expected<double> {
     if (ctx.schema.minValue.has_value() && value < *ctx.schema.minValue) {
         return Unexpected(ErrorCategory::Command,
                           CommonErrorCode::ParseFailed,
-                          ParamLabel(ctx.schema) + " must be >= " + std::to_string(*ctx.schema.minValue));
+                          ParamLabel(ctx.schema) + " must be >= " + std::format("{:g}", *ctx.schema.minValue));
     }
     if (ctx.schema.maxValue.has_value() && value > *ctx.schema.maxValue) {
         return Unexpected(ErrorCategory::Command,
                           CommonErrorCode::ParseFailed,
-                          ParamLabel(ctx.schema) + " must be <= " + std::to_string(*ctx.schema.maxValue));
+                          ParamLabel(ctx.schema) + " must be <= " + std::format("{:g}", *ctx.schema.maxValue));
     }
     (void) ctx.consume();
     return value;

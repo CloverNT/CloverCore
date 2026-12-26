@@ -31,6 +31,8 @@ export const complete: CloverCommands["complete"] = (line, cursor, origin) => re
 
 export const list: CloverCommands["list"] = filterOrigin => resolveCommands().list(filterOrigin);
 
+export const find: CloverCommands["find"] = (nameOrQualified, filterOrigin) => resolveCommands().find(nameOrQualified, filterOrigin);
+
 export const config: CloverCommands["config"] = () => resolveCommands().config();
 
 export const setConfig: CloverCommands["setConfig"] = (cfg, persist) => resolveCommands().setConfig(cfg, persist);

@@ -31,10 +31,14 @@ namespace CloverNT::Core::Subsystems {
 
 class CommandRuntime final : public ISubsystem {
 public:
-    using ChatSenderFn           = std::function<Async::Future<::CloverNT::Nt::SendMessageResult>(
-            ::CloverNT::Nt::Peer, ::CloverNT::Nt::SendableMessage)>;
-    using QuotedMessageFetcherFn = std::function<Async::Future<std::optional<::CloverNT::Nt::MessageRecord>>(
-            ::CloverNT::Nt::Peer, std::string)>;
+    using ChatSenderFn     = std::function<Async::Future<Nt::SendMessageResult>(Nt::Peer, Nt::SendableMessage)>;
+    using ForwardSenderFn  = std::function<Async::Future<Nt::SendMessageResult>(
+            Nt::Peer, std::vector<Nt::ForwardNode>, std::string, std::string, std::string)>;
+    using ReactionSenderFn = std::function<Async::Future<>(Nt::Peer, std::string, std::string, bool)>;
+    using QuotedMessageFetcherFn =
+            std::function<Async::Future<std::optional<Nt::MessageRecord>>(Nt::Peer, std::string)>;
+    using QuotedMessageBySeqFetcherFn =
+            std::function<Async::Future<std::optional<Nt::MessageRecord>>(Nt::Peer, std::int64_t)>;
 
     struct CommandNode;
 
@@ -49,7 +53,10 @@ public:
     [[nodiscard]] auto onDisable() -> Expected<void> override;
 
     void setChatSender(ChatSenderFn sender);
+    void setForwardSender(ForwardSenderFn sender);
+    void setReactionSender(ReactionSenderFn sender);
     void setQuotedMessageFetcher(QuotedMessageFetcherFn fetcher);
+    void setQuotedMessageBySeqFetcher(QuotedMessageBySeqFetcherFn fetcher);
     void setConfigPathOverride(std::filesystem::path path);
 
     [[nodiscard]] auto registerCommand(std::string_view name, std::string_view description, std::string_view ownerKey)
@@ -68,6 +75,9 @@ public:
             -> Expected<void>;
     [[nodiscard]] auto setPriority(Command::CommandHandleId nodeId, std::int32_t priority) -> Expected<void>;
     [[nodiscard]] auto setHidden(Command::CommandHandleId nodeId, bool hidden) -> Expected<void>;
+    [[nodiscard]] auto setRequireMention(Command::CommandHandleId nodeId, bool requireMention) -> Expected<void>;
+    [[nodiscard]] auto setReplyOnError(Command::CommandHandleId nodeId, std::optional<bool> replyOnError)
+            -> Expected<void>;
     [[nodiscard]] auto setGuard(Command::CommandHandleId nodeId, Command::CommandGuardFn guard) -> Expected<void>;
     [[nodiscard]] auto createSubcommand(Command::CommandHandleId parentId,
                                         std::string_view         name,
@@ -78,6 +88,7 @@ public:
             -> Expected<void>;
     [[nodiscard]] auto getNodeQualifiedName(Command::CommandHandleId nodeId) const -> std::string;
     [[nodiscard]] auto getNodeName(Command::CommandHandleId nodeId) const -> std::string;
+    [[nodiscard]] auto getNodeMeta(Command::CommandHandleId nodeId) const -> std::optional<Command::CommandMeta>;
 
     [[nodiscard]] auto registerSoftEnum(std::string_view         name,
                                         std::vector<std::string> initialValues,
@@ -87,7 +98,7 @@ public:
     [[nodiscard]] auto removeSoftEnumValues(std::string_view name, std::span<const std::string> values)
             -> Expected<void>;
     [[nodiscard]] auto getSoftEnumValues(std::string_view name) const -> std::vector<std::string>;
-    [[nodiscard]] auto listSoftEnums() const -> ::CloverNT::Utils::StringMap<std::vector<std::string>>;
+    [[nodiscard]] auto listSoftEnums() const -> Utils::StringMap<std::vector<std::string>>;
 
     [[nodiscard]] auto addMiddleware(std::int32_t                 priority,
                                      Command::CommandMiddlewareFn middleware,
@@ -101,7 +112,7 @@ public:
 
     [[nodiscard]] auto execute(std::string_view line, Command::CommandOrigin origin)
             -> Async::Future<Command::CommandExecutionResult>;
-    [[nodiscard]] auto executeSegments(std::span<const ::CloverNT::Nt::MessageSegment> segments,
+    [[nodiscard]] auto executeSegments(std::span<const Nt::MessageSegment> segments,
                                        Command::CommandOrigin origin) -> Async::Future<Command::CommandExecutionResult>;
     [[nodiscard]] auto handleChatMessage(const Event::MessageEvent& msg, bool isSelf)
             -> Async::Future<Command::CommandExecutionResult>;
@@ -112,6 +123,9 @@ public:
 
     [[nodiscard]] auto list(const std::optional<Command::CommandOrigin>& filterForOrigin) const
             -> std::vector<Command::CommandMeta>;
+    [[nodiscard]] auto find(std::string_view                             nameOrQualified,
+                            const std::optional<Command::CommandOrigin>& filterForOrigin) const
+            -> std::optional<Command::CommandMeta>;
 
     [[nodiscard]] auto config() const -> Command::CommandConfig;
     [[nodiscard]] auto setConfig(Command::CommandConfig cfg, bool persist = true) -> Expected<void>;
@@ -142,7 +156,7 @@ private:
         Command::CommandHandleId                            id{Command::kInvalidCommandHandleId};
         std::int32_t                                        priority{0};
         std::string                                         ownerKey;
-        std::shared_ptr<::CloverNT::Plugin::PluginActivity> activity;
+        std::shared_ptr<Plugin::PluginActivity> activity;
         Command::CommandMiddlewareFn                        fn;
     };
 
@@ -150,7 +164,7 @@ private:
         Command::CommandHandleId                            id{Command::kInvalidCommandHandleId};
         std::int32_t                                        priority{0};
         std::string                                         ownerKey;
-        std::shared_ptr<::CloverNT::Plugin::PluginActivity> activity;
+        std::shared_ptr<Plugin::PluginActivity> activity;
         Command::CommandPermissionResolverFn                fn;
     };
 
@@ -164,6 +178,7 @@ private:
     struct ResolvedTrigger {
         bool                               matched{false};
         std::string                        prefix;
+        bool                               matchedGlobalPrefix{false};
         bool                               triggeredByMention{false};
         std::vector<Command::CommandToken> tokens;
         std::string                        commandToken;
@@ -186,7 +201,7 @@ private:
                                          bool                          runGuards,
                                          Command::CommandStatus*       outFailureStatus = nullptr,
                                          std::string*                  outReason        = nullptr) const;
-    [[nodiscard]] auto resolveChatTrigger(std::span<const ::CloverNT::Nt::MessageSegment> segments,
+    [[nodiscard]] auto resolveChatTrigger(std::span<const Nt::MessageSegment> segments,
                                           const Command::CommandOrigin&                   origin,
                                           const Command::CommandConfig&                   cfg,
                                           bool requirePrefix) const -> Expected<ResolvedTrigger>;
@@ -194,12 +209,25 @@ private:
     [[nodiscard]] auto dispatchResolved(std::vector<Command::CommandToken> tokens,
                                         Command::CommandOrigin             origin,
                                         bool                               fromChat,
-                                        bool hadPrefix) -> Async::Future<Command::CommandExecutionResult>;
+                                        bool                               hadPrefix,
+                                        bool matchedGlobalPrefix) -> Async::Future<Command::CommandExecutionResult>;
 
-    [[nodiscard]] auto sendChatReply(const Command::CommandOrigin&   origin,
-                                     ::CloverNT::Nt::SendableMessage content,
+    [[nodiscard]] auto sendChatReply(Command::CommandOrigin          origin,
+                                     Nt::SendableMessage content,
                                      std::optional<bool>             quoteOverride)
-            -> Async::Future<::CloverNT::Nt::SendMessageResult>;
+            -> Async::Future<Nt::SendMessageResult>;
+
+    [[nodiscard]] auto sendForwardReply(Command::CommandOrigin                   origin,
+                                        std::vector<Nt::ForwardNode> nodes,
+                                        std::string                              prompt,
+                                        std::string                              summary,
+                                        std::string source) -> Async::Future<Nt::SendMessageResult>;
+
+    [[nodiscard]] auto sendReaction(Command::CommandOrigin origin, std::string emojiId, bool preferQuote, bool set)
+            -> Async::Future<>;
+
+    [[nodiscard]] auto fetchQuotedForOrigin(Command::CommandOrigin origin)
+            -> Async::Future<std::optional<Nt::MessageRecord>>;
 
     void emitCommandExecutedEvent(const Command::CommandOrigin&          origin,
                                   const Command::CommandExecutionResult& result) const;
@@ -208,7 +236,7 @@ private:
     std::atomic<Command::CommandHandleId>                                      mNextId{1};
     std::unordered_map<Command::CommandHandleId, std::shared_ptr<CommandNode>> mNodesById;
     std::vector<std::shared_ptr<CommandNode>>                                  mRootCommands;
-    ::CloverNT::Utils::StringMap<SoftEnumEntry>                                mSoftEnums;
+    Utils::StringMap<SoftEnumEntry>                                mSoftEnums;
     std::vector<MiddlewareEntry>                                               mMiddlewares;
     std::vector<PermissionResolverEntry>                                       mPermissionResolvers;
 
@@ -216,9 +244,12 @@ private:
     std::optional<std::filesystem::path> mConfigPathOverride;
     Command::CommandHandleId             mBuiltinHelpId{Command::kInvalidCommandHandleId};
 
-    mutable std::mutex     mHookMutex;
-    ChatSenderFn           mChatSender;
-    QuotedMessageFetcherFn mQuotedMessageFetcher;
+    mutable std::mutex          mHookMutex;
+    ChatSenderFn                mChatSender;
+    ForwardSenderFn             mForwardSender;
+    ReactionSenderFn            mReactionSender;
+    QuotedMessageFetcherFn      mQuotedMessageFetcher;
+    QuotedMessageBySeqFetcherFn mQuotedMessageBySeqFetcher;
 
     mutable std::mutex          mSelfSentMutex;
     std::deque<SentFingerprint> mSelfSentHistory;

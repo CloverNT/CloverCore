@@ -84,8 +84,24 @@ namespace {
             cmdRuntime->setChatSender([](CloverNT::Nt::Peer peer, CloverNT::Nt::SendableMessage msg) {
                 return CloverNT::Nt::Client().message().sendMessage(std::move(peer), std::move(msg));
             });
+            cmdRuntime->setForwardSender([](CloverNT::Nt::Peer                     peer,
+                                            std::vector<CloverNT::Nt::ForwardNode> nodes,
+                                            std::string                            prompt,
+                                            std::string                            summary,
+                                            std::string                            source) {
+                return CloverNT::Nt::Client().message().sendForwardNodes(
+                        std::move(peer), std::move(nodes), std::move(prompt), std::move(summary), std::move(source));
+            });
+            cmdRuntime->setReactionSender(
+                    [](CloverNT::Nt::Peer peer, std::string msgId, std::string emojiId, const bool set) {
+                        return CloverNT::Nt::Client().message().setEmojiLike(
+                                std::move(peer), std::move(msgId), std::move(emojiId), set);
+                    });
             cmdRuntime->setQuotedMessageFetcher([](CloverNT::Nt::Peer peer, std::string msgId) {
                 return CloverNT::Nt::Client().message().getMessage(std::move(peer), std::move(msgId));
+            });
+            cmdRuntime->setQuotedMessageBySeqFetcher([](CloverNT::Nt::Peer peer, const std::int64_t msgSeq) {
+                return CloverNT::Nt::Client().message().getSingleMessageBySeq(std::move(peer), msgSeq);
             });
         }
         return {};

@@ -27,23 +27,20 @@ namespace CloverNT::Core::Subsystems {
 
 namespace {
 
-    [[nodiscard]] bool IsSpaceChar(const char ch) noexcept {
-        return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n';
+    [[nodiscard]] bool IsBlankTextSeg(const Nt::MessageSegment& seg) noexcept {
+        const auto* ts = seg.asIf<Nt::TextSeg>();
+        return ts != nullptr && CommandInternal::TrimLeadingWhitespace(ts->text).empty();
     }
 
-    [[nodiscard]] auto TrimLeadingSpaces(std::string_view sv) noexcept -> std::string_view {
-        while (!sv.empty() && IsSpaceChar(sv.front())) {
-            sv.remove_prefix(1u);
+    [[nodiscard]] bool
+    MatchesAtIdentity(const Nt::AtSeg& at, const std::int64_t uin, const std::string_view uid) noexcept {
+        if (uin > 0 && at.uin > 0 && at.uin == uin) {
+            return true;
         }
-        return sv;
-    }
-
-    [[nodiscard]] auto ExtractFirstWord(const std::string_view sv) noexcept -> std::string_view {
-        std::size_t end = 0;
-        while (end < sv.size() && !IsSpaceChar(sv[end])) {
-            ++end;
+        if (!uid.empty() && !at.uid.empty() && at.uid == uid) {
+            return true;
         }
-        return sv.substr(0, end);
+        return false;
     }
 
     [[nodiscard]] bool IsBotAdmin(const Command::CommandConfig& cfg, const std::int64_t uin) noexcept {
@@ -398,20 +395,45 @@ auto CommandRuntime::resolveChatTrigger(const std::span<const Nt::MessageSegment
 
     std::vector<Nt::MessageSegment> work;
     work.reserve(segments.size());
-    std::size_t idx = 0;
-    while (idx < segments.size() && segments[idx].is<Nt::ReplySeg>()) {
-        ++idx;
+    std::size_t idx             = 0;
+    bool        hasLeadingReply = false;
+    while (idx < segments.size()) {
+        if (segments[idx].is<Nt::ReplySeg>()) {
+            hasLeadingReply = true;
+            ++idx;
+            continue;
+        }
+        if (IsBlankTextSeg(segments[idx])) {
+            ++idx;
+            continue;
+        }
+        break;
     }
 
-    if (idx < segments.size() && cfg.triggerOnMention) {
-        if (const auto* at = segments[idx].asIf<Nt::AtSeg>(); at != nullptr) {
-            const bool matchesSelfUin = origin.selfUin > 0 && at->uin == origin.selfUin;
-            const bool matchesSelfUid = !origin.selfUid.empty() && at->uid == origin.selfUid;
-            if (matchesSelfUin || matchesSelfUid) {
-                out.triggeredByMention = true;
-                ++idx;
-            }
+    bool skippedReplyMention = false;
+    for (int step = 0; step < 2 && idx < segments.size(); ++step) {
+        while (idx < segments.size() && IsBlankTextSeg(segments[idx])) {
+            ++idx;
         }
+        if (idx >= segments.size()) {
+            break;
+        }
+        const auto* at = segments[idx].asIf<Nt::AtSeg>();
+        if (at == nullptr) {
+            break;
+        }
+        if (!out.triggeredByMention && cfg.triggerOnMention && MatchesAtIdentity(*at, origin.selfUin, origin.selfUid)) {
+            out.triggeredByMention = true;
+            ++idx;
+            continue;
+        }
+        if (!skippedReplyMention && hasLeadingReply && origin.quote.has_value() &&
+            MatchesAtIdentity(*at, origin.quote->senderUin, origin.quote->senderUid)) {
+            skippedReplyMention = true;
+            ++idx;
+            continue;
+        }
+        break;
     }
     for (; idx < segments.size(); ++idx) {
         if (!segments[idx].is<Nt::ReplySeg>()) {
@@ -429,7 +451,7 @@ auto CommandRuntime::resolveChatTrigger(const std::span<const Nt::MessageSegment
         if (ts == nullptr) {
             return out; // Message starts with non-text (e.g. an image) -> not a command.
         }
-        if (!TrimLeadingSpaces(ts->text).empty()) {
+        if (!CommandInternal::TrimLeadingWhitespace(ts->text).empty()) {
             break;
         }
         ++firstTextIdx;
@@ -442,14 +464,16 @@ auto CommandRuntime::resolveChatTrigger(const std::span<const Nt::MessageSegment
     }
 
     auto&                  firstText = work[0].as<Nt::TextSeg>().text;
-    const std::string_view trimmed   = TrimLeadingSpaces(firstText);
+    const std::string_view trimmed   = CommandInternal::TrimLeadingWhitespace(firstText);
     const std::size_t      leadDrop  = firstText.size() - trimmed.size();
 
     // Collect custom-prefix and no-prefix root commands under shared lock.
     std::vector<std::string>                  customPrefixes;
     std::vector<std::shared_ptr<CommandNode>> noPrefixRoots;
+    std::vector<std::shared_ptr<CommandNode>> allRoots;
     {
         std::shared_lock lock(mMutex);
+        allRoots = mRootCommands;
         for (const auto& root: mRootCommands) {
             if (!root) {
                 continue;
@@ -467,11 +491,13 @@ auto CommandRuntime::resolveChatTrigger(const std::span<const Nt::MessageSegment
     }
 
     std::string matchedPrefix;
+    bool        matchedGlobalPrefix = false;
 
     std::ranges::sort(customPrefixes, [](const std::string& a, const std::string& b) { return a.size() > b.size(); });
     for (const auto& cp: customPrefixes) {
-        if (trimmed.starts_with(cp) && trimmed.size() > cp.size()) {
-            matchedPrefix = cp;
+        if (trimmed.starts_with(cp) && !CommandInternal::TrimLeadingWhitespace(trimmed.substr(cp.size())).empty()) {
+            matchedPrefix       = cp;
+            matchedGlobalPrefix = std::ranges::find(cfg.prefixes, cp) != cfg.prefixes.end();
             break;
         }
     }
@@ -482,8 +508,10 @@ auto CommandRuntime::resolveChatTrigger(const std::span<const Nt::MessageSegment
                           [](const std::string& a, const std::string& b) { return a.size() > b.size(); });
         for (const auto& gp: globalPrefixes) {
             if (!gp.empty() && trimmed.starts_with(gp)) {
-                if (const auto after = TrimLeadingSpaces(trimmed.substr(gp.size())); !after.empty()) {
-                    matchedPrefix = gp;
+                if (const auto after = CommandInternal::TrimLeadingWhitespace(trimmed.substr(gp.size()));
+                    !after.empty()) {
+                    matchedPrefix       = gp;
+                    matchedGlobalPrefix = true;
                     break;
                 }
             }
@@ -495,7 +523,7 @@ auto CommandRuntime::resolveChatTrigger(const std::span<const Nt::MessageSegment
         if (!requirePrefix || out.triggeredByMention) {
             // Proceed bare.
         } else {
-            const std::string_view firstWord = ExtractFirstWord(trimmed);
+            const std::string_view firstWord = CommandInternal::ExtractFirstWord(trimmed);
             for (const auto& root: noPrefixRoots) {
                 if (NodeMatchesCommandToken(*root, firstWord, cfg.caseSensitive)) {
                     matchedNoPrefixCommand = true;
@@ -512,17 +540,31 @@ auto CommandRuntime::resolveChatTrigger(const std::span<const Nt::MessageSegment
 
     auto tokenized = Command::TokenizeSegments(work);
     if (!tokenized) {
+        if (requirePrefix) {
+            const std::string_view firstWord   = CommandInternal::ExtractFirstWord(firstText);
+            bool                   matchesRoot = false;
+            for (const auto& root: allRoots) {
+                if (root && NodeMatchesCommandToken(*root, firstWord, cfg.caseSensitive)) {
+                    matchesRoot = true;
+                    break;
+                }
+            }
+            if (!matchesRoot && !cfg.replyOnError.unknownCommand) {
+                return out;
+            }
+        }
         return Unexpected(std::move(tokenized).error());
     }
     if (tokenized->empty() || (*tokenized)[0].kind != Command::CommandTokenKind::Text) {
         return out;
     }
 
-    out.matched       = true;
-    out.prefix        = std::move(matchedPrefix);
-    out.commandToken  = (*tokenized)[0].text;
-    out.tokens        = std::move(*tokenized);
-    out.argStartIndex = 1u;
+    out.matched             = true;
+    out.prefix              = std::move(matchedPrefix);
+    out.matchedGlobalPrefix = matchedGlobalPrefix;
+    out.commandToken        = (*tokenized)[0].text;
+    out.tokens              = std::move(*tokenized);
+    out.argStartIndex       = 1u;
     return out;
 }
 
@@ -580,29 +622,32 @@ auto CommandRuntime::executeSegments(const std::span<const Nt::MessageSegment> s
     origin.commandName        = trigger->commandToken;
     origin.triggeredByMention = trigger->triggeredByMention;
     const bool hadPrefix      = !trigger->prefix.empty() || trigger->triggeredByMention;
-    return dispatchResolved(std::move(trigger->tokens), std::move(origin), fromChat, hadPrefix);
+    return dispatchResolved(
+            std::move(trigger->tokens), std::move(origin), fromChat, hadPrefix, trigger->matchedGlobalPrefix);
 }
 
 auto CommandRuntime::dispatchResolved(std::vector<Command::CommandToken> tokens,
                                       Command::CommandOrigin             origin,
                                       const bool                         fromChat,
-                                      const bool hadPrefix) -> Async::Future<Command::CommandExecutionResult> {
+                                      const bool                         hadPrefix,
+                                      const bool                         matchedGlobalPrefix)
+        -> Async::Future<Command::CommandExecutionResult> {
     const auto startTime = std::chrono::steady_clock::now();
     auto       elapsedMs = [&] {
         return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - startTime).count();
     };
 
     auto finishWithError = [&](const Command::CommandStatus status,
-                               const std::string&           message,
-                               const std::string&           cmdName       = {},
-                               const std::string&           qualifiedName = {},
-                               const std::string&           subPath       = {},
+                               std::string                  message,
+                               std::string                  cmdName       = {},
+                               std::string                  qualifiedName = {},
+                               std::string                  subPath       = {},
                                const bool allowReply = false) -> Async::Future<Command::CommandExecutionResult> {
         Command::CommandExecutionResult res;
         res.status         = status;
-        res.matchedCommand = cmdName;
-        res.qualifiedName  = qualifiedName;
-        res.subcommandPath = subPath;
+        res.matchedCommand = std::move(cmdName);
+        res.qualifiedName  = std::move(qualifiedName);
+        res.subcommandPath = std::move(subPath);
         res.plainText      = message;
         res.error          = MakeError(ErrorCategory::Command, CommonErrorCode::OperationFailed, message);
         res.durationMs     = elapsedMs();
@@ -630,8 +675,10 @@ auto CommandRuntime::dispatchResolved(std::vector<Command::CommandToken> tokens,
                     if (!okCustom) {
                         continue;
                     }
-                } else if (root->prefixMode == Command::CommandPrefixMode::Default && !hadPrefix) {
-                    continue;
+                } else if (root->prefixMode == Command::CommandPrefixMode::Default) {
+                    if (const bool okDefault = origin.triggeredByMention || matchedGlobalPrefix; !okDefault) {
+                        continue;
+                    }
                 }
             }
             candidates.push_back(root);
@@ -639,7 +686,7 @@ auto CommandRuntime::dispatchResolved(std::vector<Command::CommandToken> tokens,
     }
 
     if (candidates.empty()) {
-        if (fromChat && !hadPrefix) {
+        if (fromChat && !origin.triggeredByMention && !matchedGlobalPrefix) {
             Command::CommandExecutionResult res;
             res.status     = Command::CommandStatus::NotMatched;
             res.durationMs = elapsedMs();
@@ -727,27 +774,35 @@ auto CommandRuntime::dispatchResolved(std::vector<Command::CommandToken> tokens,
         ++argStart;
     }
 
+    if (fromChat && origin.isGroup() && currentNode->requireMention && !origin.triggeredByMention) {
+        Command::CommandExecutionResult res;
+        res.status     = Command::CommandStatus::NotMatched;
+        res.durationMs = elapsedMs();
+        co_return res;
+    }
+
+    const auto shouldReplyError = [&](const bool globalToggle, const bool isBareNoPrefixParse = false) noexcept {
+        if (currentNode->replyOnError.has_value()) {
+            return *currentNode->replyOnError;
+        }
+        if (isBareNoPrefixParse) {
+            return false;
+        }
+        return globalToggle;
+    };
+    const bool isBareNoPrefix = fromChat && !hadPrefix && selectedRoot->prefixMode == Command::CommandPrefixMode::None;
+
     auto        accessFailure = Command::CommandStatus::PermissionDenied;
     std::string accessReason;
     if (!checkOriginAccess(*currentNode, origin, cfg, true, true, &accessFailure, &accessReason)) {
-        const bool replyAllowed = accessFailure == Command::CommandStatus::PermissionDenied
-                                          ? cfg.replyOnError.permissionDenied
-                                          : cfg.replyOnError.permissionDenied;
+        const bool replyAllowed = shouldReplyError(cfg.replyOnError.permissionDenied);
         co_return co_await finishWithError(
                 accessFailure, accessReason, selectedRoot->name, currentNode->qualifiedName, subPath, replyAllowed);
     }
 
-    if (origin.quote.has_value() && !origin.quote->msgId.empty() && origin.quotedSegments.empty() &&
-        WantsQuotedImageFetch(*currentNode)) {
-        QuotedMessageFetcherFn fetcher;
-        {
-            std::lock_guard lock(mHookMutex);
-            fetcher = mQuotedMessageFetcher;
-        }
-        if (fetcher) {
-            if (auto fetched = co_await fetcher(origin.peer(), origin.quote->msgId); fetched && fetched->has_value()) {
-                origin.quotedSegments = std::move((*fetched)->segments);
-            }
+    if (origin.quote.has_value() && origin.quotedSegments.empty() && WantsQuotedImageFetch(*currentNode)) {
+        if (auto fetched = co_await fetchQuotedForOrigin(origin); fetched && fetched->has_value()) {
+            origin.quotedSegments = std::move((*fetched)->segments);
         }
     }
 
@@ -800,7 +855,7 @@ auto CommandRuntime::dispatchResolved(std::vector<Command::CommandToken> tokens,
                                            selectedRoot->name,
                                            currentNode->qualifiedName,
                                            subPath,
-                                           cfg.replyOnError.parseError);
+                                           shouldReplyError(cfg.replyOnError.parseError, isBareNoPrefix));
     }
 
     auto lookupSoftEnum = [this](const std::string_view enumName) -> std::vector<std::string> {
@@ -877,11 +932,6 @@ auto CommandRuntime::dispatchResolved(std::vector<Command::CommandToken> tokens,
             };
             auto parsed = parse(pctx);
             if (!parsed) {
-                if ((schema.optional || schema.hasDefault) && pctx.index == before) {
-                    failed     = true;
-                    failureMsg = parsed.error().message;
-                    break;
-                }
                 failed     = true;
                 failureMsg = parsed.error().message;
                 break;
@@ -930,7 +980,7 @@ auto CommandRuntime::dispatchResolved(std::vector<Command::CommandToken> tokens,
                                            selectedRoot->name,
                                            currentNode->qualifiedName,
                                            subPath,
-                                           cfg.replyOnError.parseError);
+                                           shouldReplyError(cfg.replyOnError.parseError, isBareNoPrefix));
     }
 
     auto pluginGuard = std::make_shared<Plugin::PluginActivity::Guard>(
@@ -953,7 +1003,16 @@ auto CommandRuntime::dispatchResolved(std::vector<Command::CommandToken> tokens,
             bestMatch->flags,
             [this, origin](Nt::SendableMessage msg, const std::optional<bool> quote) {
                 return sendChatReply(origin, std::move(msg), quote);
-            });
+            },
+            [this,
+             origin](std::vector<Nt::ForwardNode> nodes, std::string prompt, std::string summary, std::string source) {
+                return sendForwardReply(
+                        origin, std::move(nodes), std::move(prompt), std::move(summary), std::move(source));
+            },
+            [this, origin](std::string emojiId, const bool preferQuote, const bool set) {
+                return sendReaction(origin, std::move(emojiId), preferQuote, set);
+            },
+            [this, origin] { return fetchQuotedForOrigin(origin); });
 
     auto mwCtx = std::make_shared<Command::CommandMiddlewareContext>(
             Command::CommandMiddlewareContext{.context = *ctx, .command = nodeMeta});
@@ -991,9 +1050,9 @@ auto CommandRuntime::dispatchResolved(std::vector<Command::CommandToken> tokens,
                 co_return {};
             }
 
-            const auto& mw      = self->middlewares[idx];
-            auto        mwGuard = mw.activity ? mw.activity->tryEnter() : Plugin::PluginActivity::Guard{};
-            if (mw.activity && !mwGuard) {
+            const auto& mw = self->middlewares[idx];
+            if (auto mwGuard = mw.activity ? mw.activity->tryEnter() : Plugin::PluginActivity::Guard{};
+                mw.activity && !mwGuard) {
                 if (auto nextRes = co_await self->run(idx + 1u); !nextRes) {
                     co_return Unexpected(std::move(nextRes).error());
                 }
@@ -1068,8 +1127,8 @@ auto CommandRuntime::dispatchResolved(std::vector<Command::CommandToken> tokens,
     co_return result;
 }
 
-auto CommandRuntime::sendChatReply(const Command::CommandOrigin& origin,
-                                   Nt::SendableMessage           content,
+auto CommandRuntime::sendChatReply(Command::CommandOrigin    origin,
+                                   Nt::SendableMessage       content,
                                    const std::optional<bool> quoteOverride) -> Async::Future<Nt::SendMessageResult> {
     ChatSenderFn sender;
     {
@@ -1115,6 +1174,98 @@ auto CommandRuntime::sendChatReply(const Command::CommandOrigin& origin,
         co_return Unexpected(std::move(sent).error());
     }
     co_return std::move(*sent);
+}
+
+auto CommandRuntime::sendForwardReply(Command::CommandOrigin       origin,
+                                      std::vector<Nt::ForwardNode> nodes,
+                                      std::string                  prompt,
+                                      std::string                  summary,
+                                      std::string                  source) -> Async::Future<Nt::SendMessageResult> {
+    ForwardSenderFn sender;
+    {
+        std::lock_guard lock(mHookMutex);
+        sender = mForwardSender;
+    }
+    if (!sender || origin.peerUid.empty()) {
+        co_return Nt::SendMessageResult{};
+    }
+    auto sent =
+            co_await sender(origin.peer(), std::move(nodes), std::move(prompt), std::move(summary), std::move(source));
+    if (!sent) {
+        co_return Unexpected(std::move(sent).error());
+    }
+    co_return std::move(*sent);
+}
+
+auto CommandRuntime::sendReaction(Command::CommandOrigin origin,
+                                  std::string            emojiId,
+                                  const bool             preferQuote,
+                                  const bool             set) -> Async::Future<> {
+    ReactionSenderFn            sender;
+    QuotedMessageBySeqFetcherFn bySeqFetcher;
+    {
+        std::lock_guard lock(mHookMutex);
+        sender       = mReactionSender;
+        bySeqFetcher = mQuotedMessageBySeqFetcher;
+    }
+    if (!sender || origin.peerUid.empty()) {
+        co_return Unexpected(ErrorCategory::Command, CommonErrorCode::NotLoaded, "reaction sender is not configured");
+    }
+
+    std::string  targetMsgId  = origin.msgId;
+    std::int64_t targetMsgSeq = origin.msgSeq;
+    if (preferQuote && origin.quote.has_value()) {
+        targetMsgId  = origin.quote->msgId;
+        targetMsgSeq = origin.quote->msgSeq;
+    }
+
+    if (targetMsgId.empty() && targetMsgSeq > 0 && bySeqFetcher) {
+        if (auto rec = co_await bySeqFetcher(origin.peer(), targetMsgSeq); rec && rec->has_value()) {
+            targetMsgId = (*rec)->msgId;
+        }
+    }
+    if (targetMsgId.empty()) {
+        co_return Unexpected(ErrorCategory::Command, CommonErrorCode::NotFound, "target message ID unavailable");
+    }
+
+    auto res = co_await sender(origin.peer(), targetMsgId, emojiId, set);
+    if (!res && targetMsgSeq > 0 && bySeqFetcher) {
+        if (auto rec = co_await bySeqFetcher(origin.peer(), targetMsgSeq);
+            rec && rec->has_value() && !(*rec)->msgId.empty() && (*rec)->msgId != targetMsgId) {
+            targetMsgId = (*rec)->msgId;
+            res         = co_await sender(origin.peer(), targetMsgId, emojiId, set);
+        }
+    }
+    if (!res) {
+        co_return Unexpected(std::move(res).error());
+    }
+    co_return {};
+}
+
+auto CommandRuntime::fetchQuotedForOrigin(Command::CommandOrigin origin)
+        -> Async::Future<std::optional<Nt::MessageRecord>> {
+    if (!origin.quote.has_value() || origin.peerUid.empty()) {
+        co_return std::nullopt;
+    }
+    QuotedMessageFetcherFn      byIdFetcher;
+    QuotedMessageBySeqFetcherFn bySeqFetcher;
+    {
+        std::lock_guard lock(mHookMutex);
+        byIdFetcher  = mQuotedMessageFetcher;
+        bySeqFetcher = mQuotedMessageBySeqFetcher;
+    }
+    if (!origin.quote->msgId.empty() && byIdFetcher) {
+        if (auto fetched = co_await byIdFetcher(origin.peer(), origin.quote->msgId); fetched && fetched->has_value()) {
+            co_return std::move(*fetched);
+        }
+    }
+    if (origin.quote->msgSeq > 0 && bySeqFetcher) {
+        if (auto fetched = co_await bySeqFetcher(origin.peer(), origin.quote->msgSeq);
+            fetched && fetched->has_value()) {
+            co_return std::move(*fetched);
+        }
+    }
+    co_return std::nullopt;
 }
 
 void CommandRuntime::emitCommandExecutedEvent(const Command::CommandOrigin&          origin,

@@ -273,6 +273,28 @@ auto CommandRuntime::setHidden(const Command::CommandHandleId nodeId, const bool
     return {};
 }
 
+auto CommandRuntime::setRequireMention(const Command::CommandHandleId nodeId, const bool requireMention)
+        -> Expected<void> {
+    std::unique_lock lock(mMutex);
+    const auto       it = mNodesById.find(nodeId);
+    if (it == mNodesById.end() || !it->second) {
+        return Unexpected(ErrorCategory::Command, CommonErrorCode::NotFound, "command handle not found");
+    }
+    it->second->requireMention = requireMention;
+    return {};
+}
+
+auto CommandRuntime::setReplyOnError(const Command::CommandHandleId nodeId, const std::optional<bool> replyOnError)
+        -> Expected<void> {
+    std::unique_lock lock(mMutex);
+    const auto       it = mNodesById.find(nodeId);
+    if (it == mNodesById.end() || !it->second) {
+        return Unexpected(ErrorCategory::Command, CommonErrorCode::NotFound, "command handle not found");
+    }
+    it->second->replyOnError = replyOnError;
+    return {};
+}
+
 auto CommandRuntime::setGuard(const Command::CommandHandleId nodeId, Command::CommandGuardFn guard) -> Expected<void> {
     if (!guard) {
         return Unexpected(ErrorCategory::Command, CommonErrorCode::InvalidArgument, "guard callback cannot be empty");
@@ -307,20 +329,22 @@ auto CommandRuntime::createSubcommand(const Command::CommandHandleId parentId,
         }
     }
 
-    auto sub           = std::make_shared<CommandNode>();
-    sub->id            = mNextId.fetch_add(1, std::memory_order_relaxed);
-    sub->parentId      = parent.id;
-    sub->name          = std::string(name);
-    sub->pluginName    = parent.pluginName;
-    sub->ownerKey      = parent.ownerKey;
-    sub->qualifiedName = parent.qualifiedName + " " + std::string(name);
-    sub->description   = std::string(description);
-    sub->scopes        = parent.scopes;
-    sub->minRole       = parent.minRole;
-    sub->permission    = parent.permission;
-    sub->hidden        = parent.hidden;
-    sub->guards        = parent.guards;
-    sub->activity      = parent.activity;
+    auto sub            = std::make_shared<CommandNode>();
+    sub->id             = mNextId.fetch_add(1, std::memory_order_relaxed);
+    sub->parentId       = parent.id;
+    sub->name           = std::string(name);
+    sub->pluginName     = parent.pluginName;
+    sub->ownerKey       = parent.ownerKey;
+    sub->qualifiedName  = parent.qualifiedName + " " + std::string(name);
+    sub->description    = std::string(description);
+    sub->scopes         = parent.scopes;
+    sub->minRole        = parent.minRole;
+    sub->permission     = parent.permission;
+    sub->hidden         = parent.hidden;
+    sub->requireMention = parent.requireMention;
+    sub->replyOnError   = parent.replyOnError;
+    sub->guards         = parent.guards;
+    sub->activity       = parent.activity;
 
     const auto id = sub->id;
     mNodesById.emplace(id, sub);
@@ -396,6 +420,14 @@ auto CommandRuntime::getNodeName(const Command::CommandHandleId nodeId) const ->
         return it->second->name;
     }
     return {};
+}
+
+auto CommandRuntime::getNodeMeta(const Command::CommandHandleId nodeId) const -> std::optional<Command::CommandMeta> {
+    std::shared_lock lock(mMutex);
+    if (const auto it = mNodesById.find(nodeId); it != mNodesById.end() && it->second) {
+        return buildNodeMetaLocked(*it->second);
+    }
+    return std::nullopt;
 }
 
 auto CommandRuntime::registerSoftEnum(const std::string_view   name,
@@ -565,6 +597,8 @@ auto CommandRuntime::buildNodeMetaLocked(const CommandNode& node) const -> Comma
     meta.customPrefixes = node.customPrefixes;
     meta.priority       = node.priority;
     meta.hidden         = node.hidden;
+    meta.requireMention = node.requireMention;
+    meta.replyOnError   = node.replyOnError;
 
     meta.overloads.reserve(node.overloads.size());
     for (const auto& ov: node.overloads) {
@@ -642,6 +676,43 @@ auto CommandRuntime::list(const std::optional<Command::CommandOrigin>& filterFor
     return out;
 }
 
+auto CommandRuntime::find(const std::string_view                       nameOrQualified,
+                          const std::optional<Command::CommandOrigin>& filterForOrigin) const
+        -> std::optional<Command::CommandMeta> {
+    if (filterForOrigin.has_value()) {
+        return findCommandNodeForHelp(nameOrQualified, *filterForOrigin);
+    }
+    std::shared_lock             lock(mMutex);
+    const bool                   hasColon = nameOrQualified.find(':') != std::string_view::npos;
+    std::shared_ptr<CommandNode> best;
+    for (const auto& root: mRootCommands) {
+        if (!root) {
+            continue;
+        }
+        bool match;
+        if (hasColon) {
+            match = CommandInternal::NamesEqual(root->qualifiedName, nameOrQualified, mConfig.caseSensitive);
+        } else {
+            match = CommandInternal::NamesEqual(root->name, nameOrQualified, mConfig.caseSensitive);
+            if (!match) {
+                for (const auto& al: root->aliases) {
+                    if (CommandInternal::NamesEqual(al, nameOrQualified, mConfig.caseSensitive)) {
+                        match = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (match && (!best || root->priority > best->priority)) {
+            best = root;
+        }
+    }
+    if (!best) {
+        return std::nullopt;
+    }
+    return buildNodeMetaLocked(*best);
+}
+
 auto CommandRuntime::findCommandNodeForHelp(const std::string_view        nameOrQualified,
                                             const Command::CommandOrigin& origin) const
         -> std::optional<Command::CommandMeta> {
@@ -707,13 +778,19 @@ auto CommandRuntime::complete(const std::string_view           line,
         }
     }
 
-    std::string working{prefixSlice};
-    while (!working.empty() && (working.front() == ' ' || working.front() == '\t')) {
-        working.erase(working.begin());
-    }
+    std::string working{CommandInternal::TrimLeadingWhitespace(prefixSlice)};
 
-    // Strip leading configured prefix if present.
+    // Strip leading configured global or custom prefix if present.
     std::vector<std::string> sortedPrefixes = cfg.prefixes;
+    for (const auto& root: roots) {
+        if (root && root->prefixMode == Command::CommandPrefixMode::Custom) {
+            for (const auto& cp: root->customPrefixes) {
+                if (!cp.empty()) {
+                    sortedPrefixes.push_back(cp);
+                }
+            }
+        }
+    }
     std::ranges::sort(sortedPrefixes, [](const std::string& a, const std::string& b) { return a.size() > b.size(); });
     for (const auto& p: sortedPrefixes) {
         if (!p.empty() && working.starts_with(p)) {
@@ -722,7 +799,7 @@ auto CommandRuntime::complete(const std::string_view           line,
         }
     }
 
-    const bool               trailingSpace = !working.empty() && (working.back() == ' ' || working.back() == '\t');
+    const bool               trailingSpace = CommandInternal::HasTrailingWhitespace(working);
     auto                     tokenized     = Command::TokenizeText(working);
     std::vector<std::string> parts;
     if (tokenized) {
@@ -733,11 +810,12 @@ auto CommandRuntime::complete(const std::string_view           line,
         // Fallback simple whitespace split for partially-quoted input.
         std::size_t i = 0;
         while (i < working.size()) {
-            while (i < working.size() && (working[i] == ' ' || working[i] == '\t')) {
-                ++i;
+            if (const auto ws = CommandInternal::MatchWhitespaceLen(working, i); ws > 0) {
+                i += ws;
+                continue;
             }
             const std::size_t start = i;
-            while (i < working.size() && working[i] != ' ' && working[i] != '\t') {
+            while (i < working.size() && CommandInternal::MatchWhitespaceLen(working, i) == 0u) {
                 ++i;
             }
             if (i > start) {
@@ -914,9 +992,52 @@ auto CommandRuntime::complete(const std::string_view           line,
             }
         }
     } else {
-
-        const std::size_t argIndex = completeIndex - pos;
         for (const auto& ov: current->overloads) {
+            std::size_t argIndex  = 0u;
+            bool        stopFlags = false;
+            for (std::size_t k = pos; k < completeIndex; ++k) {
+                const std::string_view tok = parts[k];
+                if (!stopFlags && !ov.flags.empty()) {
+                    if (tok == "--") {
+                        stopFlags = true;
+                        continue;
+                    }
+                    if (tok.starts_with("--") && tok.size() > 2u) {
+                        const auto             body = tok.substr(2u);
+                        const auto             eq   = body.find('=');
+                        const std::string_view name = eq == std::string_view::npos ? body : body.substr(0u, eq);
+                        const Command::CommandFlagSchema* matchedFlag = nullptr;
+                        for (const auto& f: ov.flags) {
+                            if (f.name == name) {
+                                matchedFlag = &f;
+                                break;
+                            }
+                        }
+                        if (matchedFlag != nullptr) {
+                            if (matchedFlag->kind != Command::CommandParamKind::Bool && eq == std::string_view::npos &&
+                                k + 1u < completeIndex) {
+                                ++k;
+                            }
+                            continue;
+                        }
+                    } else if (tok.size() == 2u && tok[0] == '-' && tok[1] != '-') {
+                        const Command::CommandFlagSchema* matchedFlag = nullptr;
+                        for (const auto& f: ov.flags) {
+                            if (f.shortName == tok[1]) {
+                                matchedFlag = &f;
+                                break;
+                            }
+                        }
+                        if (matchedFlag != nullptr) {
+                            if (matchedFlag->kind != Command::CommandParamKind::Bool && k + 1u < completeIndex) {
+                                ++k;
+                            }
+                            continue;
+                        }
+                    }
+                }
+                ++argIndex;
+            }
             if (argIndex >= ov.params.size()) {
                 continue;
             }
@@ -1062,6 +1183,16 @@ namespace Detail {
         return rt ? rt->get().setHidden(nodeId, hidden) : Unexpected(rt.error());
     }
 
+    auto SetNodeRequireMention(const CommandHandleId nodeId, const bool requireMention) -> Expected<void> {
+        auto rt = RequireRuntime();
+        return rt ? rt->get().setRequireMention(nodeId, requireMention) : Unexpected(rt.error());
+    }
+
+    auto SetNodeReplyOnError(const CommandHandleId nodeId, const std::optional<bool> replyOnError) -> Expected<void> {
+        auto rt = RequireRuntime();
+        return rt ? rt->get().setReplyOnError(nodeId, replyOnError) : Unexpected(rt.error());
+    }
+
     auto SetNodeGuard(const CommandHandleId nodeId, CommandGuardFn guard) -> Expected<void> {
         auto rt = RequireRuntime();
         return rt ? rt->get().setGuard(nodeId, std::move(guard)) : Unexpected(rt.error());
@@ -1092,6 +1223,16 @@ namespace Detail {
     auto GetNodeName(const CommandHandleId nodeId) -> std::string {
         const auto rt = RequireRuntime();
         return rt ? rt->get().getNodeName(nodeId) : std::string{};
+    }
+
+    auto GetNodeMeta(const CommandHandleId nodeId) -> std::optional<CommandMeta> {
+        const auto rt = RequireRuntime();
+        return rt ? rt->get().getNodeMeta(nodeId) : std::nullopt;
+    }
+
+    bool UnregisterNodeById(const CommandHandleId nodeId) {
+        const auto rt = RequireRuntime();
+        return rt && rt->get().unregisterCommandById(nodeId);
     }
 
 } // namespace Detail
@@ -1252,6 +1393,12 @@ auto CommandRegistry::complete(const std::string_view           line,
 auto CommandRegistry::list(const std::optional<CommandOrigin>& filterForOrigin) -> std::vector<CommandMeta> {
     const auto rt = RequireRuntime();
     return rt ? rt->get().list(filterForOrigin) : std::vector<CommandMeta>{};
+}
+
+auto CommandRegistry::find(const std::string_view nameOrQualified, const std::optional<CommandOrigin>& filterForOrigin)
+        -> std::optional<CommandMeta> {
+    const auto rt = RequireRuntime();
+    return rt ? rt->get().find(nameOrQualified, filterForOrigin) : std::nullopt;
 }
 
 auto CommandRegistry::config() -> CommandConfig {

@@ -80,6 +80,10 @@ public:
     [[nodiscard]] static auto list(const std::optional<CommandOrigin>& filterForOrigin = std::nullopt)
             -> std::vector<CommandMeta>;
 
+    [[nodiscard]] static auto find(std::string_view                    nameOrQualified,
+                                   const std::optional<CommandOrigin>& filterForOrigin = std::nullopt)
+            -> std::optional<CommandMeta>;
+
     [[nodiscard]] static auto config() -> CommandConfig;
     static auto               setConfig(CommandConfig config, bool persist = true) -> Expected<void>;
     static auto               reloadConfig() -> Expected<CommandConfig>;

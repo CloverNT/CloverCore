@@ -17,26 +17,6 @@ namespace CloverNT::Command {
 
 namespace {
 
-    [[nodiscard]] bool IsAsciiSpace(const char ch) noexcept {
-        return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\f' || ch == '\v';
-    }
-
-    // UTF-8 full-width space U+3000: E3 80 80
-    [[nodiscard]] auto MatchWhitespaceLen(const std::string_view text, const std::size_t pos) noexcept -> std::size_t {
-        if (pos >= text.size()) {
-            return 0u;
-        }
-        if (IsAsciiSpace(text[pos])) {
-            return 1u;
-        }
-        if (pos + 2u < text.size() && static_cast<unsigned char>(text[pos]) == 0xE3u &&
-            static_cast<unsigned char>(text[pos + 1u]) == 0x80u &&
-            static_cast<unsigned char>(text[pos + 2u]) == 0x80u) {
-            return 3u;
-        }
-        return 0u;
-    }
-
     [[nodiscard]] auto SegmentDisplayText(const Nt::MessageSegment& seg) -> std::string {
         return seg.visit([&]<class SegT>(const SegT& val) -> std::string {
             if constexpr (std::same_as<SegT, Nt::TextSeg>) {
@@ -292,6 +272,7 @@ auto CommandOrigin::FromMessageEvent(const Event::MessageEvent& msg, const bool 
     origin.selfUid    = msg.selfUid;
     origin.msgId      = msg.msgId;
     origin.msgSeq     = msg.msgSeq;
+    origin.timestamp  = msg.timestamp;
     origin.rawLine = !msg.rawText.empty() ? msg.rawText : Core::CommandInternal::FormatSegmentsPlainText(msg.segments);
     origin.rawSegments  = msg.segments;
     origin.quote        = msg.quote;
@@ -410,14 +391,20 @@ CommandContext::CommandContext(CommandOrigin                          origin,
                                std::string                            pluginName,
                                std::string                            subcommandPath,
                                Utils::StringMap<Reflect::BridgeValue> flags,
-                               ReplyCallback                          replyCallback)
+                               ReplyCallback                          replyCallback,
+                               ForwardCallback                        forwardCallback,
+                               ReactCallback                          reactCallback,
+                               FetchQuotedCallback                    fetchQuotedCallback)
     : mOrigin(std::move(origin)),
       mCommandName(std::move(commandName)),
       mQualifiedName(std::move(qualifiedName)),
       mPluginName(std::move(pluginName)),
       mSubcommandPath(std::move(subcommandPath)),
       mFlags(std::move(flags)),
-      mReplyCallback(std::move(replyCallback)) {}
+      mReplyCallback(std::move(replyCallback)),
+      mForwardCallback(std::move(forwardCallback)),
+      mReactCallback(std::move(reactCallback)),
+      mFetchQuotedCallback(std::move(fetchQuotedCallback)) {}
 
 auto CommandContext::reply(Nt::SendableMessage content, const std::optional<bool> quote)
         -> Async::Future<Nt::SendMessageResult> {
@@ -427,6 +414,48 @@ auto CommandContext::reply(Nt::SendableMessage content, const std::optional<bool
     }
     mOutput.send(std::move(content), CommandOutputLevel::Info);
     return Async::Future<Nt::SendMessageResult>::resolved(Nt::SendMessageResult{});
+}
+
+auto CommandContext::replyForward(std::vector<Nt::ForwardNode> nodes,
+                                  std::string                  prompt,
+                                  std::string                  summary,
+                                  std::string                  source) -> Async::Future<Nt::SendMessageResult> {
+    ++mImmediateReplyCount;
+    if (mForwardCallback && mOrigin.isChat()) {
+        return mForwardCallback(std::move(nodes), std::move(prompt), std::move(summary), std::move(source));
+    }
+    if (const auto text = Core::CommandInternal::FormatForwardNodesPlainText(nodes); !text.empty()) {
+        mOutput.info(text);
+    } else if (!prompt.empty()) {
+        mOutput.info(prompt);
+    }
+    return Async::Future<Nt::SendMessageResult>::resolved(Nt::SendMessageResult{});
+}
+
+auto CommandContext::react(const std::string_view emojiId, const bool preferQuote, const bool set) -> Async::Future<> {
+    if (emojiId.empty()) {
+        return Async::Future<>::rejected(
+                MakeError(ErrorCategory::Command, CommonErrorCode::InvalidArgument, "emojiId cannot be empty"));
+    }
+    if (!mOrigin.isChat()) {
+        return Async::Future<>::rejected(
+                MakeError(ErrorCategory::Command, CommonErrorCode::InvalidState, "react requires a chat origin"));
+    }
+    if (!mReactCallback) {
+        return Async::Future<>::rejected(
+                MakeError(ErrorCategory::Command, CommonErrorCode::NotLoaded, "reaction sender is not configured"));
+    }
+    return mReactCallback(std::string(emojiId), preferQuote, set);
+}
+
+auto CommandContext::fetchQuotedMessage() -> Async::Future<std::optional<Nt::MessageRecord>> {
+    if (!mOrigin.quote.has_value()) {
+        return Async::Future<std::optional<Nt::MessageRecord>>::resolved(std::nullopt);
+    }
+    if (!mFetchQuotedCallback) {
+        return Async::Future<std::optional<Nt::MessageRecord>>::resolved(std::nullopt);
+    }
+    return mFetchQuotedCallback();
 }
 
 auto TokenizeSegments(const std::span<const Nt::MessageSegment> segments) -> Expected<std::vector<CommandToken>> {
@@ -451,7 +480,7 @@ auto TokenizeSegments(const std::span<const Nt::MessageSegment> segments) -> Exp
         const std::string_view sv = textSeg->text;
         std::size_t            i  = 0;
         while (i < sv.size()) {
-            if (const auto ws = MatchWhitespaceLen(sv, i); ws > 0) {
+            if (const auto ws = Core::CommandInternal::MatchWhitespaceLen(sv, i); ws > 0) {
                 i += ws;
                 continue;
             }
@@ -500,7 +529,7 @@ auto TokenizeSegments(const std::span<const Nt::MessageSegment> segments) -> Exp
                 }
             } else {
                 while (i < sv.size()) {
-                    if (MatchWhitespaceLen(sv, i) > 0) {
+                    if (Core::CommandInternal::MatchWhitespaceLen(sv, i) > 0) {
                         break;
                     }
                     if (sv[i] == '\\' && i + 1u < sv.size()) {
@@ -595,6 +624,8 @@ auto FormatSegmentsPlainText(const std::span<const Nt::MessageSegment> segments)
                 out += "@all";
             } else if constexpr (std::same_as<SegT, Nt::ImageSeg>) {
                 out += val.summary.empty() ? "[image]" : val.summary;
+            } else if constexpr (std::same_as<SegT, Nt::ForwardSeg>) {
+                out += !val.prompt.empty() ? val.prompt : !val.summary.empty() ? val.summary : "[forward]";
             } else if constexpr (std::same_as<SegT, Nt::ReplySeg>) {
                 // Skip reply prefix in plain text summary.
             } else {
@@ -605,17 +636,23 @@ auto FormatSegmentsPlainText(const std::span<const Nt::MessageSegment> segments)
     return out;
 }
 
+auto FormatForwardNodesPlainText(const std::span<const Nt::ForwardNode> nodes) -> std::string {
+    std::string out;
+    for (const auto& node: nodes) {
+        const auto text = FormatSegmentsPlainText(node.segments);
+        if (text.empty()) {
+            continue;
+        }
+        if (!out.empty()) {
+            out += "\n\n";
+        }
+        out += text;
+    }
+    return out;
+}
+
 auto NormalizeTrimmed(const std::string_view text) -> std::string {
-    std::size_t start = 0;
-    std::size_t end   = text.size();
-    while (start < end && (text[start] == ' ' || text[start] == '\t' || text[start] == '\r' || text[start] == '\n')) {
-        ++start;
-    }
-    while (end > start &&
-           (text[end - 1u] == ' ' || text[end - 1u] == '\t' || text[end - 1u] == '\r' || text[end - 1u] == '\n')) {
-        --end;
-    }
-    return std::string(text.substr(start, end - start));
+    return std::string(TrimWhitespace(text));
 }
 
 auto NormalizeForSelfLoop(const std::string_view text) -> std::string {

@@ -632,6 +632,7 @@ function createMockRuntime(mode: "desktop" | "headless" = "desktop") {
                     customPrefixes: [],
                     priority: 0,
                     hidden: false,
+                    requireMention: false,
                     overloads: [],
                     subcommands: [],
                 },

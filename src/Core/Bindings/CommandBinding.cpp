@@ -169,6 +169,8 @@ namespace {
         dto.customPrefixes = meta.customPrefixes;
         dto.priority       = meta.priority;
         dto.hidden         = meta.hidden;
+        dto.requireMention = meta.requireMention;
+        dto.replyOnError   = meta.replyOnError;
 
         dto.overloads.reserve(meta.overloads.size());
         for (const auto& [params, flags, description, usage]: meta.overloads) {
@@ -250,6 +252,9 @@ namespace {
         if (input->msgSeq.has_value()) {
             origin.msgSeq = *input->msgSeq;
         }
+        if (input->timestamp.has_value()) {
+            origin.timestamp = *input->timestamp;
+        }
         if (input->sourcePlugin.has_value()) {
             origin.sourcePlugin = *input->sourcePlugin;
         }
@@ -282,11 +287,13 @@ namespace {
         JsHost::SetProperty(context, obj, "selfUid", JsHost::V8Str(isolate, origin.selfUid));
         JsHost::SetProperty(context, obj, "msgId", JsHost::V8Str(isolate, origin.msgId));
         JsHost::SetProperty(context, obj, "msgSeq", v8::Number::New(isolate, static_cast<double>(origin.msgSeq)));
+        JsHost::SetProperty(context, obj, "timestamp", v8::Number::New(isolate, static_cast<double>(origin.timestamp)));
         JsHost::SetProperty(context, obj, "rawLine", JsHost::V8Str(isolate, origin.rawLine));
         JsHost::SetProperty(context, obj, "prefix", JsHost::V8Str(isolate, origin.prefix));
         JsHost::SetProperty(context, obj, "commandName", JsHost::V8Str(isolate, origin.commandName));
         JsHost::SetProperty(context, obj, "sourcePlugin", JsHost::V8Str(isolate, origin.sourcePlugin));
         JsHost::SetProperty(context, obj, "triggeredByMention", v8::Boolean::New(isolate, origin.triggeredByMention));
+        JsHost::SetProperty(context, obj, "hasQuote", v8::Boolean::New(isolate, origin.hasQuote()));
         JsHost::SetProperty(context, obj, "isChat", v8::Boolean::New(isolate, origin.isChat()));
         JsHost::SetProperty(context, obj, "isGroup", v8::Boolean::New(isolate, origin.isGroup()));
         JsHost::SetProperty(context, obj, "isPrivate", v8::Boolean::New(isolate, origin.isPrivate()));
@@ -339,6 +346,101 @@ namespace {
         });
     }
 
+    void JsCommandReplyForwardCallback(const v8::FunctionCallbackInfo<v8::Value>& args) {
+        JsHost::GuardedCallback(args, [&] {
+            v8::Isolate* const isolate = args.GetIsolate();
+            const auto         context = isolate->GetCurrentContext();
+            if (!args.Data()->IsExternal()) {
+                return;
+            }
+            const auto* holder = static_cast<ReplyHolder*>(args.Data().As<v8::External>()->Value());
+            if (holder == nullptr || holder->ctx == nullptr) {
+                isolate->ThrowException(
+                        v8::Exception::Error(JsHost::V8Str(isolate, "command context is no longer active")));
+                return;
+            }
+            if (args.Length() < 1 || !args[0]->IsArray()) {
+                isolate->ThrowException(
+                        v8::Exception::TypeError(JsHost::V8Str(isolate, "replyForward requires an array of nodes")));
+                return;
+            }
+            Alka::ConvertCtx             cx{isolate, context};
+            const auto                   arr = args[0].As<v8::Array>();
+            std::vector<Nt::ForwardNode> nodes;
+            nodes.reserve(arr->Length());
+            for (std::uint32_t i = 0; i < arr->Length(); ++i) {
+                v8::Local<v8::Value> elem;
+                if (!arr->Get(context, i).ToLocal(&elem)) {
+                    continue;
+                }
+                auto parsed = ParseJsForwardNode(cx, elem);
+                if (!parsed) {
+                    isolate->ThrowException(v8::Exception::TypeError(JsHost::V8Str(isolate, parsed.error().mMessage)));
+                    return;
+                }
+                nodes.push_back(std::move(*parsed));
+            }
+            const std::string prompt =
+                    args.Length() >= 2 && args[1]->IsString() ? JsHost::ToUtf8(isolate, args[1]) : std::string{};
+            const std::string summary =
+                    args.Length() >= 3 && args[2]->IsString() ? JsHost::ToUtf8(isolate, args[2]) : std::string{};
+            const std::string source =
+                    args.Length() >= 4 && args[3]->IsString() ? JsHost::ToUtf8(isolate, args[3]) : std::string{};
+            const auto jsPromise =
+                    FutureToJsPromise(holder->ctx->replyForward(std::move(nodes), prompt, summary, source));
+            args.GetReturnValue().Set(Alka::toJs(cx, jsPromise));
+        });
+    }
+
+    void JsCommandReactCallback(const v8::FunctionCallbackInfo<v8::Value>& args) {
+        JsHost::GuardedCallback(args, [&] {
+            v8::Isolate* const isolate = args.GetIsolate();
+            const auto         context = isolate->GetCurrentContext();
+            if (!args.Data()->IsExternal()) {
+                return;
+            }
+            const auto* holder = static_cast<ReplyHolder*>(args.Data().As<v8::External>()->Value());
+            if (holder == nullptr || holder->ctx == nullptr) {
+                isolate->ThrowException(
+                        v8::Exception::Error(JsHost::V8Str(isolate, "command context is no longer active")));
+                return;
+            }
+            if (args.Length() < 1 || (!args[0]->IsString() && !args[0]->IsNumber())) {
+                isolate->ThrowException(v8::Exception::TypeError(JsHost::V8Str(isolate, "react requires emojiId")));
+                return;
+            }
+            const std::string emojiId =
+                    args[0]->IsString()
+                            ? JsHost::ToUtf8(isolate, args[0])
+                            : std::to_string(static_cast<std::int64_t>(args[0]->NumberValue(context).FromMaybe(0.0)));
+            const bool preferQuote =
+                    args.Length() >= 2 && args[1]->IsBoolean() ? args[1]->BooleanValue(isolate) : false;
+            const bool       set = args.Length() >= 3 && args[2]->IsBoolean() ? args[2]->BooleanValue(isolate) : true;
+            Alka::ConvertCtx cx{isolate, context};
+            const auto       jsPromise = FutureToJsPromise(holder->ctx->react(emojiId, preferQuote, set));
+            args.GetReturnValue().Set(Alka::toJs(cx, jsPromise));
+        });
+    }
+
+    void JsCommandFetchQuotedCallback(const v8::FunctionCallbackInfo<v8::Value>& args) {
+        JsHost::GuardedCallback(args, [&] {
+            v8::Isolate* const isolate = args.GetIsolate();
+            const auto         context = isolate->GetCurrentContext();
+            if (!args.Data()->IsExternal()) {
+                return;
+            }
+            const auto* holder = static_cast<ReplyHolder*>(args.Data().As<v8::External>()->Value());
+            if (holder == nullptr || holder->ctx == nullptr) {
+                isolate->ThrowException(
+                        v8::Exception::Error(JsHost::V8Str(isolate, "command context is no longer active")));
+                return;
+            }
+            Alka::ConvertCtx cx{isolate, context};
+            const auto       jsPromise = FutureToJsPromise(holder->ctx->fetchQuotedMessage());
+            args.GetReturnValue().Set(Alka::toJs(cx, jsPromise));
+        });
+    }
+
     struct ActiveJsCmdHandles {
         std::shared_ptr<JsCommandOutput> output;
         std::shared_ptr<ReplyHolder>     replyHolder;
@@ -381,6 +483,13 @@ namespace {
 
         const auto replyExt = state.trackManagedExternal(isolate, outHandles.replyHolder);
         JsHost::SetProperty(context, cmdObj, "reply", JsHost::MakeFn(context, &JsCommandReplyCallback, replyExt));
+        JsHost::SetProperty(
+                context, cmdObj, "replyForward", JsHost::MakeFn(context, &JsCommandReplyForwardCallback, replyExt));
+        JsHost::SetProperty(context, cmdObj, "react", JsHost::MakeFn(context, &JsCommandReactCallback, replyExt));
+        JsHost::SetProperty(context,
+                            cmdObj,
+                            "fetchQuotedMessage",
+                            JsHost::MakeFn(context, &JsCommandFetchQuotedCallback, replyExt));
         return cmdObj;
     }
 
@@ -713,7 +822,7 @@ void CommandsApi::setDescription(const double nodeId, std::string description) {
 }
 
 void CommandsApi::setScopes(const double nodeId, std::vector<std::string> scopes) {
-    Command::CommandScope mask = Command::CommandScope::None;
+    auto mask = Command::CommandScope::None;
     for (const auto& s: scopes) {
         const auto parsed = Command::ParseCommandScopeName(s);
         if (!parsed.has_value()) {
@@ -755,6 +864,15 @@ void CommandsApi::setPriority(const double nodeId, const std::int32_t priority) 
 
 void CommandsApi::setHidden(const double nodeId, const bool hidden) {
     UnwrapOrThrow(Command::Detail::SetNodeHidden(static_cast<Command::CommandHandleId>(nodeId), hidden));
+}
+
+void CommandsApi::setRequireMention(const double nodeId, const bool requireMention) {
+    UnwrapOrThrow(
+            Command::Detail::SetNodeRequireMention(static_cast<Command::CommandHandleId>(nodeId), requireMention));
+}
+
+void CommandsApi::setReplyOnError(const double nodeId, const std::optional<bool> replyOnError) {
+    UnwrapOrThrow(Command::Detail::SetNodeReplyOnError(static_cast<Command::CommandHandleId>(nodeId), replyOnError));
 }
 
 void CommandsApi::setGuard(const double nodeId, JsEventCallback guardFn) {
@@ -912,6 +1030,18 @@ void CommandsApi::addOverload(const double nodeId, CommandOverloadInputDto spec)
 
 auto CommandsApi::getQualifiedName(const double nodeId) const -> std::string {
     return Command::Detail::GetNodeQualifiedName(static_cast<Command::CommandHandleId>(nodeId));
+}
+
+auto CommandsApi::getMeta(const Alka::CallInfo& call, const double nodeId) const -> std::optional<CommandMetaDto> {
+    const auto meta = Command::Detail::GetNodeMeta(static_cast<Command::CommandHandleId>(nodeId));
+    if (!meta.has_value()) {
+        return std::nullopt;
+    }
+    v8::Isolate* const    isolate = call.mIsolate != nullptr ? call.mIsolate : v8::Isolate::GetCurrent();
+    const v8::HandleScope handleScope(isolate);
+    const auto            context = !call.mContext.IsEmpty() ? call.mContext : isolate->GetCurrentContext();
+    Alka::ConvertCtx      cx{isolate, context};
+    return ToMetaDto(cx, *meta);
 }
 
 void CommandsApi::registerSoftEnum(std::string name, std::optional<std::vector<std::string>> initialValues) {
@@ -1153,6 +1283,24 @@ auto CommandsApi::list(const Alka::CallInfo& call, const std::optional<CommandOr
         out.push_back(ToMetaDto(cx, item));
     }
     return out;
+}
+
+auto CommandsApi::find(const Alka::CallInfo&                      call,
+                       std::string                                nameOrQualified,
+                       const std::optional<CommandOriginInputDto> filterOrigin) const -> std::optional<CommandMetaDto> {
+    std::optional<Command::CommandOrigin> origin;
+    if (filterOrigin.has_value()) {
+        origin = FromOriginInput(filterOrigin, mOwnerName);
+    }
+    const auto found = Command::CommandRegistry::find(nameOrQualified, origin);
+    if (!found.has_value()) {
+        return std::nullopt;
+    }
+    v8::Isolate* const    isolate = call.mIsolate != nullptr ? call.mIsolate : v8::Isolate::GetCurrent();
+    const v8::HandleScope handleScope(isolate);
+    const auto            context = !call.mContext.IsEmpty() ? call.mContext : isolate->GetCurrentContext();
+    Alka::ConvertCtx      cx{isolate, context};
+    return ToMetaDto(cx, *found);
 }
 
 auto CommandsApi::config() const -> CommandConfigDto {

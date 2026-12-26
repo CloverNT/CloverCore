@@ -615,6 +615,252 @@ void RunCommandRuntimeSuite() {
     auto nowUnambiguous = CommandRegistry::execute("/status", CommandOrigin::Console()).get();
     CHECK(nowUnambiguous.has_value() && nowUnambiguous->ok() && nowUnambiguous->plainText == "status-ok-B");
 
+    {
+        auto allCfg                        = CommandRegistry::config();
+        allCfg.chatMode                    = CommandChatMode::All;
+        allCfg.prefixes                    = {"/"};
+        allCfg.replyOnError.parseError     = true;
+        allCfg.replyOnError.unknownCommand = false;
+        CHECK(CommandRegistry::setConfig(allCfg, false).has_value());
+
+        int          appidCalls   = 0;
+        std::int64_t quotedSender = 0;
+        auto         appidScoped  = CommandRegistry::command("appid", "Check sender AppID", "BotUtils")
+                                            .scopes(CommandScope::ChatWithSelf)
+                                            .execute([&](CommandContext& ctx) {
+                                       ++appidCalls;
+                                       quotedSender = ctx.origin().quote ? ctx.origin().quote->senderUin : 0;
+                                       ctx.output().info("ok");
+                                            })
+                                            .scoped();
+        CHECK(appidScoped.valid());
+        CHECK(appidScoped.handle().meta().has_value());
+        CHECK(CommandRegistry::find("appid").has_value());
+        CHECK(CommandRegistry::find("BotUtils:appid").has_value());
+
+        sentMessages.clear();
+        Event::MessageEvent quotedGroup = chatMsg;
+        quotedGroup.msgId               = "quoted_group_1";
+        quotedGroup.quote =
+                Nt::QuotedMessage{.msgId = "q_bob", .msgSeq = 9527, .senderUin = 30003, .senderUid = "u_bob"};
+        quotedGroup.segments = {
+                Nt::ToSegment(Nt::ReplySeg{.msgId = "q_bob", .msgSeq = 9527, .senderUin = 30003, .senderUid = "u_bob"}),
+                Nt::ToSegment(Nt::AtSeg{.uin = 30003, .uid = "u_bob", .name = "@Bob"}),
+                Nt::ToSegment(Nt::TextSeg{.text = "\xC2\xA0/appid"}),
+        };
+        auto qRes = cmdRuntime->handleChatMessage(quotedGroup, false).get();
+        CHECK(qRes.has_value() && qRes->ok());
+        CHECK(appidCalls == 1 && quotedSender == 30003);
+
+        Event::MessageEvent quotedMentionBoth = quotedGroup;
+        quotedMentionBoth.msgId               = "quoted_group_2";
+        quotedMentionBoth.segments            = {
+                Nt::ToSegment(Nt::ReplySeg{.msgId = "q_bob", .msgSeq = 9527, .senderUin = 30003, .senderUid = "u_bob"}),
+                Nt::ToSegment(Nt::TextSeg{.text = " "}),
+                Nt::ToSegment(Nt::AtSeg{.uin = 30003, .uid = "u_bob", .name = "@Bob"}),
+                Nt::ToSegment(Nt::TextSeg{.text = "\xE3\x80\x80"}),
+                Nt::ToSegment(Nt::AtSeg{.uin = 10000, .uid = "bot_uid", .name = "@Bot"}),
+                Nt::ToSegment(Nt::TextSeg{.text = "\xC2\xA0\xE2\x80\x8B/appid"}),
+        };
+        auto qBothRes = cmdRuntime->handleChatMessage(quotedMentionBoth, false).get();
+        CHECK(qBothRes.has_value() && qBothRes->ok());
+        CHECK(appidCalls == 2);
+
+        Event::MessageEvent atThirdParty = quotedGroup;
+        atThirdParty.msgId               = "quoted_group_3";
+        atThirdParty.segments            = {
+                Nt::ToSegment(Nt::ReplySeg{.msgId = "q_bob", .msgSeq = 9527, .senderUin = 30003, .senderUid = "u_bob"}),
+                Nt::ToSegment(Nt::AtSeg{.uin = 99999, .uid = "u_third", .name = "@Third"}),
+                Nt::ToSegment(Nt::TextSeg{.text = " /appid"}),
+        };
+        CHECK(cmdRuntime->handleChatMessage(atThirdParty, false).get()->status == CommandStatus::NotMatched);
+
+        Event::MessageEvent nbspMention = chatMsg;
+        nbspMention.msgId               = "nbsp_mention_1";
+        nbspMention.segments            = {
+                Nt::ToSegment(Nt::AtSeg{.uin = 10000, .uid = "bot_uid", .name = "Bot"}),
+                Nt::ToSegment(Nt::TextSeg{.text = "\xC2\xA0/appid\xC2\xA0"}),
+        };
+        CHECK(cmdRuntime->handleChatMessage(nbspMention, false).get()->ok());
+        CHECK(appidCalls == 3);
+
+        auto bangScoped = CommandRegistry::command("bang2", "Custom prefix test", "BotUtils")
+                                  .prefixes({"!!"})
+                                  .execute([](CommandContext& ctx) { ctx.output().success("bang2-ok"); })
+                                  .scoped();
+
+        Event::MessageEvent leakAttempt = chatMsg;
+        leakAttempt.msgId               = "custom_leak_1";
+        leakAttempt.rawText             = "!!appid";
+        leakAttempt.segments            = {Nt::ToSegment(Nt::TextSeg{.text = "!!appid"})};
+        CHECK(cmdRuntime->handleChatMessage(leakAttempt, false).get()->status == CommandStatus::NotMatched);
+
+        auto customComp = CommandRegistry::complete("!!ba", std::nullopt, CommandOrigin::Console());
+        CHECK(customComp.size() == 1u && customComp[0].value == "bang2");
+
+        auto flagComp = CommandRegistry::complete("/calc -d ", std::nullopt, CommandOrigin::Console());
+        (void) flagComp;
+
+        sentMessages.clear();
+        Event::MessageEvent unclosedNonCmd = chatMsg;
+        unclosedNonCmd.msgId               = "unclosed_1";
+        unclosedNonCmd.rawText             = "/notacmd \"unclosed";
+        unclosedNonCmd.segments            = {Nt::ToSegment(Nt::TextSeg{.text = "/notacmd \"unclosed"})};
+        CHECK(cmdRuntime->handleChatMessage(unclosedNonCmd, false).get()->status == CommandStatus::NotMatched);
+        CHECK(sentMessages.empty());
+
+        auto noPfxArgs = CommandRegistry::command("roll", "Roll dice", "BotUtils")
+                                 .noPrefix()
+                                 .overload()
+                                 .param<std::int32_t>("max", "Max value", {.minValue = 1.0})
+                                 .execute([](CommandContext& ctx, const std::int32_t max) {
+                                     ctx.output().success("rolled {}", max);
+                                 })
+                                 .scoped();
+
+        sentMessages.clear();
+        Event::MessageEvent normalRollSentence = chatMsg;
+        normalRollSentence.msgId               = "roll_sentence_1";
+        normalRollSentence.rawText             = "roll a dice";
+        normalRollSentence.segments            = {Nt::ToSegment(Nt::TextSeg{.text = "roll a dice"})};
+        auto rollFail                          = cmdRuntime->handleChatMessage(normalRollSentence, false).get();
+        CHECK(rollFail.has_value() && rollFail->status == CommandStatus::ParseError);
+        CHECK(sentMessages.empty());
+
+        auto boundErr = CommandRegistry::execute("/roll 0", CommandOrigin::Console()).get();
+        CHECK(boundErr.has_value() && boundErr->status == CommandStatus::ParseError);
+        CHECK(boundErr->plainText.find(">= 1") != std::string::npos);
+        CHECK(boundErr->plainText.find("1.000000") == std::string::npos);
+
+        auto mentionOnly = CommandRegistry::command("pingm", "Mention required in group", "BotUtils")
+                                   .requireMention()
+                                   .execute([](CommandContext& ctx) { ctx.output().success("pongm"); })
+                                   .scoped();
+        CHECK(mentionOnly.handle().meta()->requireMention);
+
+        sentMessages.clear();
+        Event::MessageEvent grpNoMention = chatMsg;
+        grpNoMention.msgId               = "mention_req_1";
+        grpNoMention.rawText             = "/pingm";
+        grpNoMention.segments            = {Nt::ToSegment(Nt::TextSeg{.text = "/pingm"})};
+        CHECK(cmdRuntime->handleChatMessage(grpNoMention, false).get()->status == CommandStatus::NotMatched);
+        CHECK(sentMessages.empty());
+
+        Event::MessageEvent grpWithMention = chatMsg;
+        grpWithMention.msgId               = "mention_req_2";
+        grpWithMention.segments            = {
+                Nt::ToSegment(Nt::AtSeg{.uin = 10000, .uid = "bot_uid", .name = "Bot"}),
+                Nt::ToSegment(Nt::TextSeg{.text = " /pingm"}),
+        };
+        CHECK(cmdRuntime->handleChatMessage(grpWithMention, false).get()->ok());
+
+        Event::MessageEvent privNoMention = chatMsg;
+        privNoMention.msgId               = "mention_req_3";
+        privNoMention.chatType            = 1;
+        privNoMention.subType             = "friend";
+        privNoMention.groupId             = 0;
+        privNoMention.peerUid             = "u_10001";
+        privNoMention.rawText             = "/pingm";
+        privNoMention.segments            = {Nt::ToSegment(Nt::TextSeg{.text = "/pingm"})};
+        CHECK(cmdRuntime->handleChatMessage(privNoMention, false).get()->ok());
+
+        auto silentCmd = CommandRegistry::command("silentcmd", "Silent on parse error", "BotUtils")
+                                 .silentOnError()
+                                 .overload()
+                                 .param<std::int32_t>("num")
+                                 .execute([](CommandContext& ctx, const std::int32_t n) { ctx.output().info("{}", n); })
+                                 .scoped();
+        CHECK(silentCmd.handle().meta()->replyOnError == std::optional<bool>{false});
+
+        sentMessages.clear();
+        Event::MessageEvent badSilent = chatMsg;
+        badSilent.msgId               = "silent_bad_1";
+        badSilent.rawText             = "/silentcmd nope";
+        badSilent.segments            = {Nt::ToSegment(Nt::TextSeg{.text = "/silentcmd nope"})};
+        CHECK(cmdRuntime->handleChatMessage(badSilent, false).get()->status == CommandStatus::ParseError);
+        CHECK(sentMessages.empty());
+
+        std::vector<std::vector<Nt::ForwardNode>> sentForwards;
+        cmdRuntime->setForwardSender([&](Nt::Peer,
+                                         std::vector<Nt::ForwardNode> nodes,
+                                         std::string,
+                                         std::string,
+                                         std::string) -> Async::Future<Nt::SendMessageResult> {
+            sentForwards.push_back(std::move(nodes));
+            return Async::Future<Nt::SendMessageResult>::resolved(Nt::SendMessageResult{.msgId = "fwd_1", .msgSeq = 2});
+        });
+        std::vector<std::pair<std::string, std::string>> sentReactions;
+        cmdRuntime->setReactionSender([&](Nt::Peer, std::string msgId, std::string emojiId, bool) -> Async::Future<> {
+            sentReactions.emplace_back(std::move(msgId), std::move(emojiId));
+            return Async::Future<>::resolved();
+        });
+        cmdRuntime->setQuotedMessageBySeqFetcher(
+                [](Nt::Peer, const std::int64_t msgSeq) -> Async::Future<std::optional<Nt::MessageRecord>> {
+                    if (msgSeq == 7777) {
+                        Nt::MessageRecord rec;
+                        rec.msgId   = "resolved_by_seq_7777";
+                        rec.msgSeq  = 7777;
+                        rec.rawText = "quoted body";
+                        return Async::Future<std::optional<Nt::MessageRecord>>::resolved(std::move(rec));
+                    }
+                    return Async::Future<std::optional<Nt::MessageRecord>>::resolved(std::nullopt);
+                });
+
+        auto fwdScoped = CommandRegistry::command("fwdtest", "Forward test", "BotUtils")
+                                 .execute([](CommandContext& ctx) -> Async::Future<> {
+                                     std::vector<Nt::ForwardNode> nodes;
+                                     nodes.push_back(Nt::ForwardNode{
+                                             .segments = {Nt::ToSegment(Nt::TextSeg{.text = "[Meta]\nOK"})},
+                                     });
+                                     (void) co_await ctx.replyForward(std::move(nodes), "[Card]");
+                                     co_return {};
+                                 })
+                                 .scoped();
+
+        auto fwdConsole = CommandRegistry::execute("/fwdtest", CommandOrigin::Console()).get();
+        CHECK(fwdConsole.has_value() && fwdConsole->ok());
+        CHECK(fwdConsole->plainText == "[Meta]\nOK");
+        CHECK(sentForwards.empty());
+
+        Event::MessageEvent fwdChat = chatMsg;
+        fwdChat.msgId               = "fwd_chat_1";
+        fwdChat.rawText             = "/fwdtest";
+        fwdChat.segments            = {Nt::ToSegment(Nt::TextSeg{.text = "/fwdtest"})};
+        sentMessages.clear();
+        auto fwdChatRes = cmdRuntime->handleChatMessage(fwdChat, false).get();
+        CHECK(fwdChatRes.has_value() && fwdChatRes->ok());
+        CHECK(sentForwards.size() == 1u && sentMessages.empty());
+
+        std::string fetchedQuotedText;
+        auto        reactScoped = CommandRegistry::command("reacttest", "React and quote fetch", "BotUtils")
+                                          .execute([&](CommandContext& ctx) -> Async::Future<> {
+                                       if (auto q = co_await ctx.fetchQuotedMessage(); q && q->has_value()) {
+                                           fetchedQuotedText = (*q)->rawText;
+                                       }
+                                       (void) co_await ctx.react("128077", true);
+                                       co_return {};
+                                          })
+                                          .scoped();
+
+        Event::MessageEvent reactMsg = chatMsg;
+        reactMsg.msgId               = "react_chat_1";
+        reactMsg.quote               = Nt::QuotedMessage{.msgId = {}, .msgSeq = 7777, .senderUin = 30003};
+        reactMsg.segments            = {
+                Nt::ToSegment(Nt::ReplySeg{.msgId = {}, .msgSeq = 7777, .senderUin = 30003}),
+                Nt::ToSegment(Nt::AtSeg{.uin = 30003}),
+                Nt::ToSegment(Nt::TextSeg{.text = " /reacttest"}),
+        };
+        auto reactRes = cmdRuntime->handleChatMessage(reactMsg, false).get();
+        CHECK(reactRes.has_value() && reactRes->ok());
+        CHECK(fetchedQuotedText == "quoted body");
+        CHECK(sentReactions.size() == 1u && sentReactions[0].first == "resolved_by_seq_7777" &&
+              sentReactions[0].second == "128077");
+    }
+
+    CHECK(!CommandRegistry::find("appid").has_value());
+    CHECK(!CommandRegistry::find("bang2").has_value());
+    CHECK(!CommandRegistry::find("pingm").has_value());
+
     CHECK(mgr.destroy().has_value());
 }
 
