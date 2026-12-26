@@ -120,7 +120,8 @@ auto ParseZipEntries(const std::span<const std::uint8_t> raw,
             break;
         }
 
-        auto entryName = SanitizeEntryName(std::string_view{reinterpret_cast<const char*>(raw.data() + pos + 46), nameLen});
+        auto entryName =
+                SanitizeEntryName(std::string_view{reinterpret_cast<const char*>(raw.data() + pos + 46), nameLen});
         pos += 46 + nameLen + extraLen + commentLen;
 
         if (entryName.empty() || localOffset + 30 > raw.size()) {

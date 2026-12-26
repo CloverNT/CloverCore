@@ -11,8 +11,8 @@
 namespace CloverNT::Core::Nt::Protocol {
 
 struct DecodedProtoMsgBody {
-    std::vector<CloverNT::Nt::MessageSegment> segments;
-    std::string                     rawText;
+    std::vector<CloverNT::Nt::MessageSegment>   segments;
+    std::string                                 rawText;
     std::optional<CloverNT::Nt::MessageVasInfo> vasInfo;
 };
 

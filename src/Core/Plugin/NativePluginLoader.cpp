@@ -95,16 +95,22 @@ auto PluginRuntime::loadNativeUnit(ApiPlugin::Manifest          manifest,
         } else {
             AppendError(cleanupErrors, "resource runtime unavailable: " + runtime.error().message);
         }
-        if (auto clearedBridge = CloverNT::Bridge::Bridge::clearPlugin(ownerStr); !clearedBridge) {
+        if (auto clearedCommands = Command::CommandRegistry::clearPlugin(ownerStr); !clearedCommands) {
+            AppendError(cleanupErrors, "failed to clear plugin commands: " + clearedCommands.error().message);
+        }
+        if (auto clearedBridge = Bridge::Bridge::clearPlugin(ownerStr); !clearedBridge) {
             AppendError(cleanupErrors, "failed to clear plugin bridge: " + clearedBridge.error().message);
         }
-        if (auto clearedEvents = CloverNT::Event::EventBus::clearPlugin(ownerStr); !clearedEvents) {
+        if (auto clearedEvents = Event::EventBus::clearPlugin(ownerStr); !clearedEvents) {
             AppendError(cleanupErrors, "failed to clear plugin events: " + clearedEvents.error().message);
         }
-        if (auto idleBridge = CloverNT::Bridge::Bridge::waitPluginIdle(ownerStr); !idleBridge) {
+        if (auto idleCommands = Command::CommandRegistry::waitPluginIdle(ownerStr); !idleCommands) {
+            AppendError(cleanupErrors, "failed to wait for plugin command handlers: " + idleCommands.error().message);
+        }
+        if (auto idleBridge = Bridge::Bridge::waitPluginIdle(ownerStr); !idleBridge) {
             AppendError(cleanupErrors, "failed to wait for plugin bridge callbacks: " + idleBridge.error().message);
         }
-        if (auto idle = CloverNT::Event::EventBus::waitPluginIdle(ownerStr); !idle) {
+        if (auto idle = Event::EventBus::waitPluginIdle(ownerStr); !idle) {
             AppendError(cleanupErrors, "failed to wait for plugin event listeners: " + idle.error().message);
         }
         if (!cleanupErrors.empty()) {
@@ -133,7 +139,8 @@ void PluginRuntime::commitNativePlugin(std::shared_ptr<ApiPlugin::NativePlugin> 
     PluginAccess::setState(*plugin, ApiPlugin::PluginState::Loaded);
     mLoadedPlugins.insert_or_assign(name, plugin);
     mLoadOrder.emplace_back(name);
-    mManifests.insert_or_assign(name, ManifestEntry{plugin->manifest(), plugin->directory(), {}});
+    mManifests.insert_or_assign(
+            name, ManifestEntry{.manifest = plugin->manifest(), .directory = plugin->directory(), .subPlugins = {}});
 }
 
 

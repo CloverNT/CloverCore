@@ -182,8 +182,7 @@ auto FileService::uploadPrivateFile(const std::int64_t userUin, std::string file
             .size = size,
     });
     const auto        peer      = Peer::privatePeer(*uid);
-    auto              sent      = co_await Client().message().sendMessage(
-            peer, SendableMessage{std::vector{std::move(fileSeg)}});
+    auto sent = co_await Client().message().sendMessage(peer, SendableMessage{std::vector{std::move(fileSeg)}});
     if (!sent) {
         co_return Unexpected(sent.error());
     }

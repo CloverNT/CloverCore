@@ -1,6 +1,7 @@
 #pragma once
 
 #include <CloverNT/API/Bridge.hpp>
+#include <CloverNT/API/Command/CommandRegistry.hpp>
 #include <CloverNT/API/Events/EventBus.hpp>
 #include <CloverNT/API/Exception.hpp>
 #include <CloverNT/API/HostEnv.hpp>
@@ -77,7 +78,7 @@ private:
 };
 
 [[nodiscard]] inline auto GetLogger() -> Logger& {
-    return Core::CoreLogger();
+    return CoreLogger();
 }
 
 inline void LogInfo(std::string const& message) {
@@ -102,7 +103,7 @@ inline void AppendError(std::vector<std::string>& errors, std::string message) {
 }
 
 [[nodiscard]] auto JoinErrors(std::vector<std::string> const& errors) -> std::string;
-[[nodiscard]] auto RequireHookRuntime() -> Expected<Core::Subsystems::SubsystemRef<Core::Subsystems::HookRuntime>>;
+[[nodiscard]] auto RequireHookRuntime() -> Expected<Subsystems::SubsystemRef<Subsystems::HookRuntime>>;
 [[nodiscard]] auto PluginLabel(std::string_view name, std::optional<CloverNT::Plugin::Version> const& version)
         -> std::string;
 [[nodiscard]] bool RunsInModuleOf(const void* addressInModule);

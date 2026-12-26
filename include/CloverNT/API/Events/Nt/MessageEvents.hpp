@@ -16,26 +16,26 @@
 namespace CloverNT::Event {
 
 struct MessageEvent {
-    std::string                      msgId;
-    std::int64_t                     msgSeq{};
-    std::int64_t                     msgRandom{};
-    std::int64_t                     timestamp{};
-    std::int32_t                     chatType{};
-    std::string                      subType; // "friend" | "group" | "temp" | "self"
-    std::string                      peerUid;
-    std::int64_t                     peerUin{};
-    std::int64_t                     groupId{};
-    std::string                      groupName;
-    std::int64_t                     senderUin{};
-    std::string                      senderUid;
-    std::string                      senderName;
-    std::string                      senderCard;
-    std::string                      senderRole;
-    std::string                      senderTitle;
-    std::int32_t                     senderSex{};
-    std::int32_t                     senderAge{};
-    std::int32_t                     senderLevel{};
-    std::string                      senderArea;
+    std::string                       msgId;
+    std::int64_t                      msgSeq{};
+    std::int64_t                      msgRandom{};
+    std::int64_t                      timestamp{};
+    std::int32_t                      chatType{};
+    std::string                       subType; // "friend" | "group" | "temp" | "self"
+    std::string                       peerUid;
+    std::int64_t                      peerUin{};
+    std::int64_t                      groupId{};
+    std::string                       groupName;
+    std::int64_t                      senderUin{};
+    std::string                       senderUid;
+    std::string                       senderName;
+    std::string                       senderCard;
+    std::string                       senderRole;
+    std::string                       senderTitle;
+    std::int32_t                      senderSex{};
+    std::int32_t                      senderAge{};
+    std::int32_t                      senderLevel{};
+    std::string                       senderArea;
     std::string                       rawText;
     std::vector<Nt::MessageSegment>   segments;
     std::optional<Nt::QuotedMessage>  quote;

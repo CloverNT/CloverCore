@@ -1,5 +1,6 @@
 #pragma once
 
+#include <CloverNT/API/Events/CommandEvents.hpp>
 #include <CloverNT/API/Events/EventTopic.hpp>
 #include <CloverNT/API/Events/NtEvents.hpp>
 #include <CloverNT/API/Events/PlatformEvents.hpp>
@@ -7,91 +8,88 @@
 
 #include <tuple>
 
-namespace CloverNT::Event {
+namespace CloverNT::Event::Events {
 
-namespace Events {
-
-    using PacketSend = EventTopic<"clovernt:packet-send",
-                                  Nt::Packet,
-                                  /*Mutable=*/true,
-                                  /*Cancellable=*/true,
-                                  /*KernelOnly=*/true>;
-
-    using PacketRecv = EventTopic<"clovernt:packet-recv",
-                                  Nt::Packet,
-                                  /*Mutable=*/true,
-                                  /*Cancellable=*/true,
-                                  /*KernelOnly=*/true>;
-
-    using O3Send = EventTopic<"clovernt:o3-send",
-                              Nt::O3Packet,
+using PacketSend = EventTopic<"clovernt:packet-send",
+                              Nt::Packet,
                               /*Mutable=*/true,
                               /*Cancellable=*/true,
                               /*KernelOnly=*/true>;
 
-    using O3Recv = EventTopic<"clovernt:o3-recv",
-                              Nt::O3Packet,
+using PacketRecv = EventTopic<"clovernt:packet-recv",
+                              Nt::Packet,
                               /*Mutable=*/true,
                               /*Cancellable=*/true,
                               /*KernelOnly=*/true>;
 
-    using Credential = EventTopic<"clovernt:credential",
-                                  Nt::Credential,
-                                  /*Mutable=*/false,
-                                  /*Cancellable=*/false,
-                                  /*KernelOnly=*/true>;
+using O3Send = EventTopic<"clovernt:o3-send",
+                          Nt::O3Packet,
+                          /*Mutable=*/true,
+                          /*Cancellable=*/true,
+                          /*KernelOnly=*/true>;
 
-    using All = std::tuple<DllLoad,
-                           PacketSend,
-                           PacketRecv,
-                           O3Send,
-                           O3Recv,
-                           Credential,
-                           Ready,
-                           LoginQrCode,
-                           LoginQrCodeScanned,
-                           LoginVerifyRequired,
-                           LoginConnected,
-                           LoginDisconnected,
-                           LoginFailed,
-                           KickedOffline,
-                           Message,
-                           PrivateMessage,
-                           GroupMessage,
-                           TempMessage,
-                           MessageSent,
-                           MessageRecalled,
-                           GroupMemberIncrease,
-                           GroupMemberDecrease,
-                           GroupAdminChange,
-                           GroupMute,
-                           GroupWholeMute,
-                           GroupNameChange,
-                           GroupCardChange,
-                           GroupTitleChange,
-                           GroupEssenceChange,
-                           GroupReaction,
-                           GroupPoke,
-                           GroupFileUpload,
-                           GroupLuckyKing,
-                           GroupHonorChange,
-                           GroupDisband,
-                           FriendAdd,
-                           FriendDelete,
-                           FriendPoke,
-                           FriendFileUpload,
-                           FriendTyping,
-                           ProfileLike,
-                           ContactPinChange,
-                           FriendRequest,
-                           GroupRequest,
-                           VasProfileChange,
-                           VasVipDataChange,
-                           VasMaterialPush,
-                           VasThemeChange,
-                           VasGroupQuotaChange,
-                           GuildPendantUpdate>;
+using O3Recv = EventTopic<"clovernt:o3-recv",
+                          Nt::O3Packet,
+                          /*Mutable=*/true,
+                          /*Cancellable=*/true,
+                          /*KernelOnly=*/true>;
 
-} // namespace Events
+using Credential = EventTopic<"clovernt:credential",
+                              Nt::Credential,
+                              /*Mutable=*/false,
+                              /*Cancellable=*/false,
+                              /*KernelOnly=*/true>;
 
-} // namespace CloverNT::Event
+using All = std::tuple<DllLoad,
+                       PacketSend,
+                       PacketRecv,
+                       O3Send,
+                       O3Recv,
+                       Credential,
+                       Ready,
+                       LoginQrCode,
+                       LoginQrCodeScanned,
+                       LoginVerifyRequired,
+                       LoginConnected,
+                       LoginDisconnected,
+                       LoginFailed,
+                       KickedOffline,
+                       Message,
+                       PrivateMessage,
+                       GroupMessage,
+                       TempMessage,
+                       MessageSent,
+                       MessageRecalled,
+                       GroupMemberIncrease,
+                       GroupMemberDecrease,
+                       GroupAdminChange,
+                       GroupMute,
+                       GroupWholeMute,
+                       GroupNameChange,
+                       GroupCardChange,
+                       GroupTitleChange,
+                       GroupEssenceChange,
+                       GroupReaction,
+                       GroupPoke,
+                       GroupFileUpload,
+                       GroupLuckyKing,
+                       GroupHonorChange,
+                       GroupDisband,
+                       FriendAdd,
+                       FriendDelete,
+                       FriendPoke,
+                       FriendFileUpload,
+                       FriendTyping,
+                       ProfileLike,
+                       ContactPinChange,
+                       FriendRequest,
+                       GroupRequest,
+                       VasProfileChange,
+                       VasVipDataChange,
+                       VasMaterialPush,
+                       VasThemeChange,
+                       VasGroupQuotaChange,
+                       GuildPendantUpdate,
+                       CommandExecuted>;
+
+} // namespace CloverNT::Event::Events

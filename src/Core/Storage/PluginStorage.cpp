@@ -54,7 +54,7 @@ struct PluginStorage::Impl {
     StorageOptions                                                     options;
     bool                                                               managedDefault{false};
     mutable std::mutex                                                 mutex;
-    std::shared_ptr<Core::Storage::IStorageBackend>                           backend;
+    std::shared_ptr<Core::Storage::IStorageBackend>                    backend;
     std::filesystem::path                                              cachedPath;
     StorageBackend                                                     cachedBackendType{StorageBackend::Sqlite};
     std::optional<Error>                                               lastInitError;
@@ -421,8 +421,9 @@ auto PluginStorage::rawCollection(const std::string_view name) -> std::shared_pt
     auto created = RawCollection::create(std::string{name}, [weakImpl]() -> Expected<Core::Storage::IStorageBackend*> {
         const auto pinned = weakImpl.lock();
         if (!pinned) {
-            return Unexpected(MakeError(
-                    ErrorCategory::Storage, CommonErrorCode::InvalidState, "PluginStorage instance has been destroyed"));
+            return Unexpected(MakeError(ErrorCategory::Storage,
+                                        CommonErrorCode::InvalidState,
+                                        "PluginStorage instance has been destroyed"));
         }
         auto be = pinned->acquireBackend();
         if (!be) {

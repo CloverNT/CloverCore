@@ -14,6 +14,11 @@ declare module "clover:events" {
     export { default } from "@clovernt/sdk/builtins/events";
 }
 
+declare module "clover:commands" {
+    export * from "@clovernt/sdk/builtins/commands";
+    export { default } from "@clovernt/sdk/builtins/commands";
+}
+
 declare module "clover:bridge" {
     export * from "@clovernt/sdk/builtins/bridge";
     export { default } from "@clovernt/sdk/builtins/bridge";

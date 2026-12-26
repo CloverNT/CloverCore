@@ -1,13 +1,9 @@
 #include "TestHarness.hpp"
 
 #include <CloverNT/API/Events/BuiltInEvents.hpp>
-#include <CloverNT/Nt/MessageBuilder.hpp>
-#include <CloverNT/Nt/Segments.hpp>
-#include <CloverNT/Nt/Services.hpp>
-#include <CloverNT/Nt/Types.hpp>
 #include <CloverNT/API/Plugin/PluginManager.hpp>
-#include <CloverNT/Core/Nt/Protocol/OidbClient.hpp>
 #include <CloverNT/Core/Nt/Protocol/MediaInspector.hpp>
+#include <CloverNT/Core/Nt/Protocol/OidbClient.hpp>
 #include <CloverNT/Core/Nt/Protocol/OutboundMediaPrep.hpp>
 #include <CloverNT/Core/Nt/Protocol/ProtoMessageCodec.hpp>
 #include <CloverNT/Core/Nt/Protocol/ProtoWire.hpp>
@@ -17,6 +13,10 @@
 #include <CloverNT/Core/Utils/Archive.hpp>
 #include <CloverNT/Core/Utils/Compression.hpp>
 #include <CloverNT/Core/Utils/IoPool.hpp>
+#include <CloverNT/Nt/MessageBuilder.hpp>
+#include <CloverNT/Nt/Segments.hpp>
+#include <CloverNT/Nt/Services.hpp>
+#include <CloverNT/Nt/Types.hpp>
 
 #include <nlohmann/json.hpp>
 
@@ -153,10 +153,10 @@ void testProtoWireAndControlledFallbacks() {
     const auto linuxRecvClientInfo = Protocol::EncodeLongMsgClientInfo(false, 2u);
     CHECK(ProtoReader::findVarint(winSendClientInfo, 1) == 4u && ProtoReader::findVarint(winSendClientInfo, 3) == 3u);
     CHECK(ProtoReader::findVarint(linuxSendClientInfo, 1) == 4u &&
-           ProtoReader::findVarint(linuxSendClientInfo, 3) == 7u);
+          ProtoReader::findVarint(linuxSendClientInfo, 3) == 7u);
     CHECK(ProtoReader::findVarint(winRecvClientInfo, 1) == 2u && ProtoReader::findVarint(winRecvClientInfo, 3) == 3u);
     CHECK(ProtoReader::findVarint(linuxRecvClientInfo, 1) == 2u &&
-           ProtoReader::findVarint(linuxRecvClientInfo, 3) == 7u);
+          ProtoReader::findVarint(linuxRecvClientInfo, 3) == 7u);
 
     const std::string sampleText = "CloverNT Unified Desktop & Headless Runtime"
                                    "Repeated text for LZ77 / Deflate check: CloverNT CloverNT CloverNT 1234567890.";
@@ -344,7 +344,7 @@ void testNtStoreMediaIndexAndSnapshots() {
                              });
     const auto fwdRef = store.lookupForwardResId("resid_multi_99");
     CHECK(fwdRef.has_value() && fwdRef->rootMsgId == "7400000001" && fwdRef->peerUid == "987654" &&
-           fwdRef->senderUid == "u_alice");
+          fwdRef->senderUid == "u_alice");
 
     store.upsertGroup(Nt::GroupInfo{
             .groupId        = 987654,
@@ -364,7 +364,7 @@ void testNtStoreMediaIndexAndSnapshots() {
     const auto cachedGrp = store.getGroup(987654);
     CHECK(cachedGrp.has_value());
     CHECK(cachedGrp->groupName == "Clover Renamed Group" && cachedGrp->description == "Original Memo" &&
-           cachedGrp->ownerUin == 100002);
+          cachedGrp->ownerUin == 100002);
 
     std::vector<std::uint8_t> bigPayload(150000);
     for (std::size_t i = 0; i < bigPayload.size(); ++i) {
@@ -424,15 +424,26 @@ void TestMessageSegmentVariantAndProtoCodec() {
             Nt::ToSegment(Nt::AtSeg{.uin = 10001, .uid = "u_10001", .name = "Alice"}),
             Nt::ToSegment(Nt::AtAllSeg{}),
             Nt::ToSegment(Nt::FaceSeg{.id = 178, .name = "ok", .isLarge = true}),
-            Nt::ToSegment(Nt::MarketFaceSeg{
-                    .emojiId = "aabbcc", .emojiPackageId = 42, .key = "k1", .summary = "sticker", .width = 200, .height = 200}),
-            Nt::ToSegment(Nt::ReplySeg{
-                    .msgId = "999", .msgSeq = 55, .senderUin = 10002, .senderUid = "u_2", .text = "hi"}),
-            Nt::ToSegment(Nt::ImageSeg{
-                    .file = "a.png", .url = "https://x/a.png", .width = 640, .height = 480, .size = 1234, .subType = 1, .summary = "[pic]"}),
+            Nt::ToSegment(Nt::MarketFaceSeg{.emojiId        = "aabbcc",
+                                            .emojiPackageId = 42,
+                                            .key            = "k1",
+                                            .summary        = "sticker",
+                                            .width          = 200,
+                                            .height         = 200}),
+            Nt::ToSegment(
+                    Nt::ReplySeg{.msgId = "999", .msgSeq = 55, .senderUin = 10002, .senderUid = "u_2", .text = "hi"}),
+            Nt::ToSegment(Nt::ImageSeg{.file    = "a.png",
+                                       .url     = "https://x/a.png",
+                                       .width   = 640,
+                                       .height  = 480,
+                                       .size    = 1234,
+                                       .subType = 1,
+                                       .summary = "[pic]"}),
             Nt::ToSegment(Nt::VoiceSeg{.file = "v.silk", .duration = 12, .size = 2048, .magic = true}),
-            Nt::ToSegment(Nt::VideoSeg{.file = "v.mp4", .thumb = "t.jpg", .duration = 30, .width = 1280, .height = 720}),
-            Nt::ToSegment(Nt::FileSeg{.file = "f.zip", .name = "f.zip", .fileId = "/fid", .size = 4096, .folderId = "/sub"}),
+            Nt::ToSegment(
+                    Nt::VideoSeg{.file = "v.mp4", .thumb = "t.jpg", .duration = 30, .width = 1280, .height = 720}),
+            Nt::ToSegment(
+                    Nt::FileSeg{.file = "f.zip", .name = "f.zip", .fileId = "/fid", .size = 4096, .folderId = "/sub"}),
             Nt::ToSegment(Nt::JsonSeg{.data = R"({"app":"test"})"}),
             Nt::ToSegment(Nt::XmlSeg{.data = "<msg/>", .serviceId = 35}),
             Nt::ToSegment(Nt::MarkdownSeg{.content = "**bold**"}),
@@ -440,7 +451,8 @@ void TestMessageSegmentVariantAndProtoCodec() {
             Nt::ToSegment(Nt::RpsSeg{.value = 2}),
             Nt::ToSegment(Nt::PokeSeg{.pokeType = 2, .pokeId = 3, .strength = 4, .name = "poke"}),
             Nt::ToSegment(Nt::LocationSeg{.lat = 31.23, .lon = 121.47, .title = "SH", .address = "Road"}),
-            Nt::ToSegment(Nt::MusicSeg{.platform = "custom", .url = "https://u", .audio = "https://a", .title = "Song"}),
+            Nt::ToSegment(
+                    Nt::MusicSeg{.platform = "custom", .url = "https://u", .audio = "https://a", .title = "Song"}),
             Nt::ToSegment(Nt::ContactSeg{.contactType = "group", .id = 123456, .title = "G"}),
             Nt::ToSegment(Nt::ForwardSeg{.resId = "r1", .prompt = "[fwd]", .summary = "2 msgs", .source = "chat"}),
             Nt::ToSegment(Nt::RawSeg{.kind = "rawMsgBody", .payload = "0a00", .summary = "raw"}),
@@ -492,12 +504,12 @@ void TestMessageSegmentVariantAndProtoCodec() {
     CHECK(!capped.has_value());
 
     // TAR path-traversal ("../evil.txt") rejection
-    std::vector<std::uint8_t> maliciousTar(1024, 0);
+    std::vector<std::uint8_t>  maliciousTar(1024, 0);
     constexpr std::string_view kEvilName = "../evil.txt";
     std::memcpy(maliciousTar.data(), kEvilName.data(), kEvilName.size());
     constexpr std::string_view kZeroSize = "00000000000";
     std::memcpy(maliciousTar.data() + 124, kZeroSize.data(), kZeroSize.size());
-    maliciousTar[156] = '0';
+    maliciousTar[156]     = '0';
     const auto tarEntries = Core::Utils::ParseTarEntries(maliciousTar);
     CHECK(tarEntries.empty());
 
@@ -512,12 +524,10 @@ void TestMessageSegmentVariantAndProtoCodec() {
     const auto textOnly = Nt::MessageBuilder{}.text("plain").build();
     CHECK(!Codec::HasOutboundMediaSegments(textOnly));
     const auto pngBytes = buildSyntheticQrPng();
-    const auto imgSegs  = Nt::MessageBuilder{}
-                                 .text("caption")
-                                 .image("base64://" + Core::Utils::Base64Encode(pngBytes))
-                                 .build();
+    const auto imgSegs =
+            Nt::MessageBuilder{}.text("caption").image("base64://" + Core::Utils::Base64Encode(pngBytes)).build();
     CHECK(Codec::HasOutboundMediaSegments(imgSegs));
-    auto prepFut = pool.submit([segs = imgSegs]() { return Codec::PrepareOutboundMedia(segs); });
+    auto       prepFut = pool.submit([segs = imgSegs]() { return Codec::PrepareOutboundMedia(segs); });
     const auto prepRes = prepFut.get();
     CHECK(prepRes.has_value() && *prepRes != nullptr);
     CHECK((*prepRes)->entries.size() == 2);
@@ -583,8 +593,8 @@ void testEmbeddedMultiForwardExtractionAndRemapping() {
     CHECK(!extracted->isXml);
     CHECK(extracted->resId == "res_orig_466958053");
 
-    constexpr std::string_view kRemapUniseq = "7777777777777777777";
-    const auto rewrittenBody = Protocol::RewriteEmbeddedMultiForwardMsgBody(*extracted, kRemapUniseq);
+    constexpr std::string_view kRemapUniseq  = "7777777777777777777";
+    const auto                 rewrittenBody = Protocol::RewriteEmbeddedMultiForwardMsgBody(*extracted, kRemapUniseq);
     CHECK(!rewrittenBody.empty());
 
     const auto rewrittenRt = ProtoReader::findBytes(rewrittenBody, 1);
@@ -634,9 +644,8 @@ void testEmbeddedMultiForwardExtractionAndRemapping() {
     bodyRm35.writeMessage(1, rtRm35);
     const auto extractedXml = Protocol::ExtractEmbeddedMultiForwardFromMsgBody(bodyRm35.bytes());
     CHECK(extractedXml.has_value() && extractedXml->isXml && extractedXml->resId == "res_xml_99");
-    const auto rewrittenXmlBody =
-            Protocol::RewriteEmbeddedMultiForwardMsgBody(*extractedXml, "8888888888888888888");
-    const auto reExtractedXml = Protocol::ExtractEmbeddedMultiForwardFromMsgBody(rewrittenXmlBody);
+    const auto rewrittenXmlBody = Protocol::RewriteEmbeddedMultiForwardMsgBody(*extractedXml, "8888888888888888888");
+    const auto reExtractedXml   = Protocol::ExtractEmbeddedMultiForwardFromMsgBody(rewrittenXmlBody);
     CHECK(reExtractedXml.has_value() && reExtractedXml->xmlContent.contains("m_fileName=\"8888888888888888888\""));
 
     // PbMultiMsgTransmit remapping & deduplication
@@ -675,7 +684,8 @@ void testEmbeddedMultiForwardExtractionAndRemapping() {
         const std::string xml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
                                 "<msg serviceID=\"35\" templateID=\"1\" action=\"viewMultiMsg\" brief=\"[聊天记录]\" "
                                 "m_fileName=\"" +
-                                std::string{targetFileName} + "\" m_resid=\"\" tSum=\"2\" flag=\"3\"><item layout=\"1\"/></msg>";
+                                std::string{targetFileName} +
+                                "\" m_resid=\"\" tSum=\"2\" flag=\"3\"><item layout=\"1\"/></msg>";
         std::vector<std::uint8_t> prefixed = {0x00u};
         prefixed.insert(prefixed.end(), xml.begin(), xml.end());
         ProtoWriter rm;
@@ -704,18 +714,19 @@ void testEmbeddedMultiForwardExtractionAndRemapping() {
         return ProtoReader::findString(*txtOpt, 1).value_or("");
     };
 
-    auto makeSingleMsg = [](const std::uint64_t uin, const std::uint64_t seq, const std::span<const std::uint8_t> body) {
-        ProtoWriter rh;
-        rh.writeVarint(1, uin);
-        ProtoWriter ch;
-        ch.writeVarint(1, 82u);
-        ch.writeVarint(5, seq);
-        ProtoWriter msg;
-        msg.writeMessage(1, rh);
-        msg.writeMessage(2, ch);
-        msg.writeBytes(3, body);
-        return std::move(msg).finish();
-    };
+    auto makeSingleMsg =
+            [](const std::uint64_t uin, const std::uint64_t seq, const std::span<const std::uint8_t> body) {
+                ProtoWriter rh;
+                rh.writeVarint(1, uin);
+                ProtoWriter ch;
+                ch.writeVarint(1, 82u);
+                ch.writeVarint(5, seq);
+                ProtoWriter msg;
+                msg.writeMessage(1, rh);
+                msg.writeMessage(2, ch);
+                msg.writeBytes(3, body);
+                return std::move(msg).finish();
+            };
 
     const auto nestedNoResXmlBody = makeXmlForwardBody("3249869419166130598");
     const auto nestedNoResExtract = Protocol::ExtractEmbeddedMultiForwardFromMsgBody(nestedNoResXmlBody);
@@ -755,7 +766,7 @@ void testEmbeddedMultiForwardExtractionAndRemapping() {
     deepTransmit.writeMessage(2, makeTransmitItem("item_depth5_unopenable", msgNewDepth5));
 
     std::vector<std::vector<std::uint8_t>> clampedItems;
-    const bool clampedOk =
+    const bool                             clampedOk =
             Protocol::RemapFetchedMultiMsgTransmit(deepTransmit.bytes(), "remap_depth1", clampedItems, 1);
     CHECK(clampedOk);
     CHECK(clampedItems.size() == 3);
@@ -814,13 +825,13 @@ void testVasProtocolCodecsAndHelpers() {
 
     CHECK(Protocol::BuildAvatarPendantPreviewUrl(0).empty());
     CHECK(Protocol::BuildAvatarPendantPreviewUrl(5) ==
-           "https://gxh.vip.qq.com/qqshow/admindata/comdata/vipFaceAddon_5/aio_50.png");
+          "https://gxh.vip.qq.com/qqshow/admindata/comdata/vipFaceAddon_5/aio_50.png");
     CHECK(Protocol::BuildAvatarPendantPreviewUrl(45678) ==
-           "https://gxh.vip.qq.com/qqshow/admindata/comdata/vipFaceAddon_45678/aio_50.png");
+          "https://gxh.vip.qq.com/qqshow/admindata/comdata/vipFaceAddon_45678/aio_50.png");
 
     CHECK(Protocol::NormalizeScUpdateMaterialUrl("https://gxh.material.qq.com/").empty());
     CHECK(Protocol::NormalizeScUpdateMaterialUrl("http://gxh.vip.qq.com/qqshow/item.zip") ==
-           "https://gxh.vip.qq.com/qqshow/item.zip");
+          "https://gxh.vip.qq.com/qqshow/item.zip");
 
     const auto [stdBid, stdScid] = Protocol::BuildNameplateScid(1024, false, true);
     CHECK(stdBid == 34 && stdScid == "namePlate.1024.avif.zip");
@@ -832,12 +843,11 @@ void testVasProtocolCodecsAndHelpers() {
     CHECK(diyBid == 56 && diyScid == "qqcustomnameplate.88.zip");
 
     CHECK(Protocol::BuildGuildFullAvatarPendantUrl("abc/123.png") ==
-           "https://downv6.qq.com/innovate/guild/avatarPendant/abc/123.png");
-    CHECK(Protocol::BuildGuildFullAvatarPendantUrl("https://cdn.example.com/p.png") ==
-           "https://cdn.example.com/p.png");
+          "https://downv6.qq.com/innovate/guild/avatarPendant/abc/123.png");
+    CHECK(Protocol::BuildGuildFullAvatarPendantUrl("https://cdn.example.com/p.png") == "https://cdn.example.com/p.png");
 
     constexpr std::array reqUins = {std::int64_t{123456789}};
-    const auto       fe1Req  = Protocol::EncodeVasProfile0xfe1ByUinReq(reqUins);
+    const auto           fe1Req  = Protocol::EncodeVasProfile0xfe1ByUinReq(reqUins);
     CHECK(ProtoReader::findVarint(fe1Req, 1) == 123456789ULL);
     const auto reqParams = ProtoReader::findBytes(fe1Req, 3);
     CHECK(reqParams.has_value());
@@ -861,31 +871,31 @@ void testVasProtocolCodecsAndHelpers() {
     };
 
     ProtoWriter bizMap;
-    addNumEntry(bizMap, 27025u, 998877u);                   // pendantId
-    addNumEntry(bizMap, 27235u, 42u);                       // pendantDiyId
-    addNumEntry(bizMap, 27238u, 314u);                      // faceId
-    addNumEntry(bizMap, 27201u, (3ULL << 16) | 0x3412ULL);  // vipFont = 0x1234 (4660), vipFontType = 3
-    addNumEntry(bizMap, 40530u, 7u);                        // magicFont
-    addNumEntry(bizMap, 27254u, 2001u);                     // fontEffect
-    addNumEntry(bizMap, 41756u, 0x103u);                    // vip + yearVip + svip
-    addNumEntry(bizMap, 41757u, 1ULL << 7);                 // bit 7 -> vipLevel = 9
-    addNumEntry(bizMap, 42241u, 1u);                        // bigClub = true
-    addNumEntry(bizMap, 42240u, 6u);                        // bigClubLevel = 6
-    addNumEntry(bizMap, 42344u, 258u);                      // nameplateVipType
-    addNumEntry(bizMap, 42354u, 1u);                        // grayNameplateFlag
-    addNumEntry(bizMap, 47192u, 6677u);                     // vipNameColorId
-    addNumEntry(bizMap, 27225u, 5001u);                     // gameNameplateId
-    addNumEntry(bizMap, 42121u, 1u);                        // gameIconShowFlag
+    addNumEntry(bizMap, 27025u, 998877u);                  // pendantId
+    addNumEntry(bizMap, 27235u, 42u);                      // pendantDiyId
+    addNumEntry(bizMap, 27238u, 314u);                     // faceId
+    addNumEntry(bizMap, 27201u, (3ULL << 16) | 0x3412ULL); // vipFont = 0x1234 (4660), vipFontType = 3
+    addNumEntry(bizMap, 40530u, 7u);                       // magicFont
+    addNumEntry(bizMap, 27254u, 2001u);                    // fontEffect
+    addNumEntry(bizMap, 41756u, 0x103u);                   // vip + yearVip + svip
+    addNumEntry(bizMap, 41757u, 1ULL << 7);                // bit 7 -> vipLevel = 9
+    addNumEntry(bizMap, 42241u, 1u);                       // bigClub = true
+    addNumEntry(bizMap, 42240u, 6u);                       // bigClubLevel = 6
+    addNumEntry(bizMap, 42344u, 258u);                     // nameplateVipType
+    addNumEntry(bizMap, 42354u, 1u);                       // grayNameplateFlag
+    addNumEntry(bizMap, 47192u, 6677u);                    // vipNameColorId
+    addNumEntry(bizMap, 27225u, 5001u);                    // gameNameplateId
+    addNumEntry(bizMap, 42121u, 1u);                       // gameIconShowFlag
 
     const std::vector<std::uint8_t> jce27375 = {
-            0x11, 0x03, 0x09,                   // tag 1, Int2 = 777
-            0x20, 55,                           // tag 2, Int1 = 55
-            0x32, 0x00, 0x00, 0x22, 0xB8,       // tag 3, Int4 = 8888
-            0x40, 1,                            // tag 4, Int1 = 1
-            0x59, 0x00, 2,                      // tag 5, List, count (tag 0 Int1) = 2
-            0x01, 0x03, 0xE9,                   // elem 0: tag 0 Int2 = 1001
-            0x01, 0x03, 0xEA,                   // elem 1: tag 0 Int2 = 1002
-            0x60, 9,                            // tag 6, Int1 = 9
+            0x11, 0x03, 0x09,             // tag 1, Int2 = 777
+            0x20, 55,                     // tag 2, Int1 = 55
+            0x32, 0x00, 0x00, 0x22, 0xB8, // tag 3, Int4 = 8888
+            0x40, 1,                      // tag 4, Int1 = 1
+            0x59, 0x00, 2,                // tag 5, List, count (tag 0 Int1) = 2
+            0x01, 0x03, 0xE9,             // elem 0: tag 0 Int2 = 1001
+            0x01, 0x03, 0xEA,             // elem 1: tag 0 Int2 = 1002
+            0x60, 9,                      // tag 6, Int1 = 9
     };
     addStrEntry(bizMap, 27375u, jce27375);
 
@@ -970,9 +980,7 @@ void testVasProtocolCodecsAndHelpers() {
             .writeString(8, "https://gxh.material.qq.com/")
             .writeVarint(11, 0u);
     ProtoWriter scItemMissing;
-    scItemMissing.writeVarint(1, 4u)
-            .writeString(2, "pendant.157045.static.png")
-            .writeInt64(11, -20002);
+    scItemMissing.writeVarint(1, 4u).writeString(2, "pendant.157045.static.png").writeInt64(11, -20002);
     ProtoWriter scRsp2;
     scRsp2.writeMessage(2, scItemOk).writeMessage(2, scItemBare).writeMessage(2, scItemMissing);
     ProtoWriter scRsp;
@@ -982,14 +990,14 @@ void testVasProtocolCodecsAndHelpers() {
     CHECK(scDecoded.size() == 3);
     CHECK(scDecoded[0].bid == 4 && scDecoded[0].scid == "pendant.157045.other.avif.zip");
     CHECK(scDecoded[0].url == "https://gxh.material.qq.com/pendant/157045/other.avif.zip" &&
-           scDecoded[0].fileSize == 4096 && scDecoded[0].code == 0);
+          scDecoded[0].fileSize == 4096 && scDecoded[0].code == 0);
     CHECK(scDecoded[1].url.empty() && scDecoded[1].code == 0);
     CHECK(scDecoded[2].code == -20002);
 
     std::vector<std::uint8_t> syntheticAvis = {
-            0x00, 0x00, 0x00, 0x14, 'f',  't',  'y',  'p',  'a',  'v',  'i',  's',  0x00, 0x00, 0x00, 0x00,
-            'a',  'v',  'i',  'f',  0x00, 0x00, 0x00, 0x14, 'i',  's',  'p',  'e',  0x00, 0x00, 0x00, 0x00,
-            0x00, 0x00, 0x01, 0x2C, 0x00, 0x00, 0x01, 0x2C,
+            0x00, 0x00, 0x00, 0x14, 'f',  't',  'y',  'p',  'a',  'v',  'i',  's',  0x00, 0x00,
+            0x00, 0x00, 'a',  'v',  'i',  'f',  0x00, 0x00, 0x00, 0x14, 'i',  's',  'p',  'e',
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x2C, 0x00, 0x00, 0x01, 0x2C,
     };
     const auto avisInfo = InspectImage(syntheticAvis);
     CHECK(avisInfo.valid && avisInfo.extension == "avif" && avisInfo.isAnimated);
@@ -1054,8 +1062,8 @@ void testVasProtocolCodecsAndHelpers() {
         return z;
     };
 
-    const auto avifZip     = buildStoredZip("special-avif-image.avif", syntheticAvis);
-    const auto exAvif      = Protocol::ExtractAvatarPendantImageFromArchive(avifZip);
+    const auto avifZip = buildStoredZip("special-avif-image.avif", syntheticAvis);
+    const auto exAvif  = Protocol::ExtractAvatarPendantImageFromArchive(avifZip);
     CHECK(exAvif.has_value() && exAvif->extension == "avif" && exAvif->data == syntheticAvis);
 
     const auto samplePng   = buildSyntheticQrPng();
@@ -1077,9 +1085,8 @@ void testVasProtocolCodecsAndHelpers() {
     CHECK(skin.aioSkinTimestamp == 1700000001LL && skin.aioSkinUrl == "https://gxh.vip.qq.com/aio_skin.png");
     CHECK(skin.coverSkinUrl == "https://gxh.vip.qq.com/cover_skin.png");
 
-    CHECK(!Protocol::ExtractMessageVasInfoFromMsgBody(
-                    Protocol::EncodeDegradedMultiForwardTextMsgBody("hello"))
-                    .has_value());
+    CHECK(!Protocol::ExtractMessageVasInfoFromMsgBody(Protocol::EncodeDegradedMultiForwardTextMsgBody("hello"))
+                   .has_value());
 
     ProtoWriter ef2;
     ef2.writeVarint(1, 305u); // bubbleId

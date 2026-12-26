@@ -395,7 +395,8 @@ namespace CloverNT::Event {
 
 namespace {
 
-    [[nodiscard]] auto RequireEventRuntime() -> Expected<Core::Subsystems::SubsystemRef<Core::Subsystems::EventRuntime>> {
+    [[nodiscard]] auto RequireEventRuntime()
+            -> Expected<Core::Subsystems::SubsystemRef<Core::Subsystems::EventRuntime>> {
         return Core::Subsystems::SubsystemManager::getInstance().requireSubsystem<Core::Subsystems::EventRuntime>();
     }
 

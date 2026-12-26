@@ -126,10 +126,10 @@ namespace {
         if (vasVal.IsEmpty() || !vasVal->IsObject()) {
             return std::nullopt;
         }
-        const auto         vo = vasVal.As<v8::Object>();
+        const auto                   vo = vasVal.As<v8::Object>();
         CloverNT::Nt::MessageVasInfo info{};
-        bool               hasAny      = false;
-        const auto         assignInt32 = [&](std::int32_t& dst, const v8::Local<v8::Value> v) {
+        bool                         hasAny      = false;
+        const auto                   assignInt32 = [&](std::int32_t& dst, const v8::Local<v8::Value> v) {
             if (!v.IsEmpty() && !v->IsUndefined() && !v->IsNull()) {
                 const auto parsed = ToInt32(ctx, v, 0);
                 if (parsed != 0) {
@@ -182,7 +182,8 @@ namespace {
             assignInt32(info.extendNamePlateId, GetProperty(ctx, npo, "extendNamePlateId"));
             assignInt32(info.gameNamePlateId, GetProperty(ctx, npo, "gameNamePlateId"));
             assignInt32(info.aioBadgeShowSwitch, GetProperty(ctx, npo, "aioBadgeShowSwitch"));
-            if (const auto arrVal = GetProperty(ctx, npo, "carouselNamePlateIds"); !arrVal.IsEmpty() && arrVal->IsArray()) {
+            if (const auto arrVal = GetProperty(ctx, npo, "carouselNamePlateIds");
+                !arrVal.IsEmpty() && arrVal->IsArray()) {
                 const auto arr = arrVal.As<v8::Array>();
                 info.carouselNamePlateIds.reserve(arr->Length());
                 for (std::uint32_t i = 0; i < arr->Length(); ++i) {
@@ -293,7 +294,8 @@ auto HydrateMessageRecord(v8::Isolate*           isolate,
     });
 
     if (seedEmojiLikes && !rec.msgId.empty()) {
-        if (const auto likesVal = GetProperty(ctx, rawMsg, "emojiLikesList"); !likesVal.IsEmpty() && likesVal->IsArray()) {
+        if (const auto likesVal = GetProperty(ctx, rawMsg, "emojiLikesList");
+            !likesVal.IsEmpty() && likesVal->IsArray()) {
             const auto                                                       likesArr = likesVal.As<v8::Array>();
             std::vector<std::tuple<std::string, std::int32_t, std::int64_t>> initialLikes;
             initialLikes.reserve(likesArr->Length());
@@ -347,7 +349,8 @@ auto HydrateMessageRecord(v8::Isolate*           isolate,
                 if (atUin == 0 && !atNtUid.empty()) {
                     atUin = ResolveUinFromKernelSync(isolate, ctx, atNtUid);
                 }
-                rec.segments.push_back(CloverNT::Nt::ToSegment(CloverNT::Nt::AtSeg{.uin = atUin, .uid = atNtUid, .name = content}));
+                rec.segments.push_back(
+                        CloverNT::Nt::ToSegment(CloverNT::Nt::AtSeg{.uin = atUin, .uid = atNtUid, .name = content}));
                 rec.rawText += content.empty() ? std::format("@{}", atUin) : content;
             } else {
                 rec.segments.push_back(CloverNT::Nt::ToSegment(CloverNT::Nt::TextSeg{.text = content}));
@@ -387,9 +390,8 @@ auto HydrateMessageRecord(v8::Isolate*           isolate,
                     .height         = height,
             });
             const auto url       = resolveAuthenticMediaUrl(origUrl, srcPath);
-            const auto fileToken = !fileName.empty()
-                                           ? fileName
-                                           : !fileUuid.empty() ? fileUuid
+            const auto fileToken = !fileName.empty()   ? fileName
+                                   : !fileUuid.empty() ? fileUuid
                                                        : (!md5.empty() ? md5 + ".jpg" : srcPath);
             rec.segments.push_back(CloverNT::Nt::ToSegment(CloverNT::Nt::ImageSeg{
                     .file     = fileToken,
@@ -527,7 +529,8 @@ auto HydrateMessageRecord(v8::Isolate*           isolate,
                         }
                     }
                 } else if (tpVal->IsObject()) {
-                    if (const auto p0 = GetProperty(ctx, tpVal.As<v8::Object>(), "0"); !p0.IsEmpty() && p0->IsString()) {
+                    if (const auto p0 = GetProperty(ctx, tpVal.As<v8::Object>(), "0");
+                        !p0.IsEmpty() && p0->IsString()) {
                         thumbPathStr = ToUtf8(isolate, p0);
                     }
                 }
@@ -573,13 +576,13 @@ auto HydrateMessageRecord(v8::Isolate*           isolate,
                 const auto pokeId   = ToInt32(ctx, GetProperty(ctx, fObj, "vaspokeId"));
                 const auto strength = ToInt32(ctx, GetProperty(ctx, fObj, "pokeStrength"));
                 const auto pokeName = ToUtf8(isolate, GetProperty(ctx, fObj, "vaspokeName"));
-                rec.segments.push_back(CloverNT::Nt::ToSegment(
-                        CloverNT::Nt::PokeSeg{.pokeType = pokeType, .pokeId = pokeId, .strength = strength, .name = pokeName}));
+                rec.segments.push_back(CloverNT::Nt::ToSegment(CloverNT::Nt::PokeSeg{
+                        .pokeType = pokeType, .pokeId = pokeId, .strength = strength, .name = pokeName}));
                 rec.rawText += "[窗口抖动]";
             } else {
                 const auto faceText = ToUtf8(isolate, GetProperty(ctx, fObj, "faceText"));
-                rec.segments.push_back(
-                        CloverNT::Nt::ToSegment(CloverNT::Nt::FaceSeg{.id = faceIndex, .name = faceText, .isLarge = (faceType == 3)}));
+                rec.segments.push_back(CloverNT::Nt::ToSegment(
+                        CloverNT::Nt::FaceSeg{.id = faceIndex, .name = faceText, .isLarge = (faceType == 3)}));
                 rec.rawText += faceText.empty() ? std::format("[表情:{}]", faceIndex) : faceText;
             }
             break;
@@ -629,7 +632,8 @@ auto HydrateMessageRecord(v8::Isolate*           isolate,
                         const auto sObj = sv.As<v8::Object>();
                         if (auto txt = ToUtf8(isolate, GetProperty(ctx, sObj, "textElemContent")); !txt.empty()) {
                             quoteText += txt;
-                        } else if (const auto fe = GetProperty(ctx, sObj, "faceElem"); !fe.IsEmpty() && fe->IsObject()) {
+                        } else if (const auto fe = GetProperty(ctx, sObj, "faceElem");
+                                   !fe.IsEmpty() && fe->IsObject()) {
                             quoteText += ToUtf8(isolate, GetProperty(ctx, fe.As<v8::Object>(), "faceText"));
                         }
                     }
@@ -770,8 +774,8 @@ auto HydrateMessageRecord(v8::Isolate*           isolate,
             if (!slVal->IsObject())
                 break;
             const auto slObj = slVal.As<v8::Object>();
-            rec.segments.push_back(CloverNT::Nt::ToSegment(
-                    CloverNT::Nt::XmlSeg{.data = ToUtf8(isolate, GetProperty(ctx, slObj, "xmlContent")), .serviceId = 60}));
+            rec.segments.push_back(CloverNT::Nt::ToSegment(CloverNT::Nt::XmlSeg{
+                    .data = ToUtf8(isolate, GetProperty(ctx, slObj, "xmlContent")), .serviceId = 60}));
             rec.rawText += "[XML消息]";
             break;
         }
@@ -812,8 +816,8 @@ auto HydrateMessageRecord(v8::Isolate*           isolate,
             if (!smVal->IsObject())
                 break;
             const auto smObj = smVal.As<v8::Object>();
-            rec.segments.push_back(CloverNT::Nt::ToSegment(
-                    CloverNT::Nt::XmlSeg{.data = ToUtf8(isolate, GetProperty(ctx, smObj, "xmlContent")), .serviceId = 60}));
+            rec.segments.push_back(CloverNT::Nt::ToSegment(CloverNT::Nt::XmlSeg{
+                    .data = ToUtf8(isolate, GetProperty(ctx, smObj, "xmlContent")), .serviceId = 60}));
             rec.rawText += "[XML消息]";
             break;
         }
@@ -860,8 +864,7 @@ auto CompileOutboundPackets(v8::Isolate*                                        
                             v8::Local<v8::Context>                              ctx,
                             const CloverNT::Nt::Peer&                           peer,
                             const std::span<const CloverNT::Nt::MessageSegment> segments,
-                            PreparedOutboundMedia* const                        prepared)
-        -> Expected<std::vector<v8::Local<v8::Array>>> {
+                            PreparedOutboundMedia* const prepared) -> Expected<std::vector<v8::Local<v8::Array>>> {
     std::vector<v8::Local<v8::Array>>    packets;
     std::vector<v8::Local<v8::Object>>   currentRichText;
     std::optional<v8::Local<v8::Object>> pendingReply;
@@ -905,7 +908,7 @@ auto CompileOutboundPackets(v8::Isolate*                                        
     };
 
     for (std::size_t segIdx = 0; segIdx < segments.size(); ++segIdx) {
-        const auto& seg = segments[segIdx];
+        const auto&               seg = segments[segIdx];
         PreparedMediaEntry* const pre =
                 (prepared != nullptr && segIdx < prepared->entries.size() && prepared->entries[segIdx].has_value())
                         ? &*prepared->entries[segIdx]
@@ -964,11 +967,11 @@ auto CompileOutboundPackets(v8::Isolate*                                        
                 SetPropertyInt(ctx, mfObj, "mediaType", 0);
                 pushStandalone(makeBaseElem(isolate, ctx, 11, "marketFaceElement", mfObj));
             } else if constexpr (std::same_as<SegT, CloverNT::Nt::ReplySeg>) {
-                std::string  replyMsgId   = s.msgId;
-                std::int64_t replyMsgSeq  = s.msgSeq;
-                std::string  senderUid    = s.senderUid;
-                std::int64_t senderUin    = s.senderUin;
-                std::int64_t replyMsgTime = 0;
+                std::string                      replyMsgId   = s.msgId;
+                std::int64_t                     replyMsgSeq  = s.msgSeq;
+                std::string                      senderUid    = s.senderUid;
+                std::int64_t                     senderUin    = s.senderUin;
+                std::int64_t                     replyMsgTime = 0;
                 std::optional<CachedMessageMeta> stored;
                 if (!replyMsgId.empty()) {
                     stored = NtStore::instance().lookupMessageByMsgId(peer.chatType, peer.peerUid, replyMsgId);
@@ -1070,9 +1073,10 @@ auto CompileOutboundPackets(v8::Isolate*                                        
                 if (!ntDest) {
                     return Unexpected(std::move(ntDest).error());
                 }
-                const auto pttObj   = v8::Object::New(isolate);
-                const auto duration = s.duration > 0 ? s.duration : (audMeta.durationSeconds > 0 ? audMeta.durationSeconds : 1);
-                const int  fmtType  = audMeta.format == "amr" ? 0 : (audMeta.format == "mp3" ? 2 : 1);
+                const auto pttObj = v8::Object::New(isolate);
+                const auto duration =
+                        s.duration > 0 ? s.duration : (audMeta.durationSeconds > 0 ? audMeta.durationSeconds : 1);
+                const int fmtType = audMeta.format == "amr" ? 0 : (audMeta.format == "mp3" ? 2 : 1);
                 SetPropertyStr(ctx, pttObj, "fileName", fileName);
                 SetPropertyStr(ctx, pttObj, "filePath", PathToUtf8(*ntDest));
                 SetPropertyStr(ctx, pttObj, "md5HexStr", resPtr->md5Hex);
@@ -1117,10 +1121,10 @@ auto CompileOutboundPackets(v8::Isolate*                                        
                 if (!ntDest) {
                     return Unexpected(std::move(ntDest).error());
                 }
-                const auto   vObj      = v8::Object::New(isolate);
-                auto         thumbMap  = v8::Map::New(isolate);
-                std::int32_t thumbW    = s.width > 0 ? s.width : vidMeta.width;
-                std::int32_t thumbH    = s.height > 0 ? s.height : vidMeta.height;
+                const auto   vObj     = v8::Object::New(isolate);
+                auto         thumbMap = v8::Map::New(isolate);
+                std::int32_t thumbW   = s.width > 0 ? s.width : vidMeta.width;
+                std::int32_t thumbH   = s.height > 0 ? s.height : vidMeta.height;
                 std::string  thumbMd5;
                 std::int64_t thumbSize = 0;
                 if (!s.thumb.empty()) {
@@ -1159,8 +1163,11 @@ auto CompileOutboundPackets(v8::Isolate*                                        
                 SetPropertyStr(ctx, vObj, "originVideoMd5", resPtr->md5Hex);
                 SetPropertyStr(ctx, vObj, "thumbMd5", thumbMd5);
                 SetPropertyInt(ctx, vObj, "thumbSize", thumbSize);
-                SetPropertyInt(ctx, vObj, "fileTime",
-                           s.duration > 0 ? s.duration : (vidMeta.durationSeconds > 0 ? vidMeta.durationSeconds : 1));
+                SetPropertyInt(ctx,
+                               vObj,
+                               "fileTime",
+                               s.duration > 0 ? s.duration
+                                              : (vidMeta.durationSeconds > 0 ? vidMeta.durationSeconds : 1));
                 SetPropertyInt(ctx, vObj, "thumbWidth", thumbW > 0 ? thumbW : 320);
                 SetPropertyInt(ctx, vObj, "thumbHeight", thumbH > 0 ? thumbH : 240);
                 SetPropertyStr(ctx, vObj, "fileSize", std::to_string(resPtr->fileSize));
@@ -1216,10 +1223,11 @@ auto CompileOutboundPackets(v8::Isolate*                                        
                 }
                 SetPropertyInt(ctx, fObj, "subElementType", 0);
                 pushStandalone(makeBaseElem(isolate, ctx, 3, "fileElement", fObj));
-            } else if constexpr (std::same_as<SegT, CloverNT::Nt::DiceSeg> || std::same_as<SegT, CloverNT::Nt::RpsSeg>) {
-                std::mt19937     rng{std::random_device{}()};
-                constexpr bool   isDice = std::same_as<SegT, CloverNT::Nt::DiceSeg>;
-                int              val    = s.value;
+            } else if constexpr (std::same_as<SegT, CloverNT::Nt::DiceSeg> ||
+                                 std::same_as<SegT, CloverNT::Nt::RpsSeg>) {
+                std::mt19937   rng{std::random_device{}()};
+                constexpr bool isDice = std::same_as<SegT, CloverNT::Nt::DiceSeg>;
+                int            val    = s.value;
                 if (val <= 0) {
                     val = static_cast<int>(rng() % (isDice ? 6u : 3u) + 1u);
                 }
@@ -1259,12 +1267,14 @@ auto CompileOutboundPackets(v8::Isolate*                                        
                 const auto aObj = v8::Object::New(isolate);
                 SetPropertyStr(ctx, aObj, "bytesData", s.arkJson);
                 pushStandalone(makeBaseElem(isolate, ctx, 10, "arkElement", aObj));
-            } else if constexpr (std::same_as<SegT, CloverNT::Nt::ContactSeg> || std::same_as<SegT, CloverNT::Nt::LocationSeg> ||
+            } else if constexpr (std::same_as<SegT, CloverNT::Nt::ContactSeg> ||
+                                 std::same_as<SegT, CloverNT::Nt::LocationSeg> ||
                                  std::same_as<SegT, CloverNT::Nt::MusicSeg>) {
-                return Unexpected(MakeError(ErrorCategory::General,
-                                            CommonErrorCode::Unsupported,
-                                            "segment '" + std::string{CloverNT::Nt::SegmentTypeName<SegT>()} +
-                                                    "' requires server-signed Ark JSON (cannot fabricate unsigned card)"));
+                return Unexpected(
+                        MakeError(ErrorCategory::General,
+                                  CommonErrorCode::Unsupported,
+                                  "segment '" + std::string{CloverNT::Nt::SegmentTypeName<SegT>()} +
+                                          "' requires server-signed Ark JSON (cannot fabricate unsigned card)"));
             }
             return {};
         });

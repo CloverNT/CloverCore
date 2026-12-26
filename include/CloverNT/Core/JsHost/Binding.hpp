@@ -111,6 +111,7 @@ private:
     static void setLifecycleHook(const v8::FunctionCallbackInfo<v8::Value>& args);
     static void setContextDecorator(const v8::FunctionCallbackInfo<v8::Value>& args);
     static void resolveCallerOwner(const v8::FunctionCallbackInfo<v8::Value>& args);
+    static void commandsForOwner(const v8::FunctionCallbackInfo<v8::Value>& args);
 };
 
 [[nodiscard]] auto MakeNoopCleanupFn(v8::Local<v8::Context> context) -> v8::Local<v8::Function>;
@@ -150,5 +151,6 @@ private:
 void PluginsGetter(v8::Local<v8::Name> property, const v8::PropertyCallbackInfo<v8::Value>& info);
 void EventsGetter(v8::Local<v8::Name> property, const v8::PropertyCallbackInfo<v8::Value>& info);
 void BridgeGetter(v8::Local<v8::Name> property, const v8::PropertyCallbackInfo<v8::Value>& info);
+void CommandsGetter(v8::Local<v8::Name> property, const v8::PropertyCallbackInfo<v8::Value>& info);
 
 } // namespace CloverNT::Core::JsHost

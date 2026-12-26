@@ -369,9 +369,9 @@ void JsRuntimeState::onBootAsyncPluginSettled(const std::string_view key,
 }
 
 void JsRuntimeState::maybeFinishBootDrive() {
-    bool shouldFinish = false;
-    bool touchesView  = false;
-    bool hasHook      = false;
+    bool shouldFinish;
+    bool touchesView;
+    bool hasHook;
     {
         std::lock_guard lock(mMutex);
         if (mBootDriveInProgress || mBootPendingAsyncCount > 0) {
@@ -429,8 +429,8 @@ void JsRuntimeState::drivePendingPlugins() {
         if (isOnMainThread()) {
             loadStatus = PluginLifecycle::load(*this, *plugin, 0, /*reportBootResult=*/true);
         } else {
-            JsLoadStatus remoteStatus = JsLoadStatus::Loaded;
-            auto         res          = runOnMainThread([this, plugin, &remoteStatus]() -> Expected<void> {
+            auto remoteStatus = JsLoadStatus::Loaded;
+            auto res          = runOnMainThread([this, plugin, &remoteStatus]() -> Expected<void> {
                 auto status = PluginLifecycle::load(*this, *plugin, 0, /*reportBootResult=*/true);
                 if (!status) {
                     return Unexpected(status.error());
@@ -624,8 +624,32 @@ auto JsRuntimeState::scopedBridgeForOwner(const v8::Local<v8::Context> context, 
     return minted;
 }
 
+auto JsRuntimeState::scopedCommandsForOwner(const v8::Local<v8::Context> context, const std::string& owner)
+        -> v8::Local<v8::Value> {
+    v8::Isolate* const isolate   = mIsolate != nullptr ? mIsolate : v8::Isolate::GetCurrent();
+    bool               hasRecord = false;
+    {
+        std::lock_guard lock(mMutex);
+        if (const auto it = mRecords.find(owner); it != mRecords.end() && it->second) {
+            hasRecord = true;
+            if (!it->second->scopedCommands.IsEmpty()) {
+                return it->second->scopedCommands.Get(isolate);
+            }
+        }
+    }
+    const auto minted = Bindings::MintCommands(context, *this, owner);
+    if (hasRecord && !minted.IsEmpty() && minted->IsObject()) {
+        std::lock_guard lock(mMutex);
+        if (const auto it = mRecords.find(owner);
+            it != mRecords.end() && it->second && it->second->scopedCommands.IsEmpty()) {
+            it->second->scopedCommands.Reset(isolate, minted.As<v8::Object>());
+        }
+    }
+    return minted;
+}
+
 void JsRuntimeState::notifyLifecycleHook(const std::string_view type, const JsPluginRecord& record) const {
-    v8::Isolate*            isolate{};
+    v8::Isolate*            isolate;
     v8::Local<v8::Function> hookFn;
     v8::Local<v8::Context>  context;
     {
@@ -822,7 +846,7 @@ void JsRuntimeState::onPluginUnloaded(const std::string_view logicalPluginName) 
     if (logicalPluginName.empty()) {
         return;
     }
-    v8::Isolate* isolate = nullptr;
+    v8::Isolate* isolate;
     {
         std::lock_guard lock(mMutex);
         isolate = mIsolate;
@@ -1157,7 +1181,7 @@ auto JsRuntimeState::dispatchLifecycle(const LifecycleOp op, const std::string_v
 }
 
 auto JsRuntimeState::runOnMainThread(std::function<Expected<void>()> action) const -> Expected<void> {
-    v8::Isolate* isolate{};
+    v8::Isolate* isolate;
     {
         std::lock_guard lock(mMutex);
         if (mIsolate == nullptr || !mAsyncInited || mDetaching) {
@@ -1241,8 +1265,8 @@ void JsRuntimeState::drainLifecycleQueue(const Expected<void>& reason) {
         std::lock_guard lock(mLifecycleQueueMutex);
         ops.swap(mLifecycleQueue);
     }
-    for (auto& op: ops) {
-        op.promise.set_value(reason);
+    for (auto& [action, promise]: ops) {
+        promise.set_value(reason);
     }
 }
 
@@ -1254,8 +1278,7 @@ bool JsRuntimeState::registerLoaderCallbacks(std::string id, const Bindings::Plu
     auto       callbacks = std::make_shared<LoaderCallbacks>();
     const auto store     = [&](const auto& fn, v8::Global<v8::Function>& slot) {
         if (fn.valid() && fn.belongsTo(isolate)) {
-            const auto local = fn.local(isolate);
-            if (!local.IsEmpty() && local->IsFunction()) {
+            if (const auto local = fn.local(isolate); !local.IsEmpty() && local->IsFunction()) {
                 slot.Reset(isolate, local.template As<v8::Function>());
             }
         }
@@ -1349,7 +1372,7 @@ auto JsRuntimeState::loaderUnitLifecycle(const std::string_view                 
 }
 
 int JsRuntimeState::runEventLoopOnce() const {
-    v8::Isolate* isolate{};
+    v8::Isolate* isolate;
     {
         std::lock_guard lock(mMutex);
         isolate = mIsolate;
@@ -1401,7 +1424,7 @@ auto JsRuntimeState::loadEntryModule(const v8::Local<v8::Context> context,
     if (!mEsmLoader) {
         return MakeJsError("ESM loader is not initialized", CommonErrorCode::Inactive);
     }
-    JsPluginRecord* prevLoading{};
+    JsPluginRecord* prevLoading;
     {
         std::lock_guard lock(mMutex);
         prevLoading    = mLoadingRecord;
@@ -1454,7 +1477,7 @@ auto JsRuntimeState::orderedActiveUnits() const -> std::vector<ActiveUnitSnapsho
     }
 
     std::vector<CloverNT::Plugin::Manifest> loadedManifests;
-    if (const auto pr = Subsystems::SubsystemManager::getInstance().getSubsystem<Core::Plugin::PluginRuntime>()) {
+    if (const auto pr = Subsystems::SubsystemManager::getInstance().getSubsystem<Plugin::PluginRuntime>()) {
         loadedManifests = pr->loadedPluginManifests();
     }
     const auto order = Resolver::SortJsUnitOrder(nodes, loadedManifests);

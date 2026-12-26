@@ -10,10 +10,9 @@
 
 namespace CloverNT::Core::Subsystems {
 
-auto RpcRouter::registerRpc(const std::string_view                   callerOwnerKey,
-                            const std::string_view                   name,
-                            Bridge::Detail::RpcEndpointPtr endpoint)
-        -> Expected<Bridge::BridgeHandleId> {
+auto RpcRouter::registerRpc(const std::string_view         callerOwnerKey,
+                            const std::string_view         name,
+                            Bridge::Detail::RpcEndpointPtr endpoint) -> Expected<Bridge::BridgeHandleId> {
     if (auto valid = ValidateEndpointName(name); !valid) {
         return Unexpected(std::move(valid).error());
     }
@@ -114,8 +113,7 @@ bool RpcRouter::unregisterByName(const std::string_view callerOwnerKey, const st
 
 auto RpcRouter::resolveEndpoint(const std::string_view callerOwnerKey,
                                 const std::string_view targetPlugin,
-                                const std::string_view name) const
-        -> Expected<Bridge::Detail::RpcEndpointPtr> {
+                                const std::string_view name) const -> Expected<Bridge::Detail::RpcEndpointPtr> {
     if (auto valid = ValidateEndpointName(name); !valid) {
         return Unexpected(std::move(valid).error());
     }
@@ -175,7 +173,7 @@ auto RpcRouter::resolveRendererEndpoint(const std::string_view targetPlugin, con
 }
 
 auto RpcRouter::checkSyncJsThreadPolicy(const Bridge::Detail::RpcEndpointImpl& endpoint,
-                                        const std::string_view                           name) const -> Expected<void> {
+                                        const std::string_view                 name) const -> Expected<void> {
     if (endpoint.options().execution != Bridge::ExecutionPolicy::JsThread) {
         return {};
     }
@@ -188,8 +186,8 @@ auto RpcRouter::checkSyncJsThreadPolicy(const Bridge::Detail::RpcEndpointImpl& e
     return {};
 }
 
-auto RpcRouter::dispatchAsyncByPolicy(const Bridge::ExecutionPolicy exec,
-                                      std::function<Reflect::BridgeAsync()>   invoke) -> Reflect::BridgeAsync {
+auto RpcRouter::dispatchAsyncByPolicy(const Bridge::ExecutionPolicy exec, std::function<Reflect::BridgeAsync()> invoke)
+        -> Reflect::BridgeAsync {
     if (exec == Bridge::ExecutionPolicy::WorkerPool) {
         auto outState  = Reflect::BridgeAsyncState::create();
         auto runWorker = [invoke = std::move(invoke), outState]() mutable {
@@ -257,8 +255,7 @@ auto RpcRouter::lookupSchema(const std::string_view callerOwnerKey,
 
 auto RpcRouter::lookupRendererSchema(const std::string_view targetPlugin,
                                      const std::string_view name,
-                                     bool* const            outNeedsSnapshot) const
-        -> std::optional<Reflect::CallableSchema> {
+                                     bool* const outNeedsSnapshot) const -> std::optional<Reflect::CallableSchema> {
     if (outNeedsSnapshot != nullptr) {
         *outNeedsSnapshot = false;
     }
@@ -309,9 +306,9 @@ auto RpcRouter::callAsync(const std::string_view            callerOwnerKey,
         return outState;
     }
     auto ep = std::move(*endpoint);
-    return dispatchAsyncByPolicy(
-            ep->options().execution,
-            [ep, movedArgs = std::move(args)]() mutable { return ep->invokeAsync(std::move(movedArgs)); });
+    return dispatchAsyncByPolicy(ep->options().execution, [ep, movedArgs = std::move(args)]() mutable {
+        return ep->invokeAsync(std::move(movedArgs));
+    });
 }
 
 auto RpcRouter::callWire(const std::string_view              callerOwnerKey,
@@ -340,9 +337,9 @@ auto RpcRouter::callWireAsync(const std::string_view              callerOwnerKey
     }
     auto                      ep = std::move(*endpoint);
     std::vector<std::uint8_t> ownedFrame(requestFrame.begin(), requestFrame.end());
-    return dispatchAsyncByPolicy(
-            ep->options().execution,
-            [ep, frame = std::move(ownedFrame)]() mutable { return ep->invokeWireAsync(std::move(frame)); });
+    return dispatchAsyncByPolicy(ep->options().execution, [ep, frame = std::move(ownedFrame)]() mutable {
+        return ep->invokeWireAsync(std::move(frame));
+    });
 }
 
 auto RpcRouter::invokeFromRenderer(const std::string_view            targetPlugin,
@@ -355,9 +352,9 @@ auto RpcRouter::invokeFromRenderer(const std::string_view            targetPlugi
         return outState;
     }
     auto ep = std::move(*endpoint);
-    return dispatchAsyncByPolicy(
-            ep->options().execution,
-            [ep, movedArgs = std::move(args)]() mutable { return ep->invokeAsync(std::move(movedArgs)); });
+    return dispatchAsyncByPolicy(ep->options().execution, [ep, movedArgs = std::move(args)]() mutable {
+        return ep->invokeAsync(std::move(movedArgs));
+    });
 }
 
 auto RpcRouter::invokeWireFromRenderer(const std::string_view    targetPlugin,
@@ -370,9 +367,9 @@ auto RpcRouter::invokeWireFromRenderer(const std::string_view    targetPlugin,
         return outState;
     }
     auto ep = std::move(*endpoint);
-    return dispatchAsyncByPolicy(
-            ep->options().execution,
-            [ep, frame = std::move(requestFrame)]() mutable { return ep->invokeWireAsync(std::move(frame)); });
+    return dispatchAsyncByPolicy(ep->options().execution, [ep, frame = std::move(requestFrame)]() mutable {
+        return ep->invokeWireAsync(std::move(frame));
+    });
 }
 
 void RpcRouter::clearPlugin(const std::string_view ownerKey) {
@@ -427,14 +424,14 @@ void RpcRouter::revokeAll() noexcept {
 }
 
 auto RpcRouter::inspect() const -> std::map<std::string, std::vector<InspectRpcEntry>, std::less<>> {
-    std::shared_lock                                              lock(mMutex);
+    std::shared_lock                                                 lock(mMutex);
     std::map<std::string, std::vector<InspectRpcEntry>, std::less<>> out;
     for (const auto& [plugin, rpcs]: mNamespaces) {
         auto& list = out[plugin];
         list.reserve(rpcs.size());
         for (const auto& [name, entry]: rpcs) {
             Bridge::HandleOptions opts{};
-            bool                            wire = false;
+            bool                  wire = false;
             if (entry.endpoint) {
                 opts = entry.endpoint->options();
                 wire = entry.endpoint->supportsWire();

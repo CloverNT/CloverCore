@@ -255,9 +255,8 @@ void JsListenerSlot::dispatch(Event::EventInvocation& inv) {
         if (!argv.empty()) {
             DecorateJsEvent(isolate, context, topicStr, argv[0]);
         }
-        Bindings::JsEventControl ctrl(
-                topicStr, sourceStr, Event::DeliveryMode::Async, /*canCancel=*/false, nullptr);
-        Alka::ConvertCtx cx{isolate, context};
+        Bindings::JsEventControl ctrl(topicStr, sourceStr, Event::DeliveryMode::Async, /*canCancel=*/false, nullptr);
+        Alka::ConvertCtx         cx{isolate, context};
         argv.push_back(Alka::toJs(cx, &ctrl));
         const ScopedControlInvalidator ctrlGuard{isolate, &ctrl};
 

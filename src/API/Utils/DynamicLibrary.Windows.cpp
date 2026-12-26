@@ -87,8 +87,7 @@ auto DynamicLibrary::getSymbolAddress(const std::string_view name) const -> Expe
     if (mHandle == nullptr) {
         return Unexpected(ErrorCategory::DynamicLibrary, CommonErrorCode::NotLoaded, "dynamic library is not loaded");
     }
-    auto* address =
-            reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(mHandle), std::string(name).c_str()));
+    auto* address = reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(mHandle), std::string(name).c_str()));
     if (address == nullptr) {
         const auto code = GetLastError();
         return Unexpected(ErrorCategory::DynamicLibrary,

@@ -71,7 +71,8 @@ auto NtSessionBridge::engine(v8::Isolate* isolate) const -> v8::Local<v8::Object
         const auto ctx = isolate->GetCurrentContext();
         if (const auto exp = wrapperExports(isolate); !ctx.IsEmpty() && !exp.IsEmpty()) {
             if (const auto engCls = GetProperty(ctx, exp, "NodeIQQNTWrapperEngine"); engCls->IsObject()) {
-                if (const auto engVal = CallMethod(ctx, engCls.As<v8::Object>(), "get"); engVal && (*engVal)->IsObject()) {
+                if (const auto engVal = CallMethod(ctx, engCls.As<v8::Object>(), "get");
+                    engVal && (*engVal)->IsObject()) {
                     return engVal->As<v8::Object>();
                 }
             }

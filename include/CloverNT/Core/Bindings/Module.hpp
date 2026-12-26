@@ -1,6 +1,7 @@
 #pragma once
 
 #include <CloverNT/Core/Bindings/BridgeBinding.hpp>
+#include <CloverNT/Core/Bindings/CommandBinding.hpp>
 #include <CloverNT/Core/Bindings/EventBinding.hpp>
 #include <CloverNT/Core/Bindings/PacketBinding.hpp>
 #include <CloverNT/Core/Bindings/RuntimeBinding.hpp>
@@ -17,6 +18,19 @@ inline constexpr auto kCoreModuleMembers = Alka::members(Alka::enumType<LogLevel
                                                          Alka::type<JsLogger>,
                                                          Alka::type<PluginManagerApi>,
                                                          Alka::type<EventsApi>,
+                                                         Alka::type<CommandParamSchemaDto>,
+                                                         Alka::type<CommandFlagSchemaDto>,
+                                                         Alka::type<CommandOverloadMetaDto>,
+                                                         Alka::type<CommandMetaDto>,
+                                                         Alka::type<CommandOriginInputDto>,
+                                                         Alka::type<CommandOutputEntryDto>,
+                                                         Alka::type<CommandExecutionResultDto>,
+                                                         Alka::type<CommandCompletionDto>,
+                                                         Alka::type<CommandErrorReplyConfigDto>,
+                                                         Alka::type<CommandConfigDto>,
+                                                         Alka::type<CommandOverloadInputDto>,
+                                                         Alka::type<JsCommandOutput>,
+                                                         Alka::type<CommandsApi>,
                                                          Alka::type<BridgeExposeOptionsDto>,
                                                          Alka::type<BridgeHandleOptionsDto>,
                                                          Alka::type<BridgeStreamOptionsDto>,

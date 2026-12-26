@@ -478,13 +478,13 @@ void OnMsgRecallCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
             groupId = std::stoll(peerUid);
         } catch (...) {}
     }
-    const auto now = NowUnixSeconds();
+    const auto now               = NowUnixSeconds();
     const auto fallbackSenderUin = stored          ? stored->senderUin
                                    : chatType == 1 ? ResolveUinFromKernelSync(isolate, ctx, peerUid)
                                                    : 0;
-    auto emitRecall = [chatType, peerUid, seq, groupId, now](std::string  resolvedMsgId,
-                                                             std::int64_t resolvedSenderUin,
-                                                             std::string  resolvedSenderUid) {
+    auto       emitRecall        = [chatType, peerUid, seq, groupId, now](std::string  resolvedMsgId,
+                                                                          std::int64_t resolvedSenderUin,
+                                                                          std::string  resolvedSenderUid) {
         (void) EmitNtEvent<Event::Events::MessageRecalled>(Event::MessageRecalledEvent{
                 .msgId       = std::move(resolvedMsgId),
                 .msgSeq      = seq,
@@ -545,9 +545,7 @@ void OnMsgRecallCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
                 }
                 emitRecall({}, fallbackSenderUin, {});
             },
-            [emitRecall, fallbackSenderUin](const std::string&) mutable {
-                emitRecall({}, fallbackSenderUin, {});
-            });
+            [emitRecall, fallbackSenderUin](const std::string&) mutable { emitRecall({}, fallbackSenderUin, {}); });
 }
 
 void OnInputStatusPushCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {

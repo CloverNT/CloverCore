@@ -33,8 +33,7 @@ public:
     [[nodiscard]] auto muteAll(std::int64_t groupId, bool enable) const -> Async::Future<>;
     [[nodiscard]] auto setAdmin(std::int64_t groupId, std::int64_t userUin, bool enable) const -> Async::Future<>;
     [[nodiscard]] auto transferGroup(std::int64_t groupId, std::int64_t targetUin) const -> Async::Future<>;
-    [[nodiscard]] auto setCard(std::int64_t groupId, std::int64_t userUin, std::string card) const
-            -> Async::Future<>;
+    [[nodiscard]] auto setCard(std::int64_t groupId, std::int64_t userUin, std::string card) const -> Async::Future<>;
     [[nodiscard]] auto setSpecialTitle(std::int64_t groupId,
                                        std::int64_t userUin,
                                        std::string  specialTitle,
@@ -60,11 +59,11 @@ public:
             -> Async::Future<std::vector<GroupEssenceMessage>>;
     [[nodiscard]] auto addEssenceMessage(std::int64_t groupId, std::string msgId) const -> Async::Future<>;
     [[nodiscard]] auto removeEssenceMessage(std::int64_t groupId, std::string msgId) const -> Async::Future<>;
-    [[nodiscard]] auto
-    addEssenceMessageBySeq(std::int64_t groupId, std::int64_t msgSeq, std::int64_t msgRandom) const -> Async::Future<>;
-    [[nodiscard]] auto
-    removeEssenceMessageBySeq(std::int64_t groupId, std::int64_t msgSeq, std::int64_t msgRandom) const
+    [[nodiscard]] auto addEssenceMessageBySeq(std::int64_t groupId, std::int64_t msgSeq, std::int64_t msgRandom) const
             -> Async::Future<>;
+    [[nodiscard]] auto removeEssenceMessageBySeq(std::int64_t groupId,
+                                                 std::int64_t msgSeq,
+                                                 std::int64_t msgRandom) const -> Async::Future<>;
 
     [[nodiscard]] auto getHonorInfo(std::int64_t groupId, std::string type = "all") const
             -> Async::Future<GroupHonorInfo>;
@@ -73,8 +72,7 @@ public:
     [[nodiscard]] auto getShareCardArkJson(std::int64_t groupId) const -> Async::Future<std::string>;
 
     [[nodiscard]] auto getPendingRequests() const -> Async::Future<std::vector<GroupRequestInfo>>;
-    [[nodiscard]] auto handleRequest(std::string flag, bool approve, std::string reason = {}) const
-            -> Async::Future<>;
+    [[nodiscard]] auto handleRequest(std::string flag, bool approve, std::string reason = {}) const -> Async::Future<>;
 };
 
 } // namespace CloverNT::Nt

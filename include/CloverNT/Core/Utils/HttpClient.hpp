@@ -25,8 +25,8 @@ struct HttpRequestOptions {
 };
 
 struct HttpResponse {
-    std::int32_t                                statusCode{};
-    std::string                                 body;
+    std::int32_t                                     statusCode{};
+    std::string                                      body;
     std::vector<std::pair<std::string, std::string>> responseHeaders;
 };
 
@@ -35,12 +35,10 @@ struct HttpResponse {
 [[nodiscard]] auto HttpRequestUtf8(std::string_view                                     url,
                                    std::string_view                                     method  = "GET",
                                    std::span<const std::pair<std::string, std::string>> headers = {},
-                                   std::string_view                                     body    = {})
-        -> Expected<std::string>;
+                                   std::string_view body = {}) -> Expected<std::string>;
 
 [[nodiscard]] auto DownloadHttpToFile(std::string_view             url,
                                       const std::filesystem::path& destPath,
-                                      std::uint32_t                timeoutMs = 60000)
-        -> Expected<std::filesystem::path>;
+                                      std::uint32_t timeoutMs = 60000) -> Expected<std::filesystem::path>;
 
 } // namespace CloverNT::Core::Utils

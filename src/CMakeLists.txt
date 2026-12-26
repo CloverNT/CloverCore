@@ -155,6 +155,23 @@ clover_add_module(CloverNtProtocol
         nlohmann_json::nlohmann_json
 )
 
+clover_add_module(CloverCommand
+        SOURCES
+        Core/Command/Tokenizer.cpp
+        Core/Command/BuiltinParsers.cpp
+        Core/Command/CommandConfig.cpp
+        Core/Command/CommandTree.cpp
+        Core/Command/CommandDispatcher.cpp
+        Core/Command/BuiltinHelp.cpp
+        Core/Subsystems/CommandRuntime.cpp
+        PUBLIC_DEPS
+        CloverEvent
+        CloverStorage
+        CloverNtProtocol
+        PRIVATE_DEPS
+        nlohmann_json::nlohmann_json
+)
+
 clover_add_module(CloverNtRuntime
         SOURCES
         Core/Nt/NtSubsystem.cpp
@@ -262,6 +279,7 @@ clover_add_module(CloverJsHost
         $<$<PLATFORM_ID:Darwin>:Core/Platform/NativeImage.Darwin.cpp>
         Core/Bindings/RuntimeBinding.cpp
         Core/Bindings/EventBinding.cpp
+        Core/Bindings/CommandBinding.cpp
         Core/Bindings/BridgeBinding.cpp
         Core/Bindings/PacketBinding.cpp
         Core/Bindings/StorageBinding.cpp
@@ -286,6 +304,7 @@ clover_add_module(CloverJsHost
         CloverEsmResolver
         CloverBridge
         CloverHook
+        CloverCommand
         CloverNtRuntime
         PRIVATE_DEPS
         libhat
@@ -306,6 +325,7 @@ set(_clover_core_modules
         CloverPluginModel
         CloverEsmResolver
         CloverNtProtocol
+        CloverCommand
         CloverNtRuntime
         CloverJsHost
 )

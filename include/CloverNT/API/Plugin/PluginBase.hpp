@@ -84,6 +84,11 @@ namespace Plugin {
             return self().bridge<BridgeT>();
         }
 
+        template <class CommandRegistryT = Command::CommandRegistry>
+        [[nodiscard]] auto commands() const -> ScopedCommandsFacade<CommandRegistryT> {
+            return self().commands<CommandRegistryT>();
+        }
+
     private:
         NativePlugin* mSelf{};
     };

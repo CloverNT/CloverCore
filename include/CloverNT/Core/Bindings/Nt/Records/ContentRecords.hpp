@@ -3,8 +3,7 @@
 #include <CloverNT/Core/Bindings/Nt/Records/BridgeHelpers.hpp>
 
 template <>
-struct Alka::Bind<CloverNT::Nt::SearchUserResult>
-    : ReadonlyRecord<CloverNT::Nt::SearchUserResult, "SearchUserResult"> {
+struct Alka::Bind<CloverNT::Nt::SearchUserResult> : ReadonlyRecord<CloverNT::Nt::SearchUserResult, "SearchUserResult"> {
     static constexpr auto doc = "Stranger search hit.";
 };
 

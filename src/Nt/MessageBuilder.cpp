@@ -21,7 +21,7 @@ namespace {
         if (v.is_string()) {
             const auto& s = v.get_ref<const std::string&>();
             if (!s.empty()) {
-                std::int64_t out = 0;
+                std::int64_t out     = 0;
                 const auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), out);
                 if (ec == std::errc{} && ptr == s.data() + s.size()) {
                     return out;
@@ -58,8 +58,8 @@ namespace {
 
     [[nodiscard]] auto SegmentToJson(const MessageSegment& seg) -> nlohmann::json {
         return seg.visit([]<class SegT>(const SegT& value) -> nlohmann::json {
-            nlohmann::json j = nlohmann::json::object();
-            j["type"]        = std::string{SegmentTypeName<SegT>()};
+            nlohmann::json j             = nlohmann::json::object();
+            j["type"]                    = std::string{SegmentTypeName<SegT>()};
             constexpr std::size_t kArity = Reflect::aggregateArity<SegT>;
             if constexpr (kArity > 0) {
                 auto refs = Reflect::TieAggregate(value);

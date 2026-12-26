@@ -380,8 +380,8 @@ template <class T>
 concept ReflectedAggregate =
         std::is_class_v<std::remove_cvref_t<T>> && std::is_aggregate_v<std::remove_cvref_t<T>> &&
         !std::is_polymorphic_v<std::remove_cvref_t<T>> && !ReflectedClassType<T> && !ReflectedInterfaceType<T> &&
-        !DisableAggregate<std::remove_cvref_t<T>>::value && !Detail::IsStdContainerOrTuple<std::remove_cvref_t<T>>::value &&
-        requires(std::remove_cvref_t<T>& v) {
+        !DisableAggregate<std::remove_cvref_t<T>>::value &&
+        !Detail::IsStdContainerOrTuple<std::remove_cvref_t<T>>::value && requires(std::remove_cvref_t<T>& v) {
             Detail::TieAggregateImpl<std::remove_cvref_t<T>, Detail::DetectAggregateArity<std::remove_cvref_t<T>>()>(v);
         };
 
@@ -418,8 +418,9 @@ inline constexpr bool isAggregateFieldTransient = Detail::TupleHasTransient<
 
 template <ReflectedAggregate T, std::size_t I>
     requires(I < aggregateArity<T>)
-inline constexpr bool isAggregateFieldReadonly = Detail::TupleHasReadonly<
-        std::remove_cvref_t<decltype(AggregateFieldAttributes<std::remove_cvref_t<T>, I>::attributes)>>() ||
+inline constexpr bool isAggregateFieldReadonly =
+        Detail::TupleHasReadonly<
+                std::remove_cvref_t<decltype(AggregateFieldAttributes<std::remove_cvref_t<T>, I>::attributes)>>() ||
         std::is_const_v<std::remove_reference_t<
                 std::tuple_element_t<I, decltype(TieAggregate(std::declval<std::remove_cvref_t<T>&>()))>>>;
 

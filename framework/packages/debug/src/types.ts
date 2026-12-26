@@ -1,5 +1,6 @@
 import type { CloverBinding, DebugLogRecord } from "../../main/src/binding";
 import type { Events, HostEnvironment, PacketApi } from "../../protocol/src/clovernt.gen";
+import type { CloverCommands } from "../../sdk/src/commands";
 import type { CloverLogger } from "../../sdk/src/shared/log";
 import type { WsConnection } from "./ws-server";
 
@@ -11,9 +12,23 @@ export interface DebugWindowInfo {
     url: string;
 }
 
+export type DebugCommandsApi = Pick<
+    CloverCommands,
+    | "list"
+    | "execute"
+    | "executeSegments"
+    | "complete"
+    | "listSoftEnums"
+    | "config"
+    | "setConfig"
+    | "effectiveChatMode"
+    | "isChatEnabled"
+>;
+
 export interface DebugCloverGlobal {
     readonly env: HostEnvironment;
     readonly events: Events;
+    readonly commands?: DebugCommandsApi;
     readonly packet: PacketApi;
     readonly nt: Record<string, unknown>;
     readonly log: (scope: string) => CloverLogger;
@@ -39,6 +54,7 @@ export interface DebugHostAdapter {
         onBatch: (batch: unknown[]) => void,
     ) => BridgeStreamSubscriptionHandle;
     onPluginsChanged?: () => void;
+    onCommandConfigChanged?: () => void;
 }
 
 export interface LogSubscriptionFilter {

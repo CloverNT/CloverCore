@@ -1,6 +1,7 @@
 import type {
     CloverBuiltinEventName,
     CloverBuiltinEventSpecs,
+    CommandExecutedEvent,
     ContactPinChangeEvent,
     EventControl,
     FriendAddEvent,
@@ -50,6 +51,7 @@ import type { Sendable } from "./msg";
 export type {
     CloverBuiltinEventName,
     CloverBuiltinEventSpecs,
+    CommandExecutedEvent,
     ContactPinChangeEvent,
     EventControl,
     FriendAddEvent,

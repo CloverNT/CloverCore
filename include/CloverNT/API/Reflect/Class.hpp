@@ -175,9 +175,9 @@ struct FieldPropDesc {
     static constexpr auto             kind = MemberDescKind::Field;
     static constexpr std::string_view name =
             !Detail::PackRenameOverride<Attrs...>().empty() ? Detail::PackRenameOverride<Attrs...>() : Name.view();
-    static constexpr auto pointer    = FieldPtr;
-    static constexpr bool isReadonly = Readonly || Detail::PackHasReadonly<Attrs...>() ||
-                                       FieldPointerTraits<std::remove_cvref_t<decltype(FieldPtr)>>::isConst;
+    static constexpr auto             pointer    = FieldPtr;
+    static constexpr bool             isReadonly = Readonly || Detail::PackHasReadonly<Attrs...>() ||
+                                                   FieldPointerTraits<std::remove_cvref_t<decltype(FieldPtr)>>::isConst;
     static constexpr bool             isTransient = Detail::PackHasTransient<Attrs...>();
     static constexpr std::string_view description = Detail::PackDescription<Attrs...>();
 };
@@ -187,11 +187,11 @@ struct AccessorPropDesc {
     static constexpr auto             kind = MemberDescKind::Accessor;
     static constexpr std::string_view name =
             !Detail::PackRenameOverride<Attrs...>().empty() ? Detail::PackRenameOverride<Attrs...>() : Name.view();
-    static constexpr auto getter     = GetterPtr;
-    static constexpr auto setter     = SetterPtr;
-    static constexpr bool isReadonly = std::same_as<std::remove_cvref_t<decltype(SetterPtr)>, std::nullptr_t> ||
-                                       Detail::PackHasReadonly<Attrs...>();
-    static constexpr bool             isTransient = Detail::PackHasTransient<Attrs...>();
+    static constexpr auto getter      = GetterPtr;
+    static constexpr auto setter      = SetterPtr;
+    static constexpr bool isReadonly  = std::same_as<std::remove_cvref_t<decltype(SetterPtr)>, std::nullptr_t> ||
+                                        Detail::PackHasReadonly<Attrs...>();
+    static constexpr bool isTransient = Detail::PackHasTransient<Attrs...>();
     static constexpr std::string_view description = Detail::PackDescription<Attrs...>();
 };
 
@@ -291,8 +291,8 @@ namespace Detail {
     };
 
     template <class T>
-        requires(!requires { typename Class<T>::Base; } &&
-                 requires { typename decltype(Class<T>::base)::BaseType; })
+        requires(
+                !requires { typename Class<T>::Base; } && requires { typename decltype(Class<T>::base)::BaseType; })
     struct ReflectedBaseOf<T> {
         using Type = decltype(Class<T>::base)::BaseType;
     };

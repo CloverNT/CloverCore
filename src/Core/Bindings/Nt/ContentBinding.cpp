@@ -22,15 +22,13 @@ auto NtCollectionApi::searchCollections(std::string keyword) const
     return FutureToJsPromise(Nt::Client().collection().searchCollections(std::move(keyword)));
 }
 
-auto NtAlbumApi::getGroupAlbums(const UinParam groupId) const
-        -> Alka::Promise<std::vector<Nt::GroupAlbumInfo>> {
+auto NtAlbumApi::getGroupAlbums(const UinParam groupId) const -> Alka::Promise<std::vector<Nt::GroupAlbumInfo>> {
     return FutureToJsPromise(Nt::Client().album().getGroupAlbums(groupId.value));
 }
 
 auto NtAlbumApi::createGroupAlbum(const UinParam groupId, std::string name, std::optional<std::string> desc) const
         -> Alka::Promise<std::string> {
-    return FutureToJsPromise(
-            Nt::Client().album().createGroupAlbum(groupId.value, std::move(name), desc.value_or("")));
+    return FutureToJsPromise(Nt::Client().album().createGroupAlbum(groupId.value, std::move(name), desc.value_or("")));
 }
 
 auto NtAlbumApi::deleteGroupAlbum(const UinParam groupId, std::string albumId) const -> Alka::Promise<> {
@@ -44,8 +42,8 @@ auto NtAlbumApi::getGroupAlbumMedias(const UinParam groupId, std::string albumId
 
 auto NtAlbumApi::quoteMessageToGroupAlbum(const UinParam groupId, std::string albumId, std::string msgId) const
         -> Alka::Promise<> {
-    return FutureToJsPromise(Nt::Client().album().quoteMessageToGroupAlbum(
-            groupId.value, std::move(albumId), std::move(msgId)));
+    return FutureToJsPromise(
+            Nt::Client().album().quoteMessageToGroupAlbum(groupId.value, std::move(albumId), std::move(msgId)));
 }
 
 } // namespace CloverNT::Core::Bindings

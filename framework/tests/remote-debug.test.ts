@@ -1,5 +1,7 @@
 import type { AddressInfo, Socket } from "node:net";
 import type { ActiveJsUnit, DebugBridgeNamespaceInfo, DebugLogRecord } from "../packages/main/src/binding";
+import type { MessageSegment } from "../packages/protocol/src/clovernt.gen";
+import type { CommandConfig } from "../packages/sdk/src/commands";
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
 import { createHash, randomBytes } from "node:crypto";
@@ -79,6 +81,12 @@ interface DebugResult {
     title: string;
     plugin: string;
     listenerCount: number;
+    qualifiedName: string;
+    plainText: string;
+    targets: string[];
+    chatMode: string;
+    effectiveChatMode: string;
+    chatEnabled: boolean;
 }
 
 type RpcResult = DebugResult & DebugResult[];
@@ -379,6 +387,31 @@ function createMockRuntime(mode: "desktop" | "headless" = "desktop") {
     const bridgeSubs = new Map<number, { plugin: string; name: string }>();
     let nextBridgeSubId = 1;
     let packetLocked = false;
+    let commandConfig: CommandConfig = {
+        chatMode: "auto",
+        prefixes: ["/"],
+        triggerOnMention: true,
+        allowSelfMessages: true,
+        botAdmins: [],
+        enableBuiltinHelp: true,
+        quoteReplyInGroup: true,
+        quoteReplyInPrivate: false,
+        replyOnError: {
+            parseError: true,
+            permissionDenied: true,
+            unknownCommand: false,
+            conflict: true,
+        },
+        caseSensitive: false,
+    };
+    const resolveEffectiveChatMode = (): "off" | "selfOnly" | "all" => {
+        if (commandConfig.chatMode === "auto") {
+            return mode === "headless"
+                ? "all"
+                : "off";
+        }
+        return commandConfig.chatMode;
+    };
     const reloadedCalls: unknown[] = [];
     const pluginActionCalls: unknown[][] = [];
 
@@ -535,6 +568,7 @@ function createMockRuntime(mode: "desktop" | "headless" = "desktop") {
         setLifecycleHook: () => {},
         setContextDecorator: () => {},
         resolveCallerOwner: () => "",
+        commandsForOwner: () => ({} as never),
     };
 
     const mockLogger = {
@@ -582,6 +616,69 @@ function createMockRuntime(mode: "desktop" | "headless" = "desktop") {
                 }
                 return true;
             },
+        },
+        commands: {
+            list: () => [
+                {
+                    name: "status",
+                    pluginName: "DemoPlugin",
+                    qualifiedName: "DemoPlugin:status",
+                    description: "Check runtime status",
+                    aliases: ["stat"],
+                    scopes: ["all"],
+                    minRole: "any",
+                    permission: "",
+                    prefixMode: "default",
+                    customPrefixes: [],
+                    priority: 0,
+                    hidden: false,
+                    overloads: [],
+                    subcommands: [],
+                },
+            ],
+            execute: async (line: string, origin?: { kind?: string }) => ({
+                status: "ok",
+                ok: true,
+                matchedCommand: "status",
+                qualifiedName: "DemoPlugin:status",
+                subcommandPath: "",
+                plainText: `ran:${line}:${origin?.kind ?? "none"}`,
+                segments: [],
+                entries: [],
+                data: { ok: true },
+                error: undefined,
+                durationMs: 0.5,
+            }),
+            executeSegments: async (segments: MessageSegment[], origin?: { kind?: string }) => ({
+                status: "ok",
+                ok: true,
+                matchedCommand: "status",
+                qualifiedName: "DemoPlugin:status",
+                subcommandPath: "",
+                plainText: `segs:${segments.length}:${origin?.kind ?? "none"}`,
+                segments,
+                entries: [],
+                data: undefined,
+                error: undefined,
+                durationMs: 0.5,
+            }),
+            complete: (line: string) => [
+                {
+                    value: "status",
+                    display: "status",
+                    description: `match:${line}`,
+                    kind: "command",
+                },
+            ],
+            listSoftEnums: () => ({
+                targets: ["alpha", "beta"],
+            }),
+            config: () => commandConfig,
+            setConfig: (cfg: CommandConfig) => {
+                commandConfig = cfg;
+            },
+            effectiveChatMode: () => resolveEffectiveChatMode(),
+            isChatEnabled: () => resolveEffectiveChatMode() !== "off",
         },
         nt: {
             self: {
@@ -866,6 +963,28 @@ void test("Desktop WebSocket JSON-RPC enforces auth/origin and serves all Clover
         const evMsg = await evPromise;
         assert.deepEqual(evMsg.params.args[0], { $type: "bigint", value: "12345" });
 
+        const cmdList = await client.rpc("commands.list");
+        assert.equal(cmdList.result.length, 1);
+        assert.equal(cmdList.result[0].qualifiedName, "DemoPlugin:status");
+        const cmdExec = await client.rpc("commands.exec", { line: "/status" });
+        assert.equal(cmdExec.result.ok, true);
+        assert.equal(cmdExec.result.plainText, "ran:/status:remoteDebug");
+        const cmdComplete = await client.rpc("commands.complete", { line: "/st" });
+        assert.equal(cmdComplete.result.length, 1);
+        assert.equal(cmdComplete.result[0].value, "status");
+        const cmdSoftEnums = await client.rpc("commands.softEnums");
+        assert.deepEqual(cmdSoftEnums.result.targets, ["alpha", "beta"]);
+        const cmdStatus = await client.rpc("commands.status");
+        assert.equal(cmdStatus.result.chatMode, "auto");
+        assert.equal(cmdStatus.result.effectiveChatMode, "off");
+        assert.equal(cmdStatus.result.chatEnabled, false);
+        const cmdSetMode = await client.rpc("commands.setChatMode", { chatMode: "selfOnly" });
+        assert.equal(cmdSetMode.result.chatMode, "selfOnly");
+        assert.equal(cmdSetMode.result.effectiveChatMode, "selfOnly");
+        assert.equal(cmdSetMode.result.chatEnabled, true);
+        const cmdBadMode = await client.rpc("commands.setChatMode", { chatMode: "bogus" });
+        assert.equal(cmdBadMode.error.code, debugMod.RpcErrorCode.InvalidParams);
+
         const bInspect = await client.rpc("bridge.inspect");
         assert.equal(bInspect.result[0].plugin, "DemoPlugin");
         const bGet = await client.rpc("bridge.get", { plugin: "DemoPlugin", name: "state" });
@@ -975,6 +1094,11 @@ void test("Headless mode reports hasUI=false and rejects renderer eval cleanly",
 
         const mainEval = await client.rpc("eval.run", { target: "main", code: "clovernt.env.mode" });
         assert.equal(mainEval.result.value, "headless");
+
+        const headlessCmdStatus = await client.rpc("commands.status");
+        assert.equal(headlessCmdStatus.result.chatMode, "auto");
+        assert.equal(headlessCmdStatus.result.effectiveChatMode, "all");
+        assert.equal(headlessCmdStatus.result.chatEnabled, true);
 
         await client.close();
     }

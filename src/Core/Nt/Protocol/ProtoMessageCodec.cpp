@@ -144,7 +144,8 @@ auto DecodeProtoMsgBody(const std::span<const std::uint8_t> rawBody) -> DecodedP
             if (const auto rawRm = ProtoReader::findBytes(*rm, 1)) {
                 if (auto xmlStr = DecodePrefixedTextPayload(*rawRm)) {
                     const auto svcId = static_cast<std::int32_t>(ProtoReader::findVarint(*rm, 2).value_or(60u));
-                    out.segments.push_back(CloverNT::Nt::ToSegment(CloverNT::Nt::XmlSeg{.data = std::move(*xmlStr), .serviceId = svcId}));
+                    out.segments.push_back(CloverNT::Nt::ToSegment(
+                            CloverNT::Nt::XmlSeg{.data = std::move(*xmlStr), .serviceId = svcId}));
                     out.rawText += "[XML消息]";
                 }
             }
@@ -165,7 +166,8 @@ auto DecodeProtoMsgBody(const std::span<const std::uint8_t> rawBody) -> DecodedP
                         out.rawText += "[合并转发]";
                     } else {
                         const auto prompt = j.is_object() ? j.value("prompt", "[卡片消息]") : std::string{"[卡片消息]"};
-                        out.segments.push_back(CloverNT::Nt::ToSegment(CloverNT::Nt::JsonSeg{.data = std::move(*jsonStr)}));
+                        out.segments.push_back(
+                                CloverNT::Nt::ToSegment(CloverNT::Nt::JsonSeg{.data = std::move(*jsonStr)}));
                         out.rawText += prompt;
                     }
                 }

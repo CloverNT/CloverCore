@@ -637,8 +637,7 @@ auto LoadParsedManifest(std::filesystem::path const& directory) -> Expected<Pars
     }
 
     CloverNT::Storage::PluginStorage::setManifestDefaultBackend(
-            manifest.name,
-            manifest.storage ? CloverNT::Storage::ParseStorageBackend(*manifest.storage) : std::nullopt);
+            manifest.name, manifest.storage ? CloverNT::Storage::ParseStorageBackend(*manifest.storage) : std::nullopt);
 
     return parsed;
 }

@@ -65,7 +65,7 @@ private:
     struct Impl;
     explicit RawCollection(std::unique_ptr<Impl> impl) noexcept;
 
-    static auto create(std::string                                        collectionName,
+    static auto create(std::string                                                collectionName,
                        std::function<Expected<Core::Storage::IStorageBackend*>()> acquireBackend)
             -> std::shared_ptr<RawCollection>;
 

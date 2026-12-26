@@ -19,8 +19,8 @@ public:
 
     [[nodiscard]] static auto addModuleObserver(std::string matchName, ModuleLoadedCallback observer)
             -> ModuleObserverId;
-    static void               removeModuleObserver(ModuleObserverId id) noexcept;
-    static void               clearModuleObserversForName(std::string_view matchName) noexcept;
+    static void removeModuleObserver(ModuleObserverId id) noexcept;
+    static void clearModuleObserversForName(std::string_view matchName) noexcept;
 
     [[nodiscard]] static auto resolveBuiltinToDiskPath(const JsRuntimeState& state, std::string_view spec)
             -> std::filesystem::path;

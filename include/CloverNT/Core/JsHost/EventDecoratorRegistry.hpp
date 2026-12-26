@@ -8,7 +8,7 @@
 
 namespace CloverNT::Core::JsHost {
 
-using JsEventDecoratorId = std::uint64_t;
+using JsEventDecoratorId                                       = std::uint64_t;
 inline constexpr JsEventDecoratorId kInvalidJsEventDecoratorId = 0;
 
 using JsEventTopicMatcher = std::function<bool(std::string_view topic)>;

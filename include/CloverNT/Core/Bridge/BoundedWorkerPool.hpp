@@ -15,8 +15,10 @@ class BoundedWorkerPool final {
 public:
     static constexpr std::size_t kMaxWorkerQueueTasks = 16384;
 
-    BoundedWorkerPool()                                    = default;
-    ~BoundedWorkerPool() noexcept                          { stop(); }
+    BoundedWorkerPool() = default;
+    ~BoundedWorkerPool() noexcept {
+        stop();
+    }
     BoundedWorkerPool(const BoundedWorkerPool&)            = delete;
     BoundedWorkerPool& operator=(const BoundedWorkerPool&) = delete;
 

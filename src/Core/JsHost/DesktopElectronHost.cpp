@@ -20,7 +20,7 @@ namespace {
 
         void onRuntimeAttached(JsRuntimeState&, v8::Isolate*, v8::Local<v8::Context>) override {}
 
-        [[nodiscard]] bool onModuleLoaded(JsRuntimeState&              state,
+        [[nodiscard]] bool onModuleLoaded(JsRuntimeState& state,
                                           v8::Isolate*,
                                           const v8::Local<v8::Context> context,
                                           const std::string_view       request,
@@ -34,7 +34,8 @@ namespace {
             return false;
         }
 
-        void onBeforeDetach(JsRuntimeState& state, v8::Isolate* isolate, const v8::Local<v8::Context> context) override {
+        void
+        onBeforeDetach(JsRuntimeState& state, v8::Isolate* isolate, const v8::Local<v8::Context> context) override {
             if (CloverContext::isShuttingDown()) {
                 return;
             }

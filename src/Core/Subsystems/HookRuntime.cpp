@@ -1,8 +1,8 @@
 #include <CloverNT/API/Plugin/PluginManager.hpp>
-#include <CloverNT/Runtime/Kernel.h>
 #include <CloverNT/Core/Plugin/PluginOwner.hpp>
 #include <CloverNT/Core/Subsystems/HookRuntime.hpp>
 #include <CloverNT/Core/Utils/System.hpp>
+#include <CloverNT/Runtime/Kernel.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -524,7 +524,7 @@ auto HookRuntime::createInlineHook(Memory::Address                              
                                    Memory::Address                                  detour,
                                    int                                              priority,
                                    void**                                           originalSlot,
-                                   const std::weak_ptr<CloverNT::Plugin::Plugin>&             owner,
+                                   const std::weak_ptr<CloverNT::Plugin::Plugin>&   owner,
                                    std::shared_ptr<Memory::Detail::ResourcePayload> payload)
         -> Expected<Memory::ResourceId> {
     if (target == 0 || detour == 0 || originalSlot == nullptr || !payload) {
@@ -547,7 +547,7 @@ auto HookRuntime::createImportHook(const std::string_view                       
                                    Memory::Address                                  detour,
                                    const int                                        priority,
                                    void**                                           originalSlot,
-                                   const std::weak_ptr<CloverNT::Plugin::Plugin>&             owner,
+                                   const std::weak_ptr<CloverNT::Plugin::Plugin>&   owner,
                                    std::shared_ptr<Memory::Detail::ResourcePayload> payload)
         -> Expected<Memory::ResourceId> {
     if (importModule.empty() || functionName.empty() || detour == 0 || originalSlot == nullptr || !payload) {

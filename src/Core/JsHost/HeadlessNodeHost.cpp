@@ -52,13 +52,13 @@ namespace {
             return true;
         }
 
-        void onRuntimeAttached(JsRuntimeState&              state,
-                               v8::Isolate*                 isolate,
-                               const v8::Local<v8::Context> context) override {
+        void
+        onRuntimeAttached(JsRuntimeState& state, v8::Isolate* isolate, const v8::Local<v8::Context> context) override {
             if (state.mElectron.IsEmpty() && state.mEsmLoader) {
                 const v8::TryCatch   tryCatch(isolate);
                 v8::Local<v8::Value> stubVal;
-                if (state.mEsmLoader->loadSdkBuiltinSync(context, "electron").ToLocal(&stubVal) && stubVal->IsObject()) {
+                if (state.mEsmLoader->loadSdkBuiltinSync(context, "electron").ToLocal(&stubVal) &&
+                    stubVal->IsObject()) {
                     state.mElectron.Reset(isolate, stubVal.As<v8::Object>());
                 }
             }
@@ -94,7 +94,8 @@ namespace {
             return false;
         }
 
-        void onBeforeDetach(JsRuntimeState& state, v8::Isolate* isolate, const v8::Local<v8::Context> context) override {
+        void
+        onBeforeDetach(JsRuntimeState& state, v8::Isolate* isolate, const v8::Local<v8::Context> context) override {
             if (!state.mHeadlessDebugShutdown.IsEmpty()) {
                 const v8::TryCatch tryCatch(isolate);
                 (void) state.mHeadlessDebugShutdown.Get(isolate)->Call(context, v8::Undefined(isolate), 0, nullptr);

@@ -29,7 +29,7 @@ namespace {
     [[nodiscard]] auto MakeSqliteError(sqlite3* const         db,
                                        const int              rc,
                                        const std::string_view context,
-                                       const CommonErrorCode  fallbackCode = CommonErrorCode::OperationFailed) -> Error {
+                                       const CommonErrorCode fallbackCode = CommonErrorCode::OperationFailed) -> Error {
         CommonErrorCode code = fallbackCode;
         const int       base = rc & 0xFF;
         if (base == SQLITE_CONSTRAINT) {
@@ -232,9 +232,9 @@ namespace {
             case SQLITE_TEXT: {
                 const auto* textPtr = reinterpret_cast<const char*>(sqlite3_column_text(stmt, col));
                 const int   byteLen = sqlite3_column_bytes(stmt, col);
-                val                 = Reflect::BridgeValue{textPtr != nullptr && byteLen > 0
-                                                                   ? std::string{textPtr, static_cast<std::size_t>(byteLen)}
-                                                                   : std::string{}};
+                val = Reflect::BridgeValue{textPtr != nullptr && byteLen > 0
+                                                   ? std::string{textPtr, static_cast<std::size_t>(byteLen)}
+                                                   : std::string{}};
                 break;
             }
             case SQLITE_BLOB: {
@@ -264,13 +264,13 @@ struct SqliteDatabase::Impl {
 
     using LruList = std::list<std::pair<std::string, sqlite3_stmt*>>;
 
-    std::filesystem::path             filePath;
-    bool                              readOnly{false};
+    std::filesystem::path                  filePath;
+    bool                                   readOnly{false};
     mutable Core::Storage::ThreadOwnerGate mutex;
-    sqlite3*                          db{nullptr};
-    std::size_t                       txDepth{0};
-    LruList                           stmtLru;
-    Utils::StringMap<LruList::iterator> stmtMap;
+    sqlite3*                               db{nullptr};
+    std::size_t                            txDepth{0};
+    LruList                                stmtLru;
+    Utils::StringMap<LruList::iterator>    stmtMap;
 
     Impl(std::filesystem::path path, const bool ro, sqlite3* const handle) noexcept
         : filePath(std::move(path)), readOnly(ro), db(handle) {}
@@ -407,10 +407,10 @@ auto SqliteDatabase::open(const std::filesystem::path& filePath, const bool read
         if (const auto parent = filePath.parent_path(); !parent.empty()) {
             std::filesystem::create_directories(parent, ec);
             if (ec) {
-                return Unexpected(MakeError(ErrorCategory::Filesystem,
-                                            CommonErrorCode::OperationFailed,
-                                            "failed to create directory '" + Utils::PathToUtf8(parent) +
-                                                    "': " + ec.message()));
+                return Unexpected(
+                        MakeError(ErrorCategory::Filesystem,
+                                  CommonErrorCode::OperationFailed,
+                                  "failed to create directory '" + Utils::PathToUtf8(parent) + "': " + ec.message()));
             }
         }
     }
@@ -604,8 +604,8 @@ auto SqlRowView::findColumn(const std::string_view name) const noexcept -> int {
     return -1;
 }
 
-auto SqliteDatabase::forEachRow(const std::string_view                                 sql,
-                                const SqlParams&                                       params,
+auto SqliteDatabase::forEachRow(const std::string_view                                  sql,
+                                const SqlParams&                                        params,
                                 const std::function<Expected<bool>(const SqlRowView&)>& onRow) -> Expected<void> {
     if (!onRow) {
         return {};

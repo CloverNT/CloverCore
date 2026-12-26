@@ -339,7 +339,7 @@ void ensureReflectedTypesEmitted(Alka::TsNameRegistry&                reg,
             (
                     [&] {
                         using FieldT                  = std::remove_cvref_t<std::tuple_element_t<Is, TieTuple>>;
-                        constexpr auto kFieldName = CloverNT::Reflect::aggregateFieldName<Clean, Is>;
+                        constexpr auto     kFieldName = CloverNT::Reflect::aggregateFieldName<Clean, Is>;
                         const Alka::TsType t          = Alka::Detail::tsNameOf<FieldT>(reg);
                         decl += std::format("{}{}{}: {};\n", prefix, kFieldName, t.mOptionalLike ? "?" : "", t.mText);
                     }(),

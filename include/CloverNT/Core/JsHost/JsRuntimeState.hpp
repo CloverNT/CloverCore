@@ -86,7 +86,7 @@ struct JsRuntimeState {
                               std::filesystem::path  coreDir);
     void               detach();
 
-    [[nodiscard]] auto enqueue(std::shared_ptr< Plugin::JsPlugin> plugin) -> Expected<void>;
+    [[nodiscard]] auto enqueue(std::shared_ptr<Plugin::JsPlugin> plugin) -> Expected<void>;
     void               forget(std::string_view name);
     void               onPluginUnloaded(std::string_view logicalPluginName);
     void               driveQueuedPlugins();
@@ -99,7 +99,7 @@ struct JsRuntimeState {
     [[nodiscard]] auto callHandler(const v8::Global<v8::Function>& handler, std::string_view name) const
             -> Expected<void>;
     [[nodiscard]] auto callUnitHandler(const v8::Global<v8::Function>&     handler,
-                                        Plugin::PluginUnitDescriptor const& unit) const -> Expected<void>;
+                                       Plugin::PluginUnitDescriptor const& unit) const -> Expected<void>;
     [[nodiscard]] auto dispatchLifecycle(LifecycleOp op, std::string_view name) -> Expected<void>;
     [[nodiscard]] auto runLifecycle(LifecycleOp op, std::string_view name) -> Expected<void>;
     [[nodiscard]] auto runOnMainThread(std::function<Expected<void>()> action) const -> Expected<void>;
@@ -109,8 +109,8 @@ struct JsRuntimeState {
     static void onNodeEnvironmentCleanup(void* arg);
     static void onAlkaAsync(uv_async_t* handle);
     void        syncAlkaLoopRef() noexcept;
-    void        trackJsSubscription( Event::SubscriptionId id);
-    void        untrackJsSubscription( Event::SubscriptionId id) noexcept;
+    void        trackJsSubscription(Event::SubscriptionId id);
+    void        untrackJsSubscription(Event::SubscriptionId id) noexcept;
     void        clearAllJsSubscriptions() noexcept;
 
     [[nodiscard]] bool registerLoaderCallbacks(std::string id, const Bindings::PluginLoaderConfigDto& config);
@@ -120,10 +120,11 @@ struct JsRuntimeState {
             -> Expected<void>;
     [[nodiscard]] auto loaderUnitLifecycle(std::string_view                    id,
                                            LifecycleOp                         op,
-                                            Plugin::PluginUnitDescriptor const& unit) const -> Expected<void>;
+                                           Plugin::PluginUnitDescriptor const& unit) const -> Expected<void>;
 
     template <class T>
-    [[nodiscard]] auto trackManagedExternal(v8::Isolate* isolate, std::shared_ptr<T> payload) -> v8::Local<v8::External> {
+    [[nodiscard]] auto trackManagedExternal(v8::Isolate* isolate, std::shared_ptr<T> payload)
+            -> v8::Local<v8::External> {
         auto* rawPtr = payload.get();
         return trackManagedExternalRaw(isolate, rawPtr, std::static_pointer_cast<void>(std::move(payload)));
     }
@@ -159,8 +160,8 @@ struct JsRuntimeState {
                                        const std::filesystem::path& entryPath,
                                        JsPluginRecord&              record) -> Expected<ModuleLoadOutcome>;
     void               drivePendingPlugins();
-    void               onBootAsyncPluginSettled(std::string_view key, bool ok, std::string_view error, bool touchesView);
-    void               maybeFinishBootDrive();
+    void onBootAsyncPluginSettled(std::string_view key, bool ok, std::string_view error, bool touchesView);
+    void maybeFinishBootDrive();
     [[nodiscard]] auto awaitHotAsyncLoad(const std::shared_ptr<AsyncHotLoadWaiter>& waiter) -> Expected<void>;
     [[nodiscard]] auto resolveCallerOwner(v8::Isolate* isolate) const -> std::string;
     [[nodiscard]] auto bumpReloadEpoch(std::string_view key) -> std::uint64_t;
@@ -168,6 +169,8 @@ struct JsRuntimeState {
     [[nodiscard]] auto scopedEventsForOwner(v8::Local<v8::Context> context, const std::string& owner)
             -> v8::Local<v8::Value>;
     [[nodiscard]] auto scopedBridgeForOwner(v8::Local<v8::Context> context, const std::string& owner)
+            -> v8::Local<v8::Value>;
+    [[nodiscard]] auto scopedCommandsForOwner(v8::Local<v8::Context> context, const std::string& owner)
             -> v8::Local<v8::Value>;
     void               notifyLifecycleHook(std::string_view type, const JsPluginRecord& record) const;
     static auto        logger() -> Logger&;
@@ -206,7 +209,7 @@ struct JsRuntimeState {
     v8::Global<v8::Context>                        mContext;
     v8::Global<v8::Function>                       mRequire;
     std::filesystem::path                          mCoreDir;
-    std::vector<std::shared_ptr< Plugin::JsPlugin>> mQueue;
+    std::vector<std::shared_ptr<Plugin::JsPlugin>> mQueue;
     bool                                           mAttached{};
     bool                                           mDetaching{};
     bool                                           mNodeCleanupHookRegistered{};
@@ -277,28 +280,29 @@ struct JsRuntimeState {
         JsPluginRecord();
         ~JsPluginRecord();
 
-        std::string                         key;
-        std::string                         name;
-        std::filesystem::path               directory;
-        std::optional<std::string>          format;
-         Plugin::Manifest                    manifest;
-        std::uint64_t                       loadSeq{0};
-        std::uint64_t                       epoch{0};
-        std::uint64_t                       asyncLoadToken{0};
-        bool                                loadingAsync{false};
-        bool                                reportBootResult{false};
-        std::shared_ptr<AsyncHotLoadWaiter> hotWaiter;
+        std::string                          key;
+        std::string                          name;
+        std::filesystem::path                directory;
+        std::optional<std::string>           format;
+        Plugin::Manifest                     manifest;
+        std::uint64_t                        loadSeq{0};
+        std::uint64_t                        epoch{0};
+        std::uint64_t                        asyncLoadToken{0};
+        bool                                 loadingAsync{false};
+        bool                                 reportBootResult{false};
+        std::shared_ptr<AsyncHotLoadWaiter>  hotWaiter;
         std::optional<std::filesystem::path> mainPath;
         std::optional<std::filesystem::path> preloadPath;
         std::optional<std::filesystem::path> rendererPath;
-        std::string                         preloadId;
-        std::vector<std::string>            cacheKeys;
-        std::unique_ptr<EsmModuleGraph>     esmGraph;
-        std::vector<Disposer>               disposers;
-        v8::Global<v8::Function>            onUnload;
-        v8::Global<v8::Value>               onUnloadThis;
-        v8::Global<v8::Object>              scopedEvents;
-        v8::Global<v8::Object>              scopedBridge;
+        std::string                          preloadId;
+        std::vector<std::string>             cacheKeys;
+        std::unique_ptr<EsmModuleGraph>      esmGraph;
+        std::vector<Disposer>                disposers;
+        v8::Global<v8::Function>             onUnload;
+        v8::Global<v8::Value>                onUnloadThis;
+        v8::Global<v8::Object>               scopedEvents;
+        v8::Global<v8::Object>               scopedBridge;
+        v8::Global<v8::Object>               scopedCommands;
     };
     std::unique_ptr<EsmLoader>                                          mEsmLoader;
     JsPluginRecord*                                                     mLoadingRecord{};
@@ -315,7 +319,7 @@ struct JsRuntimeState {
     [[nodiscard]] auto          allocatePluginBinding(JsPluginRecord* record) -> PluginBinding*;
     std::vector<PluginBinding*> mBindings;
 
-    std::mutex                                                                   mManagedExternalsMutex;
+    std::mutex                                                                     mManagedExternalsMutex;
     std::unordered_map<ManagedExternalNode*, std::unique_ptr<ManagedExternalNode>> mManagedExternals;
 
     struct LoaderCallbacks {
@@ -340,12 +344,12 @@ struct JsRuntimeState {
     mutable std::mutex             mLifecycleQueueMutex;
     mutable std::vector<PendingOp> mLifecycleQueue;
 
-    uv_async_t*                                         mAlkaAsync{};
-    bool                                                mAlkaAsyncInited{};
-    Alka::Dispatcher                                    mAlkaDispatcher;
-    bool                                                mAlkaReferenced{};
-    std::mutex                                          mJsSubMutex;
-    std::unordered_set< Event::SubscriptionId> mJsEventSubIds;
+    uv_async_t*                               mAlkaAsync{};
+    bool                                      mAlkaAsyncInited{};
+    Alka::Dispatcher                          mAlkaDispatcher;
+    bool                                      mAlkaReferenced{};
+    std::mutex                                mJsSubMutex;
+    std::unordered_set<Event::SubscriptionId> mJsEventSubIds;
 
     std::mutex                                    mLoggerMutex;
     std::unordered_map<std::string, LoggerHandle> mLoggers;

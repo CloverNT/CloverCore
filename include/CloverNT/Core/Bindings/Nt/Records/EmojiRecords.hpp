@@ -13,7 +13,6 @@ struct Alka::Bind<CloverNT::Nt::BaseEmojiInfo> : ReadonlyRecord<CloverNT::Nt::Ba
 };
 
 template <>
-struct Alka::Bind<CloverNT::Nt::MarketFaceDetail>
-    : ReadonlyRecord<CloverNT::Nt::MarketFaceDetail, "MarketFaceDetail"> {
+struct Alka::Bind<CloverNT::Nt::MarketFaceDetail> : ReadonlyRecord<CloverNT::Nt::MarketFaceDetail, "MarketFaceDetail"> {
     static constexpr auto doc = "Marketplace sticker metadata.";
 };

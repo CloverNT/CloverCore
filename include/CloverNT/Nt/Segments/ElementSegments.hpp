@@ -303,7 +303,7 @@ template <>
 struct MarshalTraits<Nt::MessageSegment> {
     static auto toBridge(const Nt::MessageSegment& seg, MarshalContext& ctx) -> Expected<BridgeValue> {
         return seg.visit([&]<class SegT>(const SegT& value) -> Expected<BridgeValue> {
-            BridgeValue::Object obj;
+            BridgeValue::Object   obj;
             constexpr std::size_t kArity = aggregateArity<SegT>;
             obj.reserve(kArity + 1);
             obj.emplace_back("type", BridgeValue{std::string{Nt::SegmentTypeName<SegT>()}});

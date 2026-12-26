@@ -7,11 +7,13 @@
 #include <CloverNT/Core/Platform/DllEventSource.hpp>
 #include <CloverNT/Core/Plugin/PluginRuntime.hpp>
 #include <CloverNT/Core/Subsystems/BridgeRuntime.hpp>
+#include <CloverNT/Core/Subsystems/CommandRuntime.hpp>
 #include <CloverNT/Core/Subsystems/EventRuntime.hpp>
 #include <CloverNT/Core/Subsystems/HookRuntime.hpp>
 #include <CloverNT/Core/Subsystems/SubsystemManager.hpp>
 #include <CloverNT/Core/Utils/CoreLogger.hpp>
 #include <CloverNT/Core/Utils/System.hpp>
+#include <CloverNT/Nt/Services.hpp>
 
 namespace CloverNT::Core::Bootstrap {
 namespace {
@@ -41,13 +43,21 @@ namespace {
             !r) {
             return r;
         }
+        if (auto r = manager.registerSubsystem<Subsystems::CommandRuntime>(
+                    "CommandRuntime",
+                    "Unified QQ chat, programmatic, and remote debug command subsystem.",
+                    Subsystems::SubsystemDeps<Subsystems::EventRuntime, Nt::NtSubsystem>());
+            !r) {
+            return r;
+        }
         if (auto r = manager.registerSubsystem<Plugin::PluginRuntime>(
                     "PluginRuntime",
                     "Load and unload CloverNT native, JS/TS plugins.",
                     Subsystems::SubsystemDeps<Subsystems::EventRuntime,
                                               Subsystems::BridgeRuntime,
                                               Subsystems::HookRuntime,
-                                              Nt::NtSubsystem>());
+                                              Nt::NtSubsystem,
+                                              Subsystems::CommandRuntime>());
             !r) {
             return r;
         }
@@ -64,7 +74,21 @@ namespace {
         if (auto r = manager.enableSubsystem<Subsystems::HookRuntime>(); !r) {
             return r;
         }
-        return manager.enableSubsystem<Nt::NtSubsystem>();
+        if (auto r = manager.enableSubsystem<Nt::NtSubsystem>(); !r) {
+            return r;
+        }
+        if (auto r = manager.enableSubsystem<Subsystems::CommandRuntime>(); !r) {
+            return r;
+        }
+        if (auto cmdRuntime = manager.getSubsystem<Subsystems::CommandRuntime>()) {
+            cmdRuntime->setChatSender([](CloverNT::Nt::Peer peer, CloverNT::Nt::SendableMessage msg) {
+                return CloverNT::Nt::Client().message().sendMessage(std::move(peer), std::move(msg));
+            });
+            cmdRuntime->setQuotedMessageFetcher([](CloverNT::Nt::Peer peer, std::string msgId) {
+                return CloverNT::Nt::Client().message().getMessage(std::move(peer), std::move(msgId));
+            });
+        }
+        return {};
     }
 
 } // namespace

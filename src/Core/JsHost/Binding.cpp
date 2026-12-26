@@ -1,11 +1,8 @@
 #include <CloverNT/API/HostEnv.hpp>
 #include <CloverNT/API/Logger.hpp>
-#include <CloverNT/Nt/Packet.hpp>
 #include <CloverNT/API/Plugin/JsPlugin.hpp>
 #include <CloverNT/API/Plugin/PluginManager.hpp>
 #include <CloverNT/API/Utils/String.hpp>
-#include <CloverNT/Runtime/Kernel.hpp>
-#include <CloverNT/Runtime/Nt.h>
 #include <CloverNT/Core/Bindings/Registry.hpp>
 #include <CloverNT/Core/Bindings/RuntimeBinding.hpp>
 #include <CloverNT/Core/Bindings/StorageBinding.hpp>
@@ -16,6 +13,9 @@
 #include <CloverNT/Core/Subsystems/BridgeRuntime.hpp>
 #include <CloverNT/Core/Subsystems/EventRuntime.hpp>
 #include <CloverNT/Core/Subsystems/SubsystemManager.hpp>
+#include <CloverNT/Nt/Packet.hpp>
+#include <CloverNT/Runtime/Kernel.hpp>
+#include <CloverNT/Runtime/Nt.h>
 
 #include <atomic>
 #include <chrono>
@@ -141,13 +141,13 @@ namespace {
         }
     }
 
-    [[nodiscard]] auto MakeLogRecordObject(v8::Isolate* const                       isolate,
-                                           const v8::Local<v8::Context>             context,
-                                           const std::uint64_t                      seq,
-                                           const std::int64_t                       timestampMs,
-                                           const LogLevel                           level,
-                                           const std::string_view                   title,
-                                           const std::string_view                   text,
+    [[nodiscard]] auto MakeLogRecordObject(v8::Isolate* const              isolate,
+                                           const v8::Local<v8::Context>    context,
+                                           const std::uint64_t             seq,
+                                           const std::int64_t              timestampMs,
+                                           const LogLevel                  level,
+                                           const std::string_view          title,
+                                           const std::string_view          text,
                                            const Utils::System::TimeWithMs time) -> v8::Local<v8::Object> {
         const auto item = v8::Object::New(isolate);
         SetProperty(context, item, "seq", v8::Number::New(isolate, static_cast<double>(seq)));
@@ -260,7 +260,8 @@ auto LoggerBridge::create(JsRuntimeState& state, const v8::Local<v8::Context> co
     return Bindings::MintLogger(context, state, scope);
 }
 
-auto PluginManagerBridge::instance(JsRuntimeState& state, const v8::Local<v8::Context> context) -> v8::Local<v8::Value> {
+auto PluginManagerBridge::instance(JsRuntimeState& state, const v8::Local<v8::Context> context)
+        -> v8::Local<v8::Value> {
     return Bindings::MintPluginManager(context, state);
 }
 
@@ -575,69 +576,68 @@ void LinkedBinding::inspectBridge(const v8::FunctionCallbackInfo<v8::Value>& arg
         v8::Isolate* const isolate = args.GetIsolate();
         const auto         context = isolate->GetCurrentContext();
         const auto         out     = v8::Array::New(isolate);
-        const auto         br      = Subsystems::SubsystemManager::getInstance().getSubsystem<Subsystems::BridgeRuntime>();
+        const auto         br = Subsystems::SubsystemManager::getInstance().getSubsystem<Subsystems::BridgeRuntime>();
         if (!br) {
             args.GetReturnValue().Set(out);
             return;
         }
         const auto    snapshot = br->inspect();
         std::uint32_t idx      = 0;
-        for (const auto& ns: snapshot) {
+        for (const auto& [plugin, exposed, rpcs, streams, sharedMemories]: snapshot) {
             const auto nsObj = v8::Object::New(isolate);
-            SetProperty(context, nsObj, "plugin", V8Str(isolate, ns.plugin));
+            SetProperty(context, nsObj, "plugin", V8Str(isolate, plugin));
 
-            const auto exposedArr = v8::Array::New(isolate, static_cast<int>(ns.exposed.size()));
-            for (std::size_t i = 0; i < ns.exposed.size(); ++i) {
-                const auto& e = ns.exposed[i];
-                const auto  o = v8::Object::New(isolate);
-                SetProperty(context, o, "name", V8Str(isolate, e.name));
-                SetProperty(context, o, "ownerKey", V8Str(isolate, e.ownerKey));
-                SetProperty(context, o, "visibility", V8Str(isolate, VisibilityName(e.visibility)));
+            const auto exposedArr = v8::Array::New(isolate, static_cast<int>(exposed.size()));
+            for (std::size_t i = 0; i < exposed.size(); ++i) {
+                const auto& [name, ownerKey, visibility] = exposed[i];
+                const auto o                             = v8::Object::New(isolate);
+                SetProperty(context, o, "name", V8Str(isolate, name));
+                SetProperty(context, o, "ownerKey", V8Str(isolate, ownerKey));
+                SetProperty(context, o, "visibility", V8Str(isolate, VisibilityName(visibility)));
                 (void) exposedArr->Set(context, static_cast<std::uint32_t>(i), o);
             }
             SetProperty(context, nsObj, "exposed", exposedArr);
 
-            const auto rpcsArr = v8::Array::New(isolate, static_cast<int>(ns.rpcs.size()));
-            for (std::size_t i = 0; i < ns.rpcs.size(); ++i) {
-                const auto& r = ns.rpcs[i];
-                const auto  o = v8::Object::New(isolate);
-                SetProperty(context, o, "name", V8Str(isolate, r.name));
-                SetProperty(context, o, "ownerKey", V8Str(isolate, r.ownerKey));
-                SetProperty(context, o, "visibility", V8Str(isolate, VisibilityName(r.visibility)));
-                SetProperty(context, o, "exposure", V8Str(isolate, ExposureName(r.exposure)));
-                SetProperty(context, o, "execution", V8Str(isolate, ExecutionName(r.execution)));
-                SetProperty(context, o, "supportsWire", v8::Boolean::New(isolate, r.supportsWire));
+            const auto rpcsArr = v8::Array::New(isolate, static_cast<int>(rpcs.size()));
+            for (std::size_t i = 0; i < rpcs.size(); ++i) {
+                const auto& [name, ownerKey, visibility, exposure, execution, supportsWire] = rpcs[i];
+                const auto o                                                                = v8::Object::New(isolate);
+                SetProperty(context, o, "name", V8Str(isolate, name));
+                SetProperty(context, o, "ownerKey", V8Str(isolate, ownerKey));
+                SetProperty(context, o, "visibility", V8Str(isolate, VisibilityName(visibility)));
+                SetProperty(context, o, "exposure", V8Str(isolate, ExposureName(exposure)));
+                SetProperty(context, o, "execution", V8Str(isolate, ExecutionName(execution)));
+                SetProperty(context, o, "supportsWire", v8::Boolean::New(isolate, supportsWire));
                 (void) rpcsArr->Set(context, static_cast<std::uint32_t>(i), o);
             }
             SetProperty(context, nsObj, "rpcs", rpcsArr);
 
-            const auto streamsArr = v8::Array::New(isolate, static_cast<int>(ns.streams.size()));
-            for (std::size_t i = 0; i < ns.streams.size(); ++i) {
-                const auto& s = ns.streams[i];
-                const auto  o = v8::Object::New(isolate);
-                SetProperty(context, o, "name", V8Str(isolate, s.name));
-                SetProperty(context, o, "ownerKey", V8Str(isolate, s.ownerKey));
-                SetProperty(context, o, "visibility", V8Str(isolate, VisibilityName(s.visibility)));
-                SetProperty(context, o, "exposure", V8Str(isolate, ExposureName(s.exposure)));
-                SetProperty(context, o, "capacity", v8::Number::New(isolate, static_cast<double>(s.capacity)));
-                SetProperty(context, o, "maxBatchSize", v8::Number::New(isolate, static_cast<double>(s.maxBatchSize)));
-                SetProperty(context, o, "overflow", V8Str(isolate, OverflowName(s.overflow)));
-                SetProperty(context,
-                        o,
-                        "subscriberCount",
-                        v8::Number::New(isolate, static_cast<double>(s.subscriberCount)));
+            const auto streamsArr = v8::Array::New(isolate, static_cast<int>(streams.size()));
+            for (std::size_t i = 0; i < streams.size(); ++i) {
+                const auto& [name, ownerKey, visibility, exposure, capacity, maxBatchSize, overflow, subscriberCount] =
+                        streams[i];
+                const auto o = v8::Object::New(isolate);
+                SetProperty(context, o, "name", V8Str(isolate, name));
+                SetProperty(context, o, "ownerKey", V8Str(isolate, ownerKey));
+                SetProperty(context, o, "visibility", V8Str(isolate, VisibilityName(visibility)));
+                SetProperty(context, o, "exposure", V8Str(isolate, ExposureName(exposure)));
+                SetProperty(context, o, "capacity", v8::Number::New(isolate, static_cast<double>(capacity)));
+                SetProperty(context, o, "maxBatchSize", v8::Number::New(isolate, static_cast<double>(maxBatchSize)));
+                SetProperty(context, o, "overflow", V8Str(isolate, OverflowName(overflow)));
+                SetProperty(
+                        context, o, "subscriberCount", v8::Number::New(isolate, static_cast<double>(subscriberCount)));
                 (void) streamsArr->Set(context, static_cast<std::uint32_t>(i), o);
             }
             SetProperty(context, nsObj, "streams", streamsArr);
 
-            const auto shmArr = v8::Array::New(isolate, static_cast<int>(ns.sharedMemories.size()));
-            for (std::size_t i = 0; i < ns.sharedMemories.size(); ++i) {
-                const auto& m = ns.sharedMemories[i];
-                const auto  o = v8::Object::New(isolate);
-                SetProperty(context, o, "name", V8Str(isolate, m.name));
-                SetProperty(context, o, "ownerKey", V8Str(isolate, m.ownerKey));
-                SetProperty(context, o, "visibility", V8Str(isolate, VisibilityName(m.visibility)));
-                SetProperty(context, o, "byteLength", v8::Number::New(isolate, static_cast<double>(m.byteLength)));
+            const auto shmArr = v8::Array::New(isolate, static_cast<int>(sharedMemories.size()));
+            for (std::size_t i = 0; i < sharedMemories.size(); ++i) {
+                const auto& [name, ownerKey, visibility, byteLength] = sharedMemories[i];
+                const auto o                                         = v8::Object::New(isolate);
+                SetProperty(context, o, "name", V8Str(isolate, name));
+                SetProperty(context, o, "ownerKey", V8Str(isolate, ownerKey));
+                SetProperty(context, o, "visibility", V8Str(isolate, VisibilityName(visibility)));
+                SetProperty(context, o, "byteLength", v8::Number::New(isolate, static_cast<double>(byteLength)));
                 (void) shmArr->Set(context, static_cast<std::uint32_t>(i), o);
             }
             SetProperty(context, nsObj, "sharedMemories", shmArr);
@@ -653,7 +653,7 @@ void LinkedBinding::inspectEvents(const v8::FunctionCallbackInfo<v8::Value>& arg
         v8::Isolate* const isolate = args.GetIsolate();
         const auto         context = isolate->GetCurrentContext();
         const auto         out     = v8::Array::New(isolate);
-        const auto         er      = Subsystems::SubsystemManager::getInstance().getSubsystem<Subsystems::EventRuntime>();
+        const auto         er = Subsystems::SubsystemManager::getInstance().getSubsystem<Subsystems::EventRuntime>();
         if (!er) {
             args.GetReturnValue().Set(out);
             return;
@@ -664,9 +664,9 @@ void LinkedBinding::inspectEvents(const v8::FunctionCallbackInfo<v8::Value>& arg
             const auto item = v8::Object::New(isolate);
             SetProperty(context, item, "topic", V8Str(isolate, topic));
             SetProperty(context,
-                    item,
-                    "listenerCount",
-                    v8::Number::New(isolate, static_cast<double>(er->listenerCount(topic))));
+                        item,
+                        "listenerCount",
+                        v8::Number::New(isolate, static_cast<double>(er->listenerCount(topic))));
             (void) out->Set(context, idx++, item);
         }
         args.GetReturnValue().Set(out);
@@ -723,10 +723,9 @@ void LinkedBinding::getRecentLogs(const v8::FunctionCallbackInfo<v8::Value>& arg
         const auto out     = v8::Array::New(isolate, static_cast<int>(records.size()));
         for (std::size_t i = 0; i < records.size(); ++i) {
             const auto& [seq, timestampMs, level, title, text, time] = records[i];
-            (void) out->Set(
-                    context,
-                    static_cast<std::uint32_t>(i),
-                    MakeLogRecordObject(isolate, context, seq, timestampMs, level, title, text, time));
+            (void) out->Set(context,
+                            static_cast<std::uint32_t>(i),
+                            MakeLogRecordObject(isolate, context, seq, timestampMs, level, title, text, time));
         }
         args.GetReturnValue().Set(out);
     });
@@ -864,6 +863,21 @@ void LinkedBinding::resolveCallerOwner(const v8::FunctionCallbackInfo<v8::Value>
     });
 }
 
+void LinkedBinding::commandsForOwner(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    GuardedCallback(args, [&] {
+        auto* state = StateOf(args);
+        if (state == nullptr) {
+            return;
+        }
+        v8::Isolate* const isolate = args.GetIsolate();
+        const auto         context = isolate->GetCurrentContext();
+        const std::string  owner   = args.Length() >= 1 && args[0]->IsString() && args[0].As<v8::String>()->Length() > 0
+                                             ? ToUtf8(isolate, args[0])
+                                             : state->resolveCallerOwner(isolate);
+        args.GetReturnValue().Set(state->scopedCommandsForOwner(context, owner));
+    });
+}
+
 void LinkedBinding::registerBinding(const v8::Local<v8::Object>  exports,
                                     const v8::Local<v8::Value>   module,
                                     const v8::Local<v8::Context> context,
@@ -891,8 +905,12 @@ void LinkedBinding::registerBinding(const v8::Local<v8::Object>  exports,
         SetProperty(context, exports, "coreDir", V8Str(isolate, coreDir));
         SetProperty(context, exports, "configDir", V8Str(isolate, Host::GetConfigDirectory().string()));
         SetProperty(context, exports, "dataDir", V8Str(isolate, Host::GetDataDirectory().string()));
-        SetProperty(context, exports, "coreConfigDir", V8Str(isolate, Host::GetPluginConfigDirectory("CloverCore").string()));
-        SetProperty(context, exports, "coreDataDir", V8Str(isolate, Host::GetPluginDataDirectory("CloverCore").string()));
+        SetProperty(context,
+                    exports,
+                    "coreConfigDir",
+                    V8Str(isolate, Host::GetPluginConfigDirectory("CloverCore").string()));
+        SetProperty(
+                context, exports, "coreDataDir", V8Str(isolate, Host::GetPluginDataDirectory("CloverCore").string()));
 
         const auto external = v8::External::New(isolate, state->selfCell());
         SetProperty(context, exports, "log", MakeFn(context, &LoggerBridge::sink, external));
@@ -903,11 +921,12 @@ void LinkedBinding::registerBinding(const v8::Local<v8::Object>  exports,
         SetProperty(context, exports, "bridgeInvoke", MakeFn(context, &LinkedBinding::bridgeInvoke, external));
         SetProperty(context, exports, "bridgeInvokeWire", MakeFn(context, &LinkedBinding::bridgeInvokeWire, external));
         SetProperty(context, exports, "bridgeSubscribe", MakeFn(context, &LinkedBinding::bridgeSubscribe, external));
-        SetProperty(context, exports, "bridgeUnsubscribe", MakeFn(context, &LinkedBinding::bridgeUnsubscribe, external));
+        SetProperty(
+                context, exports, "bridgeUnsubscribe", MakeFn(context, &LinkedBinding::bridgeUnsubscribe, external));
         SetProperty(context,
-                exports,
-                "setBridgeStreamSink",
-                MakeFn(context, &LinkedBinding::setBridgeStreamSink, external));
+                    exports,
+                    "setBridgeStreamSink",
+                    MakeFn(context, &LinkedBinding::setBridgeStreamSink, external));
         SetProperty(context, exports, "bridgeGet", MakeFn(context, &LinkedBinding::bridgeGet, external));
         SetProperty(context, exports, "inspectBridge", MakeFn(context, &LinkedBinding::inspectBridge, external));
         SetProperty(context, exports, "inspectEvents", MakeFn(context, &LinkedBinding::inspectEvents, external));
@@ -918,10 +937,12 @@ void LinkedBinding::registerBinding(const v8::Local<v8::Object>  exports,
         SetProperty(context, exports, "getActiveJsUnits", MakeFn(context, &LinkedBinding::getActiveJsUnits, external));
         SetProperty(context, exports, "setLifecycleHook", MakeFn(context, &LinkedBinding::setLifecycleHook, external));
         SetProperty(context,
-                exports,
-                "setContextDecorator",
-                MakeFn(context, &LinkedBinding::setContextDecorator, external));
-        SetProperty(context, exports, "resolveCallerOwner", MakeFn(context, &LinkedBinding::resolveCallerOwner, external));
+                    exports,
+                    "setContextDecorator",
+                    MakeFn(context, &LinkedBinding::setContextDecorator, external));
+        SetProperty(
+                context, exports, "resolveCallerOwner", MakeFn(context, &LinkedBinding::resolveCallerOwner, external));
+        SetProperty(context, exports, "commandsForOwner", MakeFn(context, &LinkedBinding::commandsForOwner, external));
         SetProperty(context, exports, "pluginManager", PluginManagerBridge::instance(*state, context));
     } catch (const std::exception& exception) {
         JsRuntimeState::logger().error("clovernt linked binding registration failed: {}", exception.what());
@@ -1077,6 +1098,7 @@ auto CloverntGlobal::create(JsRuntimeState& state, const v8::Local<v8::Context> 
     SetProperty(context, clover, "deasync", Deasync::create(state, context));
     (void) clover->SetNativeDataProperty(context, V8Str(isolate, "events"), &EventsGetter, nullptr, ext);
     (void) clover->SetNativeDataProperty(context, V8Str(isolate, "bridge"), &BridgeGetter, nullptr, ext);
+    (void) clover->SetNativeDataProperty(context, V8Str(isolate, "commands"), &CommandsGetter, nullptr, ext);
     SetProperty(context, clover, "packet", Bindings::MintPacket(context, state));
     SetProperty(context, clover, "nt", Bindings::MintNtClient(context, state));
     if (state.mHostPlatform) {
@@ -1132,6 +1154,18 @@ void BridgeGetter(v8::Local<v8::Name>, const v8::PropertyCallbackInfo<v8::Value>
     });
 }
 
+void CommandsGetter(v8::Local<v8::Name>, const v8::PropertyCallbackInfo<v8::Value>& info) {
+    GuardedCallback(info, [&] {
+        auto* state = StateOf(info);
+        if (state == nullptr) {
+            return;
+        }
+        v8::Isolate* const isolate = info.GetIsolate();
+        const auto         context = isolate->GetCurrentContext();
+        info.GetReturnValue().Set(state->scopedCommandsForOwner(context, state->resolveCallerOwner(isolate)));
+    });
+}
+
 void CloverntGlobal::storage(const v8::FunctionCallbackInfo<v8::Value>& args) {
     GuardedCallback(args, [&] {
         auto* state = StateOf(args);
@@ -1167,7 +1201,7 @@ void CloverntGlobal::storage(const v8::FunctionCallbackInfo<v8::Value>& args) {
                 options.backend = static_cast<CloverNT::Storage::StorageBackend>(*parsed->backend);
             }
             if (parsed->path.has_value() && !parsed->path->empty()) {
-                options.filePath = CloverNT::Utils::Utf8ToPath(*parsed->path);
+                options.filePath = Utils::Utf8ToPath(*parsed->path);
             }
             if (parsed->autoMigrate.has_value()) {
                 options.autoMigrate = *parsed->autoMigrate;

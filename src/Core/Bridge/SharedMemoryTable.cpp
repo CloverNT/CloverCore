@@ -10,10 +10,10 @@
 
 namespace CloverNT::Core::Subsystems {
 
-auto SharedMemoryTable::open(const std::string_view                     callerOwnerKey,
-                             const std::string_view                     targetPlugin,
-                             const std::string_view                     name,
-                             const std::size_t                          byteLength,
+auto SharedMemoryTable::open(const std::string_view             callerOwnerKey,
+                             const std::string_view             targetPlugin,
+                             const std::string_view             name,
+                             const std::size_t                  byteLength,
                              const Bridge::SharedMemoryOptions& options) -> Expected<Reflect::ByteBuffer> {
     if (auto valid = ValidateEndpointName(name); !valid) {
         return Unexpected(std::move(valid).error());
@@ -120,7 +120,7 @@ void SharedMemoryTable::clearAll() noexcept {
 }
 
 auto SharedMemoryTable::inspect() const -> std::map<std::string, std::vector<InspectSharedMemoryEntry>, std::less<>> {
-    std::shared_lock                                                       lock(mMutex);
+    std::shared_lock                                                          lock(mMutex);
     std::map<std::string, std::vector<InspectSharedMemoryEntry>, std::less<>> out;
     for (const auto& [plugin, ns]: mNamespaces) {
         auto& list = out[plugin];

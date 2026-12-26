@@ -70,8 +70,8 @@ using StringSet = std::unordered_set<std::string, TransparentStringHash, std::eq
     return std::filesystem::path{std::u8string_view{reinterpret_cast<const char8_t*>(utf8.data()), utf8.size()}};
 }
 
-[[nodiscard]] inline auto SanitizePathComponent(const std::string_view raw,
-                                                const std::string_view fallback = "default") -> std::string {
+[[nodiscard]] inline auto SanitizePathComponent(const std::string_view raw, const std::string_view fallback = "default")
+        -> std::string {
     std::string out;
     out.reserve(raw.size());
     for (const char ch: raw) {

@@ -43,6 +43,7 @@ export class SettingsPanel implements ViewContext {
             subscribe(Channel.PluginsChanged, () => void this.refresh()),
             subscribe(Channel.GuardChanged, mask => this.store.setGuardMask(mask)),
             subscribe(Channel.RemoteDebugStateChanged, state => this.store.setRemoteDebug(state)),
+            subscribe(Channel.CommandChatModeChanged, state => this.store.setCommandChatModeState(state)),
             subscribe(Channel.FontsChanged, fonts => this.store.setFonts(fonts)),
         ];
         void this.refresh();

@@ -165,10 +165,10 @@ inline auto WriteJsonAtomic(const std::filesystem::path& path, const nlohmann::j
     if (const auto parent = path.parent_path(); !parent.empty()) {
         std::filesystem::create_directories(parent, ec);
         if (ec) {
-            return Unexpected(MakeError(ErrorCategory::Filesystem,
-                                        CommonErrorCode::OperationFailed,
-                                        "failed to create directory '" + Utils::PathToUtf8(parent) + "': " +
-                                                ec.message()));
+            return Unexpected(
+                    MakeError(ErrorCategory::Filesystem,
+                              CommonErrorCode::OperationFailed,
+                              "failed to create directory '" + Utils::PathToUtf8(parent) + "': " + ec.message()));
         }
     }
     auto tmpPath = path;
@@ -225,8 +225,8 @@ inline auto WriteJsonAtomic(const std::filesystem::path& path, const nlohmann::j
         }
         return parsed;
     } catch (const std::exception& ex) {
-        return Unexpected(
-                MakeError(ErrorCategory::Json, CommonErrorCode::ParseFailed, std::string("invalid JSON: ") + ex.what()));
+        return Unexpected(MakeError(
+                ErrorCategory::Json, CommonErrorCode::ParseFailed, std::string("invalid JSON: ") + ex.what()));
     }
 }
 

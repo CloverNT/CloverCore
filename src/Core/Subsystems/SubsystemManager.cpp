@@ -105,7 +105,8 @@ auto SubsystemManager::SubsystemEntry::enable() -> Expected<void> {
     std::lock_guard lifecycleLock(lifecycleMutex);
     auto            current = get();
     if (!current) {
-        return Unexpected(ErrorCategory::Module, CommonErrorCode::NotLoaded, "Subsystem is not loaded: " + subsystemName);
+        return Unexpected(
+                ErrorCategory::Module, CommonErrorCode::NotLoaded, "Subsystem is not loaded: " + subsystemName);
     }
     if (current->state() == SubsystemState::Enabled) {
         return {};

@@ -21,6 +21,9 @@ namespace Event {
 namespace Bridge {
     class Bridge;
 } // namespace Bridge
+namespace Command {
+    class CommandRegistry;
+} // namespace Command
 } // namespace CloverNT
 
 namespace CloverNT::Plugin {
@@ -122,6 +125,96 @@ private:
     std::string mOwnerKey;
 };
 
+template <class CommandRegistryT>
+class ScopedCommandsFacade {
+public:
+    explicit ScopedCommandsFacade(std::string ownerKey) noexcept : mOwnerKey(std::move(ownerKey)) {}
+
+    [[nodiscard]] auto command(const std::string_view name, const std::string_view description = {}) const {
+        const ScopedOwnerPlugin guard(mOwnerKey);
+        return CommandRegistryT::command(name, description, mOwnerKey);
+    }
+
+    [[nodiscard]] auto registerCommand(const std::string_view name, const std::string_view description = {}) const {
+        const ScopedOwnerPlugin guard(mOwnerKey);
+        return CommandRegistryT::registerCommand(name, description, mOwnerKey);
+    }
+
+    bool unregisterCommand(const std::string_view nameOrQualified) const {
+        const ScopedOwnerPlugin guard(mOwnerKey);
+        return CommandRegistryT::unregisterCommand(nameOrQualified, mOwnerKey);
+    }
+
+    template <class Values = std::vector<std::string>>
+    [[nodiscard]] auto softEnum(const std::string_view name, Values&& initialValues = {}) const {
+        const ScopedOwnerPlugin guard(mOwnerKey);
+        return CommandRegistryT::softEnum(name, std::forward<Values>(initialValues), mOwnerKey);
+    }
+
+    template <class Fn>
+    auto use(const std::int32_t priority, Fn&& middleware) const {
+        const ScopedOwnerPlugin guard(mOwnerKey);
+        return CommandRegistryT::use(priority, std::forward<Fn>(middleware), mOwnerKey);
+    }
+
+    template <class Fn>
+    auto use(Fn&& middleware) const {
+        const ScopedOwnerPlugin guard(mOwnerKey);
+        return CommandRegistryT::use(0, std::forward<Fn>(middleware), mOwnerKey);
+    }
+
+    template <class Fn>
+    auto setPermissionResolver(const std::int32_t priority, Fn&& resolver) const {
+        const ScopedOwnerPlugin guard(mOwnerKey);
+        return CommandRegistryT::setPermissionResolver(priority, std::forward<Fn>(resolver), mOwnerKey);
+    }
+
+    template <class Fn>
+    auto setPermissionResolver(Fn&& resolver) const {
+        const ScopedOwnerPlugin guard(mOwnerKey);
+        return CommandRegistryT::setPermissionResolver(0, std::forward<Fn>(resolver), mOwnerKey);
+    }
+
+    template <class... Args>
+    [[nodiscard]] auto execute(Args&&... args) const {
+        const ScopedOwnerPlugin guard(mOwnerKey);
+        return CommandRegistryT::execute(std::forward<Args>(args)...);
+    }
+
+    template <class... Args>
+    [[nodiscard]] auto executeSegments(Args&&... args) const {
+        const ScopedOwnerPlugin guard(mOwnerKey);
+        return CommandRegistryT::executeSegments(std::forward<Args>(args)...);
+    }
+
+    template <class... Args>
+    [[nodiscard]] auto complete(Args&&... args) const {
+        const ScopedOwnerPlugin guard(mOwnerKey);
+        return CommandRegistryT::complete(std::forward<Args>(args)...);
+    }
+
+    template <class... Args>
+    [[nodiscard]] auto list(Args&&... args) const {
+        const ScopedOwnerPlugin guard(mOwnerKey);
+        return CommandRegistryT::list(std::forward<Args>(args)...);
+    }
+
+    [[nodiscard]] auto config() const {
+        return CommandRegistryT::config();
+    }
+
+    [[nodiscard]] auto effectiveChatMode() const {
+        return CommandRegistryT::effectiveChatMode();
+    }
+
+    [[nodiscard]] bool isChatEnabled() const {
+        return CommandRegistryT::isChatEnabled();
+    }
+
+private:
+    std::string mOwnerKey;
+};
+
 class CloverNT_API NativePlugin : public Plugin {
 public:
     using Callback = bool (*)(NativePlugin&);
@@ -155,6 +248,11 @@ public:
     template <class BridgeT = Bridge::Bridge>
     [[nodiscard]] auto bridge() const -> ScopedBridgeFacade<BridgeT> {
         return ScopedBridgeFacade<BridgeT>{ownerKey()};
+    }
+
+    template <class CommandRegistryT = Command::CommandRegistry>
+    [[nodiscard]] auto commands() const -> ScopedCommandsFacade<CommandRegistryT> {
+        return ScopedCommandsFacade<CommandRegistryT>{ownerKey()};
     }
 
     [[nodiscard]] bool hasUnloadHandler() const noexcept {

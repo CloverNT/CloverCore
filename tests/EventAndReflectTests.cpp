@@ -205,11 +205,11 @@ struct CloverNT::Reflect::Class<Dog> {
     static constexpr bool isReflected = true;
     using Base                        = Animal;
     static constexpr auto members     = Members(Reflect::Ctor<std::string, int>(),
-                                                         Reflect::Prop<&Dog::name>(),
-                                                         Reflect::Prop<&Dog::age>(),
-                                                         Reflect::Prop<"energy", &Dog::energy, &Dog::setEnergy>(),
-                                                         Reflect::Method<&Dog::birthday>(),
-                                                         Reflect::Overload<"bark", &Dog::barkOnce, &Dog::barkMany>());
+                                                Reflect::Prop<&Dog::name>(),
+                                                Reflect::Prop<&Dog::age>(),
+                                                Reflect::Prop<"energy", &Dog::energy, &Dog::setEnergy>(),
+                                                Reflect::Method<&Dog::birthday>(),
+                                                Reflect::Overload<"bark", &Dog::barkOnce, &Dog::barkMany>());
 };
 
 template <>
@@ -767,8 +767,12 @@ void testErrorNormalizationAndNoNesting() {
     static int closedCount = 0;
     struct TestHandleTraits {
         using HandleType = int;
-        static constexpr auto Invalid() noexcept -> int { return -1; }
-        static void           Close(int) noexcept { ++closedCount; }
+        static constexpr auto Invalid() noexcept -> int {
+            return -1;
+        }
+        static void Close(int) noexcept {
+            ++closedCount;
+        }
     };
     {
         Utils::UniqueHandle<TestHandleTraits> h1{7};
@@ -1071,7 +1075,7 @@ void testMixedSubUnitOwnerKeyIsolation() {
 }
 
 void testVoidEventTopicAndLoggerFlush() {
-    static_assert(std::tuple_size_v<Event::Events::All> == 50);
+    static_assert(std::tuple_size_v<Event::Events::All> == 51);
 
     using VoidPing = Event::EventTopic<"void-plugin:ping", void, false, true>;
     const Reflect::ScopedOwnerPlugin ownerScope{"void-plugin"};
@@ -1175,7 +1179,7 @@ void TestGenericReflectionAndNativeFuture() {
     CHECK(nonDefSchema->fields[0].name == "token");
     CHECK(nonDefSchema->fields[1].name == "tag");
 
-    AttributedRecord rec{.id = "doc-1", .score = 99, .secretCache = "do-not-serialize"};
+    AttributedRecord         rec{.id = "doc-1", .score = 99, .secretCache = "do-not-serialize"};
     std::vector<std::string> visitedFields;
     Reflect::ForEachField(rec, [&](const std::string_view name, auto& val) {
         visitedFields.emplace_back(name);
@@ -1200,7 +1204,7 @@ void TestGenericReflectionAndNativeFuture() {
     CHECK(recWireDecoded.has_value());
     CHECK(recWireDecoded->id == "doc-1" && recWireDecoded->score == 100 && recWireDecoded->secretCache.empty());
 
-    Dog rex{"Rex", 4};
+    Dog         rex{"Rex", 4};
     const auto* dogDesc = Reflect::ClassDescriptorOf<Dog>();
     const auto* ageProp = dogDesc->findProperty("age");
     CHECK(ageProp != nullptr && ageProp->rawConst != nullptr && ageProp->rawMut != nullptr);
@@ -1231,13 +1235,13 @@ void TestGenericReflectionAndNativeFuture() {
     CHECK(CoroVoidFail(false).get().has_value());
 
     struct InlineExecutor final : Async::IExecutor {
-        int dispatches{0};
+        int  dispatches{0};
         void execute(std::function<void()> task) override {
             ++dispatches;
             task();
         }
     } exec;
-    auto [fut, prom] = Async::MakePromise<std::unique_ptr<int>>();
+    auto [fut, prom]     = Async::MakePromise<std::unique_ptr<int>>();
     int observedMoveOnly = 0;
     std::move(fut).then(exec, [&](Expected<std::unique_ptr<int>> out) {
         if (out && *out) {
@@ -1355,13 +1359,17 @@ void TestSubsystemManagerDependencyOrderAndCycles() {
 
         CHECK(mgr.initialize().has_value());
         CHECK(mgr.registerSubsystem<SubC>(
-                         "SubC", "Consumer", [&log] { return std::make_unique<SubC>("C", &log); }, SubsystemDeps<SubB>())
+                         "SubC",
+                         "Consumer",
+                         [&log] { return std::make_unique<SubC>("C", &log); },
+                         SubsystemDeps<SubB>())
                       .has_value());
         CHECK(mgr.registerSubsystem<SubB>(
                          "SubB", "Middle", [&log] { return std::make_unique<SubB>("B", &log); }, SubsystemDeps<SubA>())
                       .has_value());
-        CHECK(mgr.registerSubsystem<SubA>("SubA", "Base", [&log] { return std::make_unique<SubA>("A", &log); })
-                      .has_value());
+        CHECK(mgr.registerSubsystem<SubA>("SubA", "Base", [&log] {
+                     return std::make_unique<SubA>("A", &log);
+                 }).has_value());
 
         CHECK(mgr.loadAll().has_value());
         CHECK(mgr.enableAll().has_value());
@@ -1370,8 +1378,18 @@ void TestSubsystemManagerDependencyOrderAndCycles() {
         CHECK(mgr.destroy().has_value());
 
         const std::vector<std::string> expected{
-                "load:A",   "load:B",   "load:C",   "enable:A", "enable:B", "enable:C",
-                "disable:C", "disable:B", "disable:A", "unload:C", "unload:B", "unload:A",
+                "load:A",
+                "load:B",
+                "load:C",
+                "enable:A",
+                "enable:B",
+                "enable:C",
+                "disable:C",
+                "disable:B",
+                "disable:A",
+                "unload:C",
+                "unload:B",
+                "unload:A",
         };
         CHECK(log == expected);
     }

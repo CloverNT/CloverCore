@@ -20,9 +20,9 @@ struct NormalizedDocument {
 };
 
 struct CompiledSqlFilter {
-    std::string                            whereClause;
+    std::string                              whereClause;
     std::vector<CloverNT::Storage::SqlValue> bindings;
-    bool                                   requiresPostFilter{false};
+    bool                                     requiresPostFilter{false};
 };
 
 [[nodiscard]] auto GenerateSortableDocumentId() -> std::string;
@@ -55,11 +55,12 @@ bool UnsetNestedField(Reflect::BridgeValue::Object& obj, std::string_view fieldP
                                         const Reflect::BridgeValue& patch,
                                         bool&                       outModified) -> Expected<Reflect::BridgeValue>;
 
-[[nodiscard]] auto SortAndSliceDocuments(std::vector<Reflect::BridgeValue>       docs,
+[[nodiscard]] auto SortAndSliceDocuments(std::vector<Reflect::BridgeValue>     docs,
                                          const CloverNT::Storage::FindOptions& options)
         -> std::vector<Reflect::BridgeValue>;
 
 [[nodiscard]] auto CompileSqliteFilter(const Reflect::BridgeValue& filter) -> Expected<CompiledSqlFilter>;
-[[nodiscard]] auto CompileSqliteOrderBy(std::span<const CloverNT::Storage::SortField> sortFields) -> Expected<std::string>;
+[[nodiscard]] auto CompileSqliteOrderBy(std::span<const CloverNT::Storage::SortField> sortFields)
+        -> Expected<std::string>;
 
 } // namespace CloverNT::Core::Storage

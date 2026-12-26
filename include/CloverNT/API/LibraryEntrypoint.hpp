@@ -10,8 +10,8 @@
         #ifndef NOMINMAX
             #define NOMINMAX
         #endif
-        #include <Windows.h>
         #include <Mortis/Inject.hpp>
+        #include <Windows.h>
         #define CloverNT_RESTORE_AFTER_INJECT() (void) Mortis::ImportTableInjector::RestoreAfterWith()
     #else
         #define CloverNT_RESTORE_AFTER_INJECT() ((void) 0)
@@ -93,11 +93,11 @@ inline bool IsRawPluginLoadScope() noexcept {
 }
 
 inline bool CloverIsOwnerThread([[maybe_unused]] const pid_t owner) noexcept {
-#if defined(CloverNT_SYSTEM_MACOS)
+    #if defined(CloverNT_SYSTEM_MACOS)
     return ::pthread_main_np() != 0;
-#else
+    #else
     return ::syscall(SYS_gettid) == owner;
-#endif
+    #endif
 }
 
 struct CxaAtExitNode {

@@ -1,6 +1,4 @@
 #include <CloverNT/API/HostEnv.hpp>
-#include <CloverNT/Nt/Services/AuthService.hpp>
-#include <CloverNT/Nt/Services/NtClient.hpp>
 #include <CloverNT/Core/Nt/NtSubsystem.hpp>
 #include <CloverNT/Core/Nt/Protocol/MediaInspector.hpp>
 #include <CloverNT/Core/Nt/Session/NtEventRouter.hpp>
@@ -8,6 +6,8 @@
 #include <CloverNT/Core/Nt/Session/NtSessionBridge.hpp>
 #include <CloverNT/Core/Nt/Store/NtStore.hpp>
 #include <CloverNT/Core/Utils/HttpClient.hpp>
+#include <CloverNT/Nt/Services/AuthService.hpp>
+#include <CloverNT/Nt/Services/NtClient.hpp>
 
 #include <algorithm>
 #include <cctype>
@@ -49,8 +49,8 @@ namespace {
         return true;
     }
 
-    [[nodiscard]] auto ExtractSkeyFromSetCookieHeaders(
-            const std::vector<std::pair<std::string, std::string>>& headers) -> std::string {
+    [[nodiscard]] auto ExtractSkeyFromSetCookieHeaders(const std::vector<std::pair<std::string, std::string>>& headers)
+            -> std::string {
         for (const auto& [name, value]: headers) {
             if (!AsciiEqualsIgnoreCase(name, "set-cookie")) {
                 continue;
@@ -128,8 +128,8 @@ bool AuthService::isOnline() const noexcept {
 }
 
 auto AuthService::fetchQrCode() const -> Async::Future<QrCodeInfo> {
-    return NtSessionBridge::instance().runAsync<QrCodeInfo>([](v8::Isolate*                        iso,
-                                                               const v8::Local<v8::Context>        ctx,
+    return NtSessionBridge::instance().runAsync<QrCodeInfo>([](v8::Isolate*                      iso,
+                                                               const v8::Local<v8::Context>      ctx,
                                                                const Async::Promise<QrCodeInfo>& p) {
         const auto loginSvc = NtSessionBridge::instance().loginService(iso);
         if (loginSvc.IsEmpty()) {
@@ -267,7 +267,8 @@ auto AuthService::getQuickLoginList() const -> Async::Future<std::vector<QuickLo
             [](v8::Isolate* iso, const v8::Local<v8::Context> c, const v8::Local<v8::Value> v) {
                 std::vector<QuickLoginAccount> out;
                 if (v->IsObject()) {
-                    if (const auto arrVal = GetProperty(c, v.As<v8::Object>(), "LocalLoginInfoList"); arrVal->IsArray()) {
+                    if (const auto arrVal = GetProperty(c, v.As<v8::Object>(), "LocalLoginInfoList");
+                        arrVal->IsArray()) {
                         const auto arr = arrVal.As<v8::Array>();
                         for (std::uint32_t i = 0; i < arr->Length(); ++i) {
                             v8::Local<v8::Value> elem;

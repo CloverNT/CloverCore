@@ -96,8 +96,7 @@ void DisposeJsEventDecorators(v8::Isolate* isolate) noexcept {
     for (const auto& dispose: disposers) {
         try {
             dispose(isolate);
-        } catch (...) {
-        }
+        } catch (...) {}
     }
 }
 

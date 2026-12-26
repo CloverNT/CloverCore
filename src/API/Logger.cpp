@@ -577,9 +577,9 @@ auto LoggerRegistry::recentLogs(const std::size_t maxCount) const -> std::vector
 
 void LoggerRegistry::recordAndAppendGlobalConsumers(LogMessage const&                          message,
                                                     std::vector<std::shared_ptr<LogConsumer>>& outConsumers) const {
-    const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                               std::chrono::system_clock::now().time_since_epoch())
-                               .count();
+    const auto nowMs =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
+                    .count();
     std::lock_guard lock(mImpl->globalMutex);
     mImpl->recent.push_back(LogRecord{
             .seq         = mImpl->nextSeq++,

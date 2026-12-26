@@ -1,8 +1,8 @@
 #include <CloverNT/API/Logger.hpp>
 #include <CloverNT/API/Shim/Shim.hpp>
+#include <CloverNT/Core/Shim/Internal.hpp>
 #include <CloverNT/Core/Utils/CoreLogger.hpp>
 #include <CloverNT/Core/Utils/System.hpp>
-#include <CloverNT/Core/Shim/Internal.hpp>
 
 #include <Mortis/Process.hpp>
 
@@ -173,9 +173,9 @@ auto BindPlatformModule(const ModuleHandle module, CloverNT::Shim::BindOptions c
                 }
             }
         } else if (lc->cmd == LC_SYMTAB) {
-            symCmd = reinterpret_cast<const  symtab_command*>(lc);
+            symCmd = reinterpret_cast<const symtab_command*>(lc);
         } else if (lc->cmd == LC_DYSYMTAB) {
-            dysymCmd = reinterpret_cast<const  dysymtab_command*>(lc);
+            dysymCmd = reinterpret_cast<const dysymtab_command*>(lc);
         }
         lc = reinterpret_cast<const load_command*>(reinterpret_cast<const std::uint8_t*>(lc) + lc->cmdsize);
     }

@@ -60,8 +60,7 @@ public:
 } // namespace CloverNT::Core::Bindings
 
 template <>
-struct Alka::Bind<CloverNT::Core::Bindings::NtAuthApi>
-    : Class<CloverNT::Core::Bindings::NtAuthApi, "NtAuthApi"> {
+struct Alka::Bind<CloverNT::Core::Bindings::NtAuthApi> : Class<CloverNT::Core::Bindings::NtAuthApi, "NtAuthApi"> {
     using A                   = CloverNT::Core::Bindings::NtAuthApi;
     static constexpr auto doc = "QQNT authentication, login, and web credentials service.";
     static constexpr auto members =
@@ -90,8 +89,7 @@ struct Alka::Bind<CloverNT::Core::Bindings::NtAuthApi>
 };
 
 template <>
-struct Alka::Bind<CloverNT::Core::Bindings::NtTicketApi>
-    : Class<CloverNT::Core::Bindings::NtTicketApi, "NtTicketApi"> {
+struct Alka::Bind<CloverNT::Core::Bindings::NtTicketApi> : Class<CloverNT::Core::Bindings::NtTicketApi, "NtTicketApi"> {
     using T                       = CloverNT::Core::Bindings::NtTicketApi;
     static constexpr auto doc     = "QQNT ticket, pskey, pt4token, openid, and third-party signature service.";
     static constexpr auto members = Alka::members(Alka::method<&T::forceFetchClientKey>(),

@@ -44,6 +44,12 @@ clover_add_test(CloverNtProtocolTests
         DEPS ${_base_test_deps}
 )
 
+clover_add_test(CloverCommandTests
+        SOURCES CommandTests.cpp
+        MODULES ${_base_test_modules} CloverNtProtocol CloverCommand
+        DEPS ${_base_test_deps}
+)
+
 clover_add_test(CloverHookTests
         SOURCES HookTests.cpp
         MODULES ${_base_test_modules} CloverHook

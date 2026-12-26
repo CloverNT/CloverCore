@@ -1,6 +1,7 @@
 #pragma once
 
 #include <CloverNT/API/Bridge.hpp>
+#include <CloverNT/API/Command/Command.hpp>
 #include <CloverNT/API/Events/EventBus.hpp>
 #include <CloverNT/API/Events/PlatformEvents.hpp>
 #include <CloverNT/API/Exception.hpp>

@@ -88,6 +88,11 @@ public:
         return mPlugin->bridge<BridgeT>();
     }
 
+    template <class CommandRegistryT = Command::CommandRegistry>
+    [[nodiscard]] auto commands() const -> ScopedCommandsFacade<CommandRegistryT> {
+        return mPlugin->commands<CommandRegistryT>();
+    }
+
 private:
     NativePlugin* mPlugin{};
 };

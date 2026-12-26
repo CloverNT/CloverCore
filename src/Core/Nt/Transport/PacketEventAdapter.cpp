@@ -104,8 +104,8 @@ namespace {
                 return;
             }
             const auto originalBody = packet->body;
-            const auto cancelled    = Event::EventBus::emit<Event::Events::O3Send>(
-                    *packet, Event::Detail::KernelPublishAccess::token());
+            const auto cancelled =
+                    Event::EventBus::emit<Event::Events::O3Send>(*packet, Event::Detail::KernelPublishAccess::token());
             ApplyVerdict(ev, *packet, originalBody, cancelled && *cancelled);
         } catch (...) {}
     }
@@ -120,8 +120,8 @@ namespace {
                 return;
             }
             const auto originalBody = packet->body;
-            const auto cancelled    = Event::EventBus::emit<Event::Events::O3Recv>(
-                    *packet, Event::Detail::KernelPublishAccess::token());
+            const auto cancelled =
+                    Event::EventBus::emit<Event::Events::O3Recv>(*packet, Event::Detail::KernelPublishAccess::token());
             ApplyVerdict(ev, *packet, originalBody, cancelled && *cancelled);
         } catch (...) {}
     }
@@ -135,8 +135,8 @@ namespace {
             if (!credential) {
                 return;
             }
-            (void) Event::EventBus::emit<Event::Events::Credential>(
-                    *credential, Event::Detail::KernelPublishAccess::token());
+            (void) Event::EventBus::emit<Event::Events::Credential>(*credential,
+                                                                    Event::Detail::KernelPublishAccess::token());
         } catch (...) {}
     }
 

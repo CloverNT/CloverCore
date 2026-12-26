@@ -116,30 +116,32 @@ namespace Detail {
     }
 
     template <class E>
-    inline constexpr auto autoEnumEntriesStorage = []<std::size_t... Is>(std::index_sequence<Is...>) {
-        constexpr auto range = ClampedEnumRange<E>();
-        constexpr std::array<bool, sizeof...(Is)> valid{
-                IsValidEnumValue<E, range.first + static_cast<long long>(Is)>()...};
-        constexpr std::array<std::string_view, sizeof...(Is)> names{
-                EnumValueNameView<E, range.first + static_cast<long long>(Is)>()...};
-        constexpr std::size_t count = [&] {
-            std::size_t n = 0;
-            for (const bool v: valid) {
-                n += v ? 1u : 0u;
-            }
-            return n;
-        }();
-        std::array<EnumEntry<E>, count> entries{};
-        std::size_t                     out = 0;
-        for (std::size_t i = 0; i < sizeof...(Is); ++i) {
-            if (valid[i]) {
-                entries[out].value = static_cast<E>(range.first + static_cast<long long>(i));
-                entries[out].name  = names[i];
-                ++out;
-            }
-        }
-        return entries;
-    }(std::make_index_sequence<static_cast<std::size_t>(ClampedEnumRange<E>().second - ClampedEnumRange<E>().first + 1)>{});
+    inline constexpr auto autoEnumEntriesStorage =
+            []<std::size_t... Is>(std::index_sequence<Is...>) {
+                constexpr auto                            range = ClampedEnumRange<E>();
+                constexpr std::array<bool, sizeof...(Is)> valid{
+                        IsValidEnumValue<E, range.first + static_cast<long long>(Is)>()...};
+                constexpr std::array<std::string_view, sizeof...(Is)> names{
+                        EnumValueNameView<E, range.first + static_cast<long long>(Is)>()...};
+                constexpr std::size_t count = [&] {
+                    std::size_t n = 0;
+                    for (const bool v: valid) {
+                        n += v ? 1u : 0u;
+                    }
+                    return n;
+                }();
+                std::array<EnumEntry<E>, count> entries{};
+                std::size_t                     out = 0;
+                for (std::size_t i = 0; i < sizeof...(Is); ++i) {
+                    if (valid[i]) {
+                        entries[out].value = static_cast<E>(range.first + static_cast<long long>(i));
+                        entries[out].name  = names[i];
+                        ++out;
+                    }
+                }
+                return entries;
+            }(std::make_index_sequence<static_cast<std::size_t>(ClampedEnumRange<E>().second -
+                                                                ClampedEnumRange<E>().first + 1)>{});
 
     template <class E>
     [[nodiscard]] consteval auto SelectEnumEntries() noexcept {
@@ -155,7 +157,7 @@ namespace Detail {
 
     template <class E>
     inline constexpr auto enumDescriptorsStorage = [] {
-        constexpr auto& src = enumEntriesStorage<E>;
+        constexpr auto&                             src = enumEntriesStorage<E>;
         std::array<EnumEntryDescriptor, src.size()> out{};
         for (std::size_t i = 0; i < src.size(); ++i) {
             out[i] = EnumEntryDescriptor{
@@ -191,7 +193,8 @@ template <class E>
 
 template <class E>
     requires std::is_enum_v<std::remove_cvref_t<E>>
-[[nodiscard]] constexpr auto EnumFromName(const std::string_view name) noexcept -> std::optional<std::remove_cvref_t<E>> {
+[[nodiscard]] constexpr auto EnumFromName(const std::string_view name) noexcept
+        -> std::optional<std::remove_cvref_t<E>> {
     for (const auto& entry: enumEntriesOf<std::remove_cvref_t<E>>) {
         if (entry.name == name) {
             return entry.value;

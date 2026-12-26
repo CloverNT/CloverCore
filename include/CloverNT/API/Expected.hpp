@@ -35,6 +35,7 @@ enum class ErrorCategory : std::uint8_t {
     Shim,
     JsHost,
     Nt,
+    Command,
     Custom = 255,
 };
 
@@ -78,6 +79,8 @@ enum class ErrorCategory : std::uint8_t {
         return "JsHost";
     case ErrorCategory::Nt:
         return "Nt";
+    case ErrorCategory::Command:
+        return "Command";
     case ErrorCategory::Custom:
         return "Custom";
     }
@@ -166,9 +169,9 @@ using Expected = std::expected<T, Error>;
 template <class Code>
 concept ErrorCodeEnum = std::is_enum_v<Code> && !std::is_same_v<Code, ErrorCategory>;
 
-[[nodiscard]] inline auto MakeError(const ErrorCategory               category,
-                                    const std::string_view            message,
-                                    const std::int32_t                code = static_cast<std::int32_t>(CommonErrorCode::Unknown),
+[[nodiscard]] inline auto MakeError(const ErrorCategory    category,
+                                    const std::string_view message,
+                                    const std::int32_t     code = static_cast<std::int32_t>(CommonErrorCode::Unknown),
                                     const std::optional<std::int64_t> nativeCode = std::nullopt) -> Error {
     return Error{
             .category   = category,
@@ -187,10 +190,10 @@ concept ErrorCodeEnum = std::is_enum_v<Code> && !std::is_same_v<Code, ErrorCateg
 }
 
 template <ErrorCodeEnum Code>
-[[nodiscard]] inline auto MakeError(const ErrorCategory               category,
-                                    const Code                        code,
-                                    const std::string_view            message,
-                                    const std::optional<std::int64_t> nativeCode = std::nullopt) -> Error {
+[[nodiscard]] auto MakeError(const ErrorCategory               category,
+                             const Code                        code,
+                             const std::string_view            message,
+                             const std::optional<std::int64_t> nativeCode = std::nullopt) -> Error {
     return MakeError(category, message, static_cast<std::int32_t>(code), nativeCode);
 }
 
@@ -208,10 +211,10 @@ template <ErrorCodeEnum Code>
 }
 
 template <ErrorCodeEnum Code>
-[[nodiscard]] inline auto MakeError(const ErrorDomain&                domain,
-                                    const Code                        code,
-                                    const std::string_view            message,
-                                    const std::optional<std::int64_t> nativeCode = std::nullopt) -> Error {
+[[nodiscard]] auto MakeError(const ErrorDomain&                domain,
+                             const Code                        code,
+                             const std::string_view            message,
+                             const std::optional<std::int64_t> nativeCode = std::nullopt) -> Error {
     return MakeError(domain, static_cast<std::int32_t>(code), message, nativeCode);
 }
 
@@ -219,9 +222,9 @@ template <ErrorCodeEnum Code>
     return std::unexpected(std::move(error));
 }
 
-[[nodiscard]] inline auto Unexpected(const ErrorCategory               category,
-                                     const std::string_view            message,
-                                     const std::int32_t                code = static_cast<std::int32_t>(CommonErrorCode::Unknown),
+[[nodiscard]] inline auto Unexpected(const ErrorCategory    category,
+                                     const std::string_view message,
+                                     const std::int32_t     code = static_cast<std::int32_t>(CommonErrorCode::Unknown),
                                      const std::optional<std::int64_t> nativeCode = std::nullopt)
         -> std::unexpected<Error> {
     return Unexpected(MakeError(category, message, code, nativeCode));
@@ -236,11 +239,10 @@ template <ErrorCodeEnum Code>
 }
 
 template <ErrorCodeEnum Code>
-[[nodiscard]] inline auto Unexpected(const ErrorCategory               category,
-                                     const Code                        code,
-                                     const std::string_view            message,
-                                     const std::optional<std::int64_t> nativeCode = std::nullopt)
-        -> std::unexpected<Error> {
+[[nodiscard]] auto Unexpected(const ErrorCategory               category,
+                              const Code                        code,
+                              const std::string_view            message,
+                              const std::optional<std::int64_t> nativeCode = std::nullopt) -> std::unexpected<Error> {
     return Unexpected(MakeError(category, code, message, nativeCode));
 }
 
@@ -253,11 +255,10 @@ template <ErrorCodeEnum Code>
 }
 
 template <ErrorCodeEnum Code>
-[[nodiscard]] inline auto Unexpected(const ErrorDomain&                domain,
-                                     const Code                        code,
-                                     const std::string_view            message,
-                                     const std::optional<std::int64_t> nativeCode = std::nullopt)
-        -> std::unexpected<Error> {
+[[nodiscard]] auto Unexpected(const ErrorDomain&                domain,
+                              const Code                        code,
+                              const std::string_view            message,
+                              const std::optional<std::int64_t> nativeCode = std::nullopt) -> std::unexpected<Error> {
     return Unexpected(MakeError(domain, code, message, nativeCode));
 }
 
@@ -272,10 +273,10 @@ template <ErrorCodeEnum Code>
     return MakeError(category, message, error.value(), error.value());
 }
 
-[[nodiscard]] inline auto FromException(std::exception const& exception,
-                                        const ErrorCategory   category = ErrorCategory::General,
-                                        const std::int32_t    code     = static_cast<std::int32_t>(CommonErrorCode::OperationFailed))
-        -> Error {
+[[nodiscard]] inline auto
+FromException(std::exception const& exception,
+              const ErrorCategory   category = ErrorCategory::General,
+              const std::int32_t    code     = static_cast<std::int32_t>(CommonErrorCode::OperationFailed)) -> Error {
     if (const auto* errEx = dynamic_cast<ErrorException const*>(&exception); errEx != nullptr) {
         return errEx->error();
     }
@@ -283,15 +284,14 @@ template <ErrorCodeEnum Code>
 }
 
 template <ErrorCodeEnum Code>
-[[nodiscard]] inline auto FromException(std::exception const& exception,
-                                        const ErrorCategory   category,
-                                        const Code            code) -> Error {
+[[nodiscard]] auto FromException(std::exception const& exception, const ErrorCategory category, const Code code)
+        -> Error {
     return FromException(exception, category, static_cast<std::int32_t>(code));
 }
 
-[[nodiscard]] inline auto FromCurrentException(
-        const ErrorCategory category = ErrorCategory::General,
-        const std::int32_t  code     = static_cast<std::int32_t>(CommonErrorCode::OperationFailed)) -> Error {
+[[nodiscard]] inline auto
+FromCurrentException(const ErrorCategory category = ErrorCategory::General,
+                     const std::int32_t  code = static_cast<std::int32_t>(CommonErrorCode::OperationFailed)) -> Error {
     const auto exceptionPtr = std::current_exception();
     if (!exceptionPtr) {
         return MakeError(category, code, "unknown exception");

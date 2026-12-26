@@ -313,7 +313,8 @@ auto PluginRuntime::teardownMixedPlugin(std::shared_ptr<ApiPlugin::MixedPlugin> 
         mPendingMixed.erase(name);
         mLoadedPlugins.erase(name);
         std::erase(mLoadOrder, name);
-        PluginAccess::setState(*mixed, errors.empty() ? ApiPlugin::PluginState::Unloaded : ApiPlugin::PluginState::Failed);
+        PluginAccess::setState(*mixed,
+                               errors.empty() ? ApiPlugin::PluginState::Unloaded : ApiPlugin::PluginState::Failed);
     }
     notifyPluginUnloaded(name);
 

@@ -30,7 +30,7 @@ public:
                              JsRuntimeState::JsPluginRecord& record,
                              std::vector<std::string>&       errors);
 
-    static void invalidateBindings(JsRuntimeState& state, const JsRuntimeState::JsPluginRecord* record);
+    static void invalidateBindings(const JsRuntimeState& state, const JsRuntimeState::JsPluginRecord* record);
 
     static void               setShuttingDown(bool value);
     [[nodiscard]] static bool isShuttingDown() noexcept;
@@ -38,11 +38,11 @@ public:
 private:
     [[nodiscard]] static auto liveBinding(const v8::FunctionCallbackInfo<v8::Value>& args)
             -> JsRuntimeState::PluginBinding*;
-    [[nodiscard]] static auto pushListenerDisposer(JsRuntimeState::PluginBinding* binding,
-                                                   v8::Isolate*                   isolate,
-                                                   v8::Local<v8::Object>          target,
-                                                   const std::string&             key,
-                                                   v8::Local<v8::Function>        listener) -> std::uint64_t;
+    [[nodiscard]] static auto pushListenerDisposer(const JsRuntimeState::PluginBinding* binding,
+                                                   v8::Isolate*                         isolate,
+                                                   v8::Local<v8::Object>                target,
+                                                   const std::string&                   key,
+                                                   v8::Local<v8::Function>              listener) -> std::uint64_t;
 
     static void appOn(const v8::FunctionCallbackInfo<v8::Value>& args);
     static void ipcOn(const v8::FunctionCallbackInfo<v8::Value>& args);
@@ -61,11 +61,11 @@ private:
 
 class PluginLifecycle {
 public:
-    [[nodiscard]] static auto load(JsRuntimeState&                           state,
-                                   const Plugin::JsPlugin&                   plugin,
-                                   std::uint64_t                             preservedLoadSeq = 0,
-                                   bool                                      reportBootResult = false,
-                                   const std::shared_ptr<AsyncHotLoadWaiter>& hotWaiter       = nullptr)
+    [[nodiscard]] static auto load(JsRuntimeState&                            state,
+                                   const Plugin::JsPlugin&                    plugin,
+                                   std::uint64_t                              preservedLoadSeq = 0,
+                                   bool                                       reportBootResult = false,
+                                   const std::shared_ptr<AsyncHotLoadWaiter>& hotWaiter        = nullptr)
             -> Expected<JsLoadStatus>;
     [[nodiscard]] static auto unload(JsRuntimeState& state, std::string_view name) -> Expected<void>;
     [[nodiscard]] static auto reload(JsRuntimeState& state, std::string_view name) -> Expected<void>;

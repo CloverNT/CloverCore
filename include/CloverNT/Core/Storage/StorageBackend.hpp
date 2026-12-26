@@ -36,8 +36,8 @@ public:
     IStorageBackend& operator=(const IStorageBackend&) = delete;
 
     [[nodiscard]] virtual auto backendType() const noexcept -> CloverNT::Storage::StorageBackend = 0;
-    [[nodiscard]] virtual auto filePath() const noexcept -> const std::filesystem::path& = 0;
-    [[nodiscard]] virtual bool isOpen() const noexcept                                   = 0;
+    [[nodiscard]] virtual auto filePath() const noexcept -> const std::filesystem::path&         = 0;
+    [[nodiscard]] virtual bool isOpen() const noexcept                                           = 0;
 
     virtual auto close() -> Expected<void>  = 0;
     virtual auto reload() -> Expected<void> = 0;
@@ -75,10 +75,10 @@ public:
             -> Expected<bool> = 0;
 
     virtual auto updateDocById(std::string_view collection, std::string_view id, const Reflect::BridgeValue& patch)
-            -> Expected<bool> = 0;
+            -> Expected<bool>                                                                                   = 0;
     virtual auto updateOneDoc(std::string_view            collection,
                               const Reflect::BridgeValue& filter,
-                              const Reflect::BridgeValue& patch) -> Expected<CloverNT::Storage::UpdateResult> = 0;
+                              const Reflect::BridgeValue& patch) -> Expected<CloverNT::Storage::UpdateResult>   = 0;
     virtual auto updateManyDocs(std::string_view            collection,
                                 const Reflect::BridgeValue& filter,
                                 const Reflect::BridgeValue& patch) -> Expected<CloverNT::Storage::UpdateResult> = 0;
@@ -91,10 +91,10 @@ public:
             -> Expected<std::uint64_t>                                          = 0;
     virtual auto clearCollection(std::string_view collection) -> Expected<void> = 0;
 
-    virtual auto ensureIndex(std::string_view                       collection,
-                             std::string_view                       field,
-                             const CloverNT::Storage::IndexOptions& options) -> Expected<void>                = 0;
-    virtual auto dropIndex(std::string_view collection, std::string_view field) -> Expected<bool>            = 0;
+    virtual auto               ensureIndex(std::string_view                       collection,
+                                           std::string_view                       field,
+                                           const CloverNT::Storage::IndexOptions& options) -> Expected<void>    = 0;
+    virtual auto               dropIndex(std::string_view collection, std::string_view field) -> Expected<bool> = 0;
     [[nodiscard]] virtual auto listIndexes(std::string_view collection) const
             -> Expected<std::vector<CloverNT::Storage::IndexInfo>> = 0;
 
@@ -112,7 +112,7 @@ public:
 [[nodiscard]] auto CreateSqliteStorageBackend(const std::filesystem::path& filePath)
         -> Expected<std::unique_ptr<IStorageBackend>>;
 
-[[nodiscard]] auto OpenManagedBackendWithMigration(std::string_view                        pluginName,
+[[nodiscard]] auto OpenManagedBackendWithMigration(std::string_view                         pluginName,
                                                    const CloverNT::Storage::StorageOptions& options)
         -> Expected<std::unique_ptr<IStorageBackend>>;
 

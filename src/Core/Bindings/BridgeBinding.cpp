@@ -246,8 +246,8 @@ namespace {
     private:
         JsHost::JsRuntimeState::SelfCell* mStateCell{nullptr};
         std::string                       mOwnerKey;
-        JsStreamBatchCallback       mCallback;
-        std::atomic<bool>           mAlive{true};
+        JsStreamBatchCallback             mCallback;
+        std::atomic<bool>                 mAlive{true};
     };
 
     [[nodiscard]] auto MarshalJsCallArgs(v8::Isolate*                   isolate,
@@ -368,7 +368,7 @@ namespace {
         const auto         context = !call.mContext.IsEmpty() ? call.mContext : isolate->GetCurrentContext();
         const std::span    span{reinterpret_cast<const std::uint8_t*>(frame.data()), frame.size()};
         auto               asyncState = Bridge::Detail::CallRpcWireAsyncImpl(callerOwner, targetPlugin, name, span);
-        auto               jsPromise  = JsHost::BridgeValueToV8(isolate, context, Reflect::BridgeValue{std::move(asyncState)});
+        auto jsPromise = JsHost::BridgeValueToV8(isolate, context, Reflect::BridgeValue{std::move(asyncState)});
         if (!jsPromise) {
             throw Alka::JsException(jsPromise.error().message);
         }

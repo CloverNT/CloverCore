@@ -72,8 +72,8 @@ auto PluginRuntime::rescan() -> Expected<std::size_t> {
         return Unexpected(makePluginError(order.error().message, CommonErrorCode::InvalidState));
     }
 
-    std::size_t                        queued   = 0;
-    std::size_t                        queuedJs = 0;
+    std::size_t                        queued               = 0;
+    std::size_t                        queuedJs             = 0;
     bool                               anyLoadedTouchesView = false;
     std::set<std::string, std::less<>> failed;
     for (auto const& name: order.value()) {

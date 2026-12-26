@@ -12,190 +12,190 @@ namespace CloverNT::Core::JsHost {
 
 namespace Detail {
 
-namespace {
+    namespace {
 
-    struct IsolateStateRegistry {
-        std::atomic<v8::Isolate*>                                              primaryIsolate{nullptr};
-        std::atomic<IsolateReflectState*>                                      primaryState{nullptr};
-        std::shared_mutex                                                      fallbackMutex;
-        std::unordered_map<v8::Isolate*, std::unique_ptr<IsolateReflectState>> states;
-    };
+        struct IsolateStateRegistry {
+            std::atomic<v8::Isolate*>                                              primaryIsolate{nullptr};
+            std::atomic<IsolateReflectState*>                                      primaryState{nullptr};
+            std::shared_mutex                                                      fallbackMutex;
+            std::unordered_map<v8::Isolate*, std::unique_ptr<IsolateReflectState>> states;
+        };
 
-    auto Registry() -> IsolateStateRegistry& {
-        static IsolateStateRegistry sRegistry{};
-        return sRegistry;
-    }
-
-    void DetachWrapperRecord(v8::Isolate* isolate, NativeWrapperRecord* target) noexcept {
-        auto* st = TryGetIsolateState(isolate);
-        if (st == nullptr) {
-            return;
+        auto Registry() -> IsolateStateRegistry& {
+            static IsolateStateRegistry sRegistry{};
+            return sRegistry;
         }
-        if (target->inCache) {
-            if (const auto cacheIt = st->identityCache.find(target->cacheKey);
-                cacheIt != st->identityCache.end() && cacheIt->second == target) {
-                st->identityCache.erase(cacheIt);
+
+        void DetachWrapperRecord(v8::Isolate* isolate, NativeWrapperRecord* target) noexcept {
+            auto* st = TryGetIsolateState(isolate);
+            if (st == nullptr) {
+                return;
             }
-            target->inCache = false;
+            if (target->inCache) {
+                if (const auto cacheIt = st->identityCache.find(target->cacheKey);
+                    cacheIt != st->identityCache.end() && cacheIt->second == target) {
+                    st->identityCache.erase(cacheIt);
+                }
+                target->inCache = false;
+            }
+            std::unique_ptr<NativeWrapperRecord> owned;
+            if (const auto it = st->wrappers.find(target); it != st->wrappers.end()) {
+                owned = std::move(it->second);
+                st->wrappers.erase(it);
+            }
+            if (owned) {
+                owned->weakSelf.Reset();
+            }
         }
-        std::unique_ptr<NativeWrapperRecord> owned;
-        if (const auto it = st->wrappers.find(target); it != st->wrappers.end()) {
-            owned = std::move(it->second);
-            st->wrappers.erase(it);
+
+        void DetachCallableRecord(v8::Isolate* isolate, CppCallableRecord* target) noexcept {
+            auto* st = TryGetIsolateState(isolate);
+            if (st == nullptr) {
+                return;
+            }
+            std::unique_ptr<CppCallableRecord> owned;
+            if (const auto it = st->callables.find(target); it != st->callables.end()) {
+                owned = std::move(it->second);
+                st->callables.erase(it);
+            }
+            if (owned) {
+                owned->weakFn.Reset();
+            }
         }
-        if (owned) {
-            owned->weakSelf.Reset();
+
+        void DetachExternalAbRecord(v8::Isolate* isolate, ExternalBufferDetachRecord* target) noexcept {
+            auto* st = TryGetIsolateState(isolate);
+            if (st == nullptr) {
+                return;
+            }
+            std::shared_ptr<ExternalBufferDetachRecord> owned;
+            if (const auto it = st->externalAbRecords.find(target); it != st->externalAbRecords.end()) {
+                owned = std::move(it->second);
+                st->externalAbRecords.erase(it);
+            }
+            if (owned) {
+                owned->detached.store(true, std::memory_order_release);
+                owned->weakAb.Reset();
+            }
+        }
+
+        void DetachPromiseReactionRecord(v8::Isolate* isolate, PromiseReactionRecord* target) noexcept {
+            auto* st = TryGetIsolateState(isolate);
+            if (st == nullptr) {
+                return;
+            }
+            std::unique_ptr<PromiseReactionRecord> owned;
+            if (const auto it = st->promiseReactions.find(target); it != st->promiseReactions.end()) {
+                owned = std::move(it->second);
+                st->promiseReactions.erase(it);
+            }
+            if (owned) {
+                owned->weakFn.Reset();
+            }
+        }
+
+    } // namespace
+
+    auto ReflectLogger() -> Logger& {
+        return Core::CoreLogger();
+    }
+
+    auto TryGetIsolateState(v8::Isolate* isolate) noexcept -> IsolateReflectState* {
+        if (isolate == nullptr) {
+            return nullptr;
+        }
+        auto& reg = Registry();
+        if (reg.primaryIsolate.load(std::memory_order_acquire) == isolate) {
+            return reg.primaryState.load(std::memory_order_acquire);
+        }
+        std::shared_lock lock(reg.fallbackMutex);
+        const auto       it = reg.states.find(isolate);
+        return (it != reg.states.end() && it->second) ? it->second.get() : nullptr;
+    }
+
+    auto StateForIsolate(v8::Isolate* isolate) -> IsolateReflectState& {
+        if (auto* existing = TryGetIsolateState(isolate); existing != nullptr) {
+            return *existing;
+        }
+        auto&            reg = Registry();
+        std::unique_lock lock(reg.fallbackMutex);
+        auto&            ptr = reg.states[isolate];
+        if (!ptr) {
+            ptr = std::make_unique<IsolateReflectState>();
+            const v8::HandleScope scope(isolate);
+            ptr->internalCtorSentinel.Reset(isolate, v8::Object::New(isolate));
+            ptr->wrapperPrivateKey.Reset(
+                    isolate, v8::Private::ForApi(isolate, V8Str(isolate, "clovernt::reflect::native_wrapper")));
+            ptr->callablePrivateKey.Reset(
+                    isolate, v8::Private::ForApi(isolate, V8Str(isolate, "clovernt::reflect::cpp_callable")));
+        }
+        auto* raw = ptr.get();
+        if (reg.primaryIsolate.load(std::memory_order_relaxed) == nullptr) {
+            reg.primaryState.store(raw, std::memory_order_release);
+            reg.primaryIsolate.store(isolate, std::memory_order_release);
+        }
+        return *raw;
+    }
+
+    auto WrapperPrivateKey(v8::Isolate* isolate) -> v8::Local<v8::Private> {
+        return StateForIsolate(isolate).wrapperPrivateKey.Get(isolate);
+    }
+
+    auto CallablePrivateKey(v8::Isolate* isolate) -> v8::Local<v8::Private> {
+        return StateForIsolate(isolate).callablePrivateKey.Get(isolate);
+    }
+
+    auto InternKey(v8::Isolate* isolate, const std::string_view text) -> v8::Local<v8::String> {
+        auto& st = StateForIsolate(isolate);
+        if (const auto it = st.internedKeys.find(text); it != st.internedKeys.end() && !it->second.IsEmpty()) {
+            return it->second.Get(isolate);
+        }
+        auto str = v8::String::NewFromUtf8(
+                           isolate, text.data(), v8::NewStringType::kInternalized, static_cast<int>(text.size()))
+                           .ToLocalChecked();
+        st.internedKeys.emplace(std::string(text), v8::Global<v8::String>(isolate, str));
+        return str;
+    }
+
+    void OnWrapperWeakCallback(const v8::WeakCallbackInfo<NativeWrapperRecord>& data) {
+        if (auto* rec = data.GetParameter(); rec != nullptr) {
+            DetachWrapperRecord(data.GetIsolate(), rec);
         }
     }
 
-    void DetachCallableRecord(v8::Isolate* isolate, CppCallableRecord* target) noexcept {
-        auto* st = TryGetIsolateState(isolate);
-        if (st == nullptr) {
+    void OnCallableWeakCallback(const v8::WeakCallbackInfo<CppCallableRecord>& data) {
+        if (auto* rec = data.GetParameter(); rec != nullptr) {
+            DetachCallableRecord(data.GetIsolate(), rec);
+        }
+    }
+
+    void OnExternalAbWeakCallback(const v8::WeakCallbackInfo<ExternalBufferDetachRecord>& data) {
+        if (auto* rec = data.GetParameter(); rec != nullptr) {
+            DetachExternalAbRecord(data.GetIsolate(), rec);
+        }
+    }
+
+    void OnPromiseReactionWeakCallback(const v8::WeakCallbackInfo<PromiseReactionRecord>& data) {
+        if (auto* rec = data.GetParameter(); rec != nullptr) {
+            DetachPromiseReactionRecord(data.GetIsolate(), rec);
+        }
+    }
+
+    void ThrowBridgeError(v8::Isolate* isolate, const Error& err) {
+        const auto msg  = NormalizeErrorMessage(err.message);
+        const auto text = msg.empty() ? std::string_view{"unknown error"} : std::string_view{msg};
+        if (err.code == static_cast<std::int32_t>(Reflect::BridgeErrorCode::TypeMismatch) ||
+            err.code == static_cast<std::int32_t>(Reflect::BridgeErrorCode::ReadonlyViolation)) {
+            isolate->ThrowException(v8::Exception::TypeError(V8Str(isolate, text)));
             return;
         }
-        std::unique_ptr<CppCallableRecord> owned;
-        if (const auto it = st->callables.find(target); it != st->callables.end()) {
-            owned = std::move(it->second);
-            st->callables.erase(it);
-        }
-        if (owned) {
-            owned->weakFn.Reset();
-        }
-    }
-
-    void DetachExternalAbRecord(v8::Isolate* isolate, ExternalBufferDetachRecord* target) noexcept {
-        auto* st = TryGetIsolateState(isolate);
-        if (st == nullptr) {
+        if (err.code == static_cast<std::int32_t>(Reflect::BridgeErrorCode::IntegerOverflow) ||
+            err.code == static_cast<std::int32_t>(Reflect::BridgeErrorCode::EnumOutOfRange)) {
+            isolate->ThrowException(v8::Exception::RangeError(V8Str(isolate, text)));
             return;
         }
-        std::shared_ptr<ExternalBufferDetachRecord> owned;
-        if (const auto it = st->externalAbRecords.find(target); it != st->externalAbRecords.end()) {
-            owned = std::move(it->second);
-            st->externalAbRecords.erase(it);
-        }
-        if (owned) {
-            owned->detached.store(true, std::memory_order_release);
-            owned->weakAb.Reset();
-        }
+        isolate->ThrowException(v8::Exception::Error(V8Str(isolate, text)));
     }
-
-    void DetachPromiseReactionRecord(v8::Isolate* isolate, PromiseReactionRecord* target) noexcept {
-        auto* st = TryGetIsolateState(isolate);
-        if (st == nullptr) {
-            return;
-        }
-        std::unique_ptr<PromiseReactionRecord> owned;
-        if (const auto it = st->promiseReactions.find(target); it != st->promiseReactions.end()) {
-            owned = std::move(it->second);
-            st->promiseReactions.erase(it);
-        }
-        if (owned) {
-            owned->weakFn.Reset();
-        }
-    }
-
-} // namespace
-
-auto ReflectLogger() -> Logger& {
-    return Core::CoreLogger();
-}
-
-auto TryGetIsolateState(v8::Isolate* isolate) noexcept -> IsolateReflectState* {
-    if (isolate == nullptr) {
-        return nullptr;
-    }
-    auto& reg = Registry();
-    if (reg.primaryIsolate.load(std::memory_order_acquire) == isolate) {
-        return reg.primaryState.load(std::memory_order_acquire);
-    }
-    std::shared_lock lock(reg.fallbackMutex);
-    const auto       it = reg.states.find(isolate);
-    return (it != reg.states.end() && it->second) ? it->second.get() : nullptr;
-}
-
-auto StateForIsolate(v8::Isolate* isolate) -> IsolateReflectState& {
-    if (auto* existing = TryGetIsolateState(isolate); existing != nullptr) {
-        return *existing;
-    }
-    auto&           reg = Registry();
-    std::unique_lock lock(reg.fallbackMutex);
-    auto&           ptr = reg.states[isolate];
-    if (!ptr) {
-        ptr = std::make_unique<IsolateReflectState>();
-        const v8::HandleScope scope(isolate);
-        ptr->internalCtorSentinel.Reset(isolate, v8::Object::New(isolate));
-        ptr->wrapperPrivateKey.Reset(
-                isolate, v8::Private::ForApi(isolate, V8Str(isolate, "clovernt::reflect::native_wrapper")));
-        ptr->callablePrivateKey.Reset(
-                isolate, v8::Private::ForApi(isolate, V8Str(isolate, "clovernt::reflect::cpp_callable")));
-    }
-    auto* raw = ptr.get();
-    if (reg.primaryIsolate.load(std::memory_order_relaxed) == nullptr) {
-        reg.primaryState.store(raw, std::memory_order_release);
-        reg.primaryIsolate.store(isolate, std::memory_order_release);
-    }
-    return *raw;
-}
-
-auto WrapperPrivateKey(v8::Isolate* isolate) -> v8::Local<v8::Private> {
-    return StateForIsolate(isolate).wrapperPrivateKey.Get(isolate);
-}
-
-auto CallablePrivateKey(v8::Isolate* isolate) -> v8::Local<v8::Private> {
-    return StateForIsolate(isolate).callablePrivateKey.Get(isolate);
-}
-
-auto InternKey(v8::Isolate* isolate, const std::string_view text) -> v8::Local<v8::String> {
-    auto& st = StateForIsolate(isolate);
-    if (const auto it = st.internedKeys.find(text); it != st.internedKeys.end() && !it->second.IsEmpty()) {
-        return it->second.Get(isolate);
-    }
-    auto str = v8::String::NewFromUtf8(
-                       isolate, text.data(), v8::NewStringType::kInternalized, static_cast<int>(text.size()))
-                       .ToLocalChecked();
-    st.internedKeys.emplace(std::string(text), v8::Global<v8::String>(isolate, str));
-    return str;
-}
-
-void OnWrapperWeakCallback(const v8::WeakCallbackInfo<NativeWrapperRecord>& data) {
-    if (auto* rec = data.GetParameter(); rec != nullptr) {
-        DetachWrapperRecord(data.GetIsolate(), rec);
-    }
-}
-
-void OnCallableWeakCallback(const v8::WeakCallbackInfo<CppCallableRecord>& data) {
-    if (auto* rec = data.GetParameter(); rec != nullptr) {
-        DetachCallableRecord(data.GetIsolate(), rec);
-    }
-}
-
-void OnExternalAbWeakCallback(const v8::WeakCallbackInfo<ExternalBufferDetachRecord>& data) {
-    if (auto* rec = data.GetParameter(); rec != nullptr) {
-        DetachExternalAbRecord(data.GetIsolate(), rec);
-    }
-}
-
-void OnPromiseReactionWeakCallback(const v8::WeakCallbackInfo<PromiseReactionRecord>& data) {
-    if (auto* rec = data.GetParameter(); rec != nullptr) {
-        DetachPromiseReactionRecord(data.GetIsolate(), rec);
-    }
-}
-
-void ThrowBridgeError(v8::Isolate* isolate, const Error& err) {
-    const auto msg  = NormalizeErrorMessage(err.message);
-    const auto text = msg.empty() ? std::string_view{"unknown error"} : std::string_view{msg};
-    if (err.code == static_cast<std::int32_t>(Reflect::BridgeErrorCode::TypeMismatch) ||
-        err.code == static_cast<std::int32_t>(Reflect::BridgeErrorCode::ReadonlyViolation)) {
-        isolate->ThrowException(v8::Exception::TypeError(V8Str(isolate, text)));
-        return;
-    }
-    if (err.code == static_cast<std::int32_t>(Reflect::BridgeErrorCode::IntegerOverflow) ||
-        err.code == static_cast<std::int32_t>(Reflect::BridgeErrorCode::EnumOutOfRange)) {
-        isolate->ThrowException(v8::Exception::RangeError(V8Str(isolate, text)));
-        return;
-    }
-    isolate->ThrowException(v8::Exception::Error(V8Str(isolate, text)));
-}
 
 } // namespace Detail
 
@@ -207,7 +207,7 @@ void DisposeReflectIsolate(v8::Isolate* isolate) noexcept {
 
     std::unique_ptr<Detail::IsolateReflectState> doomed;
     {
-        auto&           reg = Detail::Registry();
+        auto&            reg = Detail::Registry();
         std::unique_lock lock(reg.fallbackMutex);
         if (reg.primaryIsolate.load(std::memory_order_relaxed) == isolate) {
             reg.primaryIsolate.store(nullptr, std::memory_order_release);

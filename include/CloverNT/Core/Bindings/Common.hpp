@@ -166,8 +166,7 @@ struct Alka::TsTypeName<CloverNT::Core::Bindings::JsAny> {
 
 template <class T>
 struct Alka::Converter<CloverNT::Core::Bindings::JsPromiseValue<T>> {
-    static auto toJs(ConvertCtx& cx, const CloverNT::Core::Bindings::JsPromiseValue<T>& value)
-            -> v8::Local<v8::Value> {
+    static auto toJs(ConvertCtx& cx, const CloverNT::Core::Bindings::JsPromiseValue<T>& value) -> v8::Local<v8::Value> {
         return Detail::handleToJs(cx, value, v8::Undefined(cx.mIsolate));
     }
 };

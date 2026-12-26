@@ -1,6 +1,19 @@
 import type { FontSettings } from "../../../../protocol/src/fonts";
 import type { PluginItem, RuntimeInfo } from "../../../../protocol/src/ipc";
-import { button, dot, group, iconButton, navRow, row, spinner, stateLabel, type Tone } from "../../../../renderer/src/core/components";
+import {
+    button,
+    type Content,
+    dot,
+    Dropdown,
+    type DropdownOption,
+    group,
+    iconButton,
+    navRow,
+    row,
+    spinner,
+    stateLabel,
+    type Tone,
+} from "../../../../renderer/src/core/components";
 import { h, pressable, svg } from "../../../../renderer/src/core/dom";
 import { ICONS } from "../../../../renderer/src/core/icons";
 import { platformName } from "../../../../renderer/src/core/platform";
@@ -267,6 +280,48 @@ function moreGroup({ store, push }: ViewContext): HTMLElement {
     return group("更多设置", rows);
 }
 
+const CHAT_MODE_OPTIONS: DropdownOption[] = [
+    { value: "auto", label: "自动（桌面关闭）" },
+    { value: "off", label: "关闭" },
+    { value: "selfOnly", label: "仅限本人" },
+    { value: "all", label: "全部消息" },
+];
+
+function commandGroup({ store }: ViewContext, dropdown: Dropdown): HTMLElement {
+    const state = store.commandChatMode;
+    const busy = store.commandChatModeBusy || !state;
+    dropdown.set(CHAT_MODE_OPTIONS, state?.chatMode ?? "auto", busy);
+
+    let extra: Content | undefined;
+    if (!state) {
+        extra = "正在读取状态";
+    }
+    else if (state.effectiveChatMode === "all") {
+        extra = stateLabel("已开启", { tone: "ok" });
+    }
+    else if (state.effectiveChatMode === "selfOnly") {
+        extra = stateLabel("仅限本人", { tone: "ok" });
+    }
+    else {
+        extra = stateLabel("已关闭");
+    }
+
+    return group("命令系统", [
+        row({
+            title: "聊天命令响应",
+            tip: "桌面端默认关闭聊天触发，无头端默认开启；切换后立即生效，不影响插件注册或远程调试执行",
+            wrapTip: true,
+            tail: [
+                store.commandChatModeBusy && spinner(),
+                dropdown.element,
+            ],
+        }),
+    ], {
+        extra,
+        note: "配置保存在 config/CloverCore/commands.json，桌面与无头模式共用该文件。",
+    });
+}
+
 function directoriesGroup({ store }: ViewContext): HTMLElement {
     return group("目录", [
         row({
@@ -318,11 +373,21 @@ function footer({ store }: ViewContext): HTMLElement {
 }
 
 export function overviewView(ctx: ViewContext): View {
-    return rebuiltView(() => [
+    const chatModeDropdown = new Dropdown("聊天命令响应", value => {
+        if (value === "auto" || value === "off" || value === "selfOnly" || value === "all") {
+            void ctx.store.updateCommandChatMode(value);
+        }
+    });
+    const view = rebuiltView(() => [
         statusCard(ctx),
         pluginsGroup(ctx),
         moreGroup(ctx),
+        commandGroup(ctx, chatModeDropdown),
         directoriesGroup(ctx),
         footer(ctx),
     ]);
+    return {
+        ...view,
+        dispose: () => chatModeDropdown.close(),
+    };
 }

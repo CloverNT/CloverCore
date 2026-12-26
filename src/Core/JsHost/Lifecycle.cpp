@@ -1,4 +1,5 @@
 #include <CloverNT/API/Bridge.hpp>
+#include <CloverNT/API/Command/CommandRegistry.hpp>
 #include <CloverNT/API/Events/EventBus.hpp>
 #include <CloverNT/API/HostEnv.hpp>
 #include <CloverNT/API/Plugin/JsPlugin.hpp>
@@ -208,7 +209,7 @@ namespace {
         }
 
         const auto listener = chain->listeners[chain->index++].Get(isolate);
-        auto       step     = std::make_shared<HeadersStepData>(HeadersStepData{.chain = chain, .settled = false});
+        const auto step     = std::make_shared<HeadersStepData>(HeadersStepData{.chain = chain, .settled = false});
         const auto stepExt  = state.trackManagedExternal(isolate, step);
         const auto stepFn   = MakeFn(context, &OnHeadersStepCallback, stepExt);
 
@@ -317,8 +318,10 @@ namespace {
         });
     }
 
-    void
-    ExecuteDisposer(JsRuntimeState& state, const v8::Local<v8::Context> context, v8::Isolate* isolate, Disposer& d) {
+    void ExecuteDisposer(JsRuntimeState&              state,
+                         const v8::Local<v8::Context> context,
+                         v8::Isolate*                 isolate,
+                         const Disposer&              d) {
         switch (d.kind) {
         case Disposer::Kind::RemoveListener:
             if (!d.target.IsEmpty() && !d.listener.IsEmpty()) {
@@ -403,7 +406,7 @@ namespace {
             if (it == rec->disposers.end()) {
                 return;
             }
-            Disposer removed = std::move(*it);
+            const Disposer removed = std::move(*it);
             rec->disposers.erase(it);
             if (runAction && !gShuttingDown.load(std::memory_order_acquire)) {
                 const v8::TryCatch tryCatch(isolate);
@@ -473,7 +476,7 @@ bool CloverContext::isShuttingDown() noexcept {
     return gShuttingDown.load(std::memory_order_acquire);
 }
 
-void CloverContext::invalidateBindings(JsRuntimeState& state, const JsPluginRecord* record) {
+void CloverContext::invalidateBindings(const JsRuntimeState& state, const JsPluginRecord* record) {
     for (auto* binding: state.mBindings) {
         if (binding != nullptr && binding->record.load(std::memory_order_acquire) == record) {
             binding->alive.store(false, std::memory_order_release);
@@ -483,6 +486,7 @@ void CloverContext::invalidateBindings(JsRuntimeState& state, const JsPluginReco
     }
     if (record != nullptr) {
         const auto& ownerKey = record->key.empty() ? record->name : record->key;
+        (void) Command::CommandRegistry::clearPlugin(ownerKey);
         (void) Event::EventBus::clearPlugin(ownerKey);
         (void) Bridge::Bridge::clearPlugin(ownerKey);
     }
@@ -498,7 +502,7 @@ auto CloverContext::liveBinding(const v8::FunctionCallbackInfo<v8::Value>& args)
     return binding;
 }
 
-auto CloverContext::pushListenerDisposer(PluginBinding*                binding,
+auto CloverContext::pushListenerDisposer(const PluginBinding*          binding,
                                          v8::Isolate*                  isolate,
                                          const v8::Local<v8::Object>   target,
                                          const std::string&            key,
@@ -777,7 +781,7 @@ void CloverContext::openStorage(const v8::FunctionCallbackInfo<v8::Value>& args)
                 Disposer disposer;
                 disposer.id           = state->mNextDisposerId++;
                 disposer.kind         = Disposer::Kind::NativeAction;
-                disposer.nativeAction = [weakStore]() {
+                disposer.nativeAction = [weakStore] {
                     if (const auto locked = weakStore.lock()) {
                         (void) locked->close();
                     }
@@ -823,7 +827,7 @@ void CloverContext::sqlite(const v8::FunctionCallbackInfo<v8::Value>& args) {
                 Disposer disposer;
                 disposer.id           = state->mNextDisposerId++;
                 disposer.kind         = Disposer::Kind::NativeAction;
-                disposer.nativeAction = [weakDb]() {
+                disposer.nativeAction = [weakDb] {
                     if (const auto locked = weakDb.lock()) {
                         (void) locked->close();
                     }
@@ -957,6 +961,7 @@ auto CloverContext::create(JsRuntimeState& state, const v8::Local<v8::Context> c
     const auto& ownerKey = record.key.empty() ? record.name : record.key;
     SetProperty(context, ctxObj, "events", Bindings::MintEvents(context, state, ownerKey));
     SetProperty(context, ctxObj, "bridge", Bindings::MintBridge(context, state, ownerKey));
+    SetProperty(context, ctxObj, "commands", Bindings::MintCommands(context, state, ownerKey));
     SetProperty(context, ctxObj, "packet", Bindings::MintPacket(context, state));
     SetProperty(context, ctxObj, "storage", Bindings::MintStorage(context, state, record.name));
     if (const auto cloverGlobal = GetProperty(context, context->Global(), "clovernt");
@@ -1075,8 +1080,9 @@ auto PluginLifecycle::activateLoadedModule(JsRuntimeState&              state,
     if (const auto entry = ResolvePluginExports(context, exports); entry->IsFunction()) {
         v8::Local<v8::Value> ctxArgs[] = {ctxObj};
         v8::Local<v8::Value> disposeVal;
-        const bool called = entry.As<v8::Function>()->Call(context, context->Global(), 1, ctxArgs).ToLocal(&disposeVal);
-        if (!called) {
+        if (const bool called =
+                    entry.As<v8::Function>()->Call(context, context->Global(), 1, ctxArgs).ToLocal(&disposeVal);
+            !called) {
             if (tryCatch.HasCaught()) {
                 JsRuntimeState::logger().error(
                         "Plugin '{}' entry threw: {}", key, DescribeException(isolate, context, tryCatch));
@@ -1189,7 +1195,7 @@ void PluginLifecycle::onAsyncModuleFulfilled(const v8::FunctionCallbackInfo<v8::
             if (reportBootResult) {
                 state->onBootAsyncPluginSettled(cont->key, false, err, false);
             } else {
-                bool hasLifecycleHook = false;
+                bool hasLifecycleHook;
                 {
                     std::lock_guard lock(state->mMutex);
                     hasLifecycleHook = !state->mLifecycleNotifyHook.IsEmpty();
@@ -1252,7 +1258,7 @@ void PluginLifecycle::onAsyncModuleRejected(const v8::FunctionCallbackInfo<v8::V
         if (reportBootResult) {
             state->onBootAsyncPluginSettled(cont->key, false, reason, false);
         } else {
-            bool hasLifecycleHook = false;
+            bool hasLifecycleHook;
             {
                 std::lock_guard lock(state->mMutex);
                 hasLifecycleHook = !state->mLifecycleNotifyHook.IsEmpty();
@@ -1328,8 +1334,10 @@ auto PluginLifecycle::load(JsRuntimeState&                            state,
                     (void) cache->Delete(context, V8Str(isolate, cacheKey));
                 }
             }
+            (void) Command::CommandRegistry::clearPlugin(key);
             (void) Bridge::Bridge::clearPlugin(key);
             (void) Event::EventBus::clearPlugin(key);
+            (void) Command::CommandRegistry::waitPluginIdle(key);
             (void) Event::EventBus::waitPluginIdle(key);
         };
 
@@ -1389,7 +1397,7 @@ auto PluginLifecycle::unload(JsRuntimeState& state, const std::string_view name)
         return MakeJsError("JS runtime is not attached", CommonErrorCode::Inactive);
     }
     std::unique_ptr<JsPluginRecord>     record;
-    bool                                reportBootResult = false;
+    bool                                reportBootResult;
     std::shared_ptr<AsyncHotLoadWaiter> hotWaiter;
     {
         std::lock_guard lock(state.mMutex);
@@ -1443,8 +1451,11 @@ auto PluginLifecycle::unload(JsRuntimeState& state, const std::string_view name)
 
     record->scopedEvents.Reset();
     record->scopedBridge.Reset();
+    record->scopedCommands.Reset();
+    (void) Command::CommandRegistry::clearPlugin(record->key);
     (void) Bridge::Bridge::clearPlugin(record->key);
     (void) Event::EventBus::clearPlugin(record->key);
+    (void) Command::CommandRegistry::waitPluginIdle(record->key);
     (void) Event::EventBus::waitPluginIdle(record->key);
 
     if (record->preloadPath && !state.hostPlatform().hasFrameworkPreload(state)) {

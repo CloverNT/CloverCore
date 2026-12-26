@@ -25,8 +25,7 @@ class NtAlbumApi : public Alka::Trackable {
 public:
     NtAlbumApi() = default;
 
-    [[nodiscard]] auto getGroupAlbums(UinParam groupId) const
-            -> Alka::Promise<std::vector<Nt::GroupAlbumInfo>>;
+    [[nodiscard]] auto getGroupAlbums(UinParam groupId) const -> Alka::Promise<std::vector<Nt::GroupAlbumInfo>>;
     [[nodiscard]] auto createGroupAlbum(UinParam groupId, std::string name, std::optional<std::string> desc) const
             -> Alka::Promise<std::string>;
     [[nodiscard]] auto deleteGroupAlbum(UinParam groupId, std::string albumId) const -> Alka::Promise<>;
@@ -50,8 +49,7 @@ struct Alka::Bind<CloverNT::Core::Bindings::NtCollectionApi>
 };
 
 template <>
-struct Alka::Bind<CloverNT::Core::Bindings::NtAlbumApi>
-    : Class<CloverNT::Core::Bindings::NtAlbumApi, "NtAlbumApi"> {
+struct Alka::Bind<CloverNT::Core::Bindings::NtAlbumApi> : Class<CloverNT::Core::Bindings::NtAlbumApi, "NtAlbumApi"> {
     using A                   = CloverNT::Core::Bindings::NtAlbumApi;
     static constexpr auto doc = "QQNT Group photo album service.";
     static constexpr auto members =

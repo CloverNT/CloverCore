@@ -10,21 +10,20 @@
 
 namespace CloverNT::Core::Subsystems {
 
-using JsThreadPoster = std::function<bool(std::function<void()>)>;
-using IsOnJsThreadFn = std::function<bool()>;
-using RendererStreamSink =
-        std::function<void(Bridge::BridgeHandleId, std::span<const Bridge::Detail::StreamItemPtr>)>;
+using JsThreadPoster     = std::function<bool(std::function<void()>)>;
+using IsOnJsThreadFn     = std::function<bool()>;
+using RendererStreamSink = std::function<void(Bridge::BridgeHandleId, std::span<const Bridge::Detail::StreamItemPtr>)>;
 
 class IBridgeTransport {
 public:
     virtual ~IBridgeTransport() = default;
 
-    [[nodiscard]] virtual bool postToJsThread(std::function<void()> task) const                            = 0;
-    [[nodiscard]] virtual bool hasJsThreadDispatcher() const noexcept                                      = 0;
-    [[nodiscard]] virtual bool isOnJsThread() const noexcept                                               = 0;
-    [[nodiscard]] virtual bool postToWorkerPool(std::function<void()> task)                                = 0;
-    virtual void dispatchRendererBatch(Bridge::BridgeHandleId                         subId,
-                                       std::span<const Bridge::Detail::StreamItemPtr> batch) const = 0;
+    [[nodiscard]] virtual bool postToJsThread(std::function<void()> task) const                                  = 0;
+    [[nodiscard]] virtual bool hasJsThreadDispatcher() const noexcept                                            = 0;
+    [[nodiscard]] virtual bool isOnJsThread() const noexcept                                                     = 0;
+    [[nodiscard]] virtual bool postToWorkerPool(std::function<void()> task)                                      = 0;
+    virtual void               dispatchRendererBatch(Bridge::BridgeHandleId                         subId,
+                                                     std::span<const Bridge::Detail::StreamItemPtr> batch) const = 0;
 };
 
 [[nodiscard]] inline auto EffectiveOwnerKey(const std::string_view rawOwner) -> std::string {
@@ -46,8 +45,8 @@ public:
     return LogicalPluginOf(EffectiveOwnerKey(callerOwnerKey));
 }
 
-[[nodiscard]] inline bool CanCallerAccess(const std::string_view             callerOwnerKey,
-                                          const std::string_view             targetLogicalPlugin,
+[[nodiscard]] inline bool CanCallerAccess(const std::string_view   callerOwnerKey,
+                                          const std::string_view   targetLogicalPlugin,
                                           const Bridge::Visibility visibility) noexcept {
     const auto callerLogical = CloverNT::Plugin::Detail::LogicalNameOf(
             callerOwnerKey.empty() ? std::string_view{"CloverCore"} : callerOwnerKey);

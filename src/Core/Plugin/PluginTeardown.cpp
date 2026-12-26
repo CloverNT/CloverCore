@@ -19,7 +19,8 @@ auto PluginRuntime::teardownUnit(std::shared_ptr<ApiPlugin::Plugin> const& unit,
     const auto        native = std::dynamic_pointer_cast<ApiPlugin::NativePlugin>(unit);
     const auto        js     = std::dynamic_pointer_cast<ApiPlugin::JsPlugin>(unit);
 
-    if (native && !finalShutdown && RunsInModuleOf(reinterpret_cast<const void*>(PluginAccess::loadCallback(*native)))) {
+    if (native && !finalShutdown &&
+        RunsInModuleOf(reinterpret_cast<const void*>(PluginAccess::loadCallback(*native)))) {
         return Unexpected(makePluginError(ownerStr + " cannot be unloaded while the calling thread is running its code",
                                           CommonErrorCode::InvalidState));
     }
@@ -86,8 +87,8 @@ auto PluginRuntime::teardownUnit(std::shared_ptr<ApiPlugin::Plugin> const& unit,
                 callbackError = ownerStr + " unload failed: loader '" + std::string(category) + "' is not registered";
             }
         } else {
-            auto result = unitDesc ? externalLoader->unloadUnit(*unitDesc) : externalLoader->unload(ownerStr);
-            if (!result && result.error().code != static_cast<std::int32_t>(CommonErrorCode::Inactive)) {
+            if (auto result = unitDesc ? externalLoader->unloadUnit(*unitDesc) : externalLoader->unload(ownerStr);
+                !result && result.error().code != static_cast<std::int32_t>(CommonErrorCode::Inactive)) {
                 callbackOk    = false;
                 callbackError = ownerStr + " unload failed: " + result.error().message;
             }
@@ -140,19 +141,27 @@ auto PluginRuntime::teardownUnit(std::shared_ptr<ApiPlugin::Plugin> const& unit,
             cleanupOk = false;
         }
     }
-    if (auto clearedBridge = CloverNT::Bridge::Bridge::clearPlugin(ownerStr); !clearedBridge) {
+    if (auto clearedCommands = Command::CommandRegistry::clearPlugin(ownerStr); !clearedCommands) {
+        AppendError(errors, ownerStr + " failed to clear plugin commands: " + clearedCommands.error().message);
+        cleanupOk = false;
+    }
+    if (auto clearedBridge = Bridge::Bridge::clearPlugin(ownerStr); !clearedBridge) {
         AppendError(errors, ownerStr + " failed to clear plugin bridge: " + clearedBridge.error().message);
         cleanupOk = false;
     }
-    if (auto clearedEvents = CloverNT::Event::EventBus::clearPlugin(ownerStr); !clearedEvents) {
+    if (auto clearedEvents = Event::EventBus::clearPlugin(ownerStr); !clearedEvents) {
         AppendError(errors, ownerStr + " failed to clear plugin events: " + clearedEvents.error().message);
         cleanupOk = false;
     }
-    if (auto idleBridge = CloverNT::Bridge::Bridge::waitPluginIdle(ownerStr); !idleBridge) {
+    if (auto idleCommands = Command::CommandRegistry::waitPluginIdle(ownerStr); !idleCommands) {
+        AppendError(errors, ownerStr + " failed to wait for plugin command handlers: " + idleCommands.error().message);
+        cleanupOk = false;
+    }
+    if (auto idleBridge = Bridge::Bridge::waitPluginIdle(ownerStr); !idleBridge) {
         AppendError(errors, ownerStr + " failed to wait for plugin bridge callbacks: " + idleBridge.error().message);
         cleanupOk = false;
     }
-    if (auto idle = CloverNT::Event::EventBus::waitPluginIdle(ownerStr); !idle) {
+    if (auto idle = Event::EventBus::waitPluginIdle(ownerStr); !idle) {
         AppendError(errors, ownerStr + " failed to wait for plugin event listeners: " + idle.error().message);
         cleanupOk = false;
     }
@@ -188,7 +197,8 @@ auto PluginRuntime::teardownUnit(std::shared_ptr<ApiPlugin::Plugin> const& unit,
 
     {
         std::lock_guard lock(mMutex);
-        PluginAccess::setState(*unit, errors.empty() ? ApiPlugin::PluginState::Unloaded : ApiPlugin::PluginState::Failed);
+        PluginAccess::setState(*unit,
+                               errors.empty() ? ApiPlugin::PluginState::Unloaded : ApiPlugin::PluginState::Failed);
     }
 
     if (!errors.empty()) {
@@ -237,7 +247,7 @@ auto PluginRuntime::unloadPlugin(const std::string_view name) -> Expected<void> 
 
     if (externalLoader) {
         std::shared_ptr<ApiPlugin::Plugin> external;
-        ApiPlugin::PluginState             previousState = ApiPlugin::PluginState::Loaded;
+        auto                               previousState = ApiPlugin::PluginState::Loaded;
         {
             std::lock_guard lock(mMutex);
             const auto      it = mLoadedPlugins.find(pluginName);
@@ -269,17 +279,24 @@ auto PluginRuntime::unloadPlugin(const std::string_view name) -> Expected<void> 
             return Unexpected(result.error());
         }
         std::vector<std::string> errors;
+        if (auto clearedCommands = Command::CommandRegistry::clearPlugin(pluginName); !clearedCommands) {
+            AppendError(errors, pluginName + " failed to clear plugin commands: " + clearedCommands.error().message);
+        }
         if (auto clearedBridge = Bridge::Bridge::clearPlugin(pluginName); !clearedBridge) {
             AppendError(errors, pluginName + " failed to clear plugin bridge: " + clearedBridge.error().message);
         }
-        if (auto clearedEvents = CloverNT::Event::EventBus::clearPlugin(pluginName); !clearedEvents) {
+        if (auto clearedEvents = Event::EventBus::clearPlugin(pluginName); !clearedEvents) {
             AppendError(errors, pluginName + " failed to clear plugin events: " + clearedEvents.error().message);
+        }
+        if (auto idleCommands = Command::CommandRegistry::waitPluginIdle(pluginName); !idleCommands) {
+            AppendError(errors,
+                        pluginName + " failed to wait for plugin command handlers: " + idleCommands.error().message);
         }
         if (auto idleBridge = Bridge::Bridge::waitPluginIdle(pluginName); !idleBridge) {
             AppendError(errors,
                         pluginName + " failed to wait for plugin bridge callbacks: " + idleBridge.error().message);
         }
-        if (auto idle = CloverNT::Event::EventBus::waitPluginIdle(pluginName); !idle) {
+        if (auto idle = Event::EventBus::waitPluginIdle(pluginName); !idle) {
             AppendError(errors, pluginName + " failed to wait for plugin event listeners: " + idle.error().message);
         }
         {

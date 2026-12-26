@@ -3,7 +3,6 @@
 #include <CloverNT/API/Logger.hpp>
 #include <CloverNT/API/Macros.hpp>
 #include <CloverNT/API/Utils/System.hpp>
-#include <CloverNT/Runtime/Kernel.h>
 #include <CloverNT/Core/Bootstrap.hpp>
 #include <CloverNT/Core/JsHost/Lifecycle.hpp>
 #include <CloverNT/Core/Platform/NodeEnvironment.hpp>
@@ -11,6 +10,7 @@
 #include <CloverNT/Core/Subsystems/SubsystemManager.hpp>
 #include <CloverNT/Core/Utils/CoreLogger.hpp>
 #include <CloverNT/Core/Utils/System.hpp>
+#include <CloverNT/Runtime/Kernel.h>
 
 #include <cstdint>
 #include <exception>

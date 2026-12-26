@@ -38,7 +38,8 @@ void PluginRuntime::onJsPluginResult(const std::string_view name, const bool ok,
             if (const auto bootIt = mPendingMixed.find(mixedParent); bootIt != mPendingMixed.end()) {
                 for (auto const& unit: PluginAccess::subPlugins(*bootIt->second.mixed)) {
                     if (unit && OwnerKeyOf(*unit) == name) {
-                        PluginAccess::setState(*unit, ok ? ApiPlugin::PluginState::Loaded : ApiPlugin::PluginState::Failed);
+                        PluginAccess::setState(*unit,
+                                               ok ? ApiPlugin::PluginState::Loaded : ApiPlugin::PluginState::Failed);
                         break;
                     }
                 }

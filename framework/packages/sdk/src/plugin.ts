@@ -17,6 +17,7 @@ import type {
     StorageSortField,
     StorageUpdateResult,
 } from "./clovernt.gen";
+import type { CloverCommands } from "./commands";
 import type { CloverEvents } from "./events";
 import type { PreloadCloverApi, RendererCloverApi } from "./runtime";
 import type { Cleanup, CloverIpcApi, CloverWindowsApi } from "./shared/hooks";
@@ -190,6 +191,7 @@ export interface CloverContext {
     readonly plugins: PluginListing[];
     readonly logger: CloverLogger;
     readonly events: CloverEvents;
+    readonly commands: CloverCommands;
     readonly bridge: Bridge;
     readonly packet: PacketApi;
     readonly nt: NtClientApi;

@@ -134,8 +134,7 @@ void testSdkBuiltinsAndNodeBuiltins() {
 
     const auto cloverFutureBuiltin = EsmResolver::resolve("clover:future-builtin", opts);
     CHECK(cloverFutureBuiltin.has_value());
-    CHECK(std::filesystem::equivalent(cloverFutureBuiltin->filePath,
-                                      sdkDir / "builtins" / "future-builtin.js"));
+    CHECK(std::filesystem::equivalent(cloverFutureBuiltin->filePath, sdkDir / "builtins" / "future-builtin.js"));
 
     const auto cloverFutureSdk = EsmResolver::resolve("clover:future-feature", opts);
     CHECK(cloverFutureSdk.has_value());
@@ -161,8 +160,7 @@ void testSdkBuiltinsAndNodeBuiltins() {
     const auto headlessElectron = EsmResolver::resolve("electron", opts);
     CHECK(headlessElectron.has_value());
     CHECK(headlessElectron->kind == EsmResolvedKind::SdkFile);
-    CHECK(std::filesystem::equivalent(headlessElectron->filePath,
-                                      coreDir / "framework" / "electron-headless.js"));
+    CHECK(std::filesystem::equivalent(headlessElectron->filePath, coreDir / "framework" / "electron-headless.js"));
     const auto bareFs = EsmResolver::resolve("fs", opts);
     CHECK(bareFs.has_value());
     CHECK(bareFs->kind == EsmResolvedKind::BuiltinOrCjs);

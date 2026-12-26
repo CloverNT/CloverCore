@@ -8,12 +8,12 @@ namespace CloverNT::Core::JsHost {
                                                     v8::HostImportModuleDynamicallyCallback newCallback) noexcept
         -> v8::HostImportModuleDynamicallyCallback;
 
-[[nodiscard]] auto ChainHostImportModuleWithPhaseDynamically(
-        v8::Isolate*                                     isolate,
-        v8::HostImportModuleWithPhaseDynamicallyCallback newCallback) noexcept
+[[nodiscard]] auto
+ChainHostImportModuleWithPhaseDynamically(v8::Isolate*                                     isolate,
+                                          v8::HostImportModuleWithPhaseDynamicallyCallback newCallback) noexcept
         -> v8::HostImportModuleWithPhaseDynamicallyCallback;
 
-[[nodiscard]] auto ChainHostInitializeImportMetaObject(v8::Isolate*                                isolate,
+[[nodiscard]] auto ChainHostInitializeImportMetaObject(v8::Isolate*                               isolate,
                                                        v8::HostInitializeImportMetaObjectCallback newCallback) noexcept
         -> v8::HostInitializeImportMetaObjectCallback;
 

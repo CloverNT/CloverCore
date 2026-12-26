@@ -556,7 +556,8 @@ struct WeakenResult {
             }
             const char* const rawName = strtab + sym.st_name;
             const std::size_t maxLen  = strSize - sym.st_name;
-            if (const std::string_view name(rawName, BoundedStrLen(rawName, maxLen)); !ShouldWeakenManagedSymbol(name)) {
+            if (const std::string_view name(rawName, BoundedStrLen(rawName, maxLen));
+                !ShouldWeakenManagedSymbol(name)) {
                 continue;
             }
 

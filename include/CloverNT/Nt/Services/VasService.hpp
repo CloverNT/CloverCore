@@ -45,10 +45,10 @@ public:
 
     [[nodiscard]] auto getSelfVasSettings() const -> Async::Future<SelfVasSettings>;
     [[nodiscard]] auto getSelfBubbleId() const -> Async::Future<std::int32_t>;
-    [[nodiscard]] auto setSelfBubbleId(std::int32_t bubbleId) const ->  Async::Future<>;
-    [[nodiscard]] auto setPersonalizedBubbleSwitch(bool enable) const ->  Async::Future<>;
-    [[nodiscard]] auto setSelfFontId(std::int32_t fontId) const ->  Async::Future<>;
-    [[nodiscard]] auto setUseMyFontSwitch(bool enable) const ->  Async::Future<>;
+    [[nodiscard]] auto setSelfBubbleId(std::int32_t bubbleId) const -> Async::Future<>;
+    [[nodiscard]] auto setPersonalizedBubbleSwitch(bool enable) const -> Async::Future<>;
+    [[nodiscard]] auto setSelfFontId(std::int32_t fontId) const -> Async::Future<>;
+    [[nodiscard]] auto setUseMyFontSwitch(bool enable) const -> Async::Future<>;
 
     [[nodiscard]] auto getZplanAvatarInfo(std::int64_t userUin) const -> Async::Future<std::optional<ZplanAvatarInfo>>;
     [[nodiscard]] auto getBatchZplanAvatarInfos(std::vector<std::int64_t> userUins) const
@@ -62,10 +62,9 @@ public:
     [[nodiscard]] auto getSystemThemes() const -> Async::Future<std::vector<SkinThemeInfo>>;
     [[nodiscard]] auto getSystemThemePackages() const -> Async::Future<std::vector<SkinPackageInfo>>;
     [[nodiscard]] auto getTemplateThemes() const -> Async::Future<std::vector<SkinThemeInfo>>;
-    [[nodiscard]] auto setTheme(std::string themeId) const ->  Async::Future<>;
-    [[nodiscard]] auto previewTheme(std::string themeId) const ->  Async::Future<>;
-    [[nodiscard]] auto setCustomPrimaryColor(std::string themeId, std::string primaryColor) const
-            ->  Async::Future<>;
+    [[nodiscard]] auto setTheme(std::string themeId) const -> Async::Future<>;
+    [[nodiscard]] auto previewTheme(std::string themeId) const -> Async::Future<>;
+    [[nodiscard]] auto setCustomPrimaryColor(std::string themeId, std::string primaryColor) const -> Async::Future<>;
     [[nodiscard]] auto getThemeFromImage(std::string imagePath) const -> Async::Future<SkinThemeInfo>;
     [[nodiscard]] auto getRecommendAioColors(std::string baseColor, std::int32_t count = 5) const
             -> Async::Future<std::vector<std::string>>;
@@ -73,8 +72,8 @@ public:
             -> Async::Future<std::vector<std::string>>;
 
     [[nodiscard]] auto getGroupUpgradeQuotas(bool forceRefresh = false) const -> Async::Future<GroupUpgradeQuotaInfo>;
-    [[nodiscard]] auto refreshGroupUpgradeQuotas() const ->  Async::Future<>;
-    [[nodiscard]] auto upgradeGroup(std::int64_t groupId, std::int32_t levelType) const ->  Async::Future<>;
+    [[nodiscard]] auto refreshGroupUpgradeQuotas() const -> Async::Future<>;
+    [[nodiscard]] auto upgradeGroup(std::int64_t groupId, std::int32_t levelType) const -> Async::Future<>;
     [[nodiscard]] auto getGroupSkinInfo(std::int64_t groupId) const -> Async::Future<GroupSkinInfo>;
 };
 

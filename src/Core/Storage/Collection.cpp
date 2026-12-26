@@ -15,7 +15,7 @@
 namespace CloverNT::Storage {
 
 struct RawCollection::Impl {
-    std::string                                        collectionName;
+    std::string                                                collectionName;
     std::function<Expected<Core::Storage::IStorageBackend*>()> acquireBackend;
 };
 
@@ -23,7 +23,7 @@ RawCollection::RawCollection(std::unique_ptr<Impl> impl) noexcept : mImpl(std::m
 
 RawCollection::~RawCollection() = default;
 
-auto RawCollection::create(std::string                                        collectionName,
+auto RawCollection::create(std::string                                                collectionName,
                            std::function<Expected<Core::Storage::IStorageBackend*>()> acquireBackend)
         -> std::shared_ptr<RawCollection> {
     auto impl = std::make_unique<Impl>(Impl{

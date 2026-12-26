@@ -1,3 +1,4 @@
+import type { CommandChatMode, EffectiveCommandChatMode } from "../../sdk/src/commands";
 import type { CloverPageInfo } from "../../sdk/src/shared/hooks";
 import type {
     CloverFontSettings,
@@ -25,6 +26,8 @@ export const Channel = {
     UpdateRemoteDebugConfig: "clovernt:ui:update-remote-debug-config",
     RegenerateRemoteDebugToken: "clovernt:ui:regenerate-remote-debug-token",
     DisconnectRemoteDebugClients: "clovernt:ui:disconnect-remote-debug-clients",
+    GetCommandChatMode: "clovernt:ui:get-command-chat-mode",
+    SetCommandChatMode: "clovernt:ui:set-command-chat-mode",
     GetFonts: "clovernt:ui:get-fonts",
     SetFonts: "clovernt:ui:set-fonts",
     ListSystemFonts: "clovernt:ui:list-system-fonts",
@@ -32,14 +35,13 @@ export const Channel = {
     PluginsChanged: "clovernt:ui:plugins-changed",
     GuardChanged: "clovernt:ui:guard-changed",
     RemoteDebugStateChanged: "clovernt:ui:remote-debug-state-changed",
+    CommandChatModeChanged: "clovernt:ui:command-chat-mode-changed",
     FontsChanged: "clovernt:ui:fonts-changed",
-    // Cross-plugin / mixed-plugin C++ <-> JS Bridge gateway
     BridgeInvoke: "clovernt:bridge:invoke",
     BridgeInvokeWire: "clovernt:bridge:invoke-wire",
     BridgeSubscribe: "clovernt:bridge:subscribe",
     BridgeUnsubscribe: "clovernt:bridge:unsubscribe",
     BridgeStreamBatch: "clovernt:bridge:stream-batch",
-    // Handled by the native runtime / framework main.
     Log: "clovernt:log",
     PreloadEntries: "clovernt:preload-entries",
     PreloadUnload: "clovernt:preload-unload",
@@ -104,6 +106,12 @@ export type RendererPluginUpdateEvent =
     | { action: "unload"; name: string }
     | { action: "load"; entry: RendererEntry };
 
+export interface CommandChatModeState {
+    chatMode: CommandChatMode;
+    effectiveChatMode: EffectiveCommandChatMode;
+    chatEnabled: boolean;
+}
+
 export interface InvokeMap {
     [Channel.GetRuntimeInfo]: { args: []; result: RuntimeInfo };
     [Channel.GetAboutAssets]: { args: []; result: AboutAssets };
@@ -118,6 +126,8 @@ export interface InvokeMap {
     [Channel.UpdateRemoteDebugConfig]: { args: [RemoteDebugConfigPatch]; result: RemoteDebugState };
     [Channel.RegenerateRemoteDebugToken]: { args: []; result: RemoteDebugState };
     [Channel.DisconnectRemoteDebugClients]: { args: []; result: RemoteDebugState };
+    [Channel.GetCommandChatMode]: { args: []; result: CommandChatModeState };
+    [Channel.SetCommandChatMode]: { args: [CommandChatMode]; result: CommandChatModeState };
     [Channel.GetFonts]: { args: []; result: FontSettings };
     [Channel.SetFonts]: { args: [Partial<CloverFontSettings>]; result: FontSettings };
     [Channel.ListSystemFonts]: { args: []; result: SystemFontFamily[] };
@@ -135,6 +145,7 @@ export interface EventMap {
     [Channel.PluginsChanged]: [];
     [Channel.GuardChanged]: [lockedMask: number | null];
     [Channel.RemoteDebugStateChanged]: [state: RemoteDebugState];
+    [Channel.CommandChatModeChanged]: [state: CommandChatModeState];
     [Channel.FontsChanged]: [fonts: FontSettings];
     [Channel.BridgeStreamBatch]: [subId: number, batch: unknown[]];
     [Channel.PreloadUnload]: [names: string[]];

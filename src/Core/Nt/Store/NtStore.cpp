@@ -334,7 +334,7 @@ void NtStore::cacheMessage(CachedMessageMeta meta) {
                     mBySeqKey.erase(oldSeqIt);
                 }
             }
-            existing.msgSeq                                             = meta.msgSeq;
+            existing.msgSeq                                                    = meta.msgSeq;
             mBySeqKey[MakeMsgSeqKey(meta.chatType, meta.peerUid, meta.msgSeq)] = compKey;
         }
         if (meta.msgRandom != 0 && existing.msgRandom == 0) {

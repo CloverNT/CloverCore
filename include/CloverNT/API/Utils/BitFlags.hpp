@@ -116,7 +116,7 @@ constexpr auto operator^=(E& lhs, const E rhs) noexcept -> E& {
 template <class E>
     requires EnableBitFlagsV<E>
 [[nodiscard]] constexpr bool HasFlag(const E value, const E flag) noexcept {
-    using U = std::underlying_type_t<E>;
+    using U         = std::underlying_type_t<E>;
     const auto mask = static_cast<U>(flag);
     return (static_cast<U>(value) & mask) == mask;
 }

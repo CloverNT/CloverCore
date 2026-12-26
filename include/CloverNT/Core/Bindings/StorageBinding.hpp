@@ -141,7 +141,7 @@ public:
     void close();
 
 private:
-    mutable std::mutex                       mMutex;
+    mutable std::mutex                                 mMutex;
     std::shared_ptr<CloverNT::Storage::SqliteDatabase> mDb;
 };
 
@@ -183,7 +183,7 @@ public:
     [[nodiscard]] auto sqlite() -> SqliteDatabaseApi*;
 
 private:
-    std::shared_ptr<CloverNT::Storage::PluginStorage>                                mStorage;
+    std::shared_ptr<CloverNT::Storage::PluginStorage>                      mStorage;
     mutable std::mutex                                                     mSubApisMutex;
     std::unordered_map<std::string, std::unique_ptr<StorageCollectionApi>> mCollections;
     std::unique_ptr<SqliteDatabaseApi>                                     mSqliteApi;
@@ -192,7 +192,7 @@ private:
 class PluginConfigApi : public Alka::Trackable {
 public:
     PluginConfigApi(std::shared_ptr<CloverNT::Storage::RawPluginConfig> config,
-                    std::optional<Reflect::BridgeValue>       defaults = std::nullopt) noexcept
+                    std::optional<Reflect::BridgeValue>                 defaults = std::nullopt) noexcept
         : mConfig(std::move(config)), mDefaults(std::move(defaults)) {}
 
     void setDefaults(Reflect::BridgeValue defaults);
@@ -209,7 +209,7 @@ public:
 
 private:
     std::shared_ptr<CloverNT::Storage::RawPluginConfig> mConfig;
-    std::optional<Reflect::BridgeValue>       mDefaults;
+    std::optional<Reflect::BridgeValue>                 mDefaults;
 };
 
 } // namespace CloverNT::Core::Bindings

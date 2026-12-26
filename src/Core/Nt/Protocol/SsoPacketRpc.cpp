@@ -331,9 +331,8 @@ namespace {
         richText.writeMessage(2, elem);
     }
 
-    void appendNonMediaElem(ProtoWriter&                        richText,
-                            const CloverNT::Nt::Peer&           peer,
-                            const CloverNT::Nt::MessageSegment& seg) {
+    void
+    appendNonMediaElem(ProtoWriter& richText, const CloverNT::Nt::Peer& peer, const CloverNT::Nt::MessageSegment& seg) {
         seg.visit([&]<class SegT>(const SegT& s) {
             if constexpr (std::same_as<SegT, CloverNT::Nt::TextSeg>) {
                 ProtoWriter textMsg;

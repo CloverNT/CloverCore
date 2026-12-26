@@ -70,6 +70,11 @@ function sdkManifest() {
                 import: "./builtins/*.js",
                 default: "./builtins/*.js",
             },
+            "./commands": {
+                types: "./commands.d.ts",
+                import: "./commands.js",
+                default: "./commands.js",
+            },
             "./events": {
                 types: "./events.d.ts",
                 import: "./events.js",

@@ -72,9 +72,9 @@ private:
     struct WindowState {
         TelemetryBounds bounds{};
         TelemetryPoint  cursor{.x = 0, .y = 0};
-        bool     isOpen{false};
-        bool     isFocused{false};
-        bool     hasMouseMoved{false};
+        bool            isOpen{false};
+        bool            isFocused{false};
+        bool            hasMouseMoved{false};
     };
 
     struct ActiveAioState {
@@ -89,8 +89,10 @@ private:
 
     auto openWindowLocked(TelemetryWindowId id, bool allowInitialZero = false) -> TelemetryPoint;
     auto focusWindowLocked(TelemetryWindowId id) -> TelemetryPoint;
-    auto closeWindowLocked(TelemetryWindowId id, TelemetryWindowId fallbackFocus = TelemetryWindowId::Main) -> TelemetryPoint;
-    auto moveToHotspotLocked(TelemetryWindowId id, std::string_view hotspot, std::string_view slotSeed = {}) -> TelemetryPoint;
+    auto closeWindowLocked(TelemetryWindowId id, TelemetryWindowId fallbackFocus = TelemetryWindowId::Main)
+            -> TelemetryPoint;
+    auto moveToHotspotLocked(TelemetryWindowId id, std::string_view hotspot, std::string_view slotSeed = {})
+            -> TelemetryPoint;
     auto moveToSelectorHotspotLocked(std::string_view hotspot) -> TelemetryPoint;
     auto nudgeCursorLocked(TelemetryWindowId id, int radiusX, int radiusY) -> TelemetryPoint;
     auto sampleWindowEntryLocked(const WindowState& win) -> TelemetryPoint;
@@ -100,7 +102,7 @@ private:
                         v8::Local<v8::Context> ctx,
                         std::string_view       scene,
                         std::string_view       actionCode,
-                        TelemetryPoint                point);
+                        TelemetryPoint         point);
 
     void warmPeerSimpleInfo(v8::Isolate*           isolate,
                             v8::Local<v8::Context> ctx,

@@ -14,8 +14,8 @@ namespace CloverNT::Core::JsHost {
 
 class JsListenerSlot final : public Event::ListenerSlot {
 public:
-    JsListenerSlot(const Event::SubscriptionId    id,
-                   const Event::EventPriority     priority,
+    JsListenerSlot(const Event::SubscriptionId              id,
+                   const Event::EventPriority               priority,
                    const bool                               once,
                    std::string                              ownerPlugin,
                    std::shared_ptr<Reflect::PluginActivity> activity,

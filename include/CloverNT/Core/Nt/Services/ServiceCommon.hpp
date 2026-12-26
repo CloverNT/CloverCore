@@ -1,10 +1,10 @@
 #pragma once
 
-#include <CloverNT/Nt/Services.hpp>
 #include <CloverNT/Core/Nt/NtSubsystem.hpp>
 #include <CloverNT/Core/Nt/Session/NtKernelDispatcher.hpp>
 #include <CloverNT/Core/Nt/Session/NtSessionBridge.hpp>
 #include <CloverNT/Core/Nt/Store/ResourceResolver.hpp>
+#include <CloverNT/Nt/Services.hpp>
 
 #include <nlohmann/json.hpp>
 
@@ -21,8 +21,9 @@ namespace CloverNT::Core::Nt {
     return sSeq.fetch_add(1, std::memory_order_relaxed);
 }
 
-[[nodiscard]] inline auto MakeV8Peer(v8::Isolate* isolate, const v8::Local<v8::Context> ctx, const CloverNT::Nt::Peer& peer)
-        -> v8::Local<v8::Object> {
+[[nodiscard]] inline auto MakeV8Peer(v8::Isolate*                 isolate,
+                                     const v8::Local<v8::Context> ctx,
+                                     const CloverNT::Nt::Peer&    peer) -> v8::Local<v8::Object> {
     const auto obj = v8::Object::New(isolate);
     SetPropertyInt(ctx, obj, "chatType", peer.chatType);
     SetPropertyStr(ctx, obj, "peerUid", peer.peerUid);

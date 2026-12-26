@@ -116,15 +116,11 @@ namespace LogProtocol {
                                             const LogLevel                  level,
                                             const std::string_view          title,
                                             const std::string_view          text,
-                                            const std::string_view          fallbackTitle = DefaultTitle) -> std::string {
+                                            const std::string_view fallbackTitle = DefaultTitle) -> std::string {
         const auto effectiveTitle = title.empty() ? fallbackTitle : title;
         if (effectiveTitle.empty()) {
-            return std::format("{}[{} {}]{} {}",
-                               LevelColor(level),
-                               FormatTimestamp(time),
-                               LevelName(level),
-                               ColorReset,
-                               text);
+            return std::format(
+                    "{}[{} {}]{} {}", LevelColor(level), FormatTimestamp(time), LevelName(level), ColorReset, text);
         }
         return std::format("{}[{} {}]{} [{}] {}",
                            LevelColor(level),

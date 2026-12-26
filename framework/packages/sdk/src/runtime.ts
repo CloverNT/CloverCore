@@ -7,6 +7,7 @@ import type {
     PluginListing,
     StorageOpenOptions,
 } from "./clovernt.gen";
+import type { CloverCommands } from "./commands";
 import type { CloverEvents } from "./events";
 import type { SqliteOpenOptions, TypedPluginConfig, TypedPluginStorage, TypedSqliteDatabase } from "./plugin";
 import type {
@@ -40,6 +41,7 @@ export interface MainCloverApi {
     readonly plugins: PluginListing[];
     readonly deasync: Deasync;
     readonly events: CloverEvents;
+    readonly commands: CloverCommands;
     readonly bridge: Bridge;
     readonly packet: PacketApi;
     readonly nt: NtClientApi;

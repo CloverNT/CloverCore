@@ -108,9 +108,11 @@ void test("published SDK resolves in a downstream plugin without exposing framew
         "WireFlags",
         "WireReader",
         "WireWriter",
+        "arg",
         "clovernt",
         "cloverntPreload",
         "cloverntRenderer",
+        "createCommandsFacade",
         "decodeWire",
         "decodeWireArgs",
         "definePlugin",
@@ -121,7 +123,9 @@ void test("published SDK resolves in a downstream plugin without exposing framew
         "encodeWireError",
         "encodeWireVoid",
         "fnv1a64",
+        "formatDurationMs",
         "nt",
+        "parseDurationDefault",
         "seg",
     ]);
     assert.equal(sdk.definePlugin(setup), setup);
@@ -159,6 +163,7 @@ void test("published SDK resolves in a downstream plugin without exposing framew
 
     const builtinNt = (await import(pathToFileURL(join(output, "builtins", "nt.js")).href)) as unknown as Record<string, unknown>;
     const builtinEvents = (await import(pathToFileURL(join(output, "builtins", "events.js")).href)) as unknown as Record<string, unknown>;
+    const builtinCommands = (await import(pathToFileURL(join(output, "builtins", "commands.js")).href)) as unknown as Record<string, unknown>;
     const builtinBridge = (await import(pathToFileURL(join(output, "builtins", "bridge.js")).href)) as unknown as Record<string, unknown>;
     const builtinStorage = (await import(pathToFileURL(join(output, "builtins", "storage.js")).href)) as unknown as Record<string, unknown>;
     const builtinPreload = (await import(pathToFileURL(join(output, "builtins", "preload.js")).href)) as unknown as Record<string, unknown> & BuiltinPreloadModule;
@@ -177,6 +182,11 @@ void test("published SDK resolves in a downstream plugin without exposing framew
     assert.equal(typeof builtinNt.vas, "object");
     assert.equal(typeof builtinNt.isReady, "function");
     assert.equal(typeof builtinEvents.on, "function");
+    assert.equal(typeof builtinCommands.command, "function");
+    assert.equal(typeof builtinCommands.arg, "object");
+    assert.equal(typeof builtinCommands.execute, "function");
+    assert.equal(typeof builtinCommands.effectiveChatMode, "function");
+    assert.equal(typeof builtinCommands.isChatEnabled, "function");
     assert.equal(typeof builtinBridge.handle, "function");
     assert.equal(typeof builtinStorage.config, "function");
     assert.equal(typeof builtinStorage.storage, "function");
@@ -213,13 +223,15 @@ void test("published SDK resolves in a downstream plugin without exposing framew
         "import {MessageBuilder as SubpathBuilder, seg as subpathSeg} from \"@clovernt/sdk/msg\";",
         "import {message as virtMsg, ocr as virtOcr, cache as virtCache, auth as virtAuth, friend as virtFriend, user as virtUser, isReady as virtReady} from \"clover:nt\";",
         "import {on as virtOn, EventPriority as VirtPrio} from \"clover:events\";",
+        "import {arg as virtArg, command as virtCommand, effectiveChatMode as virtEffMode, execute as virtExecCmd, isChatEnabled as virtChatEnabled, softEnum as virtSoftEnum} from \"clover:commands\";",
+        "import {arg as subpathArg, type CommandChatMode, type EffectiveCommandChatMode} from \"@clovernt/sdk/commands\";",
         "import {handle as virtHandle} from \"clover:bridge\";",
         "import {config as virtConfig, sqlite as virtSqlite, storage as virtStore} from \"clover:storage\";",
         "import {cloverntPreload as corePreload} from \"clover:core\";",
         "import {bridge as preloadBridge, definePreloadPlugin as virtDefPreload, invoke as preloadInvoke, log as preloadLog, on as preloadOn, send as preloadSend} from \"clover:preload\";",
         "import {page as virtPage, dom as virtDom, webpack as virtWebpack, stores as virtStores, vue as virtVue, chat as virtChat, ui as virtUi, defineRendererPlugin as virtDefRenderer} from \"clover:renderer\";",
         "import {cloverntPreload, cloverntRenderer, definePreloadPlugin, defineRendererPlugin, type Cleanup, type CloverFontSettings, type CloverPanelHandle, type CloverPluginInfo, type CloverPreloadContext, type CloverRendererContext, type CloverRuntimeInfo, type ManifestStorageBackend, type PreloadCloverApi, type StorageBackendType, type TypedPluginStorage, type TypedSqliteDatabase, type TypedStorageCollection} from \"@clovernt/sdk\";",
-        "void subpathNt; void SubpathBuilder; void subpathSeg; void virtMsg; void virtOcr; void virtCache; void virtAuth; void virtFriend; void virtUser; void virtReady; void virtOn; void VirtPrio; void virtHandle; void virtConfig; void virtSqlite; void virtStore; void corePreload; void preloadBridge; void virtDefPreload; void preloadInvoke; void preloadLog; void preloadOn; void preloadSend; void virtPage; void virtDom; void virtWebpack; void virtStores; void virtVue; void virtChat; void virtUi; void virtDefRenderer; void cloverntPreload;",
+        "void subpathNt; void SubpathBuilder; void subpathSeg; void virtMsg; void virtOcr; void virtCache; void virtAuth; void virtFriend; void virtUser; void virtReady; void virtOn; void VirtPrio; void virtArg; void virtCommand; void virtEffMode; void virtExecCmd; void virtChatEnabled; void virtSoftEnum; void subpathArg; void virtHandle; void virtConfig; void virtSqlite; void virtStore; void corePreload; void preloadBridge; void virtDefPreload; void preloadInvoke; void preloadLog; void preloadOn; void preloadSend; void virtPage; void virtDom; void virtWebpack; void virtStores; void virtVue; void virtChat; void virtUi; void virtDefRenderer; void cloverntPreload;",
         "definePreloadPlugin((ctx: CloverPreloadContext) => {",
         "    const apiCheck: PreloadCloverApi = ctx; void apiCheck;",
         "    const pluginName: string = ctx.name; ctx.logger.info(pluginName);",
@@ -259,6 +271,35 @@ void test("published SDK resolves in a downstream plugin without exposing framew
         "    const offIpc: Cleanup = ctx.ipc.intercept(\"sendMsg\", { onRequest(args, c) { void args; void c.windowKind; } }, { priority: 0, windows: [\"main\", \"chat\"] }); offIpc();",
         "    const offWin: Cleanup = ctx.windows.onBeforeCreate(opts => { opts.width = 900; if (opts.webPreferences) opts.webPreferences.backgroundThrottling = false; }); offWin();",
         "    ctx.events.on(\"clovernt:vas-profile-change\", (ev) => { void ev.vasInfo.pendantId; });",
+        "    ctx.events.on(\"clovernt:command-executed\", (ev) => { const dur: number = ev.durationMs; const ok: boolean = ev.succeeded; void dur; void ok; });",
+        "    ctx.commands.command(\"status\", \"Status\").alias(\"stat\").execute(async (cmd) => { cmd.output.success(cmd.qualifiedName); });",
+        "    ctx.commands.command(\"group\", \"Group\").scopes(\"group\").role(\"groupAdmin\").permission(\"demo.group\").subcommand(\"mute\", \"Mute\").overload({",
+        "        target: virtArg.user(\"Target\").fallbackQuote(),",
+        "        duration: virtArg.duration(\"Duration\").default(\"10m\"),",
+        "        mode: virtArg.enum([\"soft\", \"hard\"] as const),",
+        "        reason: virtArg.rest(\"Reason\").optional(),",
+        "    }).flag(\"silent\", { short: \"s\" }).execute(async (cmd, args) => {",
+        "        const uin: number = args.target.uin;",
+        "        const secs: number = args.duration.seconds;",
+        "        const mode: \"soft\" | \"hard\" = args.mode;",
+        "        const reason: string | undefined = args.reason;",
+        "        const silent: boolean = cmd.flags.silent;",
+        "        void uin; void secs; void mode; void reason; void silent;",
+        "        // @ts-expect-error args.duration is CommandDuration, not string.",
+        "        const badDur: string = args.duration; void badDur;",
+        "        // @ts-expect-error args.mode is narrowed to \"soft\" | \"hard\".",
+        "        const badMode: \"other\" = args.mode; void badMode;",
+        "        // @ts-expect-error args.reason is optional (string | undefined).",
+        "        const badReason: string = args.reason; void badReason;",
+        "    });",
+        "    const se = ctx.commands.softEnum(\"targets\", [\"a\"]).add(\"b\"); void se.values();",
+        "    const cfgChatMode: CommandChatMode = ctx.commands.config().chatMode;",
+        "    const effChatMode: EffectiveCommandChatMode = ctx.commands.effectiveChatMode();",
+        "    const chatEnabled: boolean = ctx.commands.isChatEnabled();",
+        "    void cfgChatMode; void effChatMode; void chatEnabled;",
+        "    const offMw: Cleanup = ctx.commands.use(async (mw, next) => { void mw.command.qualifiedName; await next(); }); offMw();",
+        "    const offPerm: Cleanup = ctx.commands.setPermissionResolver((_origin, _cmd, node) => node.length > 0); offPerm();",
+        "    void ctx.commands.execute(\"/status\");",
         "    ctx.storage.set(\"counter\", 1);",
         "    const countVal: number = ctx.storage.get(\"counter\", 0); const maybeCount: number | undefined = ctx.storage.get<number>(\"counter\"); void countVal; void maybeCount;",
         "    const backendKind: StorageBackendType = ctx.storage.backend; const manifestBackend: ManifestStorageBackend = backendKind; void manifestBackend;",

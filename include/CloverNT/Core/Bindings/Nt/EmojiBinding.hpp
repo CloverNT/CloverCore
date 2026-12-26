@@ -23,15 +23,13 @@ public:
                                            std::optional<std::string>  key,
                                            std::optional<std::int32_t> emojiPackageId) const
             -> Alka::Promise<Nt::MarketFaceDetail>;
-    [[nodiscard]] auto joinDragonEmoji(Nt::Peer peer, std::string msgId, std::int32_t emojiId) const
-            -> Alka::Promise<>;
+    [[nodiscard]] auto joinDragonEmoji(Nt::Peer peer, std::string msgId, std::int32_t emojiId) const -> Alka::Promise<>;
 };
 
 } // namespace CloverNT::Core::Bindings
 
 template <>
-struct Alka::Bind<CloverNT::Core::Bindings::NtEmojiApi>
-    : Class<CloverNT::Core::Bindings::NtEmojiApi, "NtEmojiApi"> {
+struct Alka::Bind<CloverNT::Core::Bindings::NtEmojiApi> : Class<CloverNT::Core::Bindings::NtEmojiApi, "NtEmojiApi"> {
     using E                   = CloverNT::Core::Bindings::NtEmojiApi;
     static constexpr auto doc = "QQNT favorite stickers, market faces, and dragon emoji chain service.";
     static constexpr auto members =

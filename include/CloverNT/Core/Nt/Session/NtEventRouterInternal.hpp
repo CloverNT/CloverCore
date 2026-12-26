@@ -169,11 +169,8 @@ void LogRoutedEvent(const typename Topic::Payload& ev) {
     if constexpr (std::same_as<Topic, Evs::Message>) {
         const auto sender = FmtNamedId(!ev.senderCard.empty() ? ev.senderCard : ev.senderName, ev.senderUin);
         if (ev.chatType == static_cast<std::int32_t>(CloverNT::Nt::ChatType::Group)) {
-            MsgLogger().info("{} {} -> {} ({})",
-                             FmtGroupTag(ev.groupName, ev.groupId),
-                             sender,
-                             SummarizeSegments(ev),
-                             ev.msgId);
+            MsgLogger().info(
+                    "{} {} -> {} ({})", FmtGroupTag(ev.groupName, ev.groupId), sender, SummarizeSegments(ev), ev.msgId);
         } else {
             const auto tag =
                     ev.chatType == static_cast<std::int32_t>(CloverNT::Nt::ChatType::Temp) ? "Temp" : "Private";
@@ -192,11 +189,8 @@ void LogRoutedEvent(const typename Topic::Payload& ev) {
         const auto idLabel = !ev.msgId.empty() ? ev.msgId : ("#" + std::to_string(ev.msgSeq));
         if (ev.chatType == static_cast<std::int32_t>(CloverNT::Nt::ChatType::Group) || ev.groupId > 0) {
             if (ev.operatorUin > 0 && ev.operatorUin != ev.senderUin) {
-                NoticeLogger().info("[Group: {}] Recall: {} (by {}, id={})",
-                                    ev.groupId,
-                                    ev.senderUin,
-                                    ev.operatorUin,
-                                    idLabel);
+                NoticeLogger().info(
+                        "[Group: {}] Recall: {} (by {}, id={})", ev.groupId, ev.senderUin, ev.operatorUin, idLabel);
             } else {
                 NoticeLogger().info("[Group: {}] Recall: {} (id={})", ev.groupId, ev.senderUin, idLabel);
             }

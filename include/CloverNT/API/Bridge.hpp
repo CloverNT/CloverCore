@@ -475,9 +475,9 @@ namespace Detail {
         }
 
     private:
-        std::string                                   mOwnerKey;
-        HandleOptions                                 mOptions;
-        const Reflect::CallableSchema*                mSchema{};
+        std::string                          mOwnerKey;
+        HandleOptions                        mOptions;
+        const Reflect::CallableSchema*       mSchema{};
         std::shared_ptr<RevocableObjectCell> mCell;
     };
 
@@ -561,7 +561,7 @@ namespace Detail {
         }
 
     private:
-        std::string                                   mOwnerKey;
+        std::string                          mOwnerKey;
         std::shared_ptr<RevocableObjectCell> mCell;
     };
 

@@ -173,9 +173,8 @@ namespace {
                                           });
     }
 
-    [[nodiscard]] auto SetGroupEssenceMessageImpl(const std::int64_t groupId,
-                                                  const std::string& msgId,
-                                                  const bool         add) -> Async::Future<> {
+    [[nodiscard]] auto SetGroupEssenceMessageImpl(const std::int64_t groupId, const std::string& msgId, const bool add)
+            -> Async::Future<> {
         if (groupId <= 0 || msgId.empty() || msgId == "0") {
             co_return Unexpected(ErrorCategory::Nt,
                                  CommonErrorCode::InvalidArgument,

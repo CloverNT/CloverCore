@@ -98,8 +98,7 @@ namespace {
 
     auto DeviceToDrive(const std::wstring& devicePath) -> std::wstring {
         wchar_t drives[512]{};
-        if (const DWORD count = ::GetLogicalDriveStringsW(std::size(drives) - 1, drives);
-            count == 0) {
+        if (const DWORD count = ::GetLogicalDriveStringsW(std::size(drives) - 1, drives); count == 0) {
             return {};
         }
         for (const wchar_t* p = drives; *p != L'\0'; p += std::wcslen(p) + 1) {
@@ -161,8 +160,8 @@ auto GetModuleHandleOf(const void* address) noexcept -> ModuleHandle {
     }
     HMODULE module = nullptr;
     return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                                static_cast<LPCWSTR>(address),
-                                &module) != 0
+                              static_cast<LPCWSTR>(address),
+                              &module) != 0
                    ? static_cast<ModuleHandle>(module)
                    : nullptr;
 }

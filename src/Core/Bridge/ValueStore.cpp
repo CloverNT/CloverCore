@@ -10,9 +10,9 @@
 
 namespace CloverNT::Core::Subsystems {
 
-auto ValueStore::expose(const std::string_view               callerOwnerKey,
-                        const std::string_view               name,
-                        Reflect::BridgeValue                 value,
+auto ValueStore::expose(const std::string_view       callerOwnerKey,
+                        const std::string_view       name,
+                        Reflect::BridgeValue         value,
                         const Bridge::ExposeOptions& options) -> Expected<void> {
     if (auto valid = ValidateEndpointName(name); !valid) {
         return valid;
@@ -123,7 +123,7 @@ void ValueStore::clearAll() noexcept {
 }
 
 auto ValueStore::inspect() const -> std::map<std::string, std::vector<InspectExposedValue>, std::less<>> {
-    std::shared_lock                                                    lock(mMutex);
+    std::shared_lock                                                     lock(mMutex);
     std::map<std::string, std::vector<InspectExposedValue>, std::less<>> out;
     for (const auto& [plugin, ns]: mNamespaces) {
         auto& list = out[plugin];

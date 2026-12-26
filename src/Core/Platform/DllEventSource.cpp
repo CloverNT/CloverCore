@@ -35,8 +35,7 @@ namespace {
                     .baseAddress = static_cast<std::uint64_t>(base),
                     .imageSize   = static_cast<std::uint64_t>(size),
             };
-            (void) Event::EventBus::emit<Event::Events::DllLoad>(
-                    info, Event::Detail::KernelPublishAccess::token());
+            (void) Event::EventBus::emit<Event::Events::DllLoad>(info, Event::Detail::KernelPublishAccess::token());
         } catch (...) {}
     }
 

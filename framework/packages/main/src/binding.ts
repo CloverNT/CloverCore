@@ -1,4 +1,4 @@
-import type { PluginManager } from "../../protocol/src/clovernt.gen";
+import type { NativeCommands, PluginManager } from "../../protocol/src/clovernt.gen";
 import type { GuardSetResult } from "../../protocol/src/guard";
 import process from "node:process";
 
@@ -115,6 +115,7 @@ export interface CloverBinding {
         ) => void) | null,
     ) => void;
     resolveCallerOwner: () => string;
+    commandsForOwner: (ownerKey?: string) => NativeCommands;
 }
 
 export function loadBinding(): CloverBinding {

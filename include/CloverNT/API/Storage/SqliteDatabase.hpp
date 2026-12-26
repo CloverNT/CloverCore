@@ -93,8 +93,8 @@ namespace Detail {
 
     template <class T>
     [[nodiscard]] auto ReadDirectSqlScalar(const SqlRowView& row, const int col, T& out) -> Expected<void> {
-        using Clean            = std::remove_cvref_t<T>;
-        const auto colType     = row.columnType(col);
+        using Clean        = std::remove_cvref_t<T>;
+        const auto colType = row.columnType(col);
         if constexpr (std::same_as<Clean, bool>) {
             if (colType == SqlColumnType::Integer) {
                 out = row.columnInt64(col) != 0;
@@ -214,8 +214,8 @@ public:
     auto exec(std::string_view sql) -> Expected<void>;
     auto run(std::string_view sql, const SqlParams& params = {}) -> Expected<SqlRunResult>;
 
-    auto forEachRow(std::string_view                                       sql,
-                    const SqlParams&                                       params,
+    auto forEachRow(std::string_view                                        sql,
+                    const SqlParams&                                        params,
                     const std::function<Expected<bool>(const SqlRowView&)>& onRow) -> Expected<void>;
 
     [[nodiscard]] auto queryRaw(std::string_view sql, const SqlParams& params = {})
@@ -232,11 +232,11 @@ public:
         if constexpr (std::same_as<Clean, Reflect::BridgeValue>) {
             return queryRaw(sql, params);
         } else if constexpr (Detail::IsDirectSqlAggregate<Clean>()) {
-            constexpr std::size_t            kFields = Reflect::aggregateArity<Clean>;
-            constexpr auto                   kNames  = Reflect::aggregateFieldNames<Clean>;
-            std::array<int, kFields>         colMap{};
-            bool                             mapped = false;
-            std::vector<Clean>               typed;
+            constexpr std::size_t    kFields = Reflect::aggregateArity<Clean>;
+            constexpr auto           kNames  = Reflect::aggregateFieldNames<Clean>;
+            std::array<int, kFields> colMap{};
+            bool                     mapped = false;
+            std::vector<Clean>       typed;
 
             auto status = forEachRow(sql, params, [&](const SqlRowView& row) -> Expected<bool> {
                 if (!mapped) {

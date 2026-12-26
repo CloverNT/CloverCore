@@ -274,10 +274,9 @@ auto InspectAudio(const std::span<const std::uint8_t> data) -> AudioInspection {
         if (!frameLengths.empty()) {
             for (std::size_t w = 0; w < info.waveAmplitudes.size(); ++w) {
                 const std::size_t beg = (frameLengths.size() * w) / info.waveAmplitudes.size();
-                const std::size_t end =
-                        std::max(beg + 1, (frameLengths.size() * (w + 1)) / info.waveAmplitudes.size());
-                std::uint64_t sum = 0;
-                std::size_t   cnt = 0;
+                const std::size_t end = std::max(beg + 1, (frameLengths.size() * (w + 1)) / info.waveAmplitudes.size());
+                std::uint64_t     sum = 0;
+                std::size_t       cnt = 0;
                 for (std::size_t i = beg; i < end && i < frameLengths.size(); ++i) {
                     sum += frameLengths[i];
                     ++cnt;
@@ -470,20 +469,19 @@ auto InspectAudio(const std::span<const std::uint8_t> data) -> AudioInspection {
                                                     std::memcmp(data.data() + xingOff, "Info", 4) == 0)) {
                     if (const auto flags = ReadBe32(data.data() + xingOff + 4); (flags & 0x01u) != 0) {
                         if (const auto frames = ReadBe32(data.data() + xingOff + 8); frames > 0 && sr > 0) {
-                            info.durationSeconds = std::max(
-                                    1,
-                                    static_cast<std::int32_t>(
-                                            std::ceil(static_cast<double>(frames) * samplesPerFrame / sr)));
+                            info.durationSeconds =
+                                    std::max(1,
+                                             static_cast<std::int32_t>(
+                                                     std::ceil(static_cast<double>(frames) * samplesPerFrame / sr)));
                             return info;
                         }
                     }
                 }
                 if (kbps > 0) {
                     const auto audioBytes = data.size() - mp3Pos;
-                    info.durationSeconds  = std::max(
-                            1,
-                            static_cast<std::int32_t>(
-                                    std::ceil(static_cast<double>(audioBytes) * 8.0 / (kbps * 1000.0))));
+                    info.durationSeconds  = std::max(1,
+                                                     static_cast<std::int32_t>(std::ceil(
+                                                             static_cast<double>(audioBytes) * 8.0 / (kbps * 1000.0))));
                 }
                 return info;
             }
@@ -534,17 +532,15 @@ auto InspectVideo(const std::span<const std::uint8_t> data) -> VideoInspection {
                     const auto timescale = ReadBe32(data.data() + payloadPos + 12);
                     if (const auto duration = ReadBe32(data.data() + payloadPos + 16); timescale > 0 && duration > 0) {
                         info.durationSeconds = std::max(
-                                1,
-                                static_cast<std::int32_t>(std::llround(static_cast<double>(duration) / timescale)));
-                        info.valid           = true;
+                                1, static_cast<std::int32_t>(std::llround(static_cast<double>(duration) / timescale)));
+                        info.valid = true;
                     }
                 } else if (version == 1 && payloadPos + 32 <= payloadEnd) {
                     const auto timescale = ReadBe32(data.data() + payloadPos + 20);
                     if (const auto duration = ReadBe64(data.data() + payloadPos + 24); timescale > 0 && duration > 0) {
                         info.durationSeconds = std::max(
-                                1,
-                                static_cast<std::int32_t>(std::llround(static_cast<double>(duration) / timescale)));
-                        info.valid           = true;
+                                1, static_cast<std::int32_t>(std::llround(static_cast<double>(duration) / timescale)));
+                        info.valid = true;
                     }
                 }
             } else if (std::memcmp(type, "tkhd", 4) == 0 && info.width == 0 && info.height == 0) {

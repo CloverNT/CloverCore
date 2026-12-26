@@ -1,16 +1,16 @@
 #pragma once
 
-#include <CloverNT/Nt/MessageBuilder.hpp>
-#include <CloverNT/Nt/Services/NtClient.hpp>
-#include <CloverNT/Core/Nt/Protocol/OidbClient.hpp>
 #include <CloverNT/Core/Nt/Protocol/MediaInspector.hpp>
 #include <CloverNT/Core/Nt/Protocol/MessageCodec.hpp>
+#include <CloverNT/Core/Nt/Protocol/OidbClient.hpp>
 #include <CloverNT/Core/Nt/Services/ServiceCommon.hpp>
 #include <CloverNT/Core/Nt/Session/NtEventRouter.hpp>
 #include <CloverNT/Core/Nt/Session/NtKernelDispatcher.hpp>
 #include <CloverNT/Core/Nt/Session/UiTelemetrySimulator.hpp>
 #include <CloverNT/Core/Nt/Store/NtStore.hpp>
 #include <CloverNT/Core/Nt/Store/ResourceResolver.hpp>
+#include <CloverNT/Nt/MessageBuilder.hpp>
+#include <CloverNT/Nt/Services/NtClient.hpp>
 
 #include <nlohmann/json.hpp>
 
@@ -78,8 +78,9 @@ enum class DraftOp : std::uint8_t {
     return peer;
 }
 
-[[nodiscard]] inline auto MakeV8ChatInfo(v8::Isolate* isolate, const v8::Local<v8::Context> ctx, const CloverNT::Nt::Peer& peer)
-        -> v8::Local<v8::Object> {
+[[nodiscard]] inline auto MakeV8ChatInfo(v8::Isolate*                 isolate,
+                                         const v8::Local<v8::Context> ctx,
+                                         const CloverNT::Nt::Peer&    peer) -> v8::Local<v8::Object> {
     const auto obj = v8::Object::New(isolate);
     SetPropertyInt(ctx, obj, "chatType", peer.chatType);
     SetPropertyStr(ctx, obj, "peerUid", peer.peerUid);
@@ -181,9 +182,9 @@ enum class DraftOp : std::uint8_t {
                                 "MsgService.generateMsgUniqueId returned empty or invalid msgId"));
 }
 
-[[nodiscard]] inline auto ExtractMessageRecordList(v8::Isolate*                 isolate,
-                                                   const v8::Local<v8::Context> ctx,
-                                                   const v8::Local<v8::Value>   val) -> std::vector<CloverNT::Nt::MessageRecord> {
+[[nodiscard]] inline auto
+ExtractMessageRecordList(v8::Isolate* isolate, const v8::Local<v8::Context> ctx, const v8::Local<v8::Value> val)
+        -> std::vector<CloverNT::Nt::MessageRecord> {
     std::vector<CloverNT::Nt::MessageRecord> out;
     if (val.IsEmpty() || !val->IsObject()) {
         return out;
@@ -316,8 +317,7 @@ struct ExistingTempChatMeta {
     }
     peer.guildId.clear();
 
-    auto existing =
-            (co_await QueryExistingTempChatMeta(peer.chatType, peer.peerUid)).value_or(ExistingTempChatMeta{});
+    auto existing = (co_await QueryExistingTempChatMeta(peer.chatType, peer.peerUid)).value_or(ExistingTempChatMeta{});
     std::string fromGroupCode = fromGroupId > 0 ? std::to_string(fromGroupId) : existing.groupCode;
     if (peer.chatType == static_cast<std::int32_t>(CloverNT::Nt::ChatType::Temp) && fromGroupCode.empty()) {
         peer.chatType = 101; // kChatTypeTempVerify when no group context exists
@@ -329,27 +329,27 @@ struct ExistingTempChatMeta {
                 self = *selfRes;
             }
         }
-        if (auto prep = co_await CallKernelVoid(
-                    "MsgService",
-                    "prepareTempChat",
-                    [chatType      = peer.chatType,
-                     peerUid       = peer.peerUid,
-                     fromGroupCode = std::move(fromGroupCode),
-                     nick          = std::move(existing.fromNick),
-                     sig           = std::move(existing.sig),
-                     selfUid       = std::move(self.uid)](v8::Isolate*                       iso,
-                                                            const v8::Local<v8::Context>       ctx,
-                                                            std::vector<v8::Local<v8::Value>>& args) {
-                        const auto preInfo = v8::Object::New(iso);
-                        SetPropertyInt(ctx, preInfo, "chatType", chatType);
-                        SetPropertyStr(ctx, preInfo, "peerUid", peerUid);
-                        SetPropertyStr(ctx, preInfo, "fromGroupCode", fromGroupCode);
-                        SetProperty(ctx, preInfo, "sig", MakeV8Uint8Array(iso, sig));
-                        SetPropertyStr(ctx, preInfo, "peerNickname", nick);
-                        SetPropertyStr(ctx, preInfo, "selfUid", selfUid);
-                        SetPropertyStr(ctx, preInfo, "selfPhone", "");
-                        args.emplace_back(preInfo);
-                    });
+        if (auto prep =
+                    co_await CallKernelVoid("MsgService",
+                                            "prepareTempChat",
+                                            [chatType      = peer.chatType,
+                                             peerUid       = peer.peerUid,
+                                             fromGroupCode = std::move(fromGroupCode),
+                                             nick          = std::move(existing.fromNick),
+                                             sig           = std::move(existing.sig),
+                                             selfUid = std::move(self.uid)](v8::Isolate*                       iso,
+                                                                            const v8::Local<v8::Context>       ctx,
+                                                                            std::vector<v8::Local<v8::Value>>& args) {
+                                                const auto preInfo = v8::Object::New(iso);
+                                                SetPropertyInt(ctx, preInfo, "chatType", chatType);
+                                                SetPropertyStr(ctx, preInfo, "peerUid", peerUid);
+                                                SetPropertyStr(ctx, preInfo, "fromGroupCode", fromGroupCode);
+                                                SetProperty(ctx, preInfo, "sig", MakeV8Uint8Array(iso, sig));
+                                                SetPropertyStr(ctx, preInfo, "peerNickname", nick);
+                                                SetPropertyStr(ctx, preInfo, "selfUid", selfUid);
+                                                SetPropertyStr(ctx, preInfo, "selfPhone", "");
+                                                args.emplace_back(preInfo);
+                                            });
             !prep) {
             co_return Unexpected(prep.error());
         }

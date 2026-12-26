@@ -331,11 +331,11 @@ auto MessageService::sendForwardNodes(Peer                     peer,
                                                     });
                                         }
                                         p.resolve(SendMessageResult{
-                                                .msgId        = evRes->msgId,
-                                                .msgSeq       = evRes->msgSeq,
-                                                .timestamp    = evRes->timestamp > 0 ? evRes->timestamp : NowUnixSeconds(),
-                                                .chatType     = dst.chatType,
-                                                .peerUid      = dst.peerUid,
+                                                .msgId     = evRes->msgId,
+                                                .msgSeq    = evRes->msgSeq,
+                                                .timestamp = evRes->timestamp > 0 ? evRes->timestamp : NowUnixSeconds(),
+                                                .chatType  = dst.chatType,
+                                                .peerUid   = dst.peerUid,
                                                 .forwardResId = std::move(fwdId),
                                         });
                                     } else {

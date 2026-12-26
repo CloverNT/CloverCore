@@ -1,6 +1,7 @@
 #include <CloverNT/API/HostEnv.hpp>
 #include <CloverNT/API/Utils/String.hpp>
 #include <CloverNT/Core/Bindings/BridgeBinding.hpp>
+#include <CloverNT/Core/Bindings/CommandBinding.hpp>
 #include <CloverNT/Core/Bindings/EventBinding.hpp>
 #include <CloverNT/Core/Bindings/Nt/SystemBinding.hpp>
 #include <CloverNT/Core/Bindings/PacketBinding.hpp>
@@ -37,6 +38,7 @@ namespace {
         Utils::StringMap<std::unique_ptr<JsLogger>>          loggers;
         Utils::StringMap<std::unique_ptr<EventsApi>>         events;
         Utils::StringMap<std::unique_ptr<BridgeApi>>         bridges;
+        Utils::StringMap<std::unique_ptr<CommandsApi>>       commands;
         Utils::StringMap<std::unique_ptr<BridgePeerApi>>     bridgePeers;
         Utils::StringMap<std::unique_ptr<PluginStorageApi>>  storages;
         Utils::StringMap<std::unique_ptr<PluginStorageApi>>  customStorages;
@@ -138,6 +140,8 @@ void EnsureAlkaClasses(v8::Isolate* isolate) {
                         EventsApi,
                         BridgePeerApi,
                         BridgeApi,
+                        JsCommandOutput,
+                        CommandsApi,
                         PacketApi,
                         StorageCollectionApi,
                         SqliteDatabaseApi,
@@ -191,6 +195,13 @@ auto MintBridge(const v8::Local<v8::Context> context, JsHost::JsRuntimeState& st
     });
 }
 
+auto MintCommands(const v8::Local<v8::Context> context, JsHost::JsRuntimeState& state, const std::string& ownerName)
+        -> v8::Local<v8::Value> {
+    return MintKeyed(&StateBindings::commands, context, state, ownerName, [&] {
+        return std::make_unique<CommandsApi>(&state, ownerName);
+    });
+}
+
 auto MintStorage(const v8::Local<v8::Context>             context,
                  JsHost::JsRuntimeState&                  state,
                  const std::string&                       pluginName,
@@ -221,8 +232,7 @@ auto MintStorage(const v8::Local<v8::Context>             context,
         resolvedOpts.filePath = Host::GetPluginDataDirectory(logical) / resolvedOpts.filePath;
     }
     std::error_code ec;
-    const auto      normPath = std::filesystem::weakly_canonical(resolvedOpts.filePath, ec);
-    if (!ec && !normPath.empty()) {
+    if (const auto normPath = std::filesystem::weakly_canonical(resolvedOpts.filePath, ec); !ec && !normPath.empty()) {
         resolvedOpts.filePath = normPath;
     } else {
         resolvedOpts.filePath = resolvedOpts.filePath.lexically_normal();
@@ -298,7 +308,7 @@ auto MintSqlite(const v8::Local<v8::Context> context,
         targetPath = Host::GetPluginDataDirectory(logical) / "storage.db";
     } else {
         const auto relOrAbs = Utils::Utf8ToPath(filename);
-        targetPath          = relOrAbs.is_absolute() ? relOrAbs : (Host::GetPluginDataDirectory(logical) / relOrAbs);
+        targetPath          = relOrAbs.is_absolute() ? relOrAbs : Host::GetPluginDataDirectory(logical) / relOrAbs;
     }
     std::error_code ec;
     if (const auto norm = std::filesystem::weakly_canonical(targetPath, ec); !ec && !norm.empty()) {
@@ -365,9 +375,9 @@ auto AcquireBridgePeer(JsHost::JsRuntimeState* state, const std::string& callerO
     }
     std::string key = MakeBindingKey({callerOwner, targetPlugin});
 
-    auto&                 reg = Registry();
-    const std::lock_guard lock(reg.mutex);
-    auto&                 peers = reg.instances[state].bridgePeers;
+    auto& [mutex, instances] = Registry();
+    const std::lock_guard lock(mutex);
+    auto&                 peers = instances[state].bridgePeers;
     auto                  it    = peers.find(key);
     if (it == peers.end()) {
         it = peers.emplace(std::move(key), std::make_unique<BridgePeerApi>(state, callerOwner, std::move(targetPlugin)))
@@ -385,6 +395,7 @@ void EvictPluginBindings(JsHost::JsRuntimeState& state, v8::Isolate*, const std:
     std::vector<std::unique_ptr<PluginConfigApi>>   doomedConfigs;
     std::vector<std::unique_ptr<EventsApi>>         doomedEvents;
     std::vector<std::unique_ptr<BridgeApi>>         doomedBridges;
+    std::vector<std::unique_ptr<CommandsApi>>       doomedCommands;
     std::vector<std::unique_ptr<BridgePeerApi>>     doomedPeers;
     {
         auto&                 reg = Registry();
@@ -431,6 +442,14 @@ void EvictPluginBindings(JsHost::JsRuntimeState& state, v8::Isolate*, const std:
             if (OwnerKeyMatchesLogicalPlugin(it->first, logicalPlugin)) {
                 doomedBridges.push_back(std::move(it->second));
                 it = sb.bridges.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        for (auto it = sb.commands.begin(); it != sb.commands.end();) {
+            if (OwnerKeyMatchesLogicalPlugin(it->first, logicalPlugin)) {
+                doomedCommands.push_back(std::move(it->second));
+                it = sb.commands.erase(it);
             } else {
                 ++it;
             }

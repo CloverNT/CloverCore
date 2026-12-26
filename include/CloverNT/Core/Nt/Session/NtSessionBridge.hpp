@@ -252,17 +252,17 @@ private:
     bool storeHandle(v8::Isolate* isolate, v8::Local<v8::Context> ctx, Alka::Value& slot, v8::Local<v8::Value> val);
     [[nodiscard]] auto loadObject(v8::Isolate* isolate, const Alka::Value& slot) const -> v8::Local<v8::Object>;
 
-    void startHeadlessLoginFlow(v8::Isolate* isolate, v8::Local<v8::Context> ctx, const std::string& qqVer);
-    void bootstrapHeadlessSession(v8::Isolate*           isolate,
-                                  v8::Local<v8::Context> ctx,
-                                  std::int64_t           uin,
-                                  const std::string&     uid,
-                                  const std::string&     nick);
-    void initializePostLoginFacilities(v8::Isolate*           isolate,
-                                       v8::Local<v8::Context> ctx,
-                                       v8::Local<v8::Object>  sessObj,
-                                       const std::string&     uid,
-                                       const std::string&     qqVer);
+    void        startHeadlessLoginFlow(v8::Isolate* isolate, v8::Local<v8::Context> ctx, const std::string& qqVer);
+    void        bootstrapHeadlessSession(v8::Isolate*           isolate,
+                                         v8::Local<v8::Context> ctx,
+                                         std::int64_t           uin,
+                                         const std::string&     uid,
+                                         const std::string&     nick);
+    void        initializePostLoginFacilities(v8::Isolate*           isolate,
+                                              v8::Local<v8::Context> ctx,
+                                              v8::Local<v8::Object>  sessObj,
+                                              const std::string&     uid,
+                                              const std::string&     qqVer);
     static void disposeLoginHandles(v8::Isolate*           isolate,
                                     v8::Local<v8::Context> ctx,
                                     const Alka::Value&     loginSvcHandle,

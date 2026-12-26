@@ -1,8 +1,15 @@
 import type { FontSettings, SystemFontFamily } from "../../../protocol/src/fonts";
 import type { RemoteDebugConfigPatch, RemoteDebugState } from "../../../protocol/src/remote-debug";
+import type { CommandChatMode } from "../../../sdk/src/commands";
 import type { CloverFontSettings } from "../../../sdk/src/shared/public";
 import { GuardFamily, GuardStatus, isPatchGuardRestartPending } from "../../../protocol/src/guard";
-import { Channel, type OpenTargetRequest, type PluginItem, type RuntimeInfo } from "../../../protocol/src/ipc";
+import {
+    Channel,
+    type CommandChatModeState,
+    type OpenTargetRequest,
+    type PluginItem,
+    type RuntimeInfo,
+} from "../../../protocol/src/ipc";
 import { invoke } from "../../../renderer/src/core/ipc-client";
 import { showToast } from "../../../renderer/src/core/toast";
 import { errorMessage } from "../../../sdk/src/shared/errors";
@@ -52,6 +59,8 @@ export class SettingsStore {
     guardMask: number | null | undefined;
     remoteDebug: RemoteDebugState | undefined;
     remoteDebugBusy = false;
+    commandChatMode: CommandChatModeState | undefined;
+    commandChatModeBusy = false;
     loadError: string | undefined;
     fonts: FontSettings | undefined;
     fontsError: string | undefined;
@@ -194,6 +203,37 @@ export class SettingsStore {
         }
         finally {
             this.remoteDebugBusy = false;
+            this.emit();
+        }
+    }
+
+    setCommandChatModeState(state: CommandChatModeState): void {
+        this.commandChatMode = state;
+        this.emit();
+    }
+
+    async updateCommandChatMode(chatMode: CommandChatMode): Promise<void> {
+        if (this.commandChatModeBusy) {
+            return;
+        }
+        this.commandChatModeBusy = true;
+        this.emit();
+        try {
+            const state = await invoke(Channel.SetCommandChatMode, chatMode);
+            this.commandChatMode = state;
+            const summaryMap: Record<CommandChatMode, string> = {
+                auto: "已设为自动（桌面端关闭）",
+                off: "已关闭聊天命令响应",
+                selfOnly: "已开启聊天命令响应（仅限本人）",
+                all: "已开启聊天命令响应（全部消息）",
+            };
+            showToast(summaryMap[state.chatMode], "success", 2400);
+        }
+        catch (error) {
+            showToast(`更新聊天命令设置失败：${errorMessage(error)}`, "error", 3200);
+        }
+        finally {
+            this.commandChatModeBusy = false;
             this.emit();
         }
     }
@@ -384,11 +424,23 @@ export class SettingsStore {
                     errorMessage(error),
                 ] as const,
             );
-            [this.info, this.plugins, this.guardMask, this.remoteDebug, [this.fonts, this.fontsError]] = await Promise.all([
+            const commandChatMode = invoke(Channel.GetCommandChatMode).then(
+                value => [value] as const,
+                () => [] as const,
+            );
+            [
+                this.info,
+                this.plugins,
+                this.guardMask,
+                this.remoteDebug,
+                [this.commandChatMode],
+                [this.fonts, this.fontsError],
+            ] = await Promise.all([
                 invoke(Channel.GetRuntimeInfo),
                 invoke(Channel.GetPlugins),
                 invoke(Channel.GetGuard),
                 invoke(Channel.GetRemoteDebugState),
+                commandChatMode,
                 fonts,
             ]);
             this.loadError = undefined;

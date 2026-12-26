@@ -57,14 +57,13 @@ namespace {
         if (str.empty()) {
             return {};
         }
-        const int needed = WideCharToMultiByte(
-                CP_UTF8, 0, str.data(), static_cast<int>(str.size()), nullptr, 0, nullptr, nullptr);
+        const int needed =
+                WideCharToMultiByte(CP_UTF8, 0, str.data(), static_cast<int>(str.size()), nullptr, 0, nullptr, nullptr);
         if (needed <= 0) {
             return {};
         }
         std::string out(static_cast<std::size_t>(needed), '\0');
-        WideCharToMultiByte(
-                CP_UTF8, 0, str.data(), static_cast<int>(str.size()), out.data(), needed, nullptr, nullptr);
+        WideCharToMultiByte(CP_UTF8, 0, str.data(), static_cast<int>(str.size()), out.data(), needed, nullptr, nullptr);
         return out;
     }
 
@@ -102,7 +101,7 @@ namespace {
             std::lock_guard lock(mMutex);
             if (mSession == nullptr) {
                 const std::wstring ua = Utf8ToWide(DefaultUserAgent());
-                mSession = WinHttpOpen(ua.c_str(), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, nullptr, nullptr, 0);
+                mSession              = WinHttpOpen(ua.c_str(), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, nullptr, nullptr, 0);
                 if (mSession != nullptr) {
                     DWORD maxConns = 16;
                     WinHttpSetOption(mSession, WINHTTP_OPTION_MAX_CONNS_PER_SERVER, &maxConns, sizeof(maxConns));
@@ -283,8 +282,8 @@ auto HttpRequest(const std::string_view url, const HttpRequestOptions& options) 
     if (!hConnect) {
         return Unexpected(MakeError(ErrorCategory::System, CommonErrorCode::OperationFailed, "WinHttpConnect failed"));
     }
-    const DWORD        flags   = parsed->scheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0;
-    const std::wstring wMethod = Utf8ToWide(options.method.empty() ? "GET" : options.method);
+    const DWORD               flags   = parsed->scheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0;
+    const std::wstring        wMethod = Utf8ToWide(options.method.empty() ? "GET" : options.method);
     const ScopedWinHttpHandle hReq(WinHttpOpenRequest(
             hConnect.get(), wMethod.c_str(), parsed->pathAndQuery.c_str(), nullptr, nullptr, nullptr, flags));
     if (!hReq) {
@@ -304,26 +303,26 @@ auto HttpRequest(const std::string_view url, const HttpRequestOptions& options) 
     if (!options.userAgent.empty()) {
         const std::wstring uaLine = Utf8ToWide(std::format("User-Agent: {}\r\n", options.userAgent));
         WinHttpAddRequestHeaders(hReq.get(),
-                                   uaLine.c_str(),
-                                   static_cast<DWORD>(uaLine.size()),
-                                   WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
+                                 uaLine.c_str(),
+                                 static_cast<DWORD>(uaLine.size()),
+                                 WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
     }
     for (const auto& [hk, hv]: options.headers) {
         const std::wstring hLine = Utf8ToWide(std::format("{}: {}\r\n", hk, hv));
         WinHttpAddRequestHeaders(hReq.get(),
-                                   hLine.c_str(),
-                                   static_cast<DWORD>(hLine.size()),
-                                   WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
+                                 hLine.c_str(),
+                                 static_cast<DWORD>(hLine.size()),
+                                 WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
     }
 
     const auto bodyLen = static_cast<DWORD>(options.body.size());
     const auto sent    = WinHttpSendRequest(hReq.get(),
-                                              nullptr,
-                                              0,
-                                              bodyLen > 0 ? const_cast<char*>(options.body.data()) : nullptr,
-                                              bodyLen,
-                                              bodyLen,
-                                              0) &&
+                                            nullptr,
+                                            0,
+                                            bodyLen > 0 ? const_cast<char*>(options.body.data()) : nullptr,
+                                            bodyLen,
+                                            bodyLen,
+                                            0) &&
                          WinHttpReceiveResponse(hReq.get(), nullptr);
     if (!sent) {
         return Unexpected(MakeError(ErrorCategory::System, CommonErrorCode::OperationFailed, "HTTP request failed"));
@@ -332,8 +331,12 @@ auto HttpRequest(const std::string_view url, const HttpRequestOptions& options) 
     HttpResponse response{};
     DWORD        statusCode = 0;
     DWORD        statusSize = sizeof(statusCode);
-    WinHttpQueryHeaders(
-            hReq.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &statusCode, &statusSize, nullptr);
+    WinHttpQueryHeaders(hReq.get(),
+                        WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                        nullptr,
+                        &statusCode,
+                        &statusSize,
+                        nullptr);
     response.statusCode = static_cast<std::int32_t>(statusCode);
     CollectWinHttpResponseHeaders(hReq.get(), response.responseHeaders);
 
@@ -418,8 +421,8 @@ auto HttpRequest(const std::string_view url, const HttpRequestOptions& options) 
     ::curl_easy_cleanup(curl);
 
     if (sink.overflowed) {
-        return Unexpected(
-                MakeError(ErrorCategory::System, CommonErrorCode::OperationFailed, "HTTP response exceeds maximum size"));
+        return Unexpected(MakeError(
+                ErrorCategory::System, CommonErrorCode::OperationFailed, "HTTP response exceeds maximum size"));
     }
     if (rc != CURLE_OK) {
         return Unexpected(MakeError(ErrorCategory::System,
@@ -449,8 +452,9 @@ auto HttpRequestUtf8(const std::string_view                                     
         return Unexpected(std::move(res).error());
     }
     if (res->statusCode < 200 || res->statusCode >= 300) {
-        return Unexpected(MakeError(
-                ErrorCategory::System, CommonErrorCode::OperationFailed, std::format("HTTP status {}", res->statusCode)));
+        return Unexpected(MakeError(ErrorCategory::System,
+                                    CommonErrorCode::OperationFailed,
+                                    std::format("HTTP status {}", res->statusCode)));
     }
     return std::move(res->body);
 }
@@ -480,16 +484,20 @@ auto DownloadHttpToFile(const std::string_view       url,
     }
 
     WinHttpSetTimeouts(hReq.get(), 10000, 15000, static_cast<int>(timeoutMs), static_cast<int>(timeoutMs));
-    if (const BOOL sent =
-                WinHttpSendRequest(hReq.get(), nullptr, 0, nullptr, 0, 0, 0) && ::WinHttpReceiveResponse(hReq.get(), nullptr);
+    if (const BOOL sent = WinHttpSendRequest(hReq.get(), nullptr, 0, nullptr, 0, 0, 0) &&
+                          ::WinHttpReceiveResponse(hReq.get(), nullptr);
         !sent) {
         return Unexpected(MakeError(ErrorCategory::System, CommonErrorCode::OperationFailed, "HTTP request failed"));
     }
 
     DWORD statusCode = 0;
     DWORD statusSize = sizeof(statusCode);
-    WinHttpQueryHeaders(
-            hReq.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &statusCode, &statusSize, nullptr);
+    WinHttpQueryHeaders(hReq.get(),
+                        WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                        nullptr,
+                        &statusCode,
+                        &statusSize,
+                        nullptr);
     if (statusCode < 200 || statusCode >= 300) {
         return Unexpected(MakeError(
                 ErrorCategory::System, CommonErrorCode::OperationFailed, std::format("HTTP status {}", statusCode)));

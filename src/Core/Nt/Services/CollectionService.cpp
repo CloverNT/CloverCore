@@ -1,11 +1,11 @@
-#include <CloverNT/Nt/Services.hpp>
-#include <CloverNT/Core/Nt/Protocol/OidbClient.hpp>
 #include <CloverNT/Core/Nt/Protocol/MediaInspector.hpp>
+#include <CloverNT/Core/Nt/Protocol/OidbClient.hpp>
 #include <CloverNT/Core/Nt/Services/ServiceCommon.hpp>
 #include <CloverNT/Core/Nt/Session/NtEventRouter.hpp>
 #include <CloverNT/Core/Nt/Session/NtKernelDispatcher.hpp>
 #include <CloverNT/Core/Nt/Session/NtSessionBridge.hpp>
 #include <CloverNT/Core/Nt/Store/NtStore.hpp>
+#include <CloverNT/Nt/Services.hpp>
 
 #include <array>
 #include <atomic>
@@ -104,7 +104,7 @@ namespace {
 
     [[nodiscard]] auto ParseCollectionItems(v8::Isolate*                 iso,
                                             const v8::Local<v8::Context> ctx,
-                                            const v8::Local<v8::Value> val) -> std::vector<CollectionItemSummary> {
+                                            const v8::Local<v8::Value>   val) -> std::vector<CollectionItemSummary> {
         std::vector<CloverNT::Nt::CollectionItemSummary> out;
         if (!val->IsObject()) {
             return out;

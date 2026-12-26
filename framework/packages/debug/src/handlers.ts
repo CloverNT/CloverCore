@@ -1,3 +1,5 @@
+import type { CommandOriginInput, MessageSegment } from "../../protocol/src/clovernt.gen";
+import type { CommandConfig } from "../../sdk/src/commands";
 import type { DebugSessionHub } from "./types";
 import type { WsConnection } from "./ws-server";
 import { Buffer } from "node:buffer";
@@ -39,6 +41,7 @@ const CAPABILITIES = [
     "logs",
     "eval",
     "events",
+    "commands",
     "bridge",
     "nt",
     "packet",
@@ -95,6 +98,16 @@ function optionalBoolean(params: Record<string, unknown>, key: string, fallback:
         throw new RpcError(RpcErrorCode.InvalidParams, `'${key}' must be a boolean`);
     }
     return val;
+}
+
+function parseOptionalCommandOrigin(raw: unknown): CommandOriginInput | undefined {
+    if (raw === undefined || raw === null) {
+        return undefined;
+    }
+    if (typeof raw !== "object" || Array.isArray(raw)) {
+        throw new RpcError(RpcErrorCode.InvalidParams, "'origin' must be a JSON object");
+    }
+    return deserializeValue(raw) as CommandOriginInput;
 }
 
 function decodeBytesParam(params: Record<string, unknown>, key: string): Uint8Array {
@@ -558,6 +571,88 @@ export function createMethodHandlers(hub: DebugSessionHub): Map<string, MethodHa
             : [];
         const delivered = cloverGlobal.events.emit(topic, ...rawArgs);
         return { delivered, topic };
+    });
+
+    // --- commands ---
+    const requireCommands = () => {
+        if (!cloverGlobal.commands) {
+            throw new RpcError(RpcErrorCode.Unavailable, "Commands API is not available");
+        }
+        return cloverGlobal.commands;
+    };
+
+    register("commands.list", params => {
+        const commands = requireCommands();
+        const origin = parseOptionalCommandOrigin(params.origin);
+        return commands.list(origin);
+    });
+
+    register("commands.exec", params => {
+        const commands = requireCommands();
+        const rawOrigin = parseOptionalCommandOrigin(params.origin);
+        const origin: CommandOriginInput = {
+            kind: "remoteDebug",
+            ...rawOrigin,
+        };
+        if (Array.isArray(params.segments)) {
+            const segments = params.segments.map(seg => deserializeValue(seg)) as MessageSegment[];
+            return commands.executeSegments(segments, origin);
+        }
+        const line = requireString(params, "line");
+        return commands.execute(line, origin);
+    });
+
+    register("commands.complete", params => {
+        const commands = requireCommands();
+        const line = typeof params.line === "string"
+            ? params.line
+            : "";
+        const cursor = params.cursor === undefined
+            ? undefined
+            : Math.max(0, Math.floor(optionalNumber(params, "cursor", line.length)));
+        const origin = parseOptionalCommandOrigin(params.origin);
+        return commands.complete(line, cursor, origin);
+    });
+
+    register("commands.softEnums", () => {
+        const commands = requireCommands();
+        return commands.listSoftEnums();
+    });
+
+    register("commands.status", () => {
+        const commands = requireCommands();
+        const config = commands.config();
+        return {
+            chatMode: config.chatMode,
+            effectiveChatMode: commands.effectiveChatMode(),
+            chatEnabled: commands.isChatEnabled(),
+            config,
+        };
+    });
+
+    register("commands.setChatMode", params => {
+        const commands = requireCommands();
+        const mode = requireString(params, "chatMode");
+        if (mode !== "auto" && mode !== "off" && mode !== "selfOnly" && mode !== "all") {
+            throw new RpcError(
+                RpcErrorCode.InvalidParams,
+                "'chatMode' must be one of: auto, off, selfOnly, all",
+            );
+        }
+        const persist = optionalBoolean(params, "persist", true);
+        const nextConfig: CommandConfig = {
+            ...commands.config(),
+            chatMode: mode,
+        };
+        commands.setConfig(nextConfig, persist);
+        adapter.onCommandConfigChanged?.();
+        const updated = commands.config();
+        return {
+            chatMode: updated.chatMode,
+            effectiveChatMode: commands.effectiveChatMode(),
+            chatEnabled: commands.isChatEnabled(),
+            config: updated,
+        };
     });
 
     // --- bridge ---

@@ -4,9 +4,9 @@
 
 #include <CloverNT/API/Logger.hpp>
 #include <CloverNT/API/Shim/Shim.hpp>
+#include <CloverNT/Core/Shim/Internal.hpp>
 #include <CloverNT/Core/Utils/CoreLogger.hpp>
 #include <CloverNT/Core/Utils/System.hpp>
-#include <CloverNT/Core/Shim/Internal.hpp>
 
 #include <Mortis/Process.hpp>
 

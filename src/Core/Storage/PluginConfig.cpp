@@ -67,8 +67,8 @@ auto RawPluginConfig::forPlugin(const std::string_view pluginName) -> std::share
 }
 
 void RawPluginConfig::evictForPlugin(const std::string_view pluginName) noexcept {
-    auto&             reg = GetConfigRegistry();
-    const std::string logical{Plugin::Detail::LogicalNameOf(pluginName)};
+    auto&                            reg = GetConfigRegistry();
+    const std::string                logical{Plugin::Detail::LogicalNameOf(pluginName)};
     std::shared_ptr<RawPluginConfig> evicted;
     {
         std::lock_guard lock(reg.mutex);
@@ -81,7 +81,7 @@ void RawPluginConfig::evictForPlugin(const std::string_view pluginName) noexcept
 }
 
 void RawPluginConfig::clearAll() noexcept {
-    auto& reg = GetConfigRegistry();
+    auto&                                                                reg = GetConfigRegistry();
     std::map<std::string, std::shared_ptr<RawPluginConfig>, std::less<>> doomed;
     {
         std::lock_guard lock(reg.mutex);

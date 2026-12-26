@@ -98,9 +98,9 @@ bool BridgeRuntime::postToWorkerPool(std::function<void()> task) {
     return mWorkerPool.post(std::move(task));
 }
 
-auto BridgeRuntime::exposeValue(const std::string_view                 callerOwnerKey,
-                                const std::string_view                 name,
-                                Reflect::BridgeValue                   value,
+auto BridgeRuntime::exposeValue(const std::string_view       callerOwnerKey,
+                                const std::string_view       name,
+                                Reflect::BridgeValue         value,
                                 const Bridge::ExposeOptions& options) -> Expected<void> {
     return mValueStore.expose(callerOwnerKey, name, std::move(value), options);
 }
@@ -121,10 +121,9 @@ auto BridgeRuntime::getValue(const std::string_view callerOwnerKey,
     return mValueStore.get(callerOwnerKey, targetPlugin, name);
 }
 
-auto BridgeRuntime::registerRpc(const std::string_view                   callerOwnerKey,
-                                const std::string_view                   name,
-                                Bridge::Detail::RpcEndpointPtr endpoint)
-        -> Expected<Bridge::BridgeHandleId> {
+auto BridgeRuntime::registerRpc(const std::string_view         callerOwnerKey,
+                                const std::string_view         name,
+                                Bridge::Detail::RpcEndpointPtr endpoint) -> Expected<Bridge::BridgeHandleId> {
     return mRpcRouter.registerRpc(callerOwnerKey, name, std::move(endpoint));
 }
 
@@ -139,8 +138,7 @@ bool BridgeRuntime::unregisterRpcByName(const std::string_view callerOwnerKey, c
 auto BridgeRuntime::lookupRpcSchema(const std::string_view callerOwnerKey,
                                     const std::string_view targetPlugin,
                                     const std::string_view name,
-                                    bool* const            outNeedsSnapshot) const
-        -> std::optional<Reflect::CallableSchema> {
+                                    bool* const outNeedsSnapshot) const -> std::optional<Reflect::CallableSchema> {
     return mRpcRouter.lookupSchema(callerOwnerKey, targetPlugin, name, outNeedsSnapshot);
 }
 
@@ -155,7 +153,7 @@ auto BridgeRuntime::callRpcSync(const std::string_view                      call
                                 const std::string_view                      targetPlugin,
                                 const std::string_view                      name,
                                 const std::span<const Reflect::BridgeValue> args,
-                                Reflect::BorrowLease* const                 activeLease) -> Expected<Reflect::BridgeValue> {
+                                Reflect::BorrowLease* const activeLease) -> Expected<Reflect::BridgeValue> {
     return mRpcRouter.callSync(callerOwnerKey, targetPlugin, name, args, activeLease);
 }
 
@@ -180,8 +178,8 @@ auto BridgeRuntime::callRpcWireAsync(const std::string_view              callerO
     return mRpcRouter.callWireAsync(callerOwnerKey, targetPlugin, name, requestFrame);
 }
 
-auto BridgeRuntime::createStream(const std::string_view                 callerOwnerKey,
-                                 const std::string_view                 name,
+auto BridgeRuntime::createStream(const std::string_view       callerOwnerKey,
+                                 const std::string_view       name,
                                  const Bridge::StreamOptions& options)
         -> Expected<Bridge::Detail::StreamChannelBackendPtr> {
     return mStreamHub.createStream(callerOwnerKey, name, options);
@@ -189,8 +187,7 @@ auto BridgeRuntime::createStream(const std::string_view                 callerOw
 
 auto BridgeRuntime::openStream(const std::string_view callerOwnerKey,
                                const std::string_view targetPlugin,
-                               const std::string_view name) const
-        -> Expected<Bridge::Detail::StreamChannelBackendPtr> {
+                               const std::string_view name) const -> Expected<Bridge::Detail::StreamChannelBackendPtr> {
     return mStreamHub.openStream(callerOwnerKey, targetPlugin, name);
 }
 
@@ -198,9 +195,9 @@ bool BridgeRuntime::closeStreamByName(const std::string_view callerOwnerKey, con
     return mStreamHub.closeStreamByName(callerOwnerKey, name);
 }
 
-auto BridgeRuntime::subscribeStream(const std::string_view                        callerOwnerKey,
-                                    const std::string_view                        targetPlugin,
-                                    const std::string_view                        name,
+auto BridgeRuntime::subscribeStream(const std::string_view              callerOwnerKey,
+                                    const std::string_view              targetPlugin,
+                                    const std::string_view              name,
                                     Bridge::Detail::StreamSubscriberPtr subscriber)
         -> Expected<Bridge::BridgeHandleId> {
     return mStreamHub.subscribeStream(callerOwnerKey, targetPlugin, name, std::move(subscriber));
@@ -210,12 +207,11 @@ bool BridgeRuntime::unsubscribeStream(const Bridge::BridgeHandleId id) noexcept 
     return mStreamHub.unsubscribeStream(id);
 }
 
-auto BridgeRuntime::openSharedMemory(const std::string_view                       callerOwnerKey,
-                                     const std::string_view                       targetPlugin,
-                                     const std::string_view                       name,
-                                     const std::size_t                            byteLength,
-                                     const Bridge::SharedMemoryOptions& options)
-        -> Expected<Reflect::ByteBuffer> {
+auto BridgeRuntime::openSharedMemory(const std::string_view             callerOwnerKey,
+                                     const std::string_view             targetPlugin,
+                                     const std::string_view             name,
+                                     const std::size_t                  byteLength,
+                                     const Bridge::SharedMemoryOptions& options) -> Expected<Reflect::ByteBuffer> {
     return mSharedMemory.open(callerOwnerKey, targetPlugin, name, byteLength, options);
 }
 

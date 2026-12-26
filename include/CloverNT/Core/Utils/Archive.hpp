@@ -23,18 +23,15 @@ using ArchiveEntryMap = std::map<std::string, std::vector<std::uint8_t>>;
         -> std::span<const std::uint8_t>;
 
 [[nodiscard]] auto ParseZipEntries(std::span<const std::uint8_t> raw,
-                                   std::size_t                   maxEntries    = kDefaultMaxArchiveEntries,
-                                   std::size_t                   maxTotalBytes = kDefaultMaxArchiveTotalBytes)
-        -> ArchiveEntryMap;
+                                   std::size_t                   maxEntries = kDefaultMaxArchiveEntries,
+                                   std::size_t maxTotalBytes = kDefaultMaxArchiveTotalBytes) -> ArchiveEntryMap;
 
 [[nodiscard]] auto ParseTarEntries(std::span<const std::uint8_t> raw,
-                                   std::size_t                   maxEntries    = kDefaultMaxArchiveEntries,
-                                   std::size_t                   maxTotalBytes = kDefaultMaxArchiveTotalBytes)
-        -> ArchiveEntryMap;
+                                   std::size_t                   maxEntries = kDefaultMaxArchiveEntries,
+                                   std::size_t maxTotalBytes = kDefaultMaxArchiveTotalBytes) -> ArchiveEntryMap;
 
 [[nodiscard]] auto ParseArchiveEntries(std::span<const std::uint8_t> raw,
-                                       std::size_t                   maxEntries    = kDefaultMaxArchiveEntries,
-                                       std::size_t                   maxTotalBytes = kDefaultMaxArchiveTotalBytes)
-        -> ArchiveEntryMap;
+                                       std::size_t                   maxEntries = kDefaultMaxArchiveEntries,
+                                       std::size_t maxTotalBytes = kDefaultMaxArchiveTotalBytes) -> ArchiveEntryMap;
 
 } // namespace CloverNT::Core::Utils
