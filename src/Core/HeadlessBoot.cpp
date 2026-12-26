@@ -4,6 +4,7 @@
 #include <CloverNT/API/Macros.hpp>
 #include <CloverNT/API/Utils/System.hpp>
 #include <CloverNT/Core/Bootstrap.hpp>
+#include <CloverNT/Core/HeadlessConsoleBridge.hpp>
 #include <CloverNT/Core/JsHost/Lifecycle.hpp>
 #include <CloverNT/Core/Platform/NodeEnvironment.hpp>
 #include <CloverNT/Core/Plugin/PluginRuntime.hpp>
@@ -118,6 +119,7 @@ CLOVERCORE_HEADLESS_EXPORT std::int32_t CloverNT_KERNEL_CALL CloverCoreAttachNod
             std::lock_guard lock(CloverNT::Core::Headless::gBootMutex);
             CloverNT::Core::Headless::gNodeAttached = true;
         }
+        CloverNT::Core::HeadlessConsoleBridge::Attach();
         return 1;
     } catch (const std::exception& ex) {
         CloverNT::Core::Headless::GetLogger().error("CloverCoreAttachNode faulted: {}", ex.what());
@@ -160,6 +162,7 @@ CLOVERCORE_HEADLESS_EXPORT void CloverNT_KERNEL_CALL CloverCoreDetachNode(void) 
             CloverNT::Core::Headless::gNodeAttached = false;
         }
 
+        CloverNT::Core::HeadlessConsoleBridge::Detach();
         CloverNT::Core::Nt::StopHeadlessSession();
         CloverNT::Core::Bootstrap::StopNodeBridge();
         CloverNT::Core::JsHost::CloverContext::setShuttingDown(true);

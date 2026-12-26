@@ -770,7 +770,7 @@ void RunCommandRuntimeSuite() {
                                  .param<std::int32_t>("num")
                                  .execute([](CommandContext& ctx, const std::int32_t n) { ctx.output().info("{}", n); })
                                  .scoped();
-        CHECK(silentCmd.handle().meta()->replyOnError == std::optional<bool>{false});
+        CHECK(silentCmd.handle().meta()->replyOnError == std::optional{false});
 
         sentMessages.clear();
         Event::MessageEvent badSilent = chatMsg;
@@ -855,6 +855,58 @@ void RunCommandRuntimeSuite() {
         CHECK(fetchedQuotedText == "quoted body");
         CHECK(sentReactions.size() == 1u && sentReactions[0].first == "resolved_by_seq_7777" &&
               sentReactions[0].second == "128077");
+
+        auto sysPlugins = CommandRegistry::command("plugins", "Manage plugins", "CloverCore")
+                                  .scopes(CommandScope::System)
+                                  .role(CommandRole::System)
+                                  .scoped();
+        sysPlugins.handle()
+                .subcommand("reload", "Reload plugin")
+                .overload()
+                .param<SoftEnum<"test:plugins">>("name")
+                .flag("force", 'f', "Force reload")
+                .execute([](CommandContext& ctx, const SoftEnum<"test:plugins">& name) {
+                    ctx.output().success("reloaded {}", name.value);
+                });
+        (void) CommandRegistry::registerSoftEnum("test:plugins", {"AlphaBot", "BetaMod"}, "CloverCore");
+
+        auto sysOk = CommandRegistry::execute("plugins reload AlphaBot", CommandOrigin::Console()).get();
+        CHECK(sysOk.has_value() && sysOk->ok());
+        CHECK(sysOk->plainText == "reloaded AlphaBot");
+
+        auto sysGroup = CommandRegistry::execute("plugins reload AlphaBot", CommandOrigin::Group(100, 200)).get();
+        CHECK(sysGroup.has_value() && sysGroup->status == CommandStatus::ScopeMismatch);
+
+        auto helpConsole = CommandRegistry::execute("help", CommandOrigin::Console()).get();
+        CHECK(helpConsole.has_value() && helpConsole->ok());
+        CHECK(helpConsole->plainText.find("  plugins - Manage plugins") != std::string::npos);
+
+        const auto a1 = CommandRegistry::analyzeLine("plug", 4u, CommandOrigin::Console());
+        CHECK(a1.spans.size() == 1u && a1.spans[0].kind == CommandHighlightKind::InvalidCommand);
+        CHECK(a1.ghostHint == "ins" && a1.ghostAcceptsOnRight);
+
+        const auto a2 = CommandRegistry::analyzeLine("plugins ", 8u, CommandOrigin::Console());
+        CHECK(a2.spans.size() == 1u && a2.spans[0].kind == CommandHighlightKind::ValidCommand);
+        CHECK(a2.ghostHint == "<reload>" && !a2.ghostAcceptsOnRight);
+
+        const auto a3 = CommandRegistry::analyzeLine("plugins reload --force AlphaBot", 31u, CommandOrigin::Console());
+        CHECK(a3.spans.size() == 4u);
+        CHECK(a3.spans[0].kind == CommandHighlightKind::ValidCommand);
+        CHECK(a3.spans[1].kind == CommandHighlightKind::Subcommand);
+        CHECK(a3.spans[2].kind == CommandHighlightKind::Flag);
+        CHECK(a3.spans[3].kind == CommandHighlightKind::Enum);
+
+        const auto a4 = CommandRegistry::analyzeLine("plugins reload \"unterminated", 28u, CommandOrigin::Console());
+        CHECK(a4.spans.size() == 3u && a4.spans[2].kind == CommandHighlightKind::Error);
+
+        const auto a5 =
+                CommandRegistry::analyzeLine("/group mute @12345 10m", 22u, CommandOrigin::Group(100, 200, "admin"));
+        CHECK(a5.spans.size() == 4u);
+        CHECK(a5.spans[0].kind == CommandHighlightKind::ValidCommand);
+        CHECK(a5.spans[1].kind == CommandHighlightKind::Subcommand);
+        CHECK(a5.spans[2].kind == CommandHighlightKind::Mention);
+        CHECK(a5.spans[3].kind == CommandHighlightKind::Duration);
+        CHECK(!a5.ghostHint.empty() && !a5.ghostAcceptsOnRight);
     }
 
     CHECK(!CommandRegistry::find("appid").has_value());

@@ -24,6 +24,9 @@ namespace {
         if (!origin.prefix.empty()) {
             return origin.prefix;
         }
+        if (origin.kind == Command::CommandOriginKind::Console) {
+            return {};
+        }
         return cfg.prefixes.empty() ? "/" : cfg.prefixes.front();
     }
 

@@ -29,16 +29,18 @@
 
 namespace CloverNT::Core::Subsystems {
 
+// ReSharper disable CppRedundantQualifier
 class CommandRuntime final : public ISubsystem {
 public:
-    using ChatSenderFn     = std::function<Async::Future<Nt::SendMessageResult>(Nt::Peer, Nt::SendableMessage)>;
-    using ForwardSenderFn  = std::function<Async::Future<Nt::SendMessageResult>(
-            Nt::Peer, std::vector<Nt::ForwardNode>, std::string, std::string, std::string)>;
-    using ReactionSenderFn = std::function<Async::Future<>(Nt::Peer, std::string, std::string, bool)>;
-    using QuotedMessageFetcherFn =
-            std::function<Async::Future<std::optional<Nt::MessageRecord>>(Nt::Peer, std::string)>;
-    using QuotedMessageBySeqFetcherFn =
-            std::function<Async::Future<std::optional<Nt::MessageRecord>>(Nt::Peer, std::int64_t)>;
+    using ChatSenderFn           = std::function<Async::Future<::CloverNT::Nt::SendMessageResult>(
+            ::CloverNT::Nt::Peer, ::CloverNT::Nt::SendableMessage)>;
+    using ForwardSenderFn        = std::function<Async::Future<::CloverNT::Nt::SendMessageResult>(
+            ::CloverNT::Nt::Peer, std::vector<::CloverNT::Nt::ForwardNode>, std::string, std::string, std::string)>;
+    using ReactionSenderFn       = std::function<Async::Future<>(::CloverNT::Nt::Peer, std::string, std::string, bool)>;
+    using QuotedMessageFetcherFn = std::function<Async::Future<std::optional<::CloverNT::Nt::MessageRecord>>(
+            ::CloverNT::Nt::Peer, std::string)>;
+    using QuotedMessageBySeqFetcherFn = std::function<Async::Future<std::optional<::CloverNT::Nt::MessageRecord>>(
+            ::CloverNT::Nt::Peer, std::int64_t)>;
 
     struct CommandNode;
 
@@ -98,7 +100,7 @@ public:
     [[nodiscard]] auto removeSoftEnumValues(std::string_view name, std::span<const std::string> values)
             -> Expected<void>;
     [[nodiscard]] auto getSoftEnumValues(std::string_view name) const -> std::vector<std::string>;
-    [[nodiscard]] auto listSoftEnums() const -> Utils::StringMap<std::vector<std::string>>;
+    [[nodiscard]] auto listSoftEnums() const -> ::CloverNT::Utils::StringMap<std::vector<std::string>>;
 
     [[nodiscard]] auto addMiddleware(std::int32_t                 priority,
                                      Command::CommandMiddlewareFn middleware,
@@ -112,7 +114,7 @@ public:
 
     [[nodiscard]] auto execute(std::string_view line, Command::CommandOrigin origin)
             -> Async::Future<Command::CommandExecutionResult>;
-    [[nodiscard]] auto executeSegments(std::span<const Nt::MessageSegment> segments,
+    [[nodiscard]] auto executeSegments(std::span<const ::CloverNT::Nt::MessageSegment> segments,
                                        Command::CommandOrigin origin) -> Async::Future<Command::CommandExecutionResult>;
     [[nodiscard]] auto handleChatMessage(const Event::MessageEvent& msg, bool isSelf)
             -> Async::Future<Command::CommandExecutionResult>;
@@ -120,6 +122,10 @@ public:
     [[nodiscard]] auto complete(std::string_view              line,
                                 std::optional<std::size_t>    cursor,
                                 const Command::CommandOrigin& origin) const -> std::vector<Command::CommandCompletion>;
+
+    [[nodiscard]] auto analyzeLine(std::string_view              line,
+                                   std::optional<std::size_t>    cursor,
+                                   const Command::CommandOrigin& origin) const -> Command::CommandLineAnalysis;
 
     [[nodiscard]] auto list(const std::optional<Command::CommandOrigin>& filterForOrigin) const
             -> std::vector<Command::CommandMeta>;
@@ -156,7 +162,7 @@ private:
         Command::CommandHandleId                            id{Command::kInvalidCommandHandleId};
         std::int32_t                                        priority{0};
         std::string                                         ownerKey;
-        std::shared_ptr<Plugin::PluginActivity> activity;
+        std::shared_ptr<::CloverNT::Plugin::PluginActivity> activity;
         Command::CommandMiddlewareFn                        fn;
     };
 
@@ -164,7 +170,7 @@ private:
         Command::CommandHandleId                            id{Command::kInvalidCommandHandleId};
         std::int32_t                                        priority{0};
         std::string                                         ownerKey;
-        std::shared_ptr<Plugin::PluginActivity> activity;
+        std::shared_ptr<::CloverNT::Plugin::PluginActivity> activity;
         Command::CommandPermissionResolverFn                fn;
     };
 
@@ -201,7 +207,7 @@ private:
                                          bool                          runGuards,
                                          Command::CommandStatus*       outFailureStatus = nullptr,
                                          std::string*                  outReason        = nullptr) const;
-    [[nodiscard]] auto resolveChatTrigger(std::span<const Nt::MessageSegment> segments,
+    [[nodiscard]] auto resolveChatTrigger(std::span<const ::CloverNT::Nt::MessageSegment> segments,
                                           const Command::CommandOrigin&                   origin,
                                           const Command::CommandConfig&                   cfg,
                                           bool requirePrefix) const -> Expected<ResolvedTrigger>;
@@ -213,21 +219,21 @@ private:
                                         bool matchedGlobalPrefix) -> Async::Future<Command::CommandExecutionResult>;
 
     [[nodiscard]] auto sendChatReply(Command::CommandOrigin          origin,
-                                     Nt::SendableMessage content,
+                                     ::CloverNT::Nt::SendableMessage content,
                                      std::optional<bool>             quoteOverride)
-            -> Async::Future<Nt::SendMessageResult>;
+            -> Async::Future<::CloverNT::Nt::SendMessageResult>;
 
     [[nodiscard]] auto sendForwardReply(Command::CommandOrigin                   origin,
-                                        std::vector<Nt::ForwardNode> nodes,
+                                        std::vector<::CloverNT::Nt::ForwardNode> nodes,
                                         std::string                              prompt,
                                         std::string                              summary,
-                                        std::string source) -> Async::Future<Nt::SendMessageResult>;
+                                        std::string source) -> Async::Future<::CloverNT::Nt::SendMessageResult>;
 
     [[nodiscard]] auto sendReaction(Command::CommandOrigin origin, std::string emojiId, bool preferQuote, bool set)
             -> Async::Future<>;
 
     [[nodiscard]] auto fetchQuotedForOrigin(Command::CommandOrigin origin)
-            -> Async::Future<std::optional<Nt::MessageRecord>>;
+            -> Async::Future<std::optional<::CloverNT::Nt::MessageRecord>>;
 
     void emitCommandExecutedEvent(const Command::CommandOrigin&          origin,
                                   const Command::CommandExecutionResult& result) const;
@@ -236,7 +242,7 @@ private:
     std::atomic<Command::CommandHandleId>                                      mNextId{1};
     std::unordered_map<Command::CommandHandleId, std::shared_ptr<CommandNode>> mNodesById;
     std::vector<std::shared_ptr<CommandNode>>                                  mRootCommands;
-    Utils::StringMap<SoftEnumEntry>                                mSoftEnums;
+    ::CloverNT::Utils::StringMap<SoftEnumEntry>                                mSoftEnums;
     std::vector<MiddlewareEntry>                                               mMiddlewares;
     std::vector<PermissionResolverEntry>                                       mPermissionResolvers;
 

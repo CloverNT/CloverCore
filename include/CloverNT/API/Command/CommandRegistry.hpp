@@ -77,6 +77,11 @@ public:
                                        const CommandOrigin&       origin = CommandOrigin::Console())
             -> std::vector<CommandCompletion>;
 
+    [[nodiscard]] static auto analyzeLine(std::string_view           line,
+                                          std::optional<std::size_t> cursor = std::nullopt,
+                                          const CommandOrigin&       origin = CommandOrigin::Console())
+            -> CommandLineAnalysis;
+
     [[nodiscard]] static auto list(const std::optional<CommandOrigin>& filterForOrigin = std::nullopt)
             -> std::vector<CommandMeta>;
 

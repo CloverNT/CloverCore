@@ -240,6 +240,7 @@ if (CLOVER_RUNTIME_MODE STREQUAL "desktop")
 else ()
     list(APPEND _clover_mode_host_sources
             Core/HeadlessBoot.cpp
+            Core/HeadlessConsoleBridge.cpp
             Core/JsHost/HeadlessNodeHost.cpp
     )
 endif ()

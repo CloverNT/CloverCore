@@ -865,6 +865,32 @@ struct CommandCompletion {
     std::string kind; // "command" | "subcommand" | "enum" | "softEnum" | "flag"
 };
 
+enum class CommandHighlightKind : std::uint8_t {
+    Default        = 0,
+    ValidCommand   = 1,
+    InvalidCommand = 2,
+    Subcommand     = 3,
+    Flag           = 4,
+    String         = 5,
+    Number         = 6,
+    Duration       = 7,
+    Enum           = 8,
+    Mention        = 9,
+    Error          = 10,
+};
+
+struct CommandHighlightSpan {
+    std::size_t          startByte{};
+    std::size_t          lengthBytes{};
+    CommandHighlightKind kind{CommandHighlightKind::Default};
+};
+
+struct CommandLineAnalysis {
+    std::vector<CommandHighlightSpan> spans;
+    std::string                       ghostHint;
+    bool                              ghostAcceptsOnRight{false};
+};
+
 struct CommandErrorReplyConfig {
     bool parseError{true};
     bool permissionDenied{true};

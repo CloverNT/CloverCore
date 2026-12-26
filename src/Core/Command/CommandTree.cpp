@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <any>
+#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -1084,6 +1085,531 @@ auto CommandRuntime::complete(const std::string_view           line,
     return results;
 }
 
+auto CommandRuntime::analyzeLine(const std::string_view           line,
+                                 const std::optional<std::size_t> cursor,
+                                 const Command::CommandOrigin&    origin) const -> Command::CommandLineAnalysis {
+    Command::CommandLineAnalysis analysis;
+    if (line.empty()) {
+        return analysis;
+    }
+
+    const std::size_t effectiveCursor = cursor.has_value() ? (std::min) (*cursor, line.size()) : line.size();
+
+    Command::CommandConfig                     cfg;
+    std::vector<std::shared_ptr<CommandNode>>  roots;
+    Utils::StringMap<std::vector<std::string>> softEnums;
+    {
+        std::shared_lock lock(mMutex);
+        cfg   = mConfig;
+        roots = mRootCommands;
+        for (const auto& [k, e]: mSoftEnums) {
+            softEnums.emplace(k, e.values);
+        }
+    }
+
+    struct RawLexToken {
+        std::size_t start{};
+        std::size_t length{};
+        std::string text;
+        bool        quoted{false};
+        bool        unterminatedQuote{false};
+    };
+
+    std::vector<RawLexToken> tokens;
+    {
+        std::size_t i = 0;
+        while (i < line.size()) {
+            if (const auto ws = CommandInternal::MatchWhitespaceLen(line, i); ws > 0) {
+                i += ws;
+                continue;
+            }
+            const std::size_t startPos = i;
+            std::string       buf;
+            bool              quoted       = false;
+            bool              unterminated = false;
+            if (line[i] == '"' || line[i] == '\'') {
+                quoted            = true;
+                const char qch    = line[i++];
+                bool       closed = false;
+                while (i < line.size()) {
+                    const char ch = line[i];
+                    if (ch == '\\' && i + 1u < line.size()) {
+                        buf.push_back(line[i + 1u]);
+                        i += 2u;
+                        continue;
+                    }
+                    if (ch == qch) {
+                        ++i;
+                        closed = true;
+                        break;
+                    }
+                    buf.push_back(ch);
+                    ++i;
+                }
+                unterminated = !closed;
+            } else {
+                while (i < line.size() && CommandInternal::MatchWhitespaceLen(line, i) == 0u) {
+                    if (line[i] == '\\' && i + 1u < line.size()) {
+                        buf.push_back(line[i + 1u]);
+                        i += 2u;
+                        continue;
+                    }
+                    buf.push_back(line[i]);
+                    ++i;
+                }
+            }
+            tokens.push_back(RawLexToken{
+                    .start             = startPos,
+                    .length            = i - startPos,
+                    .text              = std::move(buf),
+                    .quoted            = quoted,
+                    .unterminatedQuote = unterminated,
+            });
+        }
+    }
+
+    if (tokens.empty()) {
+        return analysis;
+    }
+
+    const bool trailingSpace = CommandInternal::HasTrailingWhitespace(line);
+
+    auto startsWithMatch = [&](const std::string_view cand, const std::string_view needle) {
+        if (needle.empty()) {
+            return true;
+        }
+        if (cfg.caseSensitive) {
+            return cand.starts_with(needle);
+        }
+        return Utils::AsciiLower(cand).starts_with(Utils::AsciiLower(needle));
+    };
+
+    // Strip optional leading prefix from tokens[0].
+    std::vector<std::string> sortedPrefixes = cfg.prefixes;
+    for (const auto& root: roots) {
+        if (root && root->prefixMode == Command::CommandPrefixMode::Custom) {
+            for (const auto& cp: root->customPrefixes) {
+                if (!cp.empty()) {
+                    sortedPrefixes.push_back(cp);
+                }
+            }
+        }
+    }
+    std::ranges::sort(sortedPrefixes, [](const std::string& a, const std::string& b) { return a.size() > b.size(); });
+
+    std::string_view cmdWord = tokens[0].text;
+    for (const auto& p: sortedPrefixes) {
+        if (!p.empty() && cmdWord.starts_with(p)) {
+            cmdWord.remove_prefix(p.size());
+            break;
+        }
+    }
+
+    std::shared_ptr<CommandNode> current;
+    if (!cmdWord.empty()) {
+        const bool hasColon = cmdWord.find(':') != std::string_view::npos;
+        for (const auto& root: roots) {
+            if (!root) {
+                continue;
+            }
+            bool match = false;
+            if (hasColon) {
+                match = CommandInternal::NamesEqual(root->qualifiedName, cmdWord, cfg.caseSensitive);
+            } else {
+                match = CommandInternal::NamesEqual(root->name, cmdWord, cfg.caseSensitive);
+                if (!match) {
+                    for (const auto& al: root->aliases) {
+                        if (CommandInternal::NamesEqual(al, cmdWord, cfg.caseSensitive)) {
+                            match = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (match && checkOriginAccess(*root, origin, cfg, true, false)) {
+                if (!current || root->priority > current->priority) {
+                    current = root;
+                }
+            }
+        }
+    }
+
+    analysis.spans.push_back(Command::CommandHighlightSpan{
+            .startByte   = tokens[0].start,
+            .lengthBytes = tokens[0].length,
+            .kind        = current ? Command::CommandHighlightKind::ValidCommand
+                                   : Command::CommandHighlightKind::InvalidCommand,
+    });
+
+    std::size_t pos = 1u;
+    while (pos < tokens.size() && current) {
+        std::shared_ptr<CommandNode> nextSub;
+        for (const auto& sub: current->subcommands) {
+            if (!sub || !checkOriginAccess(*sub, origin, cfg, true, false)) {
+                continue;
+            }
+            bool match = CommandInternal::NamesEqual(sub->name, tokens[pos].text, cfg.caseSensitive);
+            if (!match) {
+                for (const auto& al: sub->aliases) {
+                    if (CommandInternal::NamesEqual(al, tokens[pos].text, cfg.caseSensitive)) {
+                        match = true;
+                        break;
+                    }
+                }
+            }
+            if (match) {
+                nextSub = sub;
+                break;
+            }
+        }
+        if (!nextSub) {
+            break;
+        }
+        analysis.spans.push_back(Command::CommandHighlightSpan{
+                .startByte   = tokens[pos].start,
+                .lengthBytes = tokens[pos].length,
+                .kind        = Command::CommandHighlightKind::Subcommand,
+        });
+        current = std::move(nextSub);
+        ++pos;
+    }
+
+    auto isIntText = [](const std::string_view sv) noexcept -> bool {
+        if (sv.empty()) {
+            return false;
+        }
+        std::int64_t val     = 0;
+        const auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), val);
+        return ec == std::errc{} && ptr == sv.data() + sv.size();
+    };
+
+    auto isNumberText = [](const std::string_view sv) noexcept -> bool {
+        if (sv.empty()) {
+            return false;
+        }
+        std::size_t idx      = (sv[0] == '+' || sv[0] == '-') ? 1u : 0u;
+        bool        sawDigit = false;
+        bool        sawDot   = false;
+        for (; idx < sv.size(); ++idx) {
+            if (sv[idx] >= '0' && sv[idx] <= '9') {
+                sawDigit = true;
+            } else if (sv[idx] == '.' && !sawDot) {
+                sawDot = true;
+            } else {
+                return false;
+            }
+        }
+        return sawDigit;
+    };
+
+    auto classifyValueForKind = [&](const RawLexToken&              tok,
+                                    const Command::CommandParamKind kind,
+                                    const std::vector<std::string>& enumValues,
+                                    const std::string_view          softEnumName,
+                                    const bool                      typingThis) -> Command::CommandHighlightKind {
+        if (tok.unterminatedQuote) {
+            return Command::CommandHighlightKind::Error;
+        }
+        switch (kind) {
+        case Command::CommandParamKind::Int32:
+        case Command::CommandParamKind::Int64:
+            if (isIntText(tok.text) || (typingThis && (tok.text == "-" || tok.text == "+"))) {
+                return Command::CommandHighlightKind::Number;
+            }
+            return Command::CommandHighlightKind::Error;
+        case Command::CommandParamKind::Number:
+            if (isNumberText(tok.text) || (typingThis && (tok.text == "-" || tok.text == "+" || tok.text == "."))) {
+                return Command::CommandHighlightKind::Number;
+            }
+            return Command::CommandHighlightKind::Error;
+        case Command::CommandParamKind::Duration:
+            if (Command::ParseDurationString(tok.text).has_value()) {
+                return Command::CommandHighlightKind::Duration;
+            }
+            return typingThis ? Command::CommandHighlightKind::Duration : Command::CommandHighlightKind::Error;
+        case Command::CommandParamKind::Bool:
+            if (Command::ParseBoolString(tok.text).has_value()) {
+                return Command::CommandHighlightKind::Enum;
+            }
+            if (typingThis && (startsWithMatch("true", tok.text) || startsWithMatch("false", tok.text))) {
+                return Command::CommandHighlightKind::Enum;
+            }
+            return Command::CommandHighlightKind::Error;
+        case Command::CommandParamKind::Enum:
+            for (const auto& ev: enumValues) {
+                if (CommandInternal::NamesEqual(ev, tok.text, cfg.caseSensitive)) {
+                    return Command::CommandHighlightKind::Enum;
+                }
+            }
+            if (typingThis) {
+                for (const auto& ev: enumValues) {
+                    if (startsWithMatch(ev, tok.text)) {
+                        return Command::CommandHighlightKind::Enum;
+                    }
+                }
+            }
+            return Command::CommandHighlightKind::Error;
+        case Command::CommandParamKind::SoftEnum:
+            if (const auto seIt = softEnums.find(softEnumName); seIt != softEnums.end()) {
+                for (const auto& sv: seIt->second) {
+                    if (CommandInternal::NamesEqual(sv, tok.text, cfg.caseSensitive) ||
+                        (typingThis && startsWithMatch(sv, tok.text))) {
+                        return Command::CommandHighlightKind::Enum;
+                    }
+                }
+            }
+            return tok.quoted ? Command::CommandHighlightKind::String : Command::CommandHighlightKind::Default;
+        case Command::CommandParamKind::UserTarget:
+            if (tok.text.starts_with("@")) {
+                return Command::CommandHighlightKind::Mention;
+            }
+            if (isIntText(tok.text)) {
+                return Command::CommandHighlightKind::Number;
+            }
+            return Command::CommandHighlightKind::Default;
+        case Command::CommandParamKind::String:
+        case Command::CommandParamKind::GreedyText:
+        case Command::CommandParamKind::RawSegments:
+        case Command::CommandParamKind::ImageArg:
+        case Command::CommandParamKind::Custom:
+        default:
+            return tok.quoted ? Command::CommandHighlightKind::String : Command::CommandHighlightKind::Default;
+        }
+    };
+
+    std::size_t positionalCount = 0u;
+    bool        stopFlags       = false;
+    bool        anyFlagsDefined = false;
+    if (current) {
+        for (const auto& ov: current->overloads) {
+            if (!ov.flags.empty()) {
+                anyFlagsDefined = true;
+                break;
+            }
+        }
+    }
+
+    auto findFlagSchema = [&](const std::string_view rawTok) -> const Command::CommandFlagSchema* {
+        if (!current) {
+            return nullptr;
+        }
+        if (rawTok.starts_with("--") && rawTok.size() > 2u) {
+            const auto             body = rawTok.substr(2u);
+            const auto             eq   = body.find('=');
+            const std::string_view name = eq == std::string_view::npos ? body : body.substr(0u, eq);
+            for (const auto& ov: current->overloads) {
+                for (const auto& f: ov.flags) {
+                    if (f.name == name) {
+                        return &f;
+                    }
+                }
+            }
+        } else if (rawTok.size() == 2u && rawTok[0] == '-' && rawTok[1] != '-') {
+            for (const auto& ov: current->overloads) {
+                for (const auto& f: ov.flags) {
+                    if (f.shortName == rawTok[1]) {
+                        return &f;
+                    }
+                }
+            }
+        }
+        return nullptr;
+    };
+
+    auto hasFlagPrefix = [&](const std::string_view rawTok) -> bool {
+        if (!current) {
+            return false;
+        }
+        for (const auto& ov: current->overloads) {
+            for (const auto& f: ov.flags) {
+                if (startsWithMatch("--" + f.name, rawTok)) {
+                    return true;
+                }
+                if (f.shortName != '\0') {
+                    std::string s = "-";
+                    s.push_back(f.shortName);
+                    if (startsWithMatch(s, rawTok)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    };
+
+    bool inGreedy = false;
+    for (std::size_t k = pos; k < tokens.size(); ++k) {
+        const auto& tok        = tokens[k];
+        const bool  typingThis = (k + 1u == tokens.size()) && !trailingSpace && effectiveCursor >= tok.start &&
+                                 effectiveCursor <= tok.start + tok.length;
+
+        if (tok.unterminatedQuote) {
+            analysis.spans.push_back({tok.start, tok.length, Command::CommandHighlightKind::Error});
+            continue;
+        }
+
+        if (!current) {
+            analysis.spans.push_back(
+                    {tok.start,
+                     tok.length,
+                     tok.quoted ? Command::CommandHighlightKind::String : Command::CommandHighlightKind::Default});
+            continue;
+        }
+
+        if (!stopFlags && !inGreedy && !tok.quoted && tok.text == "--" && anyFlagsDefined) {
+            stopFlags = true;
+            analysis.spans.push_back({tok.start, tok.length, Command::CommandHighlightKind::Flag});
+            continue;
+        }
+
+        if (!stopFlags && !inGreedy && !tok.quoted && tok.text.starts_with("-") && anyFlagsDefined) {
+            if (const auto* flag = findFlagSchema(tok.text); flag != nullptr) {
+                analysis.spans.push_back({tok.start, tok.length, Command::CommandHighlightKind::Flag});
+                const bool hasEq = tok.text.starts_with("--") && tok.text.find('=') != std::string::npos;
+                if (flag->kind != Command::CommandParamKind::Bool && !hasEq && k + 1u < tokens.size()) {
+                    ++k;
+                    const auto& valTok    = tokens[k];
+                    const bool  valTyping = (k + 1u == tokens.size()) && !trailingSpace &&
+                                            effectiveCursor >= valTok.start &&
+                                            effectiveCursor <= valTok.start + valTok.length;
+                    analysis.spans.push_back(
+                            {valTok.start,
+                             valTok.length,
+                             classifyValueForKind(
+                                     valTok, flag->kind, flag->enumValues, flag->softEnumName, valTyping)});
+                }
+                continue;
+            }
+            if (typingThis && hasFlagPrefix(tok.text)) {
+                analysis.spans.push_back({tok.start, tok.length, Command::CommandHighlightKind::Flag});
+                continue;
+            }
+            if (!isNumberText(tok.text)) {
+                analysis.spans.push_back({tok.start, tok.length, Command::CommandHighlightKind::Error});
+                continue;
+            }
+        }
+
+        if (current->overloads.empty() && !current->subcommands.empty() && k == pos) {
+            // Expecting a subcommand name here.
+            bool subPrefix = false;
+            if (typingThis) {
+                for (const auto& sub: current->subcommands) {
+                    if (sub && !sub->hidden && checkOriginAccess(*sub, origin, cfg, true, false) &&
+                        startsWithMatch(sub->name, tok.text)) {
+                        subPrefix = true;
+                        break;
+                    }
+                }
+            }
+            analysis.spans.push_back({tok.start,
+                                      tok.length,
+                                      subPrefix ? Command::CommandHighlightKind::Subcommand
+                                                : Command::CommandHighlightKind::InvalidCommand});
+            continue;
+        }
+
+        const Command::CommandParamSchema* matchedSchema = nullptr;
+        Command::CommandHighlightKind      bestKind      = Command::CommandHighlightKind::Default;
+        bool                               foundSchema   = false;
+        for (const auto& ov: current->overloads) {
+            if (positionalCount >= ov.params.size()) {
+                continue;
+            }
+            const auto& schema = ov.params[positionalCount].schema;
+            const auto  kind =
+                    classifyValueForKind(tok, schema.kind, schema.enumValues, schema.softEnumName, typingThis);
+            if (!foundSchema ||
+                (bestKind == Command::CommandHighlightKind::Error && kind != Command::CommandHighlightKind::Error)) {
+                foundSchema   = true;
+                matchedSchema = &schema;
+                bestKind      = kind;
+            }
+        }
+
+        if (foundSchema && matchedSchema != nullptr) {
+            analysis.spans.push_back({tok.start, tok.length, bestKind});
+            if (matchedSchema->kind == Command::CommandParamKind::GreedyText ||
+                matchedSchema->kind == Command::CommandParamKind::RawSegments) {
+                inGreedy = true;
+            } else {
+                ++positionalCount;
+            }
+        } else if (inGreedy) {
+            analysis.spans.push_back({.startByte   = tok.start,
+                                      .lengthBytes = tok.length,
+                                      .kind        = tok.quoted ? Command::CommandHighlightKind::String
+                                                                : Command::CommandHighlightKind::Default});
+        } else {
+            analysis.spans.push_back(
+                    {tok.start,
+                     tok.length,
+                     tok.quoted ? Command::CommandHighlightKind::String : Command::CommandHighlightKind::Default});
+            ++positionalCount;
+        }
+    }
+
+    if (effectiveCursor == line.size()) {
+        if (!trailingSpace) {
+            if (const std::string_view partial = tokens.size() == 1u ? cmdWord : std::string_view{tokens.back().text};
+                !partial.empty() && !tokens.back().quoted) {
+                for (const auto completions = complete(line, effectiveCursor, origin); const auto& comp: completions) {
+                    if (comp.value.size() > partial.size() && startsWithMatch(comp.value, partial)) {
+                        analysis.ghostHint           = comp.value.substr(partial.size());
+                        analysis.ghostAcceptsOnRight = true;
+                        return analysis;
+                    }
+                }
+            }
+        }
+
+        if (current) {
+            if (pos == tokens.size() && current->overloads.empty() && !current->subcommands.empty()) {
+                std::vector<std::string> subNames;
+                for (const auto& sub: current->subcommands) {
+                    if (sub && !sub->hidden && checkOriginAccess(*sub, origin, cfg, true, false)) {
+                        subNames.push_back(sub->name);
+                    }
+                }
+                if (!subNames.empty()) {
+                    std::string       hint  = trailingSpace ? "<" : " <";
+                    const std::size_t limit = (std::min<std::size_t>) (subNames.size(), 5u);
+                    for (std::size_t i = 0; i < limit; ++i) {
+                        if (i > 0) {
+                            hint.push_back('|');
+                        }
+                        hint += subNames[i];
+                    }
+                    if (subNames.size() > limit) {
+                        hint += "|...";
+                    }
+                    hint.push_back('>');
+                    analysis.ghostHint           = std::move(hint);
+                    analysis.ghostAcceptsOnRight = false;
+                }
+            } else if (!inGreedy) {
+                for (const auto& ov: current->overloads) {
+                    if (positionalCount < ov.params.size()) {
+                        std::vector<Command::CommandParamSchema> remaining;
+                        remaining.reserve(ov.params.size() - positionalCount);
+                        for (std::size_t p = positionalCount; p < ov.params.size(); ++p) {
+                            remaining.push_back(ov.params[p].schema);
+                        }
+                        const auto usage = CommandInternal::FormatOverloadUsage(remaining, {});
+                        if (!usage.empty()) {
+                            analysis.ghostHint           = trailingSpace ? usage : (" " + usage);
+                            analysis.ghostAcceptsOnRight = false;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    return analysis;
+}
+
 auto CommandRuntime::clearPlugin(const std::string_view ownerKey) -> Expected<void> {
     if (ownerKey.empty()) {
         return {};
@@ -1388,6 +1914,13 @@ auto CommandRegistry::complete(const std::string_view           line,
                                const CommandOrigin&             origin) -> std::vector<CommandCompletion> {
     const auto rt = RequireRuntime();
     return rt ? rt->get().complete(line, cursor, origin) : std::vector<CommandCompletion>{};
+}
+
+auto CommandRegistry::analyzeLine(const std::string_view           line,
+                                  const std::optional<std::size_t> cursor,
+                                  const CommandOrigin&             origin) -> CommandLineAnalysis {
+    const auto rt = RequireRuntime();
+    return rt ? rt->get().analyzeLine(line, cursor, origin) : CommandLineAnalysis{};
 }
 
 auto CommandRegistry::list(const std::optional<CommandOrigin>& filterForOrigin) -> std::vector<CommandMeta> {
