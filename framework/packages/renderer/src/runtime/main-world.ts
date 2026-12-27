@@ -265,7 +265,8 @@ const rawPage = pageController.api;
 const rawDom = createDomHook(pageController);
 const webpackController = createWebpackHook(msg => ipc.log("clovernt-webpack").debug?.(msg));
 const rawWebpack = webpackController.api;
-const rawVue = createVueHook();
+const vueController = createVueHook();
+const rawVue = vueController.api;
 const rawStores = createStoresHook(rawWebpack, rawVue);
 const rawChat = createChatHook(rawDom, rawVue, rawStores);
 
@@ -557,11 +558,34 @@ async function runSingleRendererEntry(entry: RendererEntry): Promise<void> {
     }
 }
 
-win.__cloverntLoadRendererEntries__ = (entries: RendererEntry[]) => enqueueRendererTask(async () => {
-    for (const entry of entries) {
-        await runSingleRendererEntry(entry);
+function shouldPrewarmHooksForPage(): boolean {
+    const info = rawPage.info();
+    if (info.kind === "login" || info.kind === "setting" || info.kind === "profile") {
+        return false;
     }
-});
+    const lowerUrl = info.url.toLowerCase();
+    return !lowerUrl.includes("qqbrowser")
+        && !lowerUrl.includes("hiddenwindow")
+        && !lowerUrl.includes("hiddenpoolbasewin=1")
+        && !lowerUrl.includes("screenshot.html")
+        && !lowerUrl.includes("captcha.html")
+        && !lowerUrl.includes("av-plugin");
+}
+
+win.__cloverntLoadRendererEntries__ = (entries: RendererEntry[]) => {
+    if (
+        entries.some(entry => entry.name !== "clovernt-ui" && entry.mode === "esm")
+        && shouldPrewarmHooksForPage()
+    ) {
+        webpackController.prewarm();
+        vueController.prewarm();
+    }
+    return enqueueRendererTask(async () => {
+        for (const entry of entries) {
+            await runSingleRendererEntry(entry);
+        }
+    });
+};
 
 win.__cloverntApplyRendererUpdate__ = (update: RendererPluginUpdateEvent) => enqueueRendererTask(async () => {
     if (!update || typeof update !== "object") {

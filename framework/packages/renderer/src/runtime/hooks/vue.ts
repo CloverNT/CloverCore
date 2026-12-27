@@ -14,6 +14,12 @@ interface RawVueVNode {
     dynamicChildren?: unknown[] | null;
 }
 
+interface RawVueAppContext {
+    app?: RawVueApp | null;
+    mixins?: Array<Record<string, unknown>>;
+    optionsCache?: WeakMap<object, unknown>;
+}
+
 interface RawVueComponentType {
     name?: string;
     __name?: string;
@@ -30,12 +36,21 @@ interface RawVueComponentInstance {
     proxy?: Record<string, unknown> | null;
     setupState?: Record<string, unknown>;
     parent?: RawVueComponentInstance | null;
+    appContext?: RawVueAppContext | null;
     vnode?: RawVueVNode;
     subTree?: RawVueVNode;
     isUnmounted?: boolean;
+    isDeactivated?: boolean;
+    u?: Array<() => void> | null;
+    um?: Array<() => void> | null;
     update?: () => void;
     render?: (...args: unknown[]) => unknown;
     __cloverntRenderWrapped?: boolean;
+}
+
+export interface VueHookController {
+    readonly api: CloverVueApi;
+    prewarm: () => void;
 }
 
 interface RawVueApp {
@@ -43,9 +58,7 @@ interface RawVueApp {
     _container?: Element | null;
     _instance?: RawVueComponentInstance | null;
     _ceVNode?: RawVueVNode | null;
-    _context?: {
-        mixins?: Array<Record<string, unknown>>;
-    };
+    _context?: RawVueAppContext;
     mixin?: (mixin: Record<string, unknown>) => unknown;
     provide?: (key: string | symbol, value: unknown) => unknown;
 }
@@ -61,6 +74,7 @@ interface ComponentRule {
     match: VueComponentMatcher;
     hooks: VueComponentHooks;
     mountedCleanups: Map<RawVueComponentInstance, Cleanup>;
+    mountedNotified: WeakSet<RawVueComponentInstance>;
 }
 
 interface DevtoolsHook {
@@ -71,6 +85,7 @@ interface DevtoolsHook {
     once?: (event: string, fn: (...args: unknown[]) => void) => void;
     off?: (event: string, fn: (...args: unknown[]) => void) => void;
     emit: (event: string, ...args: unknown[]) => void;
+    cleanupBuffer?: (matchArg: unknown) => boolean;
 }
 
 const VUE_CLASS_NAME_KEY = "qq_container__vue_class_name";
@@ -145,7 +160,111 @@ function resolveComponentName(raw: RawVueComponentInstance): string {
     return "";
 }
 
-export function createVueHook(): CloverVueApi {
+function canMatchEmptyElement(matcher: VueComponentMatcher): boolean {
+    return matcher.name !== undefined
+        || Boolean(matcher.props?.length)
+        || Boolean(matcher.where);
+}
+
+function collectVNodeComponents(rootVNode: RawVueVNode | null | undefined): RawVueComponentInstance[] {
+    const components: RawVueComponentInstance[] = [];
+    if (!rootVNode || typeof rootVNode !== "object") {
+        return components;
+    }
+    const seenComponents = new WeakSet<object>();
+    const seenVNodes = new WeakSet<object>();
+    const compStack: RawVueComponentInstance[] = [];
+    const vnodeStack: RawVueVNode[] = [rootVNode];
+
+    const pushVNodeList = (list: unknown): void => {
+        if (!Array.isArray(list)) {
+            return;
+        }
+        for (const item of list as unknown[]) {
+            if (item && typeof item === "object") {
+                vnodeStack.push(item);
+            }
+        }
+    };
+
+    while (compStack.length > 0 || vnodeStack.length > 0) {
+        const comp = compStack.pop();
+        if (comp) {
+            if (seenComponents.has(comp)) {
+                continue;
+            }
+            seenComponents.add(comp);
+            components.push(comp);
+            if (comp.subTree && typeof comp.subTree === "object") {
+                vnodeStack.push(comp.subTree);
+            }
+            continue;
+        }
+
+        const vnode = vnodeStack.pop();
+        if (!vnode || seenVNodes.has(vnode)) {
+            continue;
+        }
+        seenVNodes.add(vnode);
+        if (vnode.component && typeof vnode.component === "object") {
+            compStack.push(vnode.component);
+        }
+        pushVNodeList(vnode.children);
+        pushVNodeList(vnode.dynamicChildren);
+    }
+
+    return components;
+}
+
+function resetOptionsCache(appContext: RawVueAppContext | null | undefined): void {
+    if (appContext?.optionsCache instanceof WeakMap) {
+        appContext.optionsCache = new WeakMap();
+    }
+}
+
+function installElementPropertyHook(
+    prop: string,
+    onSet: (nextVal: unknown, prevVal: unknown) => void,
+): void {
+    if (typeof Element === "undefined" || !Element.prototype) {
+        return;
+    }
+    const existingDesc = Object.getOwnPropertyDescriptor(Element.prototype, prop);
+    if (existingDesc && !existingDesc.configurable) {
+        return;
+    }
+    const perElement = new WeakMap<Element, unknown>();
+    const readValue = (el: Element): unknown => existingDesc?.get
+        ? (existingDesc.get as (this: Element) => unknown).call(el)
+        : perElement.get(el);
+    try {
+        Object.defineProperty(Element.prototype, prop, {
+            configurable: true,
+            enumerable: false,
+            get(this: Element): unknown {
+                return readValue(this);
+            },
+            set(this: Element, val: unknown) {
+                const prevVal = readValue(this);
+                if (existingDesc?.set) {
+                    existingDesc.set.call(this, val);
+                }
+                else if (val === undefined) {
+                    perElement.delete(this);
+                }
+                else {
+                    perElement.set(this, val);
+                }
+                onSet(val, prevVal);
+            },
+        });
+    }
+    catch {
+        // ignore non-extensible Element.prototype
+    }
+}
+
+export function createVueHook(): VueHookController {
     const capturedApps = new Set<RawVueApp>();
     const wrappedApps = new WeakMap<RawVueApp, CloverVueApp>();
     const appSubscribers = new Set<AppSubscriber>();
@@ -154,6 +273,9 @@ export function createVueHook(): CloverVueApi {
     const wrappedInstances = new WeakMap<RawVueComponentInstance, CloverVueInstance>();
     const elementToInstance = new WeakMap<Element, RawVueComponentInstance>();
     const lifecycleStageSeen = new WeakMap<RawVueComponentInstance, Set<string>>();
+    const capturedStandaloneContexts = new WeakSet<object>();
+    const mixinInitialized = new WeakSet<RawVueComponentInstance>();
+    const attachedPreMixinHooks = new WeakSet<RawVueComponentInstance>();
 
     const componentRules: ComponentRule[] = [];
     let nextRuleId = 1;
@@ -350,6 +472,47 @@ export function createVueHook(): CloverVueApi {
         }
     }
 
+    function invokeRuleMounted(
+        rule: ComponentRule,
+        raw: RawVueComponentInstance,
+        inst: CloverVueInstance,
+    ): boolean {
+        if (
+            !rule.hooks.mounted
+            || rule.mountedNotified.has(raw)
+            || rule.mountedCleanups.has(raw)
+            || !matchesComponent(inst, rule.match)
+        ) {
+            return false;
+        }
+        rule.mountedNotified.add(raw);
+        try {
+            const cleanup = rule.hooks.mounted(inst);
+            if (typeof cleanup === "function") {
+                rule.mountedCleanups.set(raw, cleanup);
+            }
+        }
+        catch {
+            // isolate hook error
+        }
+        return true;
+    }
+
+    function dispatchMountedRules(
+        raw: RawVueComponentInstance,
+        trackNewlyMounted = false,
+    ): Set<ComponentRule> | undefined {
+        const inst = wrapInstance(raw);
+        let newlyMounted: Set<ComponentRule> | undefined;
+        for (const rule of componentRules) {
+            if (invokeRuleMounted(rule, raw, inst) && trackNewlyMounted) {
+                newlyMounted ??= new Set();
+                newlyMounted.add(rule);
+            }
+        }
+        return newlyMounted;
+    }
+
     function handleMounted(raw: RawVueComponentInstance): void {
         liveComponents.add(raw);
         indexInstanceElements(raw);
@@ -362,30 +525,20 @@ export function createVueHook(): CloverVueApi {
         if (!markStageOnce(raw, "mounted")) {
             return;
         }
-        const inst = wrapInstance(raw);
-        for (const rule of componentRules) {
-            if (rule.hooks.mounted && !rule.mountedCleanups.has(raw) && matchesComponent(inst, rule.match)) {
-                try {
-                    const cleanup = rule.hooks.mounted(inst);
-                    if (typeof cleanup === "function") {
-                        rule.mountedCleanups.set(raw, cleanup);
-                    }
-                }
-                catch {
-                    // isolate hook error
-                }
-            }
-        }
+        dispatchMountedRules(raw);
     }
 
-    function handleUpdated(raw: RawVueComponentInstance): void {
+    function handleUpdated(
+        raw: RawVueComponentInstance,
+        skipRules?: ReadonlySet<ComponentRule>,
+    ): void {
         if (componentRules.length === 0) {
             return;
         }
         indexInstanceElements(raw);
         const inst = wrapInstance(raw);
         for (const rule of componentRules) {
-            if (rule.hooks.updated && matchesComponent(inst, rule.match)) {
+            if (rule.hooks.updated && !skipRules?.has(rule) && matchesComponent(inst, rule.match)) {
                 try {
                     rule.hooks.updated(inst);
                 }
@@ -406,6 +559,7 @@ export function createVueHook(): CloverVueApi {
         }
         const inst = wrapInstance(raw);
         for (const rule of componentRules) {
+            rule.mountedNotified.delete(raw);
             const mountedCleanup = rule.mountedCleanups.get(raw);
             if (mountedCleanup) {
                 rule.mountedCleanups.delete(raw);
@@ -442,12 +596,14 @@ export function createVueHook(): CloverVueApi {
         beforeCreate(this: unknown) {
             const raw = resolveInternalFromThis(this);
             if (raw) {
+                mixinInitialized.add(raw);
                 handleBeforeCreate(raw);
             }
         },
         created(this: unknown) {
             const raw = resolveInternalFromThis(this);
             if (raw) {
+                mixinInitialized.add(raw);
                 handleCreated(raw);
             }
         },
@@ -471,41 +627,112 @@ export function createVueHook(): CloverVueApi {
         },
     };
 
-    function walkVNodeSubtree(vnode: RawVueVNode | null | undefined, visited: WeakSet<object>): void {
-        if (!vnode || typeof vnode !== "object" || visited.has(vnode)) {
+    function attachMixinToAppContext(appContext: RawVueAppContext | null | undefined): void {
+        if (!appContext || capturedStandaloneContexts.has(appContext)) {
             return;
         }
-        visited.add(vnode);
-        if (vnode.component) {
-            walkComponentTree(vnode.component, visited);
+        capturedStandaloneContexts.add(appContext);
+        if (Array.isArray(appContext.mixins) && !appContext.mixins.includes(cloverMixin)) {
+            appContext.mixins.push(cloverMixin);
         }
-        if (Array.isArray(vnode.children)) {
-            for (const child of vnode.children) {
-                if (child && typeof child === "object") {
-                    walkVNodeSubtree(child as RawVueVNode, visited);
-                }
-            }
+        resetOptionsCache(appContext);
+    }
+
+    function attachPreMixinLifecycle(comp: RawVueComponentInstance): void {
+        if (mixinInitialized.has(comp) || attachedPreMixinHooks.has(comp)) {
+            return;
         }
-        if (Array.isArray(vnode.dynamicChildren)) {
-            for (const dyn of vnode.dynamicChildren) {
-                if (dyn && typeof dyn === "object") {
-                    walkVNodeSubtree(dyn, visited);
-                }
+        attachedPreMixinHooks.add(comp);
+        const onUpdated = (): void => {
+            handleUpdated(comp);
+        };
+        const onUnmounted = (): void => {
+            handleUnmounted(comp);
+        };
+        if (Array.isArray(comp.u)) {
+            comp.u.push(onUpdated);
+        }
+        else {
+            comp.u = [onUpdated];
+        }
+        if (Array.isArray(comp.um)) {
+            comp.um.push(onUnmounted);
+        }
+        else {
+            comp.um = [onUnmounted];
+        }
+    }
+
+    function rescueEmptyComponent(
+        comp: RawVueComponentInstance,
+        rules: readonly ComponentRule[],
+    ): boolean {
+        if (
+            comp.isUnmounted
+            || comp.isDeactivated
+            || resolveElementFromVNode(comp.vnode)
+            || resolveElementFromVNode(comp.subTree)
+        ) {
+            return false;
+        }
+        const inst = wrapInstance(comp);
+        if (!rules.some(rule => Boolean(rule.hooks.beforeRender) && canMatchEmptyElement(rule.match) && matchesComponent(inst, rule.match, true))) {
+            return false;
+        }
+        try {
+            inst.forceUpdate();
+        }
+        catch {
+            // isolate rescue render error
+        }
+        return Boolean(resolveElementFromVNode(comp.vnode) || resolveElementFromVNode(comp.subTree));
+    }
+
+    function handleUnmountedVNode(
+        prevVNode: RawVueVNode,
+        keepSet?: ReadonlySet<RawVueComponentInstance>,
+    ): void {
+        for (const comp of collectVNodeComponents(prevVNode)) {
+            if (!keepSet || !keepSet.has(comp) || comp.isUnmounted) {
+                handleUnmounted(comp);
             }
         }
     }
 
-    function walkComponentTree(comp: RawVueComponentInstance | null | undefined, visited = new WeakSet<object>()): void {
-        if (!comp || typeof comp !== "object" || visited.has(comp)) {
-            return;
+    function captureStandaloneVNode(rootVNode: RawVueVNode): RawVueComponentInstance[] {
+        const components = collectVNodeComponents(rootVNode);
+        for (const comp of components) {
+            if (comp.isUnmounted) {
+                continue;
+            }
+            const appContext = comp.appContext;
+            if (appContext?.app) {
+                captureVueApp(appContext.app);
+                continue;
+            }
+            attachMixinToAppContext(appContext);
+            if (mixinInitialized.has(comp)) {
+                liveComponents.add(comp);
+                indexInstanceElements(comp);
+            }
+            else {
+                liveComponents.add(comp);
+                ensureRenderWrapped(comp);
+                const wasMounted = lifecycleStageSeen.get(comp)?.has("mounted") ?? false;
+                const rescued = componentRules.length > 0 && rescueEmptyComponent(comp, componentRules);
+                attachPreMixinLifecycle(comp);
+                if (wasMounted) {
+                    if (rescued) {
+                        indexInstanceElements(comp);
+                        handleUpdated(comp, dispatchMountedRules(comp, true));
+                    }
+                }
+                else {
+                    handleMounted(comp);
+                }
+            }
         }
-        visited.add(comp);
-        if (!comp.isUnmounted) {
-            handleMounted(comp);
-        }
-        if (comp.subTree) {
-            walkVNodeSubtree(comp.subTree, visited);
-        }
+        return components;
     }
 
     function wrapVueApp(rawApp: RawVueApp): CloverVueApp {
@@ -552,11 +779,16 @@ export function createVueHook(): CloverVueApi {
                     mixins.push(cloverMixin);
                 }
             }
+            resetOptionsCache(app._context);
         }
 
         const rootInstance = app._instance ?? app._ceVNode?.component;
         if (rootInstance) {
-            walkComponentTree(rootInstance);
+            for (const comp of collectVNodeComponents({ component: rootInstance })) {
+                if (!comp.isUnmounted) {
+                    handleMounted(comp);
+                }
+            }
         }
 
         if (isNew) {
@@ -600,6 +832,11 @@ export function createVueHook(): CloverVueApi {
         onInternal("app:init", (app: unknown) => {
             captureVueApp(app);
         });
+        onInternal("app:unmount", (app: unknown) => {
+            if (app && typeof app === "object") {
+                capturedApps.delete(app);
+            }
+        });
         onInternal("component:added", (_app: unknown, _uid: unknown, _parentUid: unknown, component: unknown) => {
             if (component && typeof component === "object") {
                 handleMounted(component as RawVueComponentInstance);
@@ -608,7 +845,9 @@ export function createVueHook(): CloverVueApi {
         onInternal("component:updated", (_app: unknown, _uid: unknown, _parentUid: unknown, component: unknown) => {
             if (component && typeof component === "object") {
                 const comp = component as RawVueComponentInstance;
-                // Only fire if mixin isn't attached to this component's app
+                if (componentRules.length === 0 || mixinInitialized.has(comp)) {
+                    return;
+                }
                 indexInstanceElements(comp);
                 if (!lifecycleStageSeen.has(comp)) {
                     handleMounted(comp);
@@ -622,6 +861,14 @@ export function createVueHook(): CloverVueApi {
         });
 
         if (preExisting && typeof preExisting.on === "function" && typeof preExisting.emit === "function") {
+            if (typeof preExisting.cleanupBuffer !== "function") {
+                try {
+                    preExisting.cleanupBuffer = () => false;
+                }
+                catch {
+                    // ignore non-writable third-party hook
+                }
+            }
             for (const [ev, set] of listeners) {
                 for (const fn of set) {
                     preExisting.on(ev, fn);
@@ -650,6 +897,9 @@ export function createVueHook(): CloverVueApi {
                 },
                 off(event, fn) {
                     listeners.get(event)?.delete(fn);
+                },
+                cleanupBuffer() {
+                    return false;
                 },
                 emit(event, ...args) {
                     if (event === "app:init" && args[0] && typeof args[0] === "object") {
@@ -684,40 +934,47 @@ export function createVueHook(): CloverVueApi {
             }
         }
 
-        if (typeof Element !== "undefined" && Element.prototype) {
-            const existingDesc = Object.getOwnPropertyDescriptor(Element.prototype, "__vue_app__");
-            if (!existingDesc || existingDesc.configurable) {
-                const appPerElement = new WeakMap<Element, unknown>();
-                try {
-                    Object.defineProperty(Element.prototype, "__vue_app__", {
-                        configurable: true,
-                        enumerable: false,
-                        get(this: Element): unknown {
-                            return existingDesc?.get
-                                ? (existingDesc.get as (this: Element) => unknown).call(this)
-                                : appPerElement.get(this);
-                        },
-                        set(this: Element, val: unknown) {
-                            if (existingDesc?.set) {
-                                existingDesc.set.call(this, val);
-                            }
-                            else if (val === undefined) {
-                                appPerElement.delete(this);
-                            }
-                            else {
-                                appPerElement.set(this, val);
-                            }
-                            if (val) {
-                                captureVueApp(val);
-                            }
-                        },
-                    });
-                }
-                catch {
-                    // ignore non-extensible Element.prototype
-                }
+        installElementPropertyHook("__vue_app__", val => {
+            if (val) {
+                captureVueApp(val);
             }
-        }
+        });
+
+        installElementPropertyHook("_vnode", (val, prevVal) => {
+            const prevVNode = prevVal && typeof prevVal === "object"
+                ? (prevVal as RawVueVNode)
+                : null;
+            const nextVNode = val && typeof val === "object"
+                ? (val as RawVueVNode)
+                : null;
+
+            if (!nextVNode) {
+                if (prevVNode) {
+                    handleUnmountedVNode(prevVNode);
+                }
+                return;
+            }
+
+            const nextRoot = nextVNode.component;
+            if (
+                prevVNode?.component
+                && nextRoot
+                && prevVNode.component === nextRoot
+                && nextRoot.appContext
+                && capturedStandaloneContexts.has(nextRoot.appContext)
+                && (mixinInitialized.has(nextRoot) || attachedPreMixinHooks.has(nextRoot))
+            ) {
+                return;
+            }
+
+            const nextComps = captureStandaloneVNode(nextVNode);
+            if (
+                prevVNode
+                && (!prevVNode.component || prevVNode.component !== nextRoot || prevVNode.component.isUnmounted)
+            ) {
+                handleUnmountedVNode(prevVNode, new Set(nextComps));
+            }
+        });
     }
 
     let vueHooksInstalled = false;
@@ -731,6 +988,17 @@ export function createVueHook(): CloverVueApi {
                 const maybeApp = (el as unknown as { __vue_app__?: unknown }).__vue_app__;
                 if (maybeApp) {
                     captureVueApp(maybeApp);
+                }
+                if (Object.hasOwn(el, "_vnode")) {
+                    const ownVNode = (el as unknown as { _vnode?: unknown })._vnode;
+                    Reflect.deleteProperty(el, "_vnode");
+                    (el as unknown as { _vnode?: unknown })._vnode = ownVNode;
+                }
+                else {
+                    const maybeVNode = (el as unknown as { _vnode?: RawVueVNode | null })._vnode;
+                    if (maybeVNode && typeof maybeVNode === "object") {
+                        captureStandaloneVNode(maybeVNode);
+                    }
                 }
             }
         }
@@ -756,10 +1024,14 @@ export function createVueHook(): CloverVueApi {
         const anyEl = el as unknown as {
             __vueParentComponent?: RawVueComponentInstance;
             __vnode?: RawVueVNode;
+            _vnode?: RawVueVNode;
             __vue_app__?: RawVueApp;
         };
         if (anyEl.__vnode?.component && !anyEl.__vnode.component.isUnmounted) {
             return anyEl.__vnode.component;
+        }
+        if (anyEl._vnode?.component && !anyEl._vnode.component.isUnmounted) {
+            return anyEl._vnode.component;
         }
         if (anyEl.__vueParentComponent && !anyEl.__vueParentComponent.isUnmounted) {
             return anyEl.__vueParentComponent;
@@ -770,7 +1042,7 @@ export function createVueHook(): CloverVueApi {
         return null;
     }
 
-    return {
+    const api: CloverVueApi = {
         onApp(cb: (app: CloverVueApp) => Cleanup | void): Cleanup {
             if (typeof cb !== "function") {
                 throw new TypeError("vue.onApp: callback must be a function");
@@ -831,12 +1103,22 @@ export function createVueHook(): CloverVueApi {
                 match,
                 hooks,
                 mountedCleanups: new Map(),
+                mountedNotified: new WeakSet(),
             };
             componentRules.push(rule);
 
             if (hooks.beforeRender) {
-                for (const comp of liveComponents) {
+                const singleRule = [rule];
+                for (const comp of [...liveComponents]) {
+                    if (comp.isUnmounted) {
+                        liveComponents.delete(comp);
+                        continue;
+                    }
                     ensureRenderWrapped(comp);
+                    if (rescueEmptyComponent(comp, singleRule)) {
+                        indexInstanceElements(comp);
+                        handleUpdated(comp, dispatchMountedRules(comp, true));
+                    }
                 }
             }
 
@@ -847,16 +1129,8 @@ export function createVueHook(): CloverVueApi {
                         continue;
                     }
                     const inst = wrapInstance(comp);
-                    if (inst.el && matchesComponent(inst, match)) {
-                        try {
-                            const cleanup = hooks.mounted(inst);
-                            if (typeof cleanup === "function") {
-                                rule.mountedCleanups.set(comp, cleanup);
-                            }
-                        }
-                        catch {
-                            // isolate mounted replay error
-                        }
+                    if (inst.el) {
+                        invokeRuleMounted(rule, comp, inst);
                     }
                 }
             }
@@ -933,5 +1207,10 @@ export function createVueHook(): CloverVueApi {
             }
             return count;
         },
+    };
+
+    return {
+        api,
+        prewarm: ensureVueHooksInstalled,
     };
 }

@@ -91,6 +91,7 @@ interface AccessorDispatchState {
 
 export interface WebpackHookController {
     readonly api: CloverWebpackApi;
+    prewarm: () => void;
 }
 
 const DIAGNOSTIC_TIMEOUT_MS = 15_000;
@@ -173,6 +174,7 @@ export function createWebpackHook(onDiagnostic?: (message: string) => void): Web
     const matchedPatchRuleIds = new Set<number>();
     const exportSlotsByExports = new WeakMap<object, Map<string, ExportSlotState>>();
     const trackedExportSlots = new Set<ExportSlotState>();
+    const evaluatingExports = new WeakSet<object>();
 
     const methodStates = new WeakMap<object, Map<string, MethodDispatchState>>();
     const accessorStates = new WeakMap<object, Map<string, AccessorDispatchState>>();
@@ -343,47 +345,43 @@ export function createWebpackHook(onDiagnostic?: (message: string) => void): Web
     }
 
     function evaluatePatchedExportValue(slot: ExportSlotState, rawVal: unknown): unknown {
-        if (exportPatchRules.length === 0) {
+        if (exportPatchRules.length === 0 || evaluatingExports.has(slot.exportsObj)) {
             return rawVal;
         }
         if (slot.cacheRuleStamp === exportPatchEpoch && Object.is(slot.cacheRaw, rawVal)) {
             return slot.cachePatched;
         }
-        let current = rawVal;
-        const ctx: WebpackExportPatchContext = {
-            moduleId: slot.moduleId,
-            key: slot.key,
-            exports: slot.exportsObj,
-        };
-        for (const rule of exportPatchRules) {
-            if (!matchesModuleCode(slot.moduleId, rule.filter)) {
-                continue;
-            }
-            if (rule.filter.where) {
+        evaluatingExports.add(slot.exportsObj);
+        try {
+            let current = rawVal;
+            const ctx: WebpackExportPatchContext = {
+                moduleId: slot.moduleId,
+                key: slot.key,
+                exports: slot.exportsObj,
+            };
+            for (const rule of exportPatchRules) {
+                if (!matchesModuleFilter(slot.moduleId, slot.exportsObj, rule.filter)) {
+                    continue;
+                }
+                matchedPatchRuleIds.add(rule.id);
                 try {
-                    if (!rule.filter.where(slot.exportsObj)) {
-                        continue;
+                    const next = rule.patcher(current, ctx);
+                    if (next !== undefined) {
+                        current = next;
                     }
                 }
                 catch {
-                    continue;
+                    // isolate broken export patcher
                 }
             }
-            matchedPatchRuleIds.add(rule.id);
-            try {
-                const next = rule.patcher(current, ctx);
-                if (next !== undefined) {
-                    current = next;
-                }
-            }
-            catch {
-                // isolate broken export patcher
-            }
+            slot.cacheRaw = rawVal;
+            slot.cachePatched = current;
+            slot.cacheRuleStamp = exportPatchEpoch;
+            return current;
         }
-        slot.cacheRaw = rawVal;
-        slot.cachePatched = current;
-        slot.cacheRuleStamp = exportPatchEpoch;
-        return current;
+        finally {
+            evaluatingExports.delete(slot.exportsObj);
+        }
     }
 
     function installConfigurableExportSlot(
@@ -470,7 +468,7 @@ export function createWebpackHook(onDiagnostic?: (message: string) => void): Web
         if (exportPatchRules.length > 0) {
             let matchedAnyRule = false;
             for (const rule of exportPatchRules) {
-                if (matchesModuleCode(moduleId, rule.filter)) {
+                if (matchesModuleFilter(moduleId, exportsObj, rule.filter)) {
                     matchedPatchRuleIds.add(rule.id);
                     matchedAnyRule = true;
                 }
@@ -1062,7 +1060,7 @@ export function createWebpackHook(onDiagnostic?: (message: string) => void): Web
             exportPatchEpoch++;
 
             for (const mod of allLoadedModules()) {
-                if (matchesModuleCode(mod.id, filter)) {
+                if (matchesModuleFilter(mod.id, mod.exports, filter)) {
                     matchedPatchRuleIds.add(rule.id);
                     ensureModuleExportSlots(mod.id, mod.exports);
                 }
@@ -1151,5 +1149,8 @@ export function createWebpackHook(onDiagnostic?: (message: string) => void): Web
         },
     };
 
-    return { api };
+    return {
+        api,
+        prewarm: ensureWebpackHookInstalled,
+    };
 }
