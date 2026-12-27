@@ -535,12 +535,18 @@ void NtSessionBridge::startHeadlessLoginFlow(v8::Isolate*                 isolat
         SetProperty(ctx, handlers, "onQRCodeLoginSucceed", loggedInFn);
     }
 
-    const auto listenerProxy = CreateJsListenerProxy(isolate, ctx, handlers);
-    if (!storeHandle(isolate, ctx, mLoginListener, listenerProxy)) {
+    const auto           listenerProxy = CreateJsListenerProxy(isolate, ctx, handlers);
+    v8::Local<v8::Value> addArgs[1]    = {listenerProxy};
+    const auto           addRes        = CallMethod(ctx, loginSvc, "addKernelLoginListener", addArgs);
+    const auto           listenerToken =
+            addRes && !addRes->IsEmpty() && !(*addRes)->IsUndefined() && !(*addRes)->IsNull() ? *addRes : listenerProxy;
+    if (!storeHandle(isolate, ctx, mLoginListener, listenerToken)) {
+        if (!listenerToken.IsEmpty() && !listenerToken->IsUndefined() && !listenerToken->IsNull()) {
+            v8::Local<v8::Value> rmArgs[1] = {listenerToken};
+            (void) CallMethod(ctx, loginSvc, "removeKernelLoginListener", rmArgs);
+        }
         return;
     }
-    v8::Local<v8::Value> addArgs[1] = {listenerProxy};
-    (void) CallMethod(ctx, loginSvc, "addKernelLoginListener", addArgs);
 
     {
         const auto loginGroups = v8::Array::New(isolate, 3);
@@ -790,9 +796,6 @@ void NtSessionBridge::bootstrapHeadlessSession(v8::Isolate*                 isol
         }
     }
 
-    auto nonEmptyOr = [](const char* s, std::string fallback) -> std::string {
-        return s != nullptr && s[0] != '\0' ? std::string{s} : std::move(fallback);
-    };
     const auto snapOpt = SessionDetail::ReadHeadlessSnapshot();
     const auto meta    = SessionDetail::ResolveHeadlessRuntimeMetadata(isolate, ctx, loginService(isolate), snapOpt);
     const auto& [dataDir, qqVer, appId, _qua, hostNm, osVer, osRel, _cpuName, guid] = meta;

@@ -95,15 +95,29 @@ public:
         return mSubscribers ? mSubscribers->size() : 0;
     }
 
-    void detachTransport() noexcept {
+    auto detachTransport() noexcept -> std::vector<Bridge::BridgeHandleId> {
         close();
         {
             std::lock_guard lock(mQueueMutex);
             clearRingLocked();
         }
-        std::lock_guard subLock(mSubMutex);
-        mTransport   = nullptr;
-        mSubscribers = std::make_shared<const SubscriberList>();
+        std::shared_ptr<const SubscriberList> detached;
+        {
+            std::lock_guard subLock(mSubMutex);
+            mTransport = nullptr;
+            detached   = std::exchange(mSubscribers, std::make_shared<const SubscriberList>());
+        }
+        std::vector<Bridge::BridgeHandleId> detachedIds;
+        if (detached) {
+            detachedIds.reserve(detached->size());
+            for (const auto& [id, subscriber]: *detached) {
+                detachedIds.push_back(id);
+                if (subscriber) {
+                    subscriber->revoke();
+                }
+            }
+        }
+        return detachedIds;
     }
 
     [[nodiscard]] auto pushItem(Bridge::Detail::StreamItemPtr item) -> Expected<void> override {
@@ -479,7 +493,12 @@ auto StreamHub::createStream(const std::string_view       callerOwnerKey,
     }
 
     if (displaced) {
-        displaced->detachTransport();
+        if (const auto deadIds = displaced->detachTransport(); !deadIds.empty()) {
+            std::unique_lock lock(mMutex);
+            for (const auto id: deadIds) {
+                mSubById.erase(id);
+            }
+        }
     }
     return channel;
 }
@@ -534,7 +553,12 @@ bool StreamHub::closeStreamByName(const std::string_view callerOwnerKey, const s
         }
     }
     if (channel) {
-        channel->close();
+        if (const auto deadIds = channel->detachTransport(); !deadIds.empty()) {
+            std::unique_lock lock(mMutex);
+            for (const auto id: deadIds) {
+                mSubById.erase(id);
+            }
+        }
         return true;
     }
     return false;
@@ -673,11 +697,12 @@ void StreamHub::clearPlugin(const std::string_view ownerKey) {
         }
     }
 
+    std::vector<Bridge::BridgeHandleId> purgedSubIds;
     for (const auto& ch: removedStreams) {
-        ch->detachTransport();
+        auto ids = ch->detachTransport();
+        purgedSubIds.insert(purgedSubIds.end(), ids.begin(), ids.end());
     }
 
-    std::vector<Bridge::BridgeHandleId> purgedSubIds;
     for (const auto& ch: survivingStreams) {
         auto ids = ch->removeSubscribersOwnedBy(ownerKey);
         purgedSubIds.insert(purgedSubIds.end(), ids.begin(), ids.end());

@@ -302,8 +302,13 @@ public:
         return nullptr;
     }
 
-    virtual void addRevokeHook(const std::function<void()>& hook) {
+    virtual auto addRevokeHook(const std::function<void()>& hook) -> std::uint64_t {
         (void) hook;
+        return 0;
+    }
+
+    virtual void removeRevokeHook(const std::uint64_t token) noexcept {
+        (void) token;
     }
 
     virtual void revoke() noexcept {}

@@ -167,6 +167,16 @@ namespace Detail {
     struct AsyncPromiseBase {
         BridgeAsync state = BridgeAsyncState::create();
 
+        ~AsyncPromiseBase() noexcept {
+            if (state && !state->ready()) {
+                try {
+                    state->reject(Error(ErrorCategory::Bridge,
+                                        static_cast<std::int32_t>(BridgeErrorCode::ExecutionFailed),
+                                        "async coroutine destroyed before settling"));
+                } catch (...) {}
+            }
+        }
+
         [[nodiscard]] auto get_return_object() noexcept -> Async<CoroT> {
             return Async<CoroT>{state};
         }
@@ -1709,7 +1719,16 @@ struct MarshalTraits<ByteView> {
             }
             if (typed->buffer.block() && typed->buffer.block()->mode() == BufferBackingMode::ExternalOwned) {
                 if (const auto& leaseCopy = subLease) {
-                    typed->buffer.block()->addRevokeHook([leaseCopy]() noexcept { leaseCopy->revoke(); });
+                    if (const auto token =
+                                typed->buffer.block()->addRevokeHook([leaseCopy]() noexcept { leaseCopy->revoke(); });
+                        token != 0) {
+                        std::weak_ptr weakBlock = typed->buffer.block();
+                        leaseCopy->addRevokeHook([weakBlock = std::move(weakBlock), token]() noexcept {
+                            if (const auto blk = weakBlock.lock()) {
+                                blk->removeRevokeHook(token);
+                            }
+                        });
+                    }
                 }
             }
             return ByteView{typed->buffer.data(), typed->buffer.size(), std::move(subLease)};
@@ -1803,7 +1822,16 @@ struct MarshalTraits<TypedView<T>> {
             if (typed->buffer.block() && typed->buffer.block()->mode() == BufferBackingMode::ExternalOwned &&
                 subLease) {
                 const auto& leaseCopy = subLease;
-                typed->buffer.block()->addRevokeHook([leaseCopy]() noexcept { leaseCopy->revoke(); });
+                const auto  token =
+                        typed->buffer.block()->addRevokeHook([leaseCopy]() noexcept { leaseCopy->revoke(); });
+                if (token != 0) {
+                    std::weak_ptr weakBlock = typed->buffer.block();
+                    leaseCopy->addRevokeHook([weakBlock = std::move(weakBlock), token]() noexcept {
+                        if (const auto blk = weakBlock.lock()) {
+                            blk->removeRevokeHook(token);
+                        }
+                    });
+                }
             }
             return TypedView<T>{checked->data(), checked->size(), std::move(subLease)};
         }

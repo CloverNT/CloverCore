@@ -369,7 +369,12 @@ auto PluginStorage::clearAll() -> Expected<void> {
     if (!be) {
         return Unexpected(std::move(be).error());
     }
-    return (*be)->clearAll();
+    auto res = (*be)->clearAll();
+    if (res) {
+        std::lock_guard lock(mImpl->mutex);
+        mImpl->collections.clear();
+    }
+    return res;
 }
 
 auto PluginStorage::reload() -> Expected<void> {
@@ -409,7 +414,14 @@ auto PluginStorage::dropCollection(const std::string_view name) -> Expected<bool
     if (!be) {
         return Unexpected(std::move(be).error());
     }
-    return (*be)->dropCollection(name);
+    auto res = (*be)->dropCollection(name);
+    if (res) {
+        std::lock_guard lock(mImpl->mutex);
+        if (const auto it = mImpl->collections.find(name); it != mImpl->collections.end()) {
+            mImpl->collections.erase(it);
+        }
+    }
+    return res;
 }
 
 auto PluginStorage::rawCollection(const std::string_view name) -> std::shared_ptr<RawCollection> {

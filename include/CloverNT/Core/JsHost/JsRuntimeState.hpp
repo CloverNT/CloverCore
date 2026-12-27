@@ -1,6 +1,7 @@
 #pragma once
 
 #include <CloverNT/API/Events/Subscription.hpp>
+#include <CloverNT/API/LibraryEntrypoint.hpp>
 #include <CloverNT/API/Logger.hpp>
 #include <CloverNT/API/Plugin/Manifest.hpp>
 #include <CloverNT/API/Plugin/PluginLoader.hpp>
@@ -52,8 +53,25 @@ struct AsyncHotLoadWaiter {
 struct JsRuntimeState {
     enum class LifecycleOp { Load, Unload, Reload };
 
+    struct ManagedExternalNode;
+
+    struct DeferredCleanup {
+        v8::Isolate*                                                                   isolate{};
+        uv_async_t*                                                                    lifecycleAsync{};
+        uv_async_t*                                                                    alkaAsync{};
+        std::unique_ptr<EsmLoader>                                                     esmLoader;
+        std::unordered_map<ManagedExternalNode*, std::unique_ptr<ManagedExternalNode>> managedExternals;
+    };
+
     struct SelfCell {
-        std::atomic<JsRuntimeState*> state{};
+        std::atomic<JsRuntimeState*>     state{};
+        std::mutex                       deferredMutex;
+        std::unique_ptr<DeferredCleanup> deferred;
+    };
+
+    struct SessionEntry {
+        SelfCell*              stateCell{};
+        v8::Global<v8::Object> weakSession;
     };
 
     struct ManagedExternalNode {
@@ -89,6 +107,8 @@ struct JsRuntimeState {
     [[nodiscard]] auto enqueue(std::shared_ptr<Plugin::JsPlugin> plugin) -> Expected<void>;
     void               forget(std::string_view name);
     void               onPluginUnloaded(std::string_view logicalPluginName);
+    void               evictNativeModule(ModuleHandle module);
+    void               evictLoggerScope(std::string_view scope) noexcept;
     void               driveQueuedPlugins();
     [[nodiscard]] auto loadPlugin(std::string_view name) -> Expected<void>;
     [[nodiscard]] auto unloadPlugin(std::string_view name) -> Expected<void>;
@@ -244,9 +264,11 @@ struct JsRuntimeState {
     v8::Global<v8::Function>            mAppQuitListener;
     bool                                mRendererEntriesHandled{};
     v8::Global<v8::Function>            mProcessTickCallback;
-    bool                                mElectronReady{};
-    bool                                mHeadlessReady{};
-    std::vector<v8::Global<v8::Object>> mSessions;
+    bool                                       mElectronReady{};
+    bool                                       mHeadlessReady{};
+    std::vector<std::unique_ptr<SessionEntry>> mSessions;
+
+    bool addSession(v8::Isolate* isolate, v8::Local<v8::Object> session);
 
     struct WebRequestHeadersEntry {
         std::uint64_t            id{};
@@ -276,6 +298,12 @@ struct JsRuntimeState {
         v8::Global<v8::Function> fn;
         std::function<void()>    nativeAction;
     };
+    struct PluginBinding {
+        std::atomic<JsRuntimeState*> state{};
+        std::atomic<JsPluginRecord*> record{};
+        std::atomic<bool>            alive{true};
+    };
+
     struct JsPluginRecord {
         JsPluginRecord();
         ~JsPluginRecord();
@@ -297,6 +325,7 @@ struct JsRuntimeState {
         std::string                          preloadId;
         std::vector<std::string>             cacheKeys;
         std::unique_ptr<EsmModuleGraph>      esmGraph;
+        std::shared_ptr<PluginBinding>       binding;
         std::vector<Disposer>                disposers;
         v8::Global<v8::Function>             onUnload;
         v8::Global<v8::Value>                onUnloadThis;
@@ -311,13 +340,8 @@ struct JsRuntimeState {
     std::unordered_map<std::string, std::uint64_t>                      mReloadEpochs;
     std::vector<std::string>                                            mActiveOwnerStack;
 
-    struct PluginBinding {
-        std::atomic<JsRuntimeState*> state{};
-        std::atomic<JsPluginRecord*> record{};
-        std::atomic<bool>            alive{true};
-    };
-    [[nodiscard]] auto          allocatePluginBinding(JsPluginRecord* record) -> PluginBinding*;
-    std::vector<PluginBinding*> mBindings;
+    [[nodiscard]] auto                        allocatePluginBinding(JsPluginRecord* record) -> std::shared_ptr<PluginBinding>;
+    std::vector<std::weak_ptr<PluginBinding>> mBindings;
 
     std::mutex                                                                     mManagedExternalsMutex;
     std::unordered_map<ManagedExternalNode*, std::unique_ptr<ManagedExternalNode>> mManagedExternals;
@@ -357,6 +381,7 @@ struct JsRuntimeState {
 
 private:
     static void onManagedExternalCollected(const v8::WeakCallbackInfo<ManagedExternalNode>& data);
+    static void onSessionCollected(const v8::WeakCallbackInfo<SessionEntry>& data);
 };
 
 } // namespace CloverNT::Core::JsHost

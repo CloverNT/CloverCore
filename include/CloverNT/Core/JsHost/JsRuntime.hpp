@@ -1,6 +1,7 @@
 #pragma once
 
 #include <CloverNT/API/Expected.hpp>
+#include <CloverNT/API/LibraryEntrypoint.hpp>
 
 #include <functional>
 #include <memory>
@@ -43,6 +44,7 @@ public:
     [[nodiscard]] auto enqueue(std::shared_ptr<Plugin::JsPlugin> plugin) const -> Expected<void>;
     void               forget(std::string_view name) const;
     void               onPluginUnloaded(std::string_view logicalPluginName) const;
+    void               evictNativeModule(ModuleHandle module) const;
 
     [[nodiscard]] bool isReady() const noexcept;
     [[nodiscard]] bool hasLifecycleHook() const noexcept;

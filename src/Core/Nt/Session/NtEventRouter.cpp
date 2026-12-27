@@ -1,5 +1,6 @@
 #include <CloverNT/Core/Nt/NtSubsystem.hpp>
 #include <CloverNT/Core/Nt/Session/NtEventRouterInternal.hpp>
+#include <CloverNT/Core/Nt/Session/NtSessionBridgeInternal.hpp>
 
 namespace CloverNT::Core::Nt {
 
@@ -389,7 +390,56 @@ auto NtEventRouter::instance() noexcept -> NtEventRouter& {
     return NtSubsystem::EventRouter();
 }
 
+bool NtEventRouter::registerKernelListener(v8::Isolate*                 isolate,
+                                           const v8::Local<v8::Context> ctx,
+                                           const v8::Local<v8::Object>  svcObj,
+                                           const std::string_view       addMethod,
+                                           const std::string_view       removeMethod,
+                                           const v8::Local<v8::Value>   proxy) {
+    if (isolate == nullptr || ctx.IsEmpty() || svcObj.IsEmpty() || proxy.IsEmpty()) {
+        return false;
+    }
+    v8::Local<v8::Value> args[1] = {proxy};
+    const auto           res     = CallMethod(ctx, svcObj, addMethod, args);
+    if (!res) {
+        return false;
+    }
+    const auto      tokenVal = !res->IsEmpty() && !(*res)->IsUndefined() && !(*res)->IsNull() ? *res : proxy;
+    std::lock_guard lock(mListenersMutex);
+    mRegisteredListeners.push_back(RegisteredKernelListener{
+            .service      = SessionDetail::WrapV8Value(isolate, ctx, svcObj),
+            .removeMethod = std::string{removeMethod},
+            .token        = SessionDetail::WrapV8Value(isolate, ctx, tokenVal),
+    });
+    return true;
+}
+
+void NtEventRouter::detachFromSession(v8::Isolate* isolate, const v8::Local<v8::Context> ctx) noexcept {
+    std::vector<RegisteredKernelListener> listeners;
+    {
+        std::lock_guard lock(mListenersMutex);
+        listeners.swap(mRegisteredListeners);
+    }
+    if (isolate != nullptr && !ctx.IsEmpty() && v8::Isolate::TryGetCurrent() == isolate) {
+        const v8::TryCatch tc(isolate);
+        for (auto it = listeners.rbegin(); it != listeners.rend(); ++it) {
+            const auto svcObj = SessionDetail::AsV8Object(it->service, isolate);
+            if (const auto token = it->token.local(isolate);
+                !svcObj.IsEmpty() && !token.IsEmpty() && !token->IsUndefined() && !token->IsNull()) {
+                v8::Local<v8::Value> rmArgs[1] = {token};
+                (void) CallMethod(ctx, svcObj, it->removeMethod, rmArgs);
+            }
+        }
+    }
+    listeners.clear();
+    reset();
+}
+
 void NtEventRouter::reset() noexcept {
+    {
+        std::lock_guard lock(mListenersMutex);
+        mRegisteredListeners.clear();
+    }
     mCorrelator.reset("NtEventRouter reset");
     mSentMsgSeen.clear();
     mRecallSeen.clear();
@@ -412,8 +462,12 @@ void NtEventRouter::ensureServiceListenersAttached(v8::Isolate* isolate, const v
             bindFnProp(isolate, ctx, handlers, "onSelfStatusChanged", &OnSelfStatusChangedCallback);
             bindFnProp(isolate, ctx, handlers, "onStatusUpdate", &OnStatusUpdateCallback);
             bindFnProp(isolate, ctx, handlers, "onProfileSimpleChanged", &OnProfileSimpleChangedCallback);
-            v8::Local<v8::Value> args[1] = {CreateJsListenerProxy(isolate, ctx, handlers)};
-            if (CallMethod(ctx, profSvc, "addKernelProfileListener", args)) {
+            if (registerKernelListener(isolate,
+                                       ctx,
+                                       profSvc,
+                                       "addKernelProfileListener",
+                                       "removeKernelProfileListener",
+                                       CreateJsListenerProxy(isolate, ctx, handlers))) {
                 mProfileAttached.store(true, std::memory_order_release);
             }
         }
@@ -424,8 +478,12 @@ void NtEventRouter::ensureServiceListenersAttached(v8::Isolate* isolate, const v
             bindFnProp(isolate, ctx, handlers, "onSearchResult", &OnSearchResultCallback);
             bindFnProp(isolate, ctx, handlers, "onSearchGroupResult", &OnSearchGroupResultCallback);
             bindFnProp(isolate, ctx, handlers, "onSearchLocalInfoResult", &OnSearchLocalInfoResultCallback);
-            v8::Local<v8::Value> args[1] = {CreateJsListenerProxy(isolate, ctx, handlers)};
-            if (CallMethod(ctx, searchSvc, "addKernelSearchListener", args)) {
+            if (registerKernelListener(isolate,
+                                       ctx,
+                                       searchSvc,
+                                       "addKernelSearchListener",
+                                       "removeKernelSearchListener",
+                                       CreateJsListenerProxy(isolate, ctx, handlers))) {
                 mSearchAttached.store(true, std::memory_order_release);
             }
         }
@@ -438,8 +496,12 @@ void NtEventRouter::ensureServiceListenersAttached(v8::Isolate* isolate, const v
                        handlers,
                        "onCreateNewCollectionItemSuccess",
                        &OnCreateNewCollectionItemSuccessCallback);
-            v8::Local<v8::Value> args[1] = {CreateJsListenerProxy(isolate, ctx, handlers)};
-            if (CallMethod(ctx, collSvc, "addKernelCollectionListener", args)) {
+            if (registerKernelListener(isolate,
+                                       ctx,
+                                       collSvc,
+                                       "addKernelCollectionListener",
+                                       "removeKernelCollectionListener",
+                                       CreateJsListenerProxy(isolate, ctx, handlers))) {
                 mCollectionAttached.store(true, std::memory_order_release);
             }
         }
@@ -448,8 +510,12 @@ void NtEventRouter::ensureServiceListenersAttached(v8::Isolate* isolate, const v
         if (const auto setSvc = ResolveKernelService(isolate, ctx, "SettingService"); !setSvc.IsEmpty()) {
             const auto handlers = v8::Object::New(isolate);
             bindFnProp(isolate, ctx, handlers, "onNumSettingChanged", &OnNumSettingChangedCallback);
-            v8::Local<v8::Value> args[1] = {CreateJsListenerProxy(isolate, ctx, handlers)};
-            if (CallMethod(ctx, setSvc, "addKernelSettingListener", args)) {
+            if (registerKernelListener(isolate,
+                                       ctx,
+                                       setSvc,
+                                       "addKernelSettingListener",
+                                       "removeKernelSettingListener",
+                                       CreateJsListenerProxy(isolate, ctx, handlers))) {
                 mSettingAttached.store(true, std::memory_order_release);
             }
         }
@@ -459,32 +525,48 @@ void NtEventRouter::ensureServiceListenersAttached(v8::Isolate* isolate, const v
         if (const auto clubSvc = ResolveKernelService(isolate, ctx, "VasClubService"); !clubSvc.IsEmpty()) {
             const auto handlers = v8::Object::New(isolate);
             bindFnProp(isolate, ctx, handlers, "onVipDataFlagChanged", &OnVipDataFlagChangedCallback);
-            v8::Local<v8::Value> args[1] = {CreateJsListenerProxy(isolate, ctx, handlers)};
-            if (CallMethod(ctx, clubSvc, "addKernelVasClubListener", args)) {
+            if (registerKernelListener(isolate,
+                                       ctx,
+                                       clubSvc,
+                                       "addKernelVasClubListener",
+                                       "removeKernelVasClubListener",
+                                       CreateJsListenerProxy(isolate, ctx, handlers))) {
                 ++vasCount;
             }
         }
         if (const auto sysUpdSvc = ResolveKernelService(isolate, ctx, "VasSystemUpdateService"); !sysUpdSvc.IsEmpty()) {
             const auto handlers = v8::Object::New(isolate);
             bindFnProp(isolate, ctx, handlers, "onMaterialChangedByPush", &OnVasMaterialChangedByPushCallback);
-            v8::Local<v8::Value> args[1] = {CreateJsListenerProxy(isolate, ctx, handlers)};
-            if (CallMethod(ctx, sysUpdSvc, "addKernelVasSystemUpdateListener", args)) {
+            if (registerKernelListener(isolate,
+                                       ctx,
+                                       sysUpdSvc,
+                                       "addKernelVasSystemUpdateListener",
+                                       "removeKernelVasSystemUpdateListener",
+                                       CreateJsListenerProxy(isolate, ctx, handlers))) {
                 ++vasCount;
             }
         }
         if (const auto skinSvc = ResolveKernelService(isolate, ctx, "SkinService"); !skinSvc.IsEmpty()) {
             const auto handlers = v8::Object::New(isolate);
             bindFnProp(isolate, ctx, handlers, "onThemeInfoChange", &OnSkinThemeInfoChangeCallback);
-            v8::Local<v8::Value> args[1] = {CreateJsListenerProxy(isolate, ctx, handlers)};
-            if (CallMethod(ctx, skinSvc, "addKernelSkinListener", args)) {
+            if (registerKernelListener(isolate,
+                                       ctx,
+                                       skinSvc,
+                                       "addKernelSkinListener",
+                                       "removeKernelSkinListener",
+                                       CreateJsListenerProxy(isolate, ctx, handlers))) {
                 ++vasCount;
             }
         }
         if (const auto vgSvc = ResolveKernelService(isolate, ctx, "VasGroupService"); !vgSvc.IsEmpty()) {
             const auto handlers = v8::Object::New(isolate);
             bindFnProp(isolate, ctx, handlers, "onUserQuotasChanged", &OnVasGroupUserQuotasChangedCallback);
-            v8::Local<v8::Value> args[1] = {CreateJsListenerProxy(isolate, ctx, handlers)};
-            if (CallMethod(ctx, vgSvc, "addListener", args)) {
+            if (registerKernelListener(isolate,
+                                       ctx,
+                                       vgSvc,
+                                       "addListener",
+                                       "removeListener",
+                                       CreateJsListenerProxy(isolate, ctx, handlers))) {
                 ++vasCount;
             }
         }
@@ -519,9 +601,14 @@ void NtEventRouter::attachToSession(v8::Isolate*                 isolate,
         bindFnProp(isolate, ctx, handlers, "onEmojiDownloadComplete", &OnEmojiDownloadCompleteCallback);
         bindFnProp(isolate, ctx, handlers, "onGroupFileInfoUpdate", &OnGroupFileInfoUpdateCallback);
         bindFnProp(isolate, ctx, handlers, "onSearchGroupFileInfoUpdate", &OnSearchGroupFileInfoUpdateCallback);
-        v8::Local<v8::Value> args[1] = {CreateJsListenerProxy(isolate, ctx, handlers)};
-        (void) CallMethod(ctx, msgSvc->As<v8::Object>(), "addKernelMsgListener", args);
-        ++attachedServices;
+        if (registerKernelListener(isolate,
+                                   ctx,
+                                   msgSvc->As<v8::Object>(),
+                                   "addKernelMsgListener",
+                                   "removeKernelMsgListener",
+                                   CreateJsListenerProxy(isolate, ctx, handlers))) {
+            ++attachedServices;
+        }
     }
 
     if (auto buddySvc = CallMethod(ctx, sessionObj, "getBuddyService"); buddySvc && (*buddySvc)->IsObject()) {
@@ -529,9 +616,14 @@ void NtEventRouter::attachToSession(v8::Isolate*                 isolate,
         bindFnProp(isolate, ctx, handlers, "onBuddyReqChange", &OnBuddyReqChangeCallback);
         bindFnProp(isolate, ctx, handlers, "onDoubtBuddyReqChange", &OnDoubtBuddyReqChangeCallback);
         bindFnProp(isolate, ctx, handlers, "onBuddyDeleted", &OnBuddyDeletedCallback);
-        v8::Local<v8::Value> args[1] = {CreateJsListenerProxy(isolate, ctx, handlers)};
-        (void) CallMethod(ctx, buddySvc->As<v8::Object>(), "addKernelBuddyListener", args);
-        ++attachedServices;
+        if (registerKernelListener(isolate,
+                                   ctx,
+                                   buddySvc->As<v8::Object>(),
+                                   "addKernelBuddyListener",
+                                   "removeKernelBuddyListener",
+                                   CreateJsListenerProxy(isolate, ctx, handlers))) {
+            ++attachedServices;
+        }
     }
 
     if (auto grpSvc = CallMethod(ctx, sessionObj, "getGroupService"); grpSvc && (*grpSvc)->IsObject()) {
@@ -546,17 +638,27 @@ void NtEventRouter::attachToSession(v8::Isolate*                 isolate,
         bindFnProp(isolate, ctx, handlers, "onSearchMemberChange", &OnSearchMemberChangeCallback);
         bindFnProp(isolate, ctx, handlers, "onGetGroupBulletinListResult", &OnGetGroupBulletinListResultCallback);
         bindFnProp(isolate, ctx, handlers, "onGroupNotifiesUpdated", &OnGroupNotifiesUpdatedCallback);
-        v8::Local<v8::Value> args[1] = {CreateJsListenerProxy(isolate, ctx, handlers)};
-        (void) CallMethod(ctx, grpSvc->As<v8::Object>(), "addKernelGroupListener", args);
-        ++attachedServices;
+        if (registerKernelListener(isolate,
+                                   ctx,
+                                   grpSvc->As<v8::Object>(),
+                                   "addKernelGroupListener",
+                                   "removeKernelGroupListener",
+                                   CreateJsListenerProxy(isolate, ctx, handlers))) {
+            ++attachedServices;
+        }
     }
 
     if (auto rcSvc = CallMethod(ctx, sessionObj, "getRecentContactService"); rcSvc && (*rcSvc)->IsObject()) {
         const auto handlers = v8::Object::New(isolate);
         bindFnProp(isolate, ctx, handlers, "onRecentContactListChanged", &OnRecentContactListChangedCallback);
-        v8::Local<v8::Value> args[1] = {CreateJsListenerProxy(isolate, ctx, handlers)};
-        (void) CallMethod(ctx, rcSvc->As<v8::Object>(), "addKernelRecentContactListener", args);
-        ++attachedServices;
+        if (registerKernelListener(isolate,
+                                   ctx,
+                                   rcSvc->As<v8::Object>(),
+                                   "addKernelRecentContactListener",
+                                   "removeKernelRecentContactListener",
+                                   CreateJsListenerProxy(isolate, ctx, handlers))) {
+            ++attachedServices;
+        }
     }
 
     if (const auto guildSvc = ResolveKernelService(isolate, ctx, "GuildService"); !guildSvc.IsEmpty()) {
@@ -564,9 +666,14 @@ void NtEventRouter::attachToSession(v8::Isolate*                 isolate,
         bindFnProp(isolate, ctx, handlers, "onGetSelfTinyId", &OnGuildSelfTinyIdCallback);
         bindFnProp(
                 isolate, ctx, handlers, "onGuildUserAvatarPendantsUpdated", &OnGuildUserAvatarPendantsUpdatedCallback);
-        v8::Local<v8::Value> args[1] = {CreateJsListenerProxy(isolate, ctx, handlers)};
-        (void) CallMethod(ctx, guildSvc, "addKernelGuildListener", args);
-        ++attachedServices;
+        if (registerKernelListener(isolate,
+                                   ctx,
+                                   guildSvc,
+                                   "addKernelGuildListener",
+                                   "removeKernelGuildListener",
+                                   CreateJsListenerProxy(isolate, ctx, handlers))) {
+            ++attachedServices;
+        }
     }
 
     ensureServiceListenersAttached(isolate, ctx);

@@ -298,9 +298,35 @@ auto MintSqlite(const v8::Local<v8::Context> context,
         }
         static std::atomic<std::uint64_t> sMemSeq{0};
         const std::string                 memKey = MakeBindingKey({logical, ":memory:", std::to_string(++sMemSeq)});
-        return MintKeyed(&StateBindings::sqliteDatabases, context, state, memKey, [&] {
-            return std::make_unique<SqliteDatabaseApi>(std::move(*opened));
-        });
+        SqliteDatabaseApi*                api    = nullptr;
+        {
+            auto& [mutex, instances] = Registry();
+            const std::lock_guard lock(mutex);
+            auto&                 slot        = instances[&state].sqliteDatabases;
+            const std::string     memPrefix   = MakeBindingKey({logical, ":memory:"}) + '\0';
+            std::size_t           closedCount = 0;
+            for (const auto& [k, v]: slot) {
+                if (k.starts_with(memPrefix) && v && !v->isOpen()) {
+                    ++closedCount;
+                }
+            }
+            if (closedCount > 8) {
+                std::vector<std::unique_ptr<SqliteDatabaseApi>> closedMemDbs;
+                for (auto it = slot.begin(); it != slot.end() && closedCount > 8;) {
+                    if (it->first.starts_with(memPrefix) && it->second && !it->second->isOpen()) {
+                        closedMemDbs.push_back(std::move(it->second));
+                        it = slot.erase(it);
+                        --closedCount;
+                    } else {
+                        ++it;
+                    }
+                }
+            }
+            auto [it, inserted] = slot.emplace(memKey, std::make_unique<SqliteDatabaseApi>(std::move(*opened)));
+            (void) inserted;
+            api = it->second.get();
+        }
+        return ToJsValue(context, api);
     }
 
     std::filesystem::path targetPath;
@@ -390,6 +416,7 @@ void EvictPluginBindings(JsHost::JsRuntimeState& state, v8::Isolate*, const std:
     if (logicalPlugin.empty()) {
         return;
     }
+    std::vector<std::unique_ptr<JsLogger>>          doomedLoggers;
     std::vector<std::unique_ptr<PluginStorageApi>>  doomedStorages;
     std::vector<std::unique_ptr<SqliteDatabaseApi>> doomedSqlites;
     std::vector<std::unique_ptr<PluginConfigApi>>   doomedConfigs;
@@ -398,13 +425,22 @@ void EvictPluginBindings(JsHost::JsRuntimeState& state, v8::Isolate*, const std:
     std::vector<std::unique_ptr<CommandsApi>>       doomedCommands;
     std::vector<std::unique_ptr<BridgePeerApi>>     doomedPeers;
     {
-        auto&                 reg = Registry();
-        const std::lock_guard lock(reg.mutex);
-        const auto            instIt = reg.instances.find(&state);
-        if (instIt == reg.instances.end()) {
+        auto& [mutex, instances] = Registry();
+        const std::lock_guard lock(mutex);
+        const auto            instIt = instances.find(&state);
+        if (instIt == instances.end()) {
             return;
         }
         auto& sb = instIt->second;
+
+        for (auto it = sb.loggers.begin(); it != sb.loggers.end();) {
+            if (OwnerKeyMatchesLogicalPlugin(it->first, logicalPlugin)) {
+                doomedLoggers.push_back(std::move(it->second));
+                it = sb.loggers.erase(it);
+            } else {
+                ++it;
+            }
+        }
 
         if (const auto it = sb.storages.find(logicalPlugin); it != sb.storages.end()) {
             doomedStorages.push_back(std::move(it->second));
@@ -458,7 +494,10 @@ void EvictPluginBindings(JsHost::JsRuntimeState& state, v8::Isolate*, const std:
             const auto nul = it->first.find('\0');
             const auto callerOwner =
                     nul == std::string::npos ? std::string_view{it->first} : std::string_view{it->first}.substr(0, nul);
-            if (OwnerKeyMatchesLogicalPlugin(callerOwner, logicalPlugin)) {
+            const auto targetPlugin =
+                    nul == std::string::npos ? std::string_view{} : std::string_view{it->first}.substr(nul + 1);
+            if (OwnerKeyMatchesLogicalPlugin(callerOwner, logicalPlugin) ||
+                OwnerKeyMatchesLogicalPlugin(targetPlugin, logicalPlugin)) {
                 doomedPeers.push_back(std::move(it->second));
                 it = sb.bridgePeers.erase(it);
             } else {
@@ -469,13 +508,12 @@ void EvictPluginBindings(JsHost::JsRuntimeState& state, v8::Isolate*, const std:
 }
 
 void ClearBindings(JsHost::JsRuntimeState& state) {
-    StateBindings doomed;
     {
-        auto&                 reg = Registry();
-        const std::lock_guard lock(reg.mutex);
-        if (const auto it = reg.instances.find(&state); it != reg.instances.end()) {
-            doomed = std::move(it->second);
-            reg.instances.erase(it);
+        auto& [mutex, instances] = Registry();
+        const std::lock_guard lock(mutex);
+        if (const auto it = instances.find(&state); it != instances.end()) {
+            StateBindings doomed = std::move(it->second);
+            instances.erase(it);
         }
     }
 }

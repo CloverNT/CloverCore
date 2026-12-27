@@ -374,19 +374,42 @@ auto HttpRequest(const std::string_view url, const HttpRequestOptions& options) 
         return Unexpected(
                 MakeError(ErrorCategory::System, CommonErrorCode::OperationFailed, "curl_global_init failed"));
     }
-    CURL* const curl = ::curl_easy_init();
-    if (curl == nullptr) {
+    struct ScopedCurl {
+        CURL* handle{};
+        ~ScopedCurl() noexcept {
+            if (handle != nullptr) {
+                ::curl_easy_cleanup(handle);
+            }
+        }
+    };
+    struct ScopedCurlSlist {
+        curl_slist* list{};
+        ~ScopedCurlSlist() noexcept {
+            if (list != nullptr) {
+                ::curl_slist_free_all(list);
+            }
+        }
+    };
+
+    ScopedCurl curlGuard{::curl_easy_init()};
+    if (curlGuard.handle == nullptr) {
         return Unexpected(MakeError(ErrorCategory::System, CommonErrorCode::OperationFailed, "curl_easy_init failed"));
     }
+    CURL* const curl = curlGuard.handle;
 
     const std::string ua = options.userAgent.empty() ? DefaultUserAgent() : std::string{options.userAgent};
     const std::string urlStr{url};
     const std::string methodStr{options.method.empty() ? "GET" : options.method};
 
-    curl_slist* headerList = nullptr;
+    ScopedCurlSlist headerGuard{};
     for (const auto& [hk, hv]: options.headers) {
         const std::string line = std::format("{}: {}", hk, hv);
-        headerList             = ::curl_slist_append(headerList, line.c_str());
+        curl_slist* const next = ::curl_slist_append(headerGuard.list, line.c_str());
+        if (next == nullptr) {
+            return Unexpected(MakeError(
+                    ErrorCategory::System, CommonErrorCode::OperationFailed, "curl_slist_append failed"));
+        }
+        headerGuard.list = next;
     }
 
     HttpResponse   response{};
@@ -404,8 +427,8 @@ auto HttpRequest(const std::string_view url, const HttpRequestOptions& options) 
     ::curl_easy_setopt(curl, CURLOPT_WRITEDATA, &sink);
     ::curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, &CurlHeaderCallback);
     ::curl_easy_setopt(curl, CURLOPT_HEADERDATA, &response.responseHeaders);
-    if (headerList != nullptr) {
-        ::curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headerList);
+    if (headerGuard.list != nullptr) {
+        ::curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headerGuard.list);
     }
     if (!options.body.empty()) {
         ::curl_easy_setopt(curl, CURLOPT_POSTFIELDS, options.body.data());
@@ -415,10 +438,6 @@ auto HttpRequest(const std::string_view url, const HttpRequestOptions& options) 
     const CURLcode rc         = ::curl_easy_perform(curl);
     long           statusCode = 0;
     (void) ::curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &statusCode);
-    if (headerList != nullptr) {
-        ::curl_slist_free_all(headerList);
-    }
-    ::curl_easy_cleanup(curl);
 
     if (sink.overflowed) {
         return Unexpected(MakeError(

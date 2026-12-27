@@ -34,9 +34,13 @@ namespace {
         if (packet.body == originalBody) {
             return;
         }
+        constexpr std::size_t                           kMaxRetainedRingBytes = 64 * 1024;
         thread_local std::array<CloverNT::Nt::Bytes, 8> ring;
         thread_local std::size_t                        cursor = 0;
         auto&                                           buffer = ring[cursor++ & (ring.size() - 1)];
+        if (buffer.capacity() > kMaxRetainedRingBytes && packet.body.size() <= kMaxRetainedRingBytes) {
+            CloverNT::Nt::Bytes{}.swap(buffer);
+        }
         buffer.assign(packet.body.begin(), packet.body.end());
         if (buffer.empty()) {
             buffer.reserve(1);

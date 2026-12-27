@@ -151,6 +151,7 @@ public:
 
     [[nodiscard]] auto upsertGroupMemberSnapshot(std::int64_t groupId, CloverNT::Nt::GroupMemberInfo member)
             -> std::optional<CloverNT::Nt::GroupMemberInfo>;
+    void               removeGroupMemberSnapshot(std::int64_t groupId, std::string_view uid);
     [[nodiscard]] auto getGroupMemberSnapshot(std::int64_t groupId, std::string_view uid) const
             -> std::optional<CloverNT::Nt::GroupMemberInfo>;
     [[nodiscard]] auto syncGroupShutUpMembers(std::int64_t                                      groupId,
@@ -184,6 +185,7 @@ public:
     [[nodiscard]] auto listDoubtFriendRequests() const -> std::vector<CloverNT::Nt::FriendRequestInfo>;
 
     void               upsertGroupRequest(CloverNT::Nt::GroupRequestInfo req);
+    void               removeGroupRequest(std::string_view flag);
     [[nodiscard]] auto getGroupRequest(std::string_view flag) const -> std::optional<CloverNT::Nt::GroupRequestInfo>;
     [[nodiscard]] auto listGroupRequests() const -> std::vector<CloverNT::Nt::GroupRequestInfo>;
 
@@ -213,9 +215,14 @@ private:
     static constexpr std::size_t kMaxGroupMemberCaches   = 128;
     static constexpr std::size_t kMaxAnnouncementCaches  = 256;
     static constexpr std::size_t kMaxPinnedContactCaches = 2048;
+    static constexpr std::size_t kMaxFriendRequests      = 1024;
+    static constexpr std::size_t kMaxDoubtFriendRequests = 1024;
+    static constexpr std::size_t kMaxGroupRequests       = 1024;
 
     void evictOldestMessageLocked();
     void recordIdentityLocked(const std::string& uid, std::int64_t uin);
+    void touchGroupMembersLruLocked(std::int64_t groupId);
+    void touchAnnouncementsLruLocked(std::int64_t groupId);
 
     mutable std::mutex                                                  mAccountMutex;
     CloverNT::Nt::AccountInfo                                           mSelf{};
@@ -250,21 +257,26 @@ private:
     std::deque<std::string>                                   mGroupFileModelIdOrder;
     std::unordered_map<std::string, std::string>              mGroupFileModelIds;
 
-    mutable std::mutex                                                                               mDomainMutex;
-    std::unordered_map<std::int64_t, CloverNT::Nt::GroupInfo>                                        mGroups;
-    std::unordered_map<std::int64_t, bool>                                                           mGroupIsConf;
-    std::list<std::int64_t>                                                                          mGroupMembersLru;
+    mutable std::mutex                                                  mDomainMutex;
+    std::unordered_map<std::int64_t, CloverNT::Nt::GroupInfo>           mGroups;
+    std::unordered_map<std::int64_t, bool>                              mGroupIsConf;
+    std::list<std::int64_t>                                             mGroupMembersLru;
+    std::unordered_map<std::int64_t, std::list<std::int64_t>::iterator> mGroupMembersLruPos;
     std::unordered_map<std::int64_t, std::unordered_map<std::string, CloverNT::Nt::GroupMemberInfo>> mGroupMembers;
     std::unordered_map<std::int64_t, std::unordered_set<std::string>>                                mGroupMutedUids;
     std::list<std::int64_t>                                                                          mAnnouncementsLru;
+    std::unordered_map<std::int64_t, std::list<std::int64_t>::iterator>                mAnnouncementsLruPos;
     std::unordered_map<std::int64_t, std::vector<CloverNT::Nt::GroupAnnouncementInfo>> mGroupAnnouncements;
     std::deque<std::string>                                                            mEmojiLikesOrder;
     std::unordered_map<std::string, std::unordered_map<std::string, std::pair<std::int32_t, std::int64_t>>>
                                                                      mEmojiLikesByMsgId;
+    std::deque<std::string>                                          mFriendRequestOrder;
     std::unordered_map<std::string, CloverNT::Nt::FriendRequestInfo> mFriendRequests;
     std::unordered_set<std::string>                                  mPendingFriendFlags;
+    std::deque<std::string>                                          mDoubtFriendRequestOrder;
     std::unordered_map<std::string, CloverNT::Nt::FriendRequestInfo> mDoubtFriendRequests;
     std::unordered_map<std::string, std::string>                     mDoubtGroupCodes;
+    std::deque<std::string>                                          mGroupRequestOrder;
     std::unordered_map<std::string, CloverNT::Nt::GroupRequestInfo>  mGroupRequests;
     std::deque<std::string>                                          mPinnedContactsOrder;
     std::unordered_map<std::string, bool>                            mPinnedContacts;

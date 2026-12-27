@@ -107,35 +107,46 @@ namespace {
             return mOwnerPlugin;
         }
 
-        void addRevokeHook(const std::function<void()>& hook) override {
+        auto addRevokeHook(const std::function<void()>& hook) -> std::uint64_t override {
             if (!hook) {
-                return;
+                return 0;
             }
             {
                 std::lock_guard lock(mMutex);
                 if (mAlive.load(std::memory_order_acquire)) {
-                    mRevokeHooks.push_back(hook);
-                    return;
+                    const auto token = mNextHookToken++;
+                    mRevokeHooks.emplace_back(token, hook);
+                    return token;
                 }
             }
             try {
                 hook();
             } catch (...) {}
+            return 0;
+        }
+
+        void removeRevokeHook(const std::uint64_t token) noexcept override {
+            if (token == 0) {
+                return;
+            }
+            std::lock_guard lock(mMutex);
+            std::erase_if(mRevokeHooks, [token](const auto& item) { return item.first == token; });
         }
 
         void revoke() noexcept override {
             if (!mAlive.exchange(false, std::memory_order_acq_rel)) {
                 return;
             }
-            std::byte*                         ptr = mData.exchange(nullptr, std::memory_order_acq_rel);
-            ByteBuffer::ExternalDeleter        deleter;
-            std::vector<std::function<void()>> hooks;
+            std::byte*                  ptr = mData.exchange(nullptr, std::memory_order_acq_rel);
+            ByteBuffer::ExternalDeleter deleter;
+            std::vector<std::pair<std::uint64_t, std::function<void()>>> hooks;
             {
                 std::lock_guard lock(mMutex);
                 deleter = std::move(mDeleter);
                 hooks.swap(mRevokeHooks);
             }
-            for (auto& hook: hooks) {
+            for (auto& [token, hook]: hooks) {
+                (void) token;
                 try {
                     hook();
                 } catch (...) {}
@@ -148,14 +159,15 @@ namespace {
         }
 
     private:
-        std::atomic<std::byte*>            mData{};
-        std::size_t                        mSize{};
-        bool                               mReadOnly{false};
-        std::string                        mOwnerPlugin;
-        std::atomic<bool>                  mAlive{true};
-        std::mutex                         mMutex;
-        ByteBuffer::ExternalDeleter        mDeleter;
-        std::vector<std::function<void()>> mRevokeHooks;
+        std::atomic<std::byte*>                                      mData{};
+        std::size_t                                                  mSize{};
+        bool                                                         mReadOnly{false};
+        std::string                                                  mOwnerPlugin;
+        std::atomic<bool>                                            mAlive{true};
+        std::mutex                                                   mMutex;
+        ByteBuffer::ExternalDeleter                                  mDeleter;
+        std::uint64_t                                                mNextHookToken{1};
+        std::vector<std::pair<std::uint64_t, std::function<void()>>> mRevokeHooks;
     };
 
     class PluginBufferRegistry final {

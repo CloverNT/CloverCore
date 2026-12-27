@@ -554,10 +554,16 @@ auto BridgeValueToV8(v8::Isolate*                 isolate,
                     }
                     const Detail::IdentityCacheKey key{desc, alt->identityKey(), alt->isConst()};
                     if (auto* st = Detail::TryGetIsolateState(isolate); st != nullptr) {
-                        if (const auto cacheIt = st->identityCache.find(key); cacheIt != st->identityCache.end() &&
-                                                                              cacheIt->second != nullptr &&
-                                                                              !cacheIt->second->weakSelf.IsEmpty()) {
-                            return v8::Local<v8::Value>{cacheIt->second->weakSelf.Get(isolate)};
+                        if (const auto cacheIt = st->identityCache.find(key); cacheIt != st->identityCache.end()) {
+                            auto* cachedRec = cacheIt->second;
+                            if (cachedRec != nullptr && !cachedRec->weakSelf.IsEmpty() && cachedRec->sharedCell &&
+                                cachedRec->sharedCell->alive()) {
+                                return v8::Local<v8::Value>{cachedRec->weakSelf.Get(isolate)};
+                            }
+                            if (cachedRec != nullptr) {
+                                cachedRec->inCache = false;
+                            }
+                            st->identityCache.erase(cacheIt);
                         }
                     }
                     auto rec        = std::make_unique<Detail::NativeWrapperRecord>();

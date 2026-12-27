@@ -130,16 +130,21 @@ void NtStore::reset() noexcept {
         mGroups.clear();
         mGroupIsConf.clear();
         mGroupMembersLru.clear();
+        mGroupMembersLruPos.clear();
         mGroupMembers.clear();
         mGroupMutedUids.clear();
         mAnnouncementsLru.clear();
+        mAnnouncementsLruPos.clear();
         mGroupAnnouncements.clear();
         mEmojiLikesOrder.clear();
         mEmojiLikesByMsgId.clear();
+        mFriendRequestOrder.clear();
         mFriendRequests.clear();
         mPendingFriendFlags.clear();
+        mDoubtFriendRequestOrder.clear();
         mDoubtFriendRequests.clear();
         mDoubtGroupCodes.clear();
+        mGroupRequestOrder.clear();
         mGroupRequests.clear();
         mPinnedContactsOrder.clear();
         mPinnedContacts.clear();
@@ -173,6 +178,21 @@ void NtStore::recordIdentityLocked(const std::string& uid, const std::int64_t ui
     if (uid.empty() || uin <= 0) {
         return;
     }
+    if (const auto oldUidIt = mUinToUid.find(uin); oldUidIt != mUinToUid.end() && oldUidIt->second != uid) {
+        if (const auto revIt = mUidToUin.find(oldUidIt->second); revIt != mUidToUin.end() && revIt->second == uin) {
+            mUidToUin.erase(revIt);
+        }
+    }
+    if (const auto oldUinIt = mUidToUin.find(uid); oldUinIt != mUidToUin.end() && oldUinIt->second != uin) {
+        const auto oldUin = oldUinIt->second;
+        if (const auto revIt = mUinToUid.find(oldUin); revIt != mUinToUid.end() && revIt->second == uid) {
+            mUinToUid.erase(revIt);
+            if (const auto posIt = mIdentityLruPos.find(oldUin); posIt != mIdentityLruPos.end()) {
+                mIdentityLru.erase(posIt->second);
+                mIdentityLruPos.erase(posIt);
+            }
+        }
+    }
     if (const auto posIt = mIdentityLruPos.find(uin); posIt != mIdentityLruPos.end()) {
         mIdentityLru.splice(mIdentityLru.end(), mIdentityLru, posIt->second);
     } else {
@@ -181,7 +201,10 @@ void NtStore::recordIdentityLocked(const std::string& uid, const std::int64_t ui
             mIdentityLru.pop_front();
             mIdentityLruPos.erase(oldUin);
             if (const auto uIt = mUinToUid.find(oldUin); uIt != mUinToUid.end()) {
-                mUidToUin.erase(uIt->second);
+                if (const auto revIt = mUidToUin.find(uIt->second);
+                    revIt != mUidToUin.end() && revIt->second == oldUin) {
+                    mUidToUin.erase(revIt);
+                }
                 mUinToUid.erase(uIt);
             }
         }
@@ -193,12 +216,15 @@ void NtStore::recordIdentityLocked(const std::string& uid, const std::int64_t ui
 }
 
 void NtStore::setSelfAccount(const std::int64_t uin, std::string uid, std::string nickname, const bool online) {
-    std::lock_guard lock(mAccountMutex);
-    if (mSelf.uin != 0 && uin != 0 && mSelf.uin != uin) {
-        mCachedSkeyUin = 0;
-        mCachedSkey.clear();
-        mCachedSkeyExpiresAt = {};
+    bool switchedAccount;
+    {
+        std::lock_guard lock(mAccountMutex);
+        switchedAccount = (mSelf.uin != 0 && uin != 0 && mSelf.uin != uin);
     }
+    if (switchedAccount) {
+        reset();
+    }
+    std::lock_guard lock(mAccountMutex);
     mSelf.uin      = uin;
     mSelf.uid      = uid;
     mSelf.nickname = std::move(nickname);
@@ -484,9 +510,37 @@ void NtStore::recordMediaElement(StoredMediaElement elem) {
             }
         }
         mMediaOrder.push_back(pk);
-    } else if (!elem.sourcePath.empty() || !mMediaByPrimaryKey[pk].sourcePath.empty()) {
-        if (elem.sourcePath.empty()) {
-            elem.sourcePath = mMediaByPrimaryKey[pk].sourcePath;
+    } else {
+        const auto& prev = mMediaByPrimaryKey[pk];
+        if (elem.sourcePath.empty() && !prev.sourcePath.empty()) {
+            elem.sourcePath = prev.sourcePath;
+        }
+        if (!prev.fileUuid.empty() && prev.fileUuid != elem.fileUuid) {
+            if (const auto uIt = mMediaByUuid.find(prev.fileUuid); uIt != mMediaByUuid.end() && uIt->second == pk) {
+                mMediaByUuid.erase(uIt);
+            }
+        }
+        if (const auto prevMd5Lower = ToLowerAscii(prev.md5);
+            !prevMd5Lower.empty() && prevMd5Lower != ToLowerAscii(elem.md5)) {
+            if (const auto mdIt = mMediaByMd5Lower.find(prevMd5Lower);
+                mdIt != mMediaByMd5Lower.end() && mdIt->second == pk) {
+                mMediaByMd5Lower.erase(mdIt);
+            }
+        }
+        if (const auto prevFnLower = ToLowerAscii(prev.fileName);
+            !prevFnLower.empty() && prevFnLower != ToLowerAscii(elem.fileName)) {
+            if (const auto fnIt = mMediaByFileName.find(prevFnLower);
+                fnIt != mMediaByFileName.end() && fnIt->second == pk) {
+                mMediaByFileName.erase(fnIt);
+            }
+        }
+        if (!prev.msgId.empty() && prev.msgId != elem.msgId) {
+            if (const auto kIt = mMediaKeysByMsgId.find(prev.msgId); kIt != mMediaKeysByMsgId.end()) {
+                std::erase(kIt->second, pk);
+                if (kIt->second.empty()) {
+                    mMediaKeysByMsgId.erase(kIt);
+                }
+            }
         }
     }
 
@@ -681,16 +735,60 @@ void NtStore::removeGroup(const std::int64_t groupId) {
     mGroups.erase(groupId);
     mGroupIsConf.erase(groupId);
     mGroupMembers.erase(groupId);
-    std::erase(mGroupMembersLru, groupId);
+    if (const auto posIt = mGroupMembersLruPos.find(groupId); posIt != mGroupMembersLruPos.end()) {
+        mGroupMembersLru.erase(posIt->second);
+        mGroupMembersLruPos.erase(posIt);
+    }
     mGroupMutedUids.erase(groupId);
     mGroupAnnouncements.erase(groupId);
-    std::erase(mAnnouncementsLru, groupId);
+    if (const auto posIt = mAnnouncementsLruPos.find(groupId); posIt != mAnnouncementsLruPos.end()) {
+        mAnnouncementsLru.erase(posIt->second);
+        mAnnouncementsLruPos.erase(posIt);
+    }
 }
 
 void NtStore::clearGroups() {
     std::lock_guard lock(mDomainMutex);
     mGroups.clear();
     mGroupIsConf.clear();
+    mGroupMembers.clear();
+    mGroupMembersLru.clear();
+    mGroupMembersLruPos.clear();
+    mGroupMutedUids.clear();
+    mGroupAnnouncements.clear();
+    mAnnouncementsLru.clear();
+    mAnnouncementsLruPos.clear();
+}
+
+void NtStore::touchGroupMembersLruLocked(const std::int64_t groupId) {
+    if (const auto posIt = mGroupMembersLruPos.find(groupId); posIt != mGroupMembersLruPos.end()) {
+        mGroupMembersLru.splice(mGroupMembersLru.end(), mGroupMembersLru, posIt->second);
+        return;
+    }
+    while (mGroupMembersLru.size() >= kMaxGroupMemberCaches) {
+        const auto oldGroup = mGroupMembersLru.front();
+        mGroupMembersLru.pop_front();
+        mGroupMembersLruPos.erase(oldGroup);
+        mGroupMembers.erase(oldGroup);
+        mGroupMutedUids.erase(oldGroup);
+    }
+    mGroupMembersLru.push_back(groupId);
+    mGroupMembersLruPos[groupId] = std::prev(mGroupMembersLru.end());
+}
+
+void NtStore::touchAnnouncementsLruLocked(const std::int64_t groupId) {
+    if (const auto posIt = mAnnouncementsLruPos.find(groupId); posIt != mAnnouncementsLruPos.end()) {
+        mAnnouncementsLru.splice(mAnnouncementsLru.end(), mAnnouncementsLru, posIt->second);
+        return;
+    }
+    while (mAnnouncementsLru.size() >= kMaxAnnouncementCaches) {
+        const auto oldGroup = mAnnouncementsLru.front();
+        mAnnouncementsLru.pop_front();
+        mAnnouncementsLruPos.erase(oldGroup);
+        mGroupAnnouncements.erase(oldGroup);
+    }
+    mAnnouncementsLru.push_back(groupId);
+    mAnnouncementsLruPos[groupId] = std::prev(mAnnouncementsLru.end());
 }
 
 void NtStore::setGroupIsConf(const std::int64_t groupId, const bool isConf) {
@@ -769,15 +867,7 @@ auto NtStore::upsertGroupMemberSnapshot(const std::int64_t groupId, CloverNT::Nt
         recordUidUin(member.uid, member.uin);
     }
     std::lock_guard lock(mDomainMutex);
-    if (!mGroupMembers.contains(groupId)) {
-        if (mGroupMembersLru.size() >= kMaxGroupMemberCaches) {
-            const auto oldGroup = mGroupMembersLru.front();
-            mGroupMembersLru.pop_front();
-            mGroupMembers.erase(oldGroup);
-            mGroupMutedUids.erase(oldGroup);
-        }
-        mGroupMembersLru.push_back(groupId);
-    }
+    touchGroupMembersLruLocked(groupId);
     auto&                                        grpMap = mGroupMembers[groupId];
     std::optional<CloverNT::Nt::GroupMemberInfo> prev;
     if (const auto it = grpMap.find(member.uid); it != grpMap.end()) {
@@ -792,6 +882,20 @@ auto NtStore::upsertGroupMemberSnapshot(const std::int64_t groupId, CloverNT::Nt
     return prev;
 }
 
+void NtStore::removeGroupMemberSnapshot(const std::int64_t groupId, const std::string_view uid) {
+    if (groupId <= 0 || uid.empty()) {
+        return;
+    }
+    std::lock_guard   lock(mDomainMutex);
+    const std::string key{uid};
+    if (const auto grpIt = mGroupMembers.find(groupId); grpIt != mGroupMembers.end()) {
+        grpIt->second.erase(key);
+    }
+    if (const auto muIt = mGroupMutedUids.find(groupId); muIt != mGroupMutedUids.end()) {
+        muIt->second.erase(key);
+    }
+}
+
 auto NtStore::syncGroupShutUpMembers(const std::int64_t                                groupId,
                                      const std::vector<CloverNT::Nt::GroupMemberInfo>& currentMuted)
         -> std::vector<CloverNT::Nt::GroupMemberInfo> {
@@ -799,7 +903,11 @@ auto NtStore::syncGroupShutUpMembers(const std::int64_t                         
     if (groupId <= 0) {
         return unmuted;
     }
-    std::lock_guard                 lock(mDomainMutex);
+    std::lock_guard lock(mDomainMutex);
+    if (currentMuted.empty() && !mGroupMutedUids.contains(groupId) && !mGroupMembers.contains(groupId)) {
+        return unmuted;
+    }
+    touchGroupMembersLruLocked(groupId);
     auto&                           grpMap  = mGroupMembers[groupId];
     auto&                           prevSet = mGroupMutedUids[groupId];
     std::unordered_set<std::string> nextSet;
@@ -908,13 +1016,7 @@ void NtStore::setGroupAnnouncements(const std::int64_t                          
         return;
     }
     std::lock_guard lock(mDomainMutex);
-    if (!mGroupAnnouncements.contains(groupId)) {
-        if (mAnnouncementsLru.size() >= kMaxAnnouncementCaches) {
-            mGroupAnnouncements.erase(mAnnouncementsLru.front());
-            mAnnouncementsLru.pop_front();
-        }
-        mAnnouncementsLru.push_back(groupId);
-    }
+    touchAnnouncementsLruLocked(groupId);
     mGroupAnnouncements[groupId] = std::move(announcements);
 }
 
@@ -932,6 +1034,15 @@ void NtStore::upsertFriendRequest(CloverNT::Nt::FriendRequestInfo req, const boo
         return;
     }
     std::lock_guard lock(mDomainMutex);
+    if (!mFriendRequests.contains(req.flag)) {
+        while (mFriendRequests.size() >= kMaxFriendRequests && !mFriendRequestOrder.empty()) {
+            const auto oldFlag = std::move(mFriendRequestOrder.front());
+            mFriendRequestOrder.pop_front();
+            mFriendRequests.erase(oldFlag);
+            mPendingFriendFlags.erase(oldFlag);
+        }
+        mFriendRequestOrder.push_back(req.flag);
+    }
     if (isPendingIncoming) {
         mPendingFriendFlags.insert(req.flag);
     } else {
@@ -943,9 +1054,19 @@ void NtStore::upsertFriendRequest(CloverNT::Nt::FriendRequestInfo req, const boo
 void NtStore::replaceFriendRequests(std::vector<CloverNT::Nt::FriendRequestInfo> allReqs,
                                     std::unordered_set<std::string>              pendingFlags) {
     std::lock_guard lock(mDomainMutex);
+    mFriendRequestOrder.clear();
     mFriendRequests.clear();
     for (auto& r: allReqs) {
         if (!r.flag.empty()) {
+            if (!mFriendRequests.contains(r.flag)) {
+                while (mFriendRequests.size() >= kMaxFriendRequests && !mFriendRequestOrder.empty()) {
+                    const auto oldFlag = std::move(mFriendRequestOrder.front());
+                    mFriendRequestOrder.pop_front();
+                    mFriendRequests.erase(oldFlag);
+                    pendingFlags.erase(oldFlag);
+                }
+                mFriendRequestOrder.push_back(r.flag);
+            }
             mFriendRequests[r.flag] = std::move(r);
         }
     }
@@ -959,7 +1080,9 @@ void NtStore::removeFriendRequest(const std::string_view flag) {
     std::lock_guard   lock(mDomainMutex);
     const std::string k{flag};
     mPendingFriendFlags.erase(k);
-    mFriendRequests.erase(k);
+    if (mFriendRequests.erase(k) > 0) {
+        std::erase(mFriendRequestOrder, k);
+    }
 }
 
 auto NtStore::getFriendRequest(const std::string_view flag) const -> std::optional<CloverNT::Nt::FriendRequestInfo> {
@@ -999,6 +1122,19 @@ void NtStore::upsertDoubtFriendRequest(CloverNT::Nt::FriendRequestInfo req, cons
         return;
     }
     std::lock_guard lock(mDomainMutex);
+    if (!mDoubtFriendRequests.contains(req.flag)) {
+        while (mDoubtFriendRequests.size() >= kMaxDoubtFriendRequests && !mDoubtFriendRequestOrder.empty()) {
+            const auto oldFlag = std::move(mDoubtFriendRequestOrder.front());
+            mDoubtFriendRequestOrder.pop_front();
+            if (const auto oldIt = mDoubtFriendRequests.find(oldFlag); oldIt != mDoubtFriendRequests.end()) {
+                if (!oldIt->second.initiatorUid.empty()) {
+                    mDoubtGroupCodes.erase(oldIt->second.initiatorUid);
+                }
+                mDoubtFriendRequests.erase(oldIt);
+            }
+        }
+        mDoubtFriendRequestOrder.push_back(req.flag);
+    }
     if (!req.initiatorUid.empty() && !groupCode.empty() && groupCode != "0") {
         mDoubtGroupCodes[req.initiatorUid] = std::string{groupCode};
     }
@@ -1008,13 +1144,32 @@ void NtStore::upsertDoubtFriendRequest(CloverNT::Nt::FriendRequestInfo req, cons
 void NtStore::replaceDoubtFriendRequests(std::vector<CloverNT::Nt::FriendRequestInfo> reqs,
                                          std::unordered_map<std::string, std::string> uidToGroupCode) {
     std::lock_guard lock(mDomainMutex);
+    mDoubtFriendRequestOrder.clear();
     mDoubtFriendRequests.clear();
+    mDoubtGroupCodes.clear();
     for (auto& r: reqs) {
         if (!r.flag.empty()) {
+            if (!mDoubtFriendRequests.contains(r.flag)) {
+                while (mDoubtFriendRequests.size() >= kMaxDoubtFriendRequests && !mDoubtFriendRequestOrder.empty()) {
+                    const auto oldFlag = std::move(mDoubtFriendRequestOrder.front());
+                    mDoubtFriendRequestOrder.pop_front();
+                    if (const auto oldIt = mDoubtFriendRequests.find(oldFlag); oldIt != mDoubtFriendRequests.end()) {
+                        if (!oldIt->second.initiatorUid.empty()) {
+                            mDoubtGroupCodes.erase(oldIt->second.initiatorUid);
+                        }
+                        mDoubtFriendRequests.erase(oldIt);
+                    }
+                }
+                mDoubtFriendRequestOrder.push_back(r.flag);
+            }
+            if (!r.initiatorUid.empty()) {
+                if (const auto gIt = uidToGroupCode.find(r.initiatorUid); gIt != uidToGroupCode.end()) {
+                    mDoubtGroupCodes[r.initiatorUid] = gIt->second;
+                }
+            }
             mDoubtFriendRequests[r.flag] = std::move(r);
         }
     }
-    mDoubtGroupCodes = std::move(uidToGroupCode);
 }
 
 void NtStore::removeDoubtFriendRequest(const std::string_view flagOrUid) {
@@ -1026,10 +1181,12 @@ void NtStore::removeDoubtFriendRequest(const std::string_view flagOrUid) {
     if (const auto it = mDoubtFriendRequests.find(key); it != mDoubtFriendRequests.end()) {
         mDoubtGroupCodes.erase(it->second.initiatorUid);
         mDoubtFriendRequests.erase(it);
+        std::erase(mDoubtFriendRequestOrder, key);
         return;
     }
     for (auto it = mDoubtFriendRequests.begin(); it != mDoubtFriendRequests.end();) {
         if (it->second.initiatorUid == flagOrUid) {
+            std::erase(mDoubtFriendRequestOrder, it->first);
             it = mDoubtFriendRequests.erase(it);
         } else {
             ++it;
@@ -1064,7 +1221,26 @@ void NtStore::upsertGroupRequest(CloverNT::Nt::GroupRequestInfo req) {
         return;
     }
     std::lock_guard lock(mDomainMutex);
+    if (!mGroupRequests.contains(req.flag)) {
+        while (mGroupRequests.size() >= kMaxGroupRequests && !mGroupRequestOrder.empty()) {
+            const auto oldFlag = std::move(mGroupRequestOrder.front());
+            mGroupRequestOrder.pop_front();
+            mGroupRequests.erase(oldFlag);
+        }
+        mGroupRequestOrder.push_back(req.flag);
+    }
     mGroupRequests[req.flag] = std::move(req);
+}
+
+void NtStore::removeGroupRequest(const std::string_view flag) {
+    if (flag.empty()) {
+        return;
+    }
+    std::lock_guard   lock(mDomainMutex);
+    const std::string k{flag};
+    if (mGroupRequests.erase(k) > 0) {
+        std::erase(mGroupRequestOrder, k);
+    }
 }
 
 auto NtStore::getGroupRequest(const std::string_view flag) const -> std::optional<CloverNT::Nt::GroupRequestInfo> {

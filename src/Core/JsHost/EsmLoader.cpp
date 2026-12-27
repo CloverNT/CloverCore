@@ -185,6 +185,34 @@ void EsmLoader::clearGraph(EsmModuleGraph& graph) noexcept {
     graph.entries.clear();
 }
 
+void EsmLoader::evictFallbackForPlugin(const std::string_view       ownerKey,
+                                       const std::filesystem::path& pluginDir) noexcept {
+    if (mDynamicFallbackGraph.entries.empty()) {
+        return;
+    }
+    for (auto it = mDynamicFallbackGraph.entries.begin(); it != mDynamicFallbackGraph.entries.end();) {
+        const auto& entry = it->second;
+        bool        match = false;
+        if (entry) {
+            if (!ownerKey.empty() && entry->ownerKey == ownerKey) {
+                match = true;
+            } else if (!pluginDir.empty() && !entry->filePath.empty() &&
+                       Utils::System::IsPathInside(entry->filePath, pluginDir)) {
+                match = true;
+            }
+        }
+        if (match) {
+            unregisterEntry(*entry);
+            entry->namespacePromise.Reset();
+            entry->syntheticValue.Reset();
+            entry->module.Reset();
+            it = mDynamicFallbackGraph.entries.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
 void EsmLoader::populateNodeBuiltins(v8::Isolate* isolate, const v8::Local<v8::Context> context) {
     mNodeBuiltins.clear();
     if (mState.mModuleBuiltin.IsEmpty()) {

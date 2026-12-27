@@ -441,9 +441,19 @@ namespace {
         });
     }
 
+    struct MiddlewareNextHolder {
+        Command::CommandNextFn next;
+    };
+
+    struct MiddlewareCancelHolder {
+        Command::CommandMiddlewareContext* mw{nullptr};
+    };
+
     struct ActiveJsCmdHandles {
-        std::shared_ptr<JsCommandOutput> output;
-        std::shared_ptr<ReplyHolder>     replyHolder;
+        std::shared_ptr<JsCommandOutput>        output;
+        std::shared_ptr<ReplyHolder>            replyHolder;
+        std::shared_ptr<MiddlewareCancelHolder> cancelHolder;
+        std::shared_ptr<MiddlewareNextHolder>   nextHolder;
 
         void detach() const noexcept {
             if (output) {
@@ -451,6 +461,12 @@ namespace {
             }
             if (replyHolder) {
                 replyHolder->ctx = nullptr;
+            }
+            if (cancelHolder) {
+                cancelHolder->mw = nullptr;
+            }
+            if (nextHolder) {
+                nextHolder->next = {};
             }
         }
     };
@@ -496,13 +512,31 @@ namespace {
     struct PromiseBridgeState {
         Async::Promise<>                    promise;
         std::shared_ptr<ActiveJsCmdHandles> handles;
+        bool                                settled{false};
+
+        ~PromiseBridgeState() noexcept {
+            if (handles) {
+                handles->detach();
+            }
+            if (!settled) {
+                try {
+                    promise.reject(MakeError(ErrorCategory::Command,
+                                             CommonErrorCode::CallbackFailed,
+                                             "command handler promise was garbage-collected before settling"));
+                } catch (...) {}
+            }
+        }
     };
 
     void OnJsPromiseFulfilled(const v8::FunctionCallbackInfo<v8::Value>& args) {
         if (!args.Data()->IsExternal()) {
             return;
         }
-        if (const auto* st = static_cast<PromiseBridgeState*>(args.Data().As<v8::External>()->Value()); st != nullptr) {
+        if (auto* st = static_cast<PromiseBridgeState*>(args.Data().As<v8::External>()->Value()); st != nullptr) {
+            if (st->settled) {
+                return;
+            }
+            st->settled = true;
             if (st->handles) {
                 st->handles->detach();
             }
@@ -516,7 +550,11 @@ namespace {
         }
         v8::Isolate* const isolate = args.GetIsolate();
         const auto         context = isolate->GetCurrentContext();
-        if (const auto* st = static_cast<PromiseBridgeState*>(args.Data().As<v8::External>()->Value()); st != nullptr) {
+        if (auto* st = static_cast<PromiseBridgeState*>(args.Data().As<v8::External>()->Value()); st != nullptr) {
+            if (st->settled) {
+                return;
+            }
+            st->settled = true;
             if (st->handles) {
                 st->handles->detach();
             }
@@ -552,10 +590,20 @@ namespace {
         }
         const auto bridgeState = std::make_shared<PromiseBridgeState>(
                 PromiseBridgeState{.promise = prom, .handles = std::move(handles)});
-        const auto ext         = state.trackManagedExternal(isolate, bridgeState);
-        const auto onFulfilled = JsHost::MakeFn(context, &OnJsPromiseFulfilled, ext);
-        const auto onRejected  = JsHost::MakeFn(context, &OnJsPromiseRejected, ext);
-        (void) res.As<v8::Promise>()->Then(context, onFulfilled, onRejected);
+        const auto         ext         = state.trackManagedExternal(isolate, bridgeState);
+        const auto         onFulfilled = JsHost::MakeFn(context, &OnJsPromiseFulfilled, ext);
+        const auto         onRejected  = JsHost::MakeFn(context, &OnJsPromiseRejected, ext);
+        const v8::TryCatch thenTryCatch(isolate);
+        if (res.As<v8::Promise>()->Then(context, onFulfilled, onRejected).IsEmpty()) {
+            bridgeState->settled = true;
+            if (bridgeState->handles) {
+                bridgeState->handles->detach();
+            }
+            const std::string errMsg = thenTryCatch.HasCaught()
+                                               ? JsHost::DescribeException(isolate, context, thenTryCatch)
+                                               : std::string("failed to attach command promise handlers");
+            bridgeState->promise.reject(MakeError(ErrorCategory::Command, CommonErrorCode::CallbackFailed, errMsg));
+        }
     }
 
     [[nodiscard]] auto ToExecutionResultDto(Alka::ConvertCtx& cx, const Command::CommandExecutionResult& res)
@@ -677,10 +725,6 @@ namespace {
         return jsPromise;
     }
 
-    struct MiddlewareNextHolder {
-        Command::CommandNextFn next;
-    };
-
     void JsMiddlewareNextCallback(const v8::FunctionCallbackInfo<v8::Value>& args) {
         JsHost::GuardedCallback(args, [&] {
             v8::Isolate* const isolate = args.GetIsolate();
@@ -700,10 +744,6 @@ namespace {
             args.GetReturnValue().Set(Alka::toJs(cx, jsPromise));
         });
     }
-
-    struct MiddlewareCancelHolder {
-        Command::CommandMiddlewareContext* mw{nullptr};
-    };
 
     void JsMiddlewareCancelCallback(const v8::FunctionCallbackInfo<v8::Value>& args) {
         JsHost::GuardedCallback(args, [&] {
@@ -1114,15 +1154,17 @@ auto CommandsApi::use(JsEventCallback middleware, const std::optional<std::int32
             JsHost::SetProperty(context, mwObj, "context", cmdObj);
             JsHost::SetProperty(context, mwObj, "command", Alka::toJs(cx, ToMetaDto(cx, mwPtr->command)));
 
-            auto       cancelHolder = std::make_shared<MiddlewareCancelHolder>(MiddlewareCancelHolder{.mw = mwPtr});
-            const auto cancelExt    = live->trackManagedExternal(isolate, cancelHolder);
+            auto cancelHolder     = std::make_shared<MiddlewareCancelHolder>(MiddlewareCancelHolder{.mw = mwPtr});
+            handles->cancelHolder = cancelHolder;
+            const auto cancelExt  = live->trackManagedExternal(isolate, cancelHolder);
             JsHost::SetProperty(
                     context, mwObj, "cancel", JsHost::MakeFn(context, &JsMiddlewareCancelCallback, cancelExt));
 
             const auto nextHolder =
                     std::make_shared<MiddlewareNextHolder>(MiddlewareNextHolder{.next = std::move(next)});
-            const auto nextExt = live->trackManagedExternal(isolate, nextHolder);
-            const auto nextFn  = JsHost::MakeFn(context, &JsMiddlewareNextCallback, nextExt);
+            handles->nextHolder = nextHolder;
+            const auto nextExt  = live->trackManagedExternal(isolate, nextHolder);
+            const auto nextFn   = JsHost::MakeFn(context, &JsMiddlewareNextCallback, nextExt);
 
             const auto fnVal = fnHolder->local(isolate);
             if (!fnVal->IsFunction()) {

@@ -427,7 +427,7 @@ void Logger::logString(const LogLevel level, std::string message) const noexcept
 
         std::vector<std::shared_ptr<LogConsumer>> consumerSnapshot;
         std::string                               titleSnapshot;
-        bool                                      colorSnapshot{};
+        bool                                      colorSnapshot;
         {
             std::lock_guard lock(mMutex);
             titleSnapshot = mTitle;
@@ -502,6 +502,9 @@ auto LoggerRegistry::getInstance() -> LoggerRegistry& {
 
 auto LoggerRegistry::getOrCreate(const std::string_view title) const -> std::shared_ptr<Logger> {
     std::lock_guard lock(mImpl->mutex);
+    if (mImpl->loggers.size() >= 64) {
+        std::erase_if(mImpl->loggers, [](const auto& kv) { return kv.second.expired(); });
+    }
     if (const auto it = mImpl->loggers.find(title); it != mImpl->loggers.end()) {
         if (auto existing = it->second.lock()) {
             return existing;
@@ -518,7 +521,14 @@ auto LoggerRegistry::getOrCreate(const std::string_view title) const -> std::sha
 auto LoggerRegistry::tryGet(const std::string_view title) const -> std::shared_ptr<Logger> {
     std::lock_guard lock(mImpl->mutex);
     const auto      it = mImpl->loggers.find(title);
-    return it == mImpl->loggers.end() ? nullptr : it->second.lock();
+    if (it == mImpl->loggers.end()) {
+        return nullptr;
+    }
+    if (auto existing = it->second.lock()) {
+        return existing;
+    }
+    mImpl->loggers.erase(it);
+    return nullptr;
 }
 
 bool LoggerRegistry::erase(const std::string_view title) const {

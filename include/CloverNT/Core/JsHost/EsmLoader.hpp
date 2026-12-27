@@ -48,6 +48,7 @@ public:
     void detach(v8::Isolate* isolate);
 
     void clearGraph(EsmModuleGraph& graph) noexcept;
+    void evictFallbackForPlugin(std::string_view ownerKey, const std::filesystem::path& pluginDir) noexcept;
 
     [[nodiscard]] auto loadPluginEntry(v8::Local<v8::Context>          context,
                                        const std::filesystem::path&    entryPath,

@@ -527,8 +527,13 @@ auto FileService::downloadUrl(std::string url, std::string destPath) const -> As
 }
 
 auto FileService::cleanCache() const -> Async::Future<> {
+    const auto      dataDir = Host::GetDataDirectory();
     std::error_code ec;
-    std::filesystem::remove_all(Host::GetDataDirectory() / "temp_media", ec);
+    std::filesystem::remove_all(dataDir / "temp_media", ec);
+    ec.clear();
+    std::filesystem::remove_all(dataDir / "staged_outbound", ec);
+    ec.clear();
+    std::filesystem::remove_all(dataDir / "vas_cache", ec);
     if (NtSessionBridge::instance().isSessionReady()) {
         (void) co_await CallKernelVoid(
                 "StorageCleanService",

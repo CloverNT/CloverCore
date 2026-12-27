@@ -30,7 +30,7 @@ public:
                              JsRuntimeState::JsPluginRecord& record,
                              std::vector<std::string>&       errors);
 
-    static void invalidateBindings(const JsRuntimeState& state, const JsRuntimeState::JsPluginRecord* record);
+    static void invalidateBindings(JsRuntimeState& state, const JsRuntimeState::JsPluginRecord* record);
 
     static void               setShuttingDown(bool value);
     [[nodiscard]] static bool isShuttingDown() noexcept;

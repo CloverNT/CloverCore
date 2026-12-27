@@ -202,6 +202,9 @@ void UiTelemetrySimulator::initialize(v8::Isolate*           isolate,
         }();
         if (prevListener.has_value()) {
             O3Logger().debug("O3 listener registered (listenerId={})", ToUtf8(isolate, *idRes));
+        } else if (!(*idRes)->IsUndefined() && !(*idRes)->IsNull()) {
+            v8::Local<v8::Value> rmArgs[1] = {*idRes};
+            (void) CallMethod(ctx, svcObj, "removeO3MiscListener", rmArgs);
         }
     }
 }

@@ -273,7 +273,18 @@ void OnMemberInfoChangeCallback(const v8::FunctionCallbackInfo<v8::Value>& info)
     ForEachV8MapOrObject(isolate, ctx, info[2], [&](std::string mapUid, const v8::Local<v8::Value> val) {
         if (!val->IsObject())
             return;
-        const auto curOpt = parseMemberInfoObj(isolate, ctx, groupId, std::move(mapUid), val.As<v8::Object>());
+        const auto obj = val.As<v8::Object>();
+        if (ToBool(isolate, GetProperty(ctx, obj, "isDelete"), false)) {
+            auto delUid = ToUtf8(isolate, GetProperty(ctx, obj, "uid"));
+            if (delUid.empty()) {
+                delUid = std::move(mapUid);
+            }
+            if (!delUid.empty()) {
+                NtStore::instance().removeGroupMemberSnapshot(groupId, delUid);
+            }
+            return;
+        }
+        const auto curOpt = parseMemberInfoObj(isolate, ctx, groupId, std::move(mapUid), obj);
         if (!curOpt) {
             return;
         }

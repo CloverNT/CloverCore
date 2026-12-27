@@ -52,18 +52,8 @@ namespace {
         std::deque<JsRuntimeState::SelfCell> items;
     };
 
-    struct PluginBindingPool {
-        std::mutex                                mutex;
-        std::deque<JsRuntimeState::PluginBinding> items;
-    };
-
     auto SelfCellPoolInstance() -> SelfCellPool& {
         static SelfCellPool pool;
-        return pool;
-    }
-
-    auto PluginBindingPoolInstance() -> PluginBindingPool& {
-        static PluginBindingPool pool;
         return pool;
     }
 
@@ -75,15 +65,40 @@ namespace {
         return &cell;
     }
 
-    auto AllocatePluginBindingCell(JsRuntimeState* owner, JsRuntimeState::JsPluginRecord* record)
-            -> JsRuntimeState::PluginBinding* {
-        auto& [mutex, items] = PluginBindingPoolInstance();
-        std::lock_guard lock(mutex);
-        auto&           binding = items.emplace_back();
-        binding.state.store(owner, std::memory_order_release);
-        binding.record.store(record, std::memory_order_release);
-        binding.alive.store(true, std::memory_order_release);
-        return &binding;
+    void RunDeferredMainThreadCleanup(std::unique_ptr<JsRuntimeState::DeferredCleanup> deferred) noexcept {
+        if (!deferred) {
+            return;
+        }
+        if (deferred->lifecycleAsync != nullptr) {
+            deferred->lifecycleAsync->data = nullptr;
+            uv_close(reinterpret_cast<uv_handle_t*>(deferred->lifecycleAsync),
+                     [](uv_handle_t* handle) { delete reinterpret_cast<uv_async_t*>(handle); });
+            deferred->lifecycleAsync = nullptr;
+        }
+        if (deferred->alkaAsync != nullptr) {
+            deferred->alkaAsync->data = nullptr;
+            uv_close(reinterpret_cast<uv_handle_t*>(deferred->alkaAsync),
+                     [](uv_handle_t* handle) { delete reinterpret_cast<uv_async_t*>(handle); });
+            deferred->alkaAsync = nullptr;
+        }
+        if (deferred->isolate != nullptr) {
+            const v8::Isolate::Scope isolateScope(deferred->isolate);
+            const v8::HandleScope    handleScope(deferred->isolate);
+            if (deferred->esmLoader) {
+                deferred->esmLoader->detach(deferred->isolate);
+                deferred->esmLoader.reset();
+            }
+            for (auto& node: deferred->managedExternals | std::views::values) {
+                if (node) {
+                    node->weakRef.ClearWeak();
+                    node->weakRef.Reset();
+                }
+            }
+            deferred->managedExternals.clear();
+            DisposeJsEventDecorators(deferred->isolate);
+            DisposeReflectIsolate(deferred->isolate);
+            Alka::disposeIsolate(deferred->isolate);
+        }
     }
 
 } // namespace
@@ -101,11 +116,62 @@ JsRuntimeState::~JsRuntimeState() {
     }
 }
 
-auto JsRuntimeState::allocatePluginBinding(JsPluginRecord* record) -> PluginBinding* {
-    auto*           binding = AllocatePluginBindingCell(this, record);
-    std::lock_guard lock(mMutex);
-    mBindings.push_back(binding);
+auto JsRuntimeState::allocatePluginBinding(JsPluginRecord* record) -> std::shared_ptr<PluginBinding> {
+    auto binding = std::make_shared<PluginBinding>();
+    binding->state.store(this, std::memory_order_release);
+    binding->record.store(record, std::memory_order_release);
+    binding->alive.store(true, std::memory_order_release);
+    {
+        std::lock_guard lock(mMutex);
+        std::erase_if(mBindings, [](const std::weak_ptr<PluginBinding>& wp) { return wp.expired(); });
+        mBindings.push_back(binding);
+    }
+    if (record != nullptr) {
+        record->binding = binding;
+    }
     return binding;
+}
+
+bool JsRuntimeState::addSession(v8::Isolate* isolate, const v8::Local<v8::Object> session) {
+    if (isolate == nullptr || session.IsEmpty()) {
+        return false;
+    }
+    std::erase_if(mSessions, [](const std::unique_ptr<SessionEntry>& e) {
+        return !e || e->weakSession.IsEmpty();
+    });
+    for (const auto& existing: mSessions) {
+        if (existing && !existing->weakSession.IsEmpty() && existing->weakSession.Get(isolate)->StrictEquals(session)) {
+            return false;
+        }
+    }
+    auto entry       = std::make_unique<SessionEntry>();
+    entry->stateCell = mSelfCell;
+    auto* rawEntry   = entry.get();
+    entry->weakSession.Reset(isolate, session);
+    entry->weakSession.SetWeak(rawEntry, &JsRuntimeState::onSessionCollected, v8::WeakCallbackType::kParameter);
+    mSessions.push_back(std::move(entry));
+    return true;
+}
+
+void JsRuntimeState::onSessionCollected(const v8::WeakCallbackInfo<SessionEntry>& data) {
+    auto* entry = data.GetParameter();
+    if (entry == nullptr) {
+        return;
+    }
+    auto* state = entry->stateCell != nullptr ? entry->stateCell->state.load(std::memory_order_acquire) : nullptr;
+    if (state == nullptr) {
+        return;
+    }
+    for (auto it = state->mSessions.begin(); it != state->mSessions.end(); ++it) {
+        if (it->get() == entry) {
+            auto owned = std::move(*it);
+            state->mSessions.erase(it);
+            if (owned) {
+                owned->weakSession.Reset();
+            }
+            return;
+        }
+    }
 }
 
 auto JsRuntimeState::trackManagedExternalRaw(v8::Isolate* isolate, void* rawPtr, std::shared_ptr<void> payload)
@@ -176,16 +242,24 @@ bool JsRuntimeState::isOnMainThread() const noexcept {
 }
 
 void JsRuntimeState::onNodeEnvironmentCleanup(void* arg) {
-    const auto* cell  = static_cast<SelfCell*>(arg);
-    auto*       state = cell != nullptr ? cell->state.load(std::memory_order_acquire) : nullptr;
-    if (state == nullptr) {
+    auto* cell = static_cast<SelfCell*>(arg);
+    if (cell == nullptr) {
         return;
     }
-    {
-        std::lock_guard lock(state->mMutex);
-        state->mNodeCleanupHookRegistered = false;
+    if (auto* state = cell->state.load(std::memory_order_acquire); state != nullptr) {
+        {
+            std::lock_guard lock(state->mMutex);
+            state->mNodeCleanupHookRegistered = false;
+        }
+        state->detach();
+        return;
     }
-    state->detach();
+    std::unique_ptr<DeferredCleanup> deferred;
+    {
+        std::lock_guard lock(cell->deferredMutex);
+        deferred = std::move(cell->deferred);
+    }
+    RunDeferredMainThreadCleanup(std::move(deferred));
 }
 
 void JsRuntimeState::attach(node::Environment*           env,
@@ -730,6 +804,10 @@ void JsRuntimeState::trackJsSubscription(const Event::SubscriptionId id) {
         return;
     }
     std::lock_guard lock(mJsSubMutex);
+    if (mJsEventSubIds.size() >= 64) {
+        std::erase_if(mJsEventSubIds,
+                      [](const Event::SubscriptionId subId) { return !Event::EventBus::hasSubscription(subId); });
+    }
     mJsEventSubIds.insert(id);
 }
 
@@ -767,33 +845,61 @@ void JsRuntimeState::detach() {
     }
 
     if (!isOnMainThread()) {
-        if (mSelfCell != nullptr) {
-            mSelfCell->state.store(nullptr, std::memory_order_release);
-        }
+        LogConsumerId logSinkId = 0;
+        auto          deferred  = std::make_unique<DeferredCleanup>();
         {
             std::lock_guard lock(mMutex);
+            logSinkId = std::exchange(mLogSinkConsumerId, 0);
             if (mAlkaDispatcher) {
                 mAlkaDispatcher.setActivityHook({});
                 mAlkaDispatcher.setWakeup({});
             }
-            if (mLifecycleAsync != nullptr) {
-                mLifecycleAsync->data = nullptr;
+            deferred->isolate = std::exchange(mIsolate, nullptr);
+            if (mAsyncInited && mLifecycleAsync != nullptr) {
+                mLifecycleAsync->data    = nullptr;
+                deferred->lifecycleAsync = std::exchange(mLifecycleAsync, nullptr);
+                mAsyncInited             = false;
             }
-            if (mAlkaAsync != nullptr) {
-                mAlkaAsync->data = nullptr;
+            if (mAlkaAsyncInited && mAlkaAsync != nullptr) {
+                mAlkaAsync->data    = nullptr;
+                deferred->alkaAsync = std::exchange(mAlkaAsync, nullptr);
+                mAlkaAsyncInited    = false;
+                mAlkaReferenced     = false;
             }
-            for (auto* binding: mBindings) {
-                if (binding != nullptr) {
+            deferred->esmLoader = std::move(mEsmLoader);
+            for (const auto& wp: mBindings) {
+                if (const auto binding = wp.lock()) {
                     binding->alive.store(false, std::memory_order_release);
                     binding->record.store(nullptr, std::memory_order_release);
                     binding->state.store(nullptr, std::memory_order_release);
                 }
             }
+            mBindings.clear();
+            mAttached = false;
+        }
+        {
+            std::lock_guard lock(mManagedExternalsMutex);
+            deferred->managedExternals.swap(mManagedExternals);
+        }
+        if (mSelfCell != nullptr) {
+            {
+                std::lock_guard lock(mSelfCell->deferredMutex);
+                mSelfCell->deferred = std::move(deferred);
+            }
+            mSelfCell->state.store(nullptr, std::memory_order_release);
+        }
+        if (logSinkId != 0) {
+            (void) LoggerRegistry::getInstance().removeGlobalConsumer(logSinkId);
+        }
+        if (auto br = Subsystems::SubsystemManager::getInstance().getSubsystem<Subsystems::BridgeRuntime>()) {
+            br->clearRendererStreamSink();
+            br->clearJsThreadDispatcher();
         }
         clearAllJsSubscriptions();
+        Bindings::ClearBindings(*this);
         if (!Utils::System::IsProcessShuttingDown()) {
-            logger().error("JsRuntime::detach called off the JS main thread; neutralized callbacks pending Node "
-                           "environment cleanup");
+            logger().error("JsRuntime::detach called off the JS main thread; deferred V8/libuv resource teardown to "
+                           "Node environment cleanup");
         }
         drainLifecycleQueue(MakeJsError("JS runtime detached", CommonErrorCode::Inactive));
         return;
@@ -856,6 +962,58 @@ void JsRuntimeState::onPluginUnloaded(const std::string_view logicalPluginName) 
     } else {
         Bindings::EvictPluginBindings(*this, nullptr, logicalPluginName);
     }
+    evictLoggerScope(logicalPluginName);
+    {
+        std::lock_guard lock(mJsSubMutex);
+        std::erase_if(mJsEventSubIds,
+                      [](const Event::SubscriptionId subId) { return !Event::EventBus::hasSubscription(subId); });
+    }
+}
+
+void JsRuntimeState::evictNativeModule(const ModuleHandle module) {
+    if (module == nullptr || Utils::System::IsProcessShuttingDown()) {
+        return;
+    }
+    v8::Isolate* isolate = nullptr;
+    {
+        std::lock_guard lock(mMutex);
+        if (!mAttached || mDetaching) {
+            return;
+        }
+        isolate = mIsolate;
+    }
+    if (isolate == nullptr) {
+        return;
+    }
+    if (isOnMainThread()) {
+        const v8::Isolate::Scope isolateScope(isolate);
+        const v8::HandleScope    handleScope(isolate);
+        EvictReflectModule(isolate, module);
+        return;
+    }
+    (void) runOnMainThread([this, module]() -> Expected<void> {
+        v8::Isolate* liveIso = nullptr;
+        {
+            std::lock_guard lock(mMutex);
+            liveIso = mIsolate;
+        }
+        if (liveIso != nullptr) {
+            const v8::Isolate::Scope isolateScope(liveIso);
+            const v8::HandleScope    handleScope(liveIso);
+            EvictReflectModule(liveIso, module);
+        }
+        return {};
+    });
+}
+
+void JsRuntimeState::evictLoggerScope(const std::string_view scope) noexcept {
+    if (scope.empty() || scope == "CloverCore" || scope == "renderer") {
+        return;
+    }
+    std::lock_guard   lock(mLoggerMutex);
+    const std::string key(scope);
+    mLoggers.erase(key);
+    mRendererScopes.erase(key);
 }
 
 auto JsRuntimeState::loadPlugin(const std::string_view name) -> Expected<void> {
@@ -1005,8 +1163,8 @@ void JsRuntimeState::detachState() {
     }
     mLoaders.clear();
 
-    for (auto* binding: mBindings) {
-        if (binding != nullptr) {
+    for (const auto& wp: mBindings) {
+        if (const auto binding = wp.lock()) {
             binding->alive.store(false, std::memory_order_release);
             binding->record.store(nullptr, std::memory_order_release);
             binding->state.store(nullptr, std::memory_order_release);
@@ -1019,7 +1177,10 @@ void JsRuntimeState::detachState() {
     mRecords.clear();
     mNextLoadSeq = 0;
     for (auto& session: mSessions) {
-        session.Reset();
+        if (session) {
+            session->weakSession.ClearWeak();
+            session->weakSession.Reset();
+        }
     }
     mSessions.clear();
     mElectron.Reset();
@@ -1586,7 +1747,6 @@ auto JsRuntimeState::logger() -> Logger& {
 
 void JsRuntime::ensureStaticPools() {
     (void) SelfCellPoolInstance();
-    (void) PluginBindingPoolInstance();
 }
 
 auto JsRuntimeState::loggerHandle(const std::string& scope) -> LoggerHandle& {
@@ -1642,6 +1802,10 @@ void JsRuntime::forget(const std::string_view name) const {
 
 void JsRuntime::onPluginUnloaded(const std::string_view logicalPluginName) const {
     mState->onPluginUnloaded(logicalPluginName);
+}
+
+void JsRuntime::evictNativeModule(const ModuleHandle module) const {
+    mState->evictNativeModule(module);
 }
 
 bool JsRuntime::isReady() const noexcept {

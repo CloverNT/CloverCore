@@ -156,10 +156,18 @@ void NtSessionBridge::stopHeadless() noexcept {
             cs.emplace(ctx);
         }
         if (ntSub != nullptr) {
+            ntSub->eventRouter().detachFromSession(iso, ctx);
             ntSub->telemetry().reset(iso, ctx);
         }
         SessionDetail::CancelPendingPromiseContinuations(snap.pendingConts, "QQNT session stopped");
         if (!ctx.IsEmpty()) {
+            if (const auto sessObj = SessionDetail::AsV8Object(snap.handles.session, iso); !sessObj.IsEmpty()) {
+                if (const auto profRes = CallMethod(ctx, sessObj, "getProfileService");
+                    profRes && !profRes->IsEmpty() && (*profRes)->IsObject()) {
+                    v8::Local<v8::Value> pollArgs[1] = {v8::Boolean::New(iso, false)};
+                    (void) CallMethod(ctx, profRes->As<v8::Object>(), "startStatusPolling", pollArgs);
+                }
+            }
             disposeLoginHandles(iso, ctx, snap.handles.loginService, snap.handles.loginListener);
             if (const auto startupObj = SessionDetail::AsV8Object(snap.handles.startupSession, iso);
                 !startupObj.IsEmpty()) {
@@ -172,12 +180,13 @@ void NtSessionBridge::stopHeadless() noexcept {
         snap.handles = {};
     } else {
         if (ntSub != nullptr) {
+            ntSub->eventRouter().reset();
             ntSub->telemetry().reset(nullptr, {});
         }
         SessionDetail::CancelPendingPromiseContinuations(snap.pendingConts, "QQNT session stopped");
     }
-    if (ntSub != nullptr) {
-        ntSub->eventRouter().reset();
+    if (!shuttingDown) {
+        NtStore::instance().reset();
     }
 }
 

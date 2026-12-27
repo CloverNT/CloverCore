@@ -1,7 +1,10 @@
 #include <CloverNT/Core/Nt/Protocol/OutboundMediaPrep.hpp>
 
+#include <filesystem>
+#include <system_error>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace CloverNT::Core::Nt::Codec {
 
@@ -19,6 +22,14 @@ auto PrepareOutboundMedia(const std::span<const CloverNT::Nt::MessageSegment> se
         -> Expected<std::shared_ptr<PreparedOutboundMedia>> {
     auto out = std::make_shared<PreparedOutboundMedia>();
     out->entries.resize(segments.size());
+
+    std::vector<std::filesystem::path> newlyStaged;
+    const auto                         cleanupStagedOnFailure = [&newlyStaged]() noexcept {
+        for (const auto& p: newlyStaged) {
+            std::error_code ec;
+            std::filesystem::remove(p, ec);
+        }
+    };
 
     for (std::size_t idx = 0; idx < segments.size(); ++idx) {
         Expected<void> stepRes = segments[idx].visit([&]<class SegT>(const SegT& s) -> Expected<void> {
@@ -64,9 +75,13 @@ auto PrepareOutboundMedia(const std::span<const CloverNT::Nt::MessageSegment> se
                 if (!res) {
                     return Unexpected(std::move(res).error());
                 }
-                auto stagedPath = StageTempFileForSend(*res);
+                const bool wasTemp    = res->isTempFile;
+                auto       stagedPath = StageTempFileForSend(*res);
                 if (!stagedPath) {
                     return Unexpected(std::move(stagedPath).error());
+                }
+                if (wasTemp) {
+                    newlyStaged.push_back(*stagedPath);
                 }
                 PreparedMediaEntry entry{};
                 entry.imageMeta   = InspectImageFile(*stagedPath);
@@ -77,6 +92,7 @@ auto PrepareOutboundMedia(const std::span<const CloverNT::Nt::MessageSegment> se
             return {};
         });
         if (!stepRes) {
+            cleanupStagedOnFailure();
             return Unexpected(std::move(stepRes).error());
         }
     }

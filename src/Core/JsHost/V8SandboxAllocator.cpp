@@ -190,12 +190,13 @@ namespace Detail {
 
             auto detachRec     = std::make_shared<ExternalBufferDetachRecord>();
             detachRec->isolate = isolate;
+            detachRec->block   = block;
             detachRec->weakAb.Reset(isolate, ab);
             detachRec->weakAb.SetWeak(detachRec.get(), &OnExternalAbWeakCallback, v8::WeakCallbackType::kParameter);
             StateForIsolate(isolate).externalAbRecords.emplace(detachRec.get(), detachRec);
 
             Alka::Dispatcher dispatcher{isolate};
-            block->addRevokeHook([detachRec, dispatcher]() mutable {
+            detachRec->revokeHookToken = block->addRevokeHook([detachRec, dispatcher]() mutable {
                 if (detachRec->detached.exchange(true, std::memory_order_acq_rel)) {
                     return;
                 }

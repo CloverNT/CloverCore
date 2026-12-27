@@ -49,6 +49,16 @@ void DeadlineTimer::cancel(const std::uint64_t timerId) noexcept {
     mCallbacks.erase(timerId);
     if (mCallbacks.empty()) {
         mHeap = {};
+    } else if (mHeap.size() > 64 && mHeap.size() > mCallbacks.size() * 4) {
+        std::priority_queue<Entry, std::vector<Entry>, std::greater<>> compacted;
+        while (!mHeap.empty()) {
+            const auto top = mHeap.top();
+            mHeap.pop();
+            if (mCallbacks.contains(top.id)) {
+                compacted.push(top);
+            }
+        }
+        mHeap = std::move(compacted);
     }
 }
 

@@ -104,6 +104,8 @@ auto EventRuntime::addSlot(const std::string_view topic, Event::ListenerSlotPtr 
         for (const auto& existing: *snapshot) {
             if (!existing->isConsumed()) {
                 nextList->push_back(existing);
+            } else {
+                mSlotTopics.erase(existing->id());
             }
         }
     }
@@ -136,6 +138,8 @@ bool EventRuntime::removeSlot(const Event::SubscriptionId id) noexcept {
                     removedSlot = slot;
                 } else if (!slot->isConsumed()) {
                     nextList->push_back(slot);
+                } else {
+                    mSlotTopics.erase(slot->id());
                 }
             }
             if (nextList->empty()) {

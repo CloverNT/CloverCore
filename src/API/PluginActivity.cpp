@@ -408,6 +408,27 @@ namespace Reflect {
         return std::make_shared<BridgeAsyncState>();
     }
 
+    BridgeAsyncState::~BridgeAsyncState() noexcept {
+        std::vector<Continuation> continuations;
+        {
+            std::lock_guard lock(mMutex);
+            if (mOutcome.has_value() || mContinuations.empty()) {
+                return;
+            }
+            mOutcome.emplace(Unexpected(MakeError(ErrorCategory::Bridge,
+                                                  CommonErrorCode::OperationFailed,
+                                                  "async bridge state destroyed before settling")));
+            continuations.swap(mContinuations);
+        }
+        for (auto& cont: continuations) {
+            if (cont) {
+                try {
+                    cont(*mOutcome);
+                } catch (...) {}
+            }
+        }
+    }
+
     void BridgeAsyncState::resolve(BridgeValue value) {
         settle(Expected<BridgeValue>{std::move(value)});
     }
