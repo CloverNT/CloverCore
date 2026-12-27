@@ -4,6 +4,7 @@
 #include <CloverNT/API/Reflect/BridgeValue.hpp>
 #include <CloverNT/API/Reflect/Marshal.hpp>
 
+#include <atomic>
 #include <concepts>
 #include <condition_variable>
 #include <coroutine>
@@ -95,6 +96,18 @@ namespace Detail {
         FutureState()                              = default;
         FutureState(const FutureState&)            = delete;
         FutureState& operator=(const FutureState&) = delete;
+
+        void addProducer() noexcept {
+            mProducerCount.fetch_add(1, std::memory_order_relaxed);
+        }
+
+        void releaseProducer() noexcept {
+            if (mProducerCount.fetch_sub(1, std::memory_order_acq_rel) == 1 && !ready()) {
+                reject(MakeError(ErrorCategory::General,
+                                 CommonErrorCode::OperationFailed,
+                                 "promise destroyed before settling"));
+            }
+        }
 
         template <class U = T>
             requires(!std::is_void_v<U>)
@@ -230,11 +243,22 @@ namespace Detail {
         std::optional<Expected<T>>      mOutcome;
         bool                            mConsumed{false};
         std::vector<ContinuationEntry>  mContinuations;
+        std::atomic<std::size_t>        mProducerCount{0};
     };
 
     template <class T>
     struct FuturePromiseBase {
         std::shared_ptr<FutureState<T>> state = std::make_shared<FutureState<T>>();
+
+        ~FuturePromiseBase() noexcept {
+            if (state && !state->ready()) {
+                try {
+                    state->reject(MakeError(ErrorCategory::General,
+                                            CommonErrorCode::OperationFailed,
+                                            "coroutine destroyed before settling"));
+                } catch (...) {}
+            }
+        }
 
         [[nodiscard]] auto get_return_object() noexcept -> Future<T> {
             return Future<T>{state};
@@ -460,8 +484,54 @@ class Promise {
 public:
     using StatePtr = std::shared_ptr<Detail::FutureState<T>>;
 
-    Promise() : mState(std::make_shared<Detail::FutureState<T>>()) {}
-    explicit Promise(StatePtr state) noexcept : mState(std::move(state)) {}
+    Promise() : mState(std::make_shared<Detail::FutureState<T>>()) {
+        mState->addProducer();
+    }
+
+    explicit Promise(StatePtr state) noexcept : mState(std::move(state)) {
+        if (mState) {
+            mState->addProducer();
+        }
+    }
+
+    Promise(const Promise& other) noexcept : mState(other.mState) {
+        if (mState) {
+            mState->addProducer();
+        }
+    }
+
+    Promise(Promise&& other) noexcept = default;
+
+    Promise& operator=(const Promise& other) noexcept {
+        if (this != &other) {
+            if (other.mState) {
+                other.mState->addProducer();
+            }
+            if (mState) {
+                mState->releaseProducer();
+            }
+            mState = other.mState;
+        }
+        return *this;
+    }
+
+    Promise& operator=(Promise&& other) noexcept {
+        if (this != &other) {
+            if (mState) {
+                mState->releaseProducer();
+            }
+            mState = std::move(other.mState);
+        }
+        return *this;
+    }
+
+    ~Promise() noexcept {
+        if (mState) {
+            try {
+                mState->releaseProducer();
+            } catch (...) {}
+        }
+    }
 
     [[nodiscard]] auto future() const noexcept -> Future<T> {
         return Future<T>{mState};

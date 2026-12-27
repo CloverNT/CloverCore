@@ -110,7 +110,9 @@ interface TestModule {
 }
 
 interface VueDevtoolsHook {
+    on?: (event: string, fn: (...args: unknown[]) => void) => void;
     emit: (event: string, ...args: unknown[]) => void;
+    cleanupBuffer?: (arg: unknown) => boolean;
 }
 
 interface VueMixin {
@@ -1357,4 +1359,510 @@ void test("dom.observe leaves elements moved outside a custom root and vue prune
     assert.equal(vue.forceUpdate({ name: "OrphanComp" }), 0);
 
     offVue();
+});
+
+void test("vue hook captures standalone Vue.render (_vnode) trees even when devtools component:added fires first, resets optionsCache, wires u/um hooks, and handles root swap / own _vnode / deactivated guards", () => {
+    const env = createDomSandbox("#/main/message", "MainWindow");
+    const { vue } = env.ctx.clovernt;
+
+    const events: string[] = [];
+    let selectorForceUpdates = 0;
+    const offDisplay = vue.onComponent(
+        {
+            props: ["reactionData"],
+        },
+        {
+            beforeRender(inst) {
+                const proxy = inst.proxy as { qqfaceData?: { path: string } | null } | null;
+                if (proxy && !proxy.qqfaceData) {
+                    proxy.qqfaceData = { path: "㊗️" };
+                }
+                events.push(`beforeRender:${inst.uid}`);
+            },
+        },
+    );
+    const offAvatar = vue.onComponent(
+        {
+            props: ["reactionData", "msgRecord"],
+        },
+        {
+            mounted(inst) {
+                events.push(`mounted:${inst.uid}:${inst.el?.className ?? "none"}`);
+                return () => events.push(`cleanup:${inst.uid}`);
+            },
+            updated(inst) {
+                events.push(`updated:${inst.uid}:${inst.el?.className ?? "none"}:${String((inst.props.reactionData as { likesCnt: string }).likesCnt)}`);
+            },
+            unmounted(inst) {
+                events.push(`unmounted:${inst.uid}`);
+            },
+        },
+    );
+    const selectorEvents: string[] = [];
+    const offSelectorMounted = vue.onComponent(
+        { selector: ".reaction-item" },
+        {
+            mounted(inst) {
+                selectorEvents.push(`sel-mounted:${inst.uid}:${inst.el?.className ?? "none"}`);
+                return () => {
+                    selectorEvents.push(`sel-cleanup:${inst.uid}`);
+                };
+            },
+            updated(inst) {
+                selectorEvents.push(`sel-updated:${inst.uid}`);
+            },
+        },
+    );
+
+    const hook = env.ctx.__VUE_DEVTOOLS_GLOBAL_HOOK__!;
+    assert.equal(hook.cleanupBuffer?.({}), false, "synthetic devtools hook exposes cleanupBuffer so Vue emits component:removed");
+
+    const reactionItemType = { name: "ReactionItem" };
+    const reactionPanelType = {
+        name: "ReactionPanel",
+        components: {
+            ReactionItem: reactionItemType,
+        },
+    };
+    const origOptionsCache = new WeakMap<object, unknown>([
+        [
+            reactionPanelType,
+            { cached: true },
+        ],
+        [
+            reactionItemType,
+            { cached: true },
+        ],
+    ]);
+    const emptyAppContext: {
+        app: null;
+        mixins: VueMixin[];
+        optionsCache: WeakMap<object, unknown>;
+    } = {
+        app: null,
+        mixins: [],
+        optionsCache: origOptionsCache,
+    };
+
+    const hostEl = new env.FakeHTMLElement("div");
+    const chipEl = new env.FakeHTMLElement("div");
+    chipEl.className = "reaction-item";
+
+    const itemProxy: { $: unknown; qqfaceData: { path: string } | null } = {
+        $: null,
+        qqfaceData: null,
+    };
+    const itemComp: {
+        uid: number;
+        type: object;
+        appContext: typeof emptyAppContext;
+        props: {
+            reactionData: { emojiId: string; emojiType: string; likesCnt: string };
+            msgRecord: { msgSeq: string };
+        };
+        setupState: Record<string, unknown>;
+        vnode: { el: unknown };
+        subTree: { el: unknown };
+        proxy: typeof itemProxy;
+        u: Array<() => void> | null;
+        um: Array<() => void> | null;
+        render: () => unknown;
+        update: () => void;
+    } = {
+        uid: 202,
+        type: reactionItemType,
+        appContext: emptyAppContext,
+        props: {
+            reactionData: { emojiId: "12951", emojiType: "2", likesCnt: "3" },
+            msgRecord: { msgSeq: "19210" },
+        },
+        setupState: {},
+        vnode: {
+            el: { nodeType: 8 },
+        },
+        subTree: {
+            el: { nodeType: 8 },
+        },
+        proxy: itemProxy,
+        u: null,
+        um: null,
+        render() {
+            if (!itemProxy.qqfaceData) {
+                throw new Error("missing qqfaceData");
+            }
+            itemComp.vnode.el = chipEl;
+            itemComp.subTree.el = chipEl;
+            return chipEl;
+        },
+        update() {
+            this.render();
+            for (const fn of this.u ?? []) {
+                fn();
+            }
+        },
+    };
+    itemProxy.$ = itemComp;
+
+    const panelEl = new env.FakeHTMLElement("div");
+    panelEl.className = "reaction-content";
+    let panelSubTreeReads = 0;
+    const panelSubTree = {
+        el: panelEl,
+        children: [
+            {
+                children: [
+                    { component: itemComp },
+                ],
+            },
+        ],
+    };
+    const panelComp = {
+        uid: 201,
+        type: reactionPanelType,
+        appContext: emptyAppContext,
+        props: {
+            msgRecord: { msgSeq: "19210" },
+        },
+        setupState: {},
+        vnode: { el: panelEl },
+        get subTree() {
+            panelSubTreeReads++;
+            return panelSubTree;
+        },
+        proxy: { $: null as unknown },
+        u: null as Array<() => void> | null,
+        um: null as Array<() => void> | null,
+    };
+    panelComp.proxy.$ = panelComp;
+
+    // Real Vue 3 order: mountComponent emits component:added BEFORE render() assigns hostEl._vnode
+    hook.emit("component:added", null, 201, 0, panelComp);
+    hook.emit("component:added", null, 202, 201, itemComp);
+    (hostEl as unknown as { _vnode: unknown })._vnode = { component: panelComp };
+
+    assert.equal(emptyAppContext.mixins.length, 1, "cloverMixin attached to standalone emptyAppContext");
+    assert.notEqual(emptyAppContext.optionsCache, origOptionsCache, "optionsCache reset in O(1) even after component:added");
+    assert.equal(emptyAppContext.optionsCache.has(reactionItemType), false);
+    assert.deepEqual(
+        events,
+        [
+            "mounted:202:none",
+            "beforeRender:202",
+            "updated:202:reaction-item:3",
+        ],
+        "crashed standalone ReactionItem rescued after component:added and notifies updated once",
+    );
+    assert.equal(itemProxy.qqfaceData?.path, "㊗️");
+    assert.equal(vue.getInstance(hostEl as unknown as Element)?.uid, 201);
+    assert.deepEqual(
+        selectorEvents,
+        ["sel-mounted:202:reaction-item"],
+        "selector-only mounted rule fires once after rescue without duplicate same-tick updated",
+    );
+
+    // Re-assigning same pre-mixin root VNode (Qute K.update()) must take O(1) fast path
+    const readsBeforeFastPath = panelSubTreeReads;
+    (hostEl as unknown as { _vnode: unknown })._vnode = { component: panelComp };
+    assert.equal(panelSubTreeReads, readsBeforeFastPath, "pre-mixin root same-component _vnode update skips subtree walk");
+
+    // Subsequent update fires comp.u exactly once
+    itemComp.props.reactionData.likesCnt = "4";
+    assert.equal(
+        vue.forceUpdate({
+            props: ["reactionData"],
+        }),
+        1,
+    );
+    assert.deepEqual(
+        events,
+        [
+            "mounted:202:none",
+            "beforeRender:202",
+            "updated:202:reaction-item:3",
+            "beforeRender:202",
+            "updated:202:reaction-item:4",
+        ],
+    );
+    assert.deepEqual(
+        selectorEvents,
+        [
+            "sel-mounted:202:reaction-item",
+            "sel-updated:202",
+        ],
+    );
+
+    // Single-child unmount via comp.um cleans up even while parent panel stays mounted
+    for (const fn of itemComp.um ?? []) {
+        fn();
+    }
+    assert.deepEqual(
+        events.slice(-2),
+        [
+            "cleanup:202",
+            "unmounted:202",
+        ],
+    );
+    assert.equal(selectorEvents.at(-1), "sel-cleanup:202");
+
+    // Element-root VNode wrapping a child component + container root replacement
+    const childEl = new env.FakeHTMLElement("div");
+    childEl.className = "reaction-item";
+    const childComp = {
+        uid: 203,
+        type: reactionItemType,
+        appContext: emptyAppContext,
+        props: {
+            reactionData: { emojiId: "1", emojiType: "1", likesCnt: "1" },
+            msgRecord: { msgSeq: "19211" },
+        },
+        setupState: {},
+        vnode: { el: childEl },
+        subTree: { el: childEl },
+        proxy: { $: null as unknown },
+        u: null as Array<() => void> | null,
+        um: null as Array<() => void> | null,
+    };
+    childComp.proxy.$ = childComp;
+
+    const host2 = new env.FakeHTMLElement("div");
+    (host2 as unknown as { _vnode: unknown })._vnode = {
+        children: [
+            { component: childComp },
+        ],
+    };
+    assert.ok(events.includes("mounted:203:reaction-item"), "non-component root VNode subtree captured");
+
+    // Replacing container root VNode unmounts previous tree
+    (host2 as unknown as { _vnode: unknown })._vnode = {
+        children: [],
+    };
+    assert.ok(events.includes("cleanup:203"), "container root replacement runs unmount cleanup");
+    assert.ok(events.includes("unmounted:203"));
+
+    // KeepAlive deactivated and selector-only rules must not forceUpdate empty components
+    const deactivatedComp = {
+        uid: 204,
+        type: { name: "HiddenComp" },
+        appContext: emptyAppContext,
+        props: {
+            reactionData: { emojiId: "2", emojiType: "1", likesCnt: "1" },
+        },
+        setupState: {},
+        vnode: {
+            el: { nodeType: 8 },
+        },
+        subTree: {
+            el: { nodeType: 8 },
+        },
+        isDeactivated: true,
+        update() {
+            selectorForceUpdates++;
+        },
+        render() {
+            return null;
+        },
+    };
+    const host3 = new env.FakeHTMLElement("div");
+    (host3 as unknown as { _vnode: unknown })._vnode = { component: deactivatedComp };
+    const offSelectorOnly = vue.onComponent(
+        { selector: ".never-present" },
+        {
+            beforeRender() {},
+        },
+    );
+    assert.equal(selectorForceUpdates, 0, "deactivated and selector-only empty components are not force-updated");
+
+    offSelectorOnly();
+    offSelectorMounted();
+    offAvatar();
+    offDisplay();
+});
+
+void test("scanExistingVueApps migrates pre-existing own _vnode properties to prototype setter for unmount tracking", () => {
+    const env = createDomSandbox("#/main/message", "MainWindow");
+    const { vue } = env.ctx.clovernt;
+
+    const existingHost = new env.FakeHTMLElement("div");
+    const chipEl = new env.FakeHTMLElement("div");
+    chipEl.className = "reaction-item";
+    const existingComp = {
+        uid: 301,
+        type: { name: "ReactionItem" },
+        appContext: {
+            app: null,
+            mixins: [],
+            optionsCache: new WeakMap(),
+        },
+        props: {
+            reactionData: { emojiId: "1", emojiType: "1", likesCnt: "1" },
+            msgRecord: { msgSeq: "19212" },
+        },
+        setupState: {},
+        vnode: { el: chipEl },
+        subTree: { el: chipEl },
+        proxy: { $: null as unknown },
+        u: null as Array<() => void> | null,
+        um: null as Array<() => void> | null,
+    };
+    existingComp.proxy.$ = existingComp;
+
+    // Assign own _vnode BEFORE vue hooks are installed
+    (existingHost as unknown as { _vnode: unknown })._vnode = { component: existingComp };
+    env.document.body.append(existingHost);
+    assert.equal(Object.hasOwn(existingHost, "_vnode"), true);
+
+    const events: string[] = [];
+    const off = vue.onComponent(
+        {
+            props: ["reactionData", "msgRecord"],
+        },
+        {
+            mounted(inst) {
+                events.push(`mounted:${inst.uid}`);
+            },
+            unmounted(inst) {
+                events.push(`unmounted:${inst.uid}`);
+            },
+        },
+    );
+    assert.equal(Object.hasOwn(existingHost, "_vnode"), false, "own _vnode migrated to prototype accessor");
+    assert.deepEqual(events, ["mounted:301"]);
+
+    (existingHost as unknown as { _vnode: unknown })._vnode = null;
+    assert.deepEqual(events, ["mounted:301", "unmounted:301"]);
+    off();
+});
+
+void test("ESM prewarm activates on chat windows, skips login/setting windows, and webpack.patchExport({ where }) only slots matching modules", async () => {
+    // 1. Login window must stay lazy even with ESM plugin
+    const loginEnv = createDomSandbox("#/login", "LoginWindow");
+    const loginLoad = loginEnv.ctx.__cloverntLoadRendererEntries__!([
+        {
+            name: "DemoEsmPlugin",
+            mode: "esm",
+            epoch: 1,
+            moduleUrl: "clover://plugin/DemoEsmPlugin/renderer.js",
+        },
+    ]);
+    assert.equal(Object.getOwnPropertyDescriptor(loginEnv.ctx, "webpackChunkqq_chat"), undefined, "login window stays lazy");
+    assert.equal(loginEnv.ctx.__VUE_PROD_DEVTOOLS__, undefined, "login window keeps vue devtools disabled");
+    await loginLoad;
+
+    // 1b. AV plugin call window must also stay lazy
+    const avEnv = createDomSandbox("#/av-plugin/call", "");
+    const avLoad = avEnv.ctx.__cloverntLoadRendererEntries__!([
+        {
+            name: "DemoEsmPlugin",
+            mode: "esm",
+            epoch: 1,
+            moduleUrl: "clover://plugin/DemoEsmPlugin/renderer.js",
+        },
+    ]);
+    assert.equal(Object.getOwnPropertyDescriptor(avEnv.ctx, "webpackChunkqq_chat"), undefined, "av-plugin window stays lazy");
+    assert.equal(avEnv.ctx.__VUE_PROD_DEVTOOLS__, undefined, "av-plugin window keeps vue devtools disabled");
+    await avLoad;
+
+    // 1c. Pre-existing third-party devtools hook missing cleanupBuffer gets fallback
+    const thirdPartyHook: VueDevtoolsHook = {
+        on() {},
+        emit() {},
+    };
+    const thirdPartyEnv = createDomSandbox("#/main/message", "MainWindow");
+    thirdPartyEnv.ctx.__VUE_DEVTOOLS_GLOBAL_HOOK__ = thirdPartyHook;
+    const offThirdParty = thirdPartyEnv.ctx.clovernt.vue.onComponent({ name: "Any" }, {});
+    assert.equal(thirdPartyHook.cleanupBuffer?.({}), false, "pre-existing devtools hook receives cleanupBuffer fallback");
+    offThirdParty();
+
+    // 2. Main chat window prewarms synchronously for ESM plugin
+    const mainEnv = createDomSandbox("#/main/message", "MainWindow");
+    const uiOnly = mainEnv.ctx.__cloverntLoadRendererEntries__!([
+        {
+            name: "clovernt-ui",
+            mode: "script",
+            epoch: 1,
+            source: "",
+        },
+    ]);
+    assert.equal(Object.getOwnPropertyDescriptor(mainEnv.ctx, "webpackChunkqq_chat"), undefined, "ui-only stays lazy");
+    await uiOnly;
+
+    const esmLoad = mainEnv.ctx.__cloverntLoadRendererEntries__!([
+        {
+            name: "DemoEsmPlugin",
+            mode: "esm",
+            epoch: 1,
+            moduleUrl: "clover://plugin/DemoEsmPlugin/renderer.js",
+        },
+    ]);
+    assert.notEqual(
+        Object.getOwnPropertyDescriptor(mainEnv.ctx, "webpackChunkqq_chat"),
+        undefined,
+        "main chat window prewarms webpack trap synchronously",
+    );
+    assert.equal(mainEnv.ctx.__VUE_PROD_DEVTOOLS__, true, "main chat window prewarms vue trap synchronously");
+    await esmLoad;
+
+    // 3. patchExport({ where }) must not wrap unrelated modules
+    const { webpack } = mainEnv.ctx.clovernt;
+    const offPatch = webpack.patchExport(
+        {
+            where: exportsObj => "getReactionById" in exportsObj,
+        },
+        (val, { key }) => {
+            if (key !== "getReactionById" || typeof val !== "function") {
+                return;
+            }
+            return () => "patched";
+        },
+    );
+
+    vm.runInContext(`
+        (function () {
+            const modules = {};
+            const cache = {};
+            function req(id) {
+                if (cache[id]) return cache[id].exports;
+                const mod = cache[id] = { id, loaded: false, exports: {} };
+                modules[id].call(mod.exports, mod, mod.exports, req);
+                mod.loaded = true;
+                return mod.exports;
+            }
+            req.m = modules;
+            req.o = (obj, prop) => Object.prototype.hasOwnProperty.call(obj, prop);
+            req.d = (exports, def) => {
+                for (const key in def) {
+                    if (req.o(def, key) && !req.o(exports, key)) {
+                        Object.defineProperty(exports, key, { enumerable: true, get: def[key] });
+                    }
+                }
+            };
+            const arr = self.webpackChunkqq_chat = self.webpackChunkqq_chat || [];
+            function install(c) {
+                for (const id in c[1]) modules[id] = c[1][id];
+                if (c[2]) c[2](req);
+            }
+            arr.forEach(install);
+            const origPush = arr.push.bind(arr);
+            arr.push = (...chunks) => { chunks.forEach(install); return origPush(...chunks); };
+            arr.push([[500], {
+                501: (_m, exports, r) => {
+                    function untouchedRaw() { return "raw"; }
+                    r.d(exports, { untouched: () => untouchedRaw });
+                },
+                502: (_m, exports, r) => {
+                    function origReaction() { return "orig"; }
+                    r.d(exports, { getReactionById: () => origReaction });
+                },
+            }]);
+            window.__testReq__ = req;
+        })();
+    `, mainEnv.ctx);
+
+    const mod501 = mainEnv.ctx.__testReq__!(501);
+    const mod502 = mainEnv.ctx.__testReq__!(502);
+    const getter501 = Object.getOwnPropertyDescriptor(mod501, "untouched")?.get?.toString() ?? "";
+    assert.ok(getter501.includes("untouchedRaw"), "unrelated module keeps raw webpack getter without ExportSlotState wrapping");
+    assert.equal((mod502.getReactionById as () => string)(), "patched");
+    offPatch();
+    assert.equal((mod502.getReactionById as () => string)(), "orig");
 });

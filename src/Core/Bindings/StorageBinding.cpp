@@ -702,6 +702,8 @@ void PluginStorageApi::clearAll() {
     if (const auto res = mStorage->clearAll(); !res) {
         throw Alka::JsException(res.error().message);
     }
+    std::lock_guard lock(mSubApisMutex);
+    mCollections.clear();
 }
 
 void PluginStorageApi::reload() {
@@ -735,7 +737,7 @@ auto PluginStorageApi::collection(std::string name) -> StorageCollectionApi& {
     if (!mStorage) {
         throw Alka::JsException("PluginStorage is unavailable");
     }
-    if (auto valid = Core::Storage::ValidateCollectionName(name); !valid) {
+    if (auto valid = Storage::ValidateCollectionName(name); !valid) {
         throw Alka::JsException(valid.error().message);
     }
     std::lock_guard lock(mSubApisMutex);
@@ -775,6 +777,10 @@ bool PluginStorageApi::dropCollection(std::string name) {
     auto res = mStorage->dropCollection(name);
     if (!res) {
         throw Alka::JsException(res.error().message);
+    }
+    if (*res) {
+        std::lock_guard lock(mSubApisMutex);
+        mCollections.erase(name);
     }
     return *res;
 }

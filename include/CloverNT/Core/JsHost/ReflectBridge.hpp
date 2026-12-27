@@ -1,6 +1,7 @@
 #pragma once
 
 #include <CloverNT/API/Expected.hpp>
+#include <CloverNT/API/LibraryEntrypoint.hpp>
 #include <CloverNT/API/Reflect/BridgeValue.hpp>
 #include <CloverNT/API/Reflect/TypeId.hpp>
 #include <CloverNT/Core/Platform/V8NodeHeaders.hpp>
@@ -33,6 +34,7 @@ namespace CloverNT::Core::JsHost {
 
 void InstallReflectBufferAllocator(v8::Isolate* isolate) noexcept;
 void DisposeReflectIsolate(v8::Isolate* isolate) noexcept;
+void EvictReflectModule(v8::Isolate* isolate, ModuleHandle module) noexcept;
 
 [[nodiscard]] auto SharedByteBufferToV8(v8::Isolate* isolate, const Reflect::ByteBuffer& buffer)
         -> Expected<v8::Local<v8::Value>>;

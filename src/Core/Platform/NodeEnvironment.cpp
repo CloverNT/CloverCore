@@ -1,5 +1,7 @@
 #include <CloverNT/Core/Platform/NodeEnvironment.hpp>
 
+#include <Alka/Detail/State.hpp>
+
 #include <filesystem>
 #include <mutex>
 
@@ -11,6 +13,8 @@ namespace {
         node::Environment*    env{};
         v8::Isolate*          isolate{};
         v8::Global<v8::Value> require;
+        v8::Isolate*          requireIsolate{};
+        v8::Isolate*          disposeHookIsolate{};
         std::filesystem::path coreDir;
         bool                  present{};
         bool                  runnable{};
@@ -25,65 +29,97 @@ namespace {
 } // namespace
 
 void NodeEnvironment::publish(const EnvironmentContext& context) {
-    auto& [mutex, env, isolate, require, coreDir, present, runnable, loopThread] = HolderInstance();
-    std::lock_guard lock(mutex);
-    env     = context.env;
-    isolate = context.isolate;
-    require.Reset(context.isolate, context.require);
-    coreDir    = context.coreDir;
-    present    = true;
-    runnable   = true;
-    loopThread = uv_thread_self();
+    bool installHook = false;
+    {
+        auto& [mutex,
+               env,
+               isolate,
+               require,
+               requireIsolate,
+               disposeHookIsolate,
+               coreDir,
+               present,
+               runnable,
+               loopThread] = HolderInstance();
+        std::lock_guard lock(mutex);
+        env     = context.env;
+        isolate = context.isolate;
+        require.Reset(context.isolate, context.require);
+        requireIsolate = context.isolate;
+        coreDir        = context.coreDir;
+        present        = true;
+        runnable       = true;
+        loopThread     = uv_thread_self();
+        if (context.isolate != nullptr && disposeHookIsolate != context.isolate) {
+            disposeHookIsolate = context.isolate;
+            installHook        = true;
+        }
+    }
+    if (installHook) {
+        auto* const targetIso = context.isolate;
+        Alka::onDisposeIsolate(targetIso, [targetIso] {
+            auto&           h = HolderInstance();
+            std::lock_guard lock(h.mutex);
+            if (h.requireIsolate == targetIso) {
+                h.require.Reset();
+                h.requireIsolate = nullptr;
+            }
+            if (h.disposeHookIsolate == targetIso) {
+                h.disposeHookIsolate = nullptr;
+            }
+        });
+    }
 }
 
 void NodeEnvironment::clear() {
-    auto& [mutex, env, isolate, require, coreDir, present, runnable, loopThread] = HolderInstance();
-    std::lock_guard lock(mutex);
-    if (present && isolate != nullptr) {
+    auto&           h = HolderInstance();
+    std::lock_guard lock(h.mutex);
+    if (h.requireIsolate != nullptr) {
         const auto self = uv_thread_self();
-        if (uv_thread_equal(&self, &loopThread) != 0) {
-            require.Reset();
+        if (v8::Isolate::TryGetCurrent() == h.requireIsolate || uv_thread_equal(&self, &h.loopThread) != 0) {
+            h.require.Reset();
+            h.requireIsolate = nullptr;
         }
     }
-    env     = nullptr;
-    isolate = nullptr;
-    coreDir.clear();
-    present  = false;
-    runnable = false;
+    h.env     = nullptr;
+    h.isolate = nullptr;
+    h.coreDir.clear();
+    h.present  = false;
+    h.runnable = false;
 }
 
 bool NodeEnvironment::isPresent() {
-    auto& [mutex, env, isolate, require, coreDir, present, runnable, loopThread] = HolderInstance();
-    std::lock_guard lock(mutex);
-    return present;
+    auto&           h = HolderInstance();
+    std::lock_guard lock(h.mutex);
+    return h.present;
 }
 
 bool NodeEnvironment::isRunnable() {
-    auto& [mutex, env, isolate, require, coreDir, present, runnable, loopThread] = HolderInstance();
-    std::lock_guard lock(mutex);
-    return runnable;
+    auto&           h = HolderInstance();
+    std::lock_guard lock(h.mutex);
+    return h.runnable;
 }
 
 void NodeEnvironment::markStopped() {
-    auto& [mutex, env, isolate, require, coreDir, present, runnable, loopThread] = HolderInstance();
-    std::lock_guard lock(mutex);
-    runnable = false;
+    auto&           h = HolderInstance();
+    std::lock_guard lock(h.mutex);
+    h.runnable = false;
 }
 
 bool NodeEnvironment::current(EnvironmentContext& out) {
-    auto& [mutex, env, isolate, require, coreDir, present, runnable, loopThread] = HolderInstance();
-    std::lock_guard lock(mutex);
-    if (!present || isolate == nullptr) {
+    auto&           h = HolderInstance();
+    std::lock_guard lock(h.mutex);
+    if (!h.present || h.isolate == nullptr) {
         return false;
     }
-    if (const auto self = uv_thread_self(); uv_thread_equal(&self, &loopThread) == 0) {
+    if (const auto self = uv_thread_self(); uv_thread_equal(&self, &h.loopThread) == 0) {
         return false;
     }
-    out.env     = env;
-    out.isolate = isolate;
-    out.context = isolate->GetCurrentContext();
-    out.require = require.Get(isolate);
-    out.coreDir = coreDir;
+    out.env     = h.env;
+    out.isolate = h.isolate;
+    out.context = h.isolate->GetCurrentContext();
+    out.require = h.require.Get(h.isolate);
+    out.coreDir = h.coreDir;
     return true;
 }
 

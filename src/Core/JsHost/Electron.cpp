@@ -229,13 +229,9 @@ void ElectronRuntime::onSessionCreated(JsRuntimeState& state, const v8::Local<v8
         return;
     }
     const auto context = state.mContext.Get(isolate);
-    for (auto& existing: state.mSessions) {
-        if (existing.Get(isolate)->StrictEquals(session)) {
-            return;
-        }
+    if (!state.addSession(isolate, session)) {
+        return;
     }
-    state.mSessions.emplace_back();
-    state.mSessions.back().Reset(isolate, session);
 
     const auto frameworkPreload = state.mCoreDir / "framework" / "clovernt-preload.cjs";
     if (std::error_code ec; std::filesystem::is_regular_file(frameworkPreload, ec) && !ec) {
@@ -281,7 +277,7 @@ void ElectronRuntime::onAppQuitEvent(const v8::FunctionCallbackInfo<v8::Value>& 
 }
 
 void ElectronRuntime::registerShutdownHook(JsRuntimeState& state) {
-    v8::Isolate* isolate{};
+    v8::Isolate* isolate;
     {
         std::lock_guard lock(state.mMutex);
         if (state.mShutdownHookRegistered || state.mIsolate == nullptr || state.mApp.IsEmpty()) {

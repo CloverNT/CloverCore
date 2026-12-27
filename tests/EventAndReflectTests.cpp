@@ -1,5 +1,6 @@
 #include "TestHarness.hpp"
 
+#include <CloverNT/API/Buffer/Buffer.hpp>
 #include <CloverNT/API/Events/Event.hpp>
 #include <CloverNT/API/Exception.hpp>
 #include <CloverNT/API/Future.hpp>
@@ -1429,6 +1430,108 @@ void TestSubsystemManagerDependencyOrderAndCycles() {
     }
 }
 
+void TestMemoryLeakRegressions() {
+    {
+        auto [futInt, promInt] = Async::MakePromise<int>();
+        std::atomic<bool> guardDestroyed{false};
+        struct ScopeProbe {
+            std::atomic<bool>& flag;
+            ~ScopeProbe() noexcept {
+                flag.store(true, std::memory_order_release);
+            }
+        };
+
+        auto coro = [&guardDestroyed](Async::Future<int> inner) -> Async::Future<int> {
+            const ScopeProbe probe{guardDestroyed};
+            const auto       res = co_await std::move(inner);
+            if (!res) {
+                co_return Unexpected(res.error());
+            }
+            co_return *res + 1;
+        };
+
+        auto outerFut = coro(std::move(futInt));
+        CHECK(!outerFut.ready());
+        CHECK(!guardDestroyed.load(std::memory_order_acquire));
+
+        {
+            auto dropped = std::move(promInt);
+            (void) dropped;
+        }
+
+        CHECK(outerFut.ready());
+        CHECK(guardDestroyed.load(std::memory_order_acquire));
+        const auto res = outerFut.get();
+        CHECK(!res.has_value());
+    }
+
+    {
+        auto [futVoid, promVoid] = Async::MakePromise<void>();
+        auto copyProm            = promVoid;
+        {
+            auto tmp = std::move(promVoid);
+            (void) tmp;
+        }
+        // Still one producer alive (copyProm), must stay pending.
+        CHECK(!futVoid.ready());
+        {
+            auto tmp = std::move(copyProm);
+            (void) tmp;
+        }
+        CHECK(futVoid.ready());
+        CHECK(!futVoid.get().has_value());
+    }
+
+    {
+        bool rejected = false;
+        {
+            auto asyncState = Reflect::BridgeAsyncState::create();
+            asyncState->then(
+                    [&rejected](const Expected<Reflect::BridgeValue>& outcome) { rejected = !outcome.has_value(); });
+            CHECK(!rejected);
+        }
+        CHECK(rejected);
+    }
+
+    {
+        std::array<std::byte, 16> rawBytes{};
+        auto                      buf = Reflect::ByteBuffer::wrapExternal(rawBytes.data(), rawBytes.size());
+        CHECK(buf.block() != nullptr);
+        int removedCalled = 0;
+        int keptCalled    = 0;
+        for (int i = 0; i < 64; ++i) {
+            const auto token = buf.block()->addRevokeHook([&removedCalled] { ++removedCalled; });
+            CHECK(token != 0);
+            buf.block()->removeRevokeHook(token);
+        }
+        const auto keptToken = buf.block()->addRevokeHook([&keptCalled] { ++keptCalled; });
+        CHECK(keptToken != 0);
+        buf.block()->revoke();
+        CHECK(removedCalled == 0);
+        CHECK(keptCalled == 1);
+    }
+
+    {
+        std::vector<Event::SubscriptionId> onceIds;
+        int                                fired = 0;
+        for (int i = 0; i < 16; ++i) {
+            auto sub = Event::EventBus::once(
+                    "leaktest:once", [&](const std::string&) { ++fired; }, Event::EventPriority::Normal, "CloverCore");
+            CHECK(sub.has_value());
+            onceIds.push_back(sub->release());
+        }
+        CHECK(Event::EventBus::emit("leaktest:once", std::string{"ping"}).has_value());
+        CHECK(fired == 16);
+        auto keep = Event::EventBus::on(
+                "leaktest:once", [](const std::string&) {}, Event::EventPriority::Normal, "CloverCore");
+        CHECK(keep.has_value());
+        for (const auto id: onceIds) {
+            CHECK(!Event::EventBus::hasSubscription(id));
+        }
+        keep->unsubscribe();
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1449,6 +1552,7 @@ int main() {
         testMixedSubUnitOwnerKeyIsolation();
         testVoidEventTopicAndLoggerFlush();
         TestGenericReflectionAndNativeFuture();
+        TestMemoryLeakRegressions();
 
         CHECK(mgr.destroy().has_value());
         TestSubsystemManagerDependencyOrderAndCycles();

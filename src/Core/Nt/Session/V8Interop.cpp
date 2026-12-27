@@ -4,6 +4,7 @@
 #include <CloverNT/Core/Nt/Session/NtSessionBridgeInternal.hpp>
 #include <CloverNT/Core/Nt/Store/NtStore.hpp>
 
+#include <Alka/Detail/State.hpp>
 #include <Alka/Runtime/Dispatcher.hpp>
 
 #include <algorithm>
@@ -19,6 +20,8 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -94,9 +97,82 @@ namespace {
     using PromiseCallbacks = NtSessionBridge::PromiseContinuationState::Callbacks;
 
     struct PromiseContinuationHandle {
+        v8::Isolate*                                               isolate{};
         std::shared_ptr<NtSessionBridge::PromiseContinuationState> state;
         v8::Global<v8::External>                                   weakExt;
     };
+
+    struct PromiseHandleRegistry {
+        std::mutex                                                                       mutex;
+        std::unordered_map<v8::Isolate*, std::unordered_set<PromiseContinuationHandle*>> byIsolate;
+        std::unordered_set<v8::Isolate*>                                                 disposeHooked;
+    };
+
+    auto LivePromiseHandles() -> PromiseHandleRegistry& {
+        static PromiseHandleRegistry reg;
+        return reg;
+    }
+
+    void RejectPromiseState(const std::shared_ptr<NtSessionBridge::PromiseContinuationState>& state,
+                            bool                                                              untrack,
+                            std::string                                                       reason) noexcept;
+
+    void DisposePromiseHandlesForIsolate(v8::Isolate* isolate) noexcept {
+        std::vector<std::unique_ptr<PromiseContinuationHandle>> doomed;
+        {
+            auto&           reg = LivePromiseHandles();
+            std::lock_guard lock(reg.mutex);
+            reg.disposeHooked.erase(isolate);
+            if (const auto it = reg.byIsolate.find(isolate); it != reg.byIsolate.end()) {
+                doomed.reserve(it->second.size());
+                for (auto* raw: it->second) {
+                    doomed.emplace_back(raw);
+                }
+                reg.byIsolate.erase(it);
+            }
+        }
+        for (auto& handle: doomed) {
+            if (!handle) {
+                continue;
+            }
+            handle->weakExt.ClearWeak();
+            handle->weakExt.Reset();
+            if (auto state = std::move(handle->state); state && !state->settled.load(std::memory_order_acquire)) {
+                RejectPromiseState(state, true, "V8 isolate disposed before NT promise settled");
+            }
+        }
+    }
+
+    void RegisterPromiseHandle(v8::Isolate* isolate, PromiseContinuationHandle* handle) {
+        bool installHook = false;
+        {
+            auto&           reg = LivePromiseHandles();
+            std::lock_guard lock(reg.mutex);
+            reg.byIsolate[isolate].insert(handle);
+            installHook = reg.disposeHooked.insert(isolate).second;
+        }
+        if (installHook) {
+            Alka::onDisposeIsolate(isolate, [isolate] { DisposePromiseHandlesForIsolate(isolate); });
+        }
+    }
+
+    [[nodiscard]] auto UnregisterPromiseHandle(PromiseContinuationHandle* handle) noexcept
+            -> std::unique_ptr<PromiseContinuationHandle> {
+        if (handle == nullptr) {
+            return nullptr;
+        }
+        auto&           reg = LivePromiseHandles();
+        std::lock_guard lock(reg.mutex);
+        if (const auto it = reg.byIsolate.find(handle->isolate); it != reg.byIsolate.end()) {
+            if (it->second.erase(handle) > 0) {
+                if (it->second.empty()) {
+                    reg.byIsolate.erase(it);
+                }
+                return std::unique_ptr<PromiseContinuationHandle>{handle};
+            }
+        }
+        return nullptr;
+    }
 
     [[nodiscard]] auto TakeContinuationState(const v8::FunctionCallbackInfo<v8::Value>& info) noexcept
             -> std::shared_ptr<NtSessionBridge::PromiseContinuationState> {
@@ -179,7 +255,7 @@ namespace {
     }
 
     void OnPromiseContWeakGc(const v8::WeakCallbackInfo<PromiseContinuationHandle>& data) {
-        const std::unique_ptr<PromiseContinuationHandle> handle{data.GetParameter()};
+        const auto handle = UnregisterPromiseHandle(data.GetParameter());
         if (!handle) {
             return;
         }
@@ -190,12 +266,16 @@ namespace {
         }
         try {
             const auto disp = state->dispatcher;
-            (void) disp.post([state = std::move(state)] {
-                InvokeInBridgeContext(state, [&] {
-                    RejectPromiseState(state, true, "NT promise was garbage-collected before settling");
-                });
-            });
-        } catch (...) {}
+            if (!disp.post([state] {
+                    InvokeInBridgeContext(state, [&] {
+                        RejectPromiseState(state, true, "NT promise was garbage-collected before settling");
+                    });
+                })) {
+                RejectPromiseState(state, true, "NT promise was garbage-collected before settling");
+            }
+        } catch (...) {
+            RejectPromiseState(state, true, "NT promise was garbage-collected before settling");
+        }
     }
 
     void OnPromiseFulfilled(const v8::FunctionCallbackInfo<v8::Value>& info) {
@@ -680,7 +760,8 @@ void AttachV8PromiseContinuation(v8::Isolate*                                   
             .onTimeout   = std::move(onTimeout),
     };
 
-    auto handle = std::make_unique<PromiseContinuationHandle>(PromiseContinuationHandle{.state = state});
+    auto handle =
+            std::make_unique<PromiseContinuationHandle>(PromiseContinuationHandle{.isolate = isolate, .state = state});
 
     v8::Local<v8::External> ext;
     v8::Local<v8::Function> okFn;
@@ -701,6 +782,7 @@ void AttachV8PromiseContinuation(v8::Isolate*                                   
     auto* const rawHandle = handle.release();
     rawHandle->weakExt.Reset(isolate, ext);
     rawHandle->weakExt.SetWeak(rawHandle, &OnPromiseContWeakGc, v8::WeakCallbackType::kParameter);
+    RegisterPromiseHandle(isolate, rawHandle);
     if (!bridge.trackPromiseContinuation(state)) {
         RejectPromiseState(state, false, "QQNT session stopped");
         return;

@@ -566,9 +566,7 @@ auto AuthService::logout() const -> Async::Future<> {
                                 p.reject(ok.error());
                                 return;
                             }
-                            NtStore::instance().clearCachedSkey();
-                            NtStore::instance().setOnline(false);
-                            NtStore::instance().setSelfStatus(0);
+                            NtStore::instance().reset();
                             p.resolve();
                         },
                         [p](const std::string& err) mutable {
@@ -576,9 +574,7 @@ auto AuthService::logout() const -> Async::Future<> {
                         },
                         1000,
                         [p]() mutable {
-                            NtStore::instance().clearCachedSkey();
-                            NtStore::instance().setOnline(false);
-                            NtStore::instance().setSelfStatus(0);
+                            NtStore::instance().reset();
                             p.resolve();
                         });
             });

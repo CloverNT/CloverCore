@@ -586,7 +586,7 @@ void OnKickedOffLineCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     auto* const           isolate = info.GetIsolate();
     const v8::HandleScope hs(isolate);
     const auto            ctx = isolate->GetCurrentContext();
-    NtStore::instance().setOnline(false);
+    NtStore::instance().reset();
     Event::KickedOfflineEvent ev{};
     if (info.Length() >= 1 && info[0]->IsObject()) {
         const auto obj = info[0].As<v8::Object>();

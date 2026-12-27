@@ -66,12 +66,12 @@ namespace {
                                  {V8Str(isolate, "quit"), state.mAppQuitListener.Get(isolate)});
                 }
             }
-            for (auto& session: state.mSessions) {
-                if (!session.IsEmpty()) {
-                    JsRuntimeState::unregisterPreloadOn(context, session.Get(isolate), "clovernt-framework");
+            for (const auto& entry: state.mSessions) {
+                if (entry && !entry->weakSession.IsEmpty()) {
+                    JsRuntimeState::unregisterPreloadOn(context, entry->weakSession.Get(isolate), "clovernt-framework");
                 }
             }
-            for (auto& mux: state.mHeadersMuxes) {
+            for (const auto& mux: state.mHeadersMuxes) {
                 if (mux && !mux->webRequest.IsEmpty()) {
                     InvokeMethod(context, mux->webRequest.Get(isolate), "onHeadersReceived", {v8::Null(isolate)});
                 }

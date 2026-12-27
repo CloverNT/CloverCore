@@ -1,6 +1,7 @@
 #include <CloverNT/Core/JsHost/ReflectBridgeInternal.hpp>
 #include <CloverNT/Core/Utils/CoreLogger.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -76,6 +77,12 @@ namespace Detail {
             if (owned) {
                 owned->detached.store(true, std::memory_order_release);
                 owned->weakAb.Reset();
+                if (owned->revokeHookToken != 0) {
+                    if (const auto blk = owned->block.lock()) {
+                        blk->removeRevokeHook(owned->revokeHookToken);
+                    }
+                    owned->revokeHookToken = 0;
+                }
             }
         }
 
@@ -146,20 +153,89 @@ namespace Detail {
     }
 
     auto InternKey(v8::Isolate* isolate, const std::string_view text) -> v8::Local<v8::String> {
+        if (text.size() > kMaxInternedKeyLen) {
+            return V8Str(isolate, text);
+        }
         auto& st = StateForIsolate(isolate);
-        if (const auto it = st.internedKeys.find(text); it != st.internedKeys.end() && !it->second.IsEmpty()) {
-            return it->second.Get(isolate);
+        if (const auto it = st.internedKeys.find(text); it != st.internedKeys.end() && !it->second.str.IsEmpty()) {
+            st.internedKeyLru.splice(st.internedKeyLru.begin(), st.internedKeyLru, it->second.lruIt);
+            return it->second.str.Get(isolate);
         }
         auto str = v8::String::NewFromUtf8(
                            isolate, text.data(), v8::NewStringType::kInternalized, static_cast<int>(text.size()))
                            .ToLocalChecked();
-        st.internedKeys.emplace(std::string(text), v8::Global<v8::String>(isolate, str));
+        while (st.internedKeys.size() >= kMaxInternedKeys && !st.internedKeyLru.empty()) {
+            const auto& oldestKey = st.internedKeyLru.back();
+            if (const auto evictIt = st.internedKeys.find(oldestKey); evictIt != st.internedKeys.end()) {
+                evictIt->second.str.Reset();
+                st.internedKeys.erase(evictIt);
+            }
+            st.internedKeyLru.pop_back();
+        }
+        st.internedKeyLru.emplace_front(text);
+        const auto lruIt = st.internedKeyLru.begin();
+        st.internedKeys.emplace(
+                *lruIt, InternedKeyEntry{.str = v8::Global<v8::String>(isolate, str), .lruIt = lruIt});
         return str;
     }
 
     void OnWrapperWeakCallback(const v8::WeakCallbackInfo<NativeWrapperRecord>& data) {
         if (auto* rec = data.GetParameter(); rec != nullptr) {
             DetachWrapperRecord(data.GetIsolate(), rec);
+        }
+    }
+
+    void OnCtorSiteWeakCallback(const v8::WeakCallbackInfo<BoundCtorSite>& data) {
+        auto* site = data.GetParameter();
+        if (site == nullptr) {
+            return;
+        }
+        auto* st = TryGetIsolateState(data.GetIsolate());
+        if (st == nullptr) {
+            return;
+        }
+        if (const auto it = st->ctorSites.find(site); it != st->ctorSites.end()) {
+            auto owned = std::move(it->second);
+            st->ctorSites.erase(it);
+            if (owned) {
+                owned->weakExt.Reset();
+            }
+        }
+    }
+
+    void OnMethodSiteWeakCallback(const v8::WeakCallbackInfo<BoundMethodSite>& data) {
+        auto* site = data.GetParameter();
+        if (site == nullptr) {
+            return;
+        }
+        auto* st = TryGetIsolateState(data.GetIsolate());
+        if (st == nullptr) {
+            return;
+        }
+        if (const auto it = st->methodSites.find(site); it != st->methodSites.end()) {
+            auto owned = std::move(it->second);
+            st->methodSites.erase(it);
+            if (owned) {
+                owned->weakExt.Reset();
+            }
+        }
+    }
+
+    void OnPropertySiteWeakCallback(const v8::WeakCallbackInfo<BoundPropertySite>& data) {
+        auto* site = data.GetParameter();
+        if (site == nullptr) {
+            return;
+        }
+        auto* st = TryGetIsolateState(data.GetIsolate());
+        if (st == nullptr) {
+            return;
+        }
+        if (const auto it = st->propertySites.find(site); it != st->propertySites.end()) {
+            auto owned = std::move(it->second);
+            st->propertySites.erase(it);
+            if (owned) {
+                owned->weakExt.Reset();
+            }
         }
     }
 
@@ -245,6 +321,12 @@ void DisposeReflectIsolate(v8::Isolate* isolate) noexcept {
             ab->detached.store(true, std::memory_order_release);
             ab->weakAb.ClearWeak();
             ab->weakAb.Reset();
+            if (ab->revokeHookToken != 0) {
+                if (const auto blk = ab->block.lock()) {
+                    blk->removeRevokeHook(ab->revokeHookToken);
+                }
+                ab->revokeHookToken = 0;
+            }
         }
     }
     for (auto& r: doomed->promiseReactions | std::views::values) {
@@ -253,15 +335,83 @@ void DisposeReflectIsolate(v8::Isolate* isolate) noexcept {
             r->weakFn.Reset();
         }
     }
-    for (auto& k: doomed->internedKeys | std::views::values) {
-        k.Reset();
+    for (auto& s: doomed->ctorSites | std::views::values) {
+        if (s) {
+            s->weakExt.ClearWeak();
+            s->weakExt.Reset();
+        }
     }
+    for (auto& s: doomed->methodSites | std::views::values) {
+        if (s) {
+            s->weakExt.ClearWeak();
+            s->weakExt.Reset();
+        }
+    }
+    for (auto& s: doomed->propertySites | std::views::values) {
+        if (s) {
+            s->weakExt.ClearWeak();
+            s->weakExt.Reset();
+        }
+    }
+    for (auto& k: doomed->internedKeys | std::views::values) {
+        k.str.Reset();
+    }
+    doomed->internedKeyLru.clear();
     for (auto& t: doomed->templates | std::views::values) {
-        t.Reset();
+        t.tmpl.Reset();
     }
     doomed->callablePrivateKey.Reset();
     doomed->wrapperPrivateKey.Reset();
     doomed->internalCtorSentinel.Reset();
+}
+
+void EvictReflectModule(v8::Isolate* isolate, const ModuleHandle module) noexcept {
+    if (isolate == nullptr || module == nullptr) {
+        return;
+    }
+    auto* st = Detail::TryGetIsolateState(isolate);
+    if (st == nullptr) {
+        return;
+    }
+    std::vector<const Reflect::ClassDescriptor*> evictedDescs;
+    for (auto it = st->templates.begin(); it != st->templates.end();) {
+        if (it->second.ownerModule == module) {
+            evictedDescs.push_back(it->first);
+            it->second.tmpl.Reset();
+            it = st->templates.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (auto& site: st->ctorSites | std::views::values) {
+        if (site && site->ownerModule == module) {
+            site->desc = nullptr;
+        }
+    }
+    for (auto& site: st->methodSites | std::views::values) {
+        if (site && site->ownerModule == module) {
+            site->ownerDesc = nullptr;
+            site->method    = nullptr;
+        }
+    }
+    for (auto& site: st->propertySites | std::views::values) {
+        if (site && site->ownerModule == module) {
+            site->ownerDesc = nullptr;
+            site->prop      = nullptr;
+        }
+    }
+    if (!evictedDescs.empty()) {
+        for (auto it = st->identityCache.begin(); it != st->identityCache.end();) {
+            if (std::ranges::find(evictedDescs, it->first.descriptor) != evictedDescs.end()) {
+                if (it->second != nullptr) {
+                    it->second->inCache = false;
+                }
+                it = st->identityCache.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
 }
 
 } // namespace CloverNT::Core::JsHost

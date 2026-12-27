@@ -1,9 +1,12 @@
 #include <CloverNT/API/HostEnv.hpp>
 #include <CloverNT/Core/JsHost/EventDecoratorRegistry.hpp>
+#include <CloverNT/Core/JsHost/ModuleResolver.hpp>
 #include <CloverNT/Core/Nt/NtSubsystem.hpp>
 #include <CloverNT/Core/Nt/Store/NtStore.hpp>
 #include <CloverNT/Core/Platform/NodeEnvironment.hpp>
 #include <CloverNT/Core/Utils/System.hpp>
+
+#include <Alka/Js/Value.hpp>
 
 #include <exception>
 #include <mutex>
@@ -56,8 +59,8 @@ namespace {
             "})";
 
     struct NtDecoratorCache {
-        std::mutex                                                 mutex;
-        std::unordered_map<v8::Isolate*, v8::Global<v8::Function>> compiled;
+        std::mutex                                    mutex;
+        std::unordered_map<v8::Isolate*, Alka::Value> compiled;
     };
 
     auto MessageDecoratorCache() -> NtDecoratorCache& {
@@ -79,10 +82,12 @@ namespace {
         }
         v8::Local<v8::Function> fn;
         {
-            auto&           cache = MessageDecoratorCache();
-            std::lock_guard lock(cache.mutex);
-            if (const auto it = cache.compiled.find(isolate); it != cache.compiled.end() && !it->second.IsEmpty()) {
-                fn = it->second.Get(isolate);
+            auto& [mutex, compiled] = MessageDecoratorCache();
+            std::lock_guard lock(mutex);
+            if (const auto it = compiled.find(isolate); it != compiled.end()) {
+                if (const auto local = it->second.local(isolate); !local.IsEmpty() && local->IsFunction()) {
+                    fn = local.As<v8::Function>();
+                }
             }
         }
         if (fn.IsEmpty()) {
@@ -103,10 +108,12 @@ namespace {
             if (!script->Run(context).ToLocal(&fnVal) || !fnVal->IsFunction()) {
                 return;
             }
-            fn                      = fnVal.As<v8::Function>();
+            fn = fnVal.As<v8::Function>();
+            Alka::ConvertCtx cx{isolate, context};
+            Alka::Value      wrapped{cx, fn};
             auto& [mutex, compiled] = MessageDecoratorCache();
             std::lock_guard lock(mutex);
-            compiled[isolate].Reset(isolate, fn);
+            compiled[isolate] = std::move(wrapped);
         }
         const v8::TryCatch   tryCatch(isolate);
         v8::Local<v8::Value> argv[1] = {arg0};
@@ -114,11 +121,22 @@ namespace {
     }
 
     void DisposeNtMessageDecorator(v8::Isolate* isolate) noexcept {
-        auto& [mutex, compiled] = MessageDecoratorCache();
-        std::lock_guard lock(mutex);
-        if (const auto it = compiled.find(isolate); it != compiled.end()) {
-            it->second.Reset();
-            compiled.erase(it);
+        {
+            auto& [mutex, compiled] = MessageDecoratorCache();
+            std::lock_guard lock(mutex);
+            if (const auto it = compiled.find(isolate); it != compiled.end()) {
+                Alka::Value doomed = std::move(it->second);
+                compiled.erase(it);
+            }
+        }
+    }
+
+    void DisposeAllNtMessageDecorators() noexcept {
+        std::unordered_map<v8::Isolate*, Alka::Value> doomed;
+        {
+            auto& [mutex, compiled] = MessageDecoratorCache();
+            std::lock_guard lock(mutex);
+            doomed.swap(compiled);
         }
     }
 
@@ -133,6 +151,8 @@ NtSubsystem::~NtSubsystem() noexcept {
         JsHost::UnregisterJsEventDecorator(mMessageEventDecoratorId);
         mMessageEventDecoratorId = 0;
     }
+    DisposeAllNtMessageDecorators();
+    JsHost::ModuleResolver::clearModuleObserversForName("wrapper.node");
     mPacketAdapter.stop();
     mSessionBridge.stopHeadless();
     mCorrelator.shutdown();
@@ -161,7 +181,7 @@ auto NtSubsystem::onDisable() -> Expected<void> {
     onNodeEnvironmentDetaching();
     mCorrelator.reset("NtSubsystem disabled");
     if (!Utils::System::IsProcessShuttingDown()) {
-        NtStore::instance().setOnline(false);
+        NtStore::instance().reset();
     }
     return {};
 }
@@ -171,6 +191,8 @@ auto NtSubsystem::onUnload() -> Expected<void> {
         JsHost::UnregisterJsEventDecorator(mMessageEventDecoratorId);
         mMessageEventDecoratorId = 0;
     }
+    DisposeAllNtMessageDecorators();
+    JsHost::ModuleResolver::clearModuleObserversForName("wrapper.node");
     mPacketAdapter.stop();
     mSessionBridge.stopHeadless();
     mCorrelator.shutdown();
@@ -191,7 +213,9 @@ void NtSubsystem::onNodeEnvironmentAttached() {
 }
 
 void NtSubsystem::onNodeEnvironmentDetaching() noexcept {
+    JsHost::ModuleResolver::clearModuleObserversForName("wrapper.node");
     mPacketAdapter.stop();
+    mSessionBridge.stopHeadless();
 }
 
 auto NtSubsystem::Current() noexcept -> NtSubsystem* {
@@ -199,8 +223,6 @@ auto NtSubsystem::Current() noexcept -> NtSubsystem* {
 }
 
 namespace {
-
-    // Fallback natural-lifetime instance if accessed outside SubsystemManager lifecycle (never heap-leaked).
     auto FallbackSubsystem() noexcept -> NtSubsystem& {
         static NtSubsystem sFallback{};
         return sFallback;

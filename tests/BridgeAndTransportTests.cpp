@@ -772,6 +772,72 @@ void TestJsThreadPolicySchemaSafetyAndRingWrapAround() {
     }
 }
 
+void TestStreamHubCloseAndOverwriteSubCleanup() {
+    auto bridgeRt = Core::Subsystems::SubsystemManager::getInstance().getSubsystem<Core::Subsystems::BridgeRuntime>();
+    CHECK(bridgeRt != nullptr);
+
+    {
+        const Reflect::ScopedOwnerPlugin owner{"StreamCleanupA"};
+        auto                             ch = Bridge::Bridge::createStream<int>("ephemeral");
+        CHECK(ch.has_value());
+
+        auto               subAlive  = std::make_shared<int>(42);
+        std::weak_ptr<int> weakProbe = subAlive;
+        auto sub = Bridge::Bridge::subscribe<int>("ephemeral",
+                                                  [keep = std::move(subAlive)](const std::span<const int>) {});
+        CHECK(sub.has_value());
+        const auto subId = sub->release();
+        CHECK(subId != Bridge::kInvalidBridgeHandleId);
+
+        CHECK(bridgeRt->closeStreamByName("StreamCleanupA", "ephemeral"));
+        CHECK(weakProbe.expired());
+        // Already purged from mSubById on closeStreamByName().
+        CHECK(!bridgeRt->unsubscribeFromRenderer(subId));
+    }
+
+    {
+        const Reflect::ScopedOwnerPlugin owner{"StreamCleanupB"};
+        auto                             ch1 = Bridge::Bridge::createStream<int>("replaceable");
+        CHECK(ch1.has_value());
+
+        auto               subAlive  = std::make_shared<int>(99);
+        std::weak_ptr<int> weakProbe = subAlive;
+        auto sub = Bridge::Bridge::subscribe<int>("replaceable",
+                                                  [keep = std::move(subAlive)](const std::span<const int>) {});
+        CHECK(sub.has_value());
+        const auto subId = sub->release();
+
+        auto ch2 = Bridge::Bridge::createStream<int>("replaceable", Bridge::StreamOptions{.overwrite = true});
+        CHECK(ch2.has_value());
+        CHECK(weakProbe.expired());
+        CHECK(!bridgeRt->unsubscribeFromRenderer(subId));
+        CHECK(bridgeRt->closeStreamByName("StreamCleanupB", "replaceable"));
+    }
+
+    {
+        Bridge::BridgeHandleId subId = Bridge::kInvalidBridgeHandleId;
+        std::weak_ptr<int>     weakProbe;
+        {
+            const Reflect::ScopedOwnerPlugin owner{"StreamOwnerC"};
+            auto                             ch = Bridge::Bridge::createStream<int>(
+                    "sharedOut", Bridge::StreamOptions{.visibility = Bridge::Visibility::Public});
+            CHECK(ch.has_value());
+
+            const Reflect::ScopedOwnerPlugin consumer{"StreamConsumerD"};
+            auto                             subAlive = std::make_shared<int>(7);
+            weakProbe                                 = subAlive;
+            auto sub =
+                    Bridge::Bridge::peer("StreamOwnerC")
+                            .subscribe<int>("sharedOut", [keep = std::move(subAlive)](const std::span<const int>) {});
+            CHECK(sub.has_value());
+            subId = sub->release();
+        }
+        CHECK(Bridge::Bridge::clearPlugin("StreamOwnerC").has_value());
+        CHECK(weakProbe.expired());
+        CHECK(!bridgeRt->unsubscribeFromRenderer(subId));
+    }
+}
+
 } // namespace
 
 int main() {
@@ -805,6 +871,7 @@ int main() {
         TestWorkerPoolAsyncAndAutomaticWireRpc();
         TestBoundedStreamsCoalescingAndSharedMemory();
         TestJsThreadPolicySchemaSafetyAndRingWrapAround();
+        TestStreamHubCloseAndOverwriteSubCleanup();
 
         guard.active = false;
         CHECK(mgr.destroy().has_value());

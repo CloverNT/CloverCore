@@ -173,6 +173,9 @@ auto PluginRuntime::teardownUnit(std::shared_ptr<ApiPlugin::Plugin> const& unit,
             DynamicLibraryAccess::releaseWithoutClose(lib);
         } else if (cleanupOk) {
             const auto* probe = reinterpret_cast<const void*>(PluginAccess::loadCallback(*native));
+            if (const auto probeMod = Utils::System::GetModuleHandleOf(probe); probeMod != nullptr && mJs) {
+                mJs->evictNativeModule(probeMod);
+            }
             if (auto closed = lib.close(); !closed) {
                 AppendError(errors, ownerStr + " failed to free library: " + closed.error().message);
             } else if (Utils::System::GetModuleHandleOf(probe) != nullptr) {

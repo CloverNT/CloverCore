@@ -1407,6 +1407,101 @@ void TestNtStoreSkeyAndCorrelator() {
     }
 }
 
+void TestNtStoreAndCorrelatorLeakRegressions() {
+    auto& store = NtStore::instance();
+    store.reset();
+
+    for (int i = 0; i < 1200; ++i) {
+        store.upsertGroupRequest(Nt::GroupRequestInfo{
+                .flag    = "group:100:" + std::to_string(i) + ":7:0",
+                .seq     = std::to_string(i),
+                .groupId = 100,
+        });
+        store.upsertDoubtFriendRequest(
+                Nt::FriendRequestInfo{
+                        .flag         = "doubt:" + std::to_string(i),
+                        .initiatorUid = "u_doubt_" + std::to_string(i),
+                },
+                "999");
+        store.upsertFriendRequest(
+                Nt::FriendRequestInfo{
+                        .flag         = "friend:" + std::to_string(i),
+                        .initiatorUid = "u_friend_" + std::to_string(i),
+                },
+                true);
+    }
+    CHECK(store.listGroupRequests().size() <= 1024);
+    CHECK(!store.getGroupRequest("group:100:0:7:0").has_value());
+    CHECK(store.getGroupRequest("group:100:1199:7:0").has_value());
+    CHECK(store.listDoubtFriendRequests().size() <= 1024);
+    CHECK(store.getDoubtFriendGroupCode("u_doubt_0").empty());
+    CHECK(store.getDoubtFriendGroupCode("u_doubt_1199") == "999");
+    CHECK(store.listFriendRequests().size() <= 1024);
+
+    for (std::int64_t gid = 1; gid <= 200; ++gid) {
+        Nt::GroupMemberInfo muted{.groupId = gid, .uid = "u_m", .shutUpTimestamp = 999999};
+        (void) store.syncGroupShutUpMembers(gid, {muted});
+        (void) store.upsertGroupMemberSnapshot(gid, muted);
+    }
+    CHECK(!store.getGroupMemberSnapshot(1, "u_m").has_value());
+    CHECK(store.getGroupMemberSnapshot(200, "u_m").has_value());
+
+    store.removeGroupMemberSnapshot(200, "u_m");
+    CHECK(!store.getGroupMemberSnapshot(200, "u_m").has_value());
+    store.setGroupAnnouncements(200, {Nt::GroupAnnouncementInfo{.noticeId = "a1", .content = "hi"}});
+    CHECK(store.getGroupAnnouncements(200).has_value());
+    store.clearGroups();
+    CHECK(!store.getGroupAnnouncements(200).has_value());
+    CHECK(!store.getGroupMemberSnapshot(199, "u_m").has_value());
+
+    store.recordUidUin("u_old_id", 555001);
+    store.recordUidUin("u_new_id", 555001);
+    CHECK(store.getUin("u_old_id") == 0);
+    CHECK(store.getUin("u_new_id") == 555001);
+    CHECK(store.getUid(555001) == "u_new_id");
+
+    store.recordMediaElement(StoredMediaElement{
+            .msgId       = "m_sec",
+            .elementId   = "e_sec",
+            .elementType = 2,
+            .fileUuid    = "uuid_v1",
+            .fileName    = "old_name.png",
+            .md5         = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    });
+    store.recordMediaElement(StoredMediaElement{
+            .msgId       = "m_sec",
+            .elementId   = "e_sec",
+            .elementType = 2,
+            .fileUuid    = "uuid_v1",
+            .fileName    = "new_name.png",
+            .md5         = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    });
+    CHECK(!store.lookupMediaElement("old_name.png").has_value());
+    CHECK(!store.lookupMediaElement("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").has_value());
+    CHECK(store.lookupMediaElement("new_name.png").has_value());
+    CHECK(store.lookupMediaElement("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb").has_value());
+
+    store.setSelfAccount(111111, "u_acc_1", "Acc1", true);
+    store.upsertGroup(Nt::GroupInfo{.groupId = 7777, .groupCode = "7777", .groupName = "G1"});
+    CHECK(store.getGroup(7777).has_value());
+    store.setSelfAccount(222222, "u_acc_2", "Acc2", true);
+    CHECK(!store.getGroup(7777).has_value());
+    CHECK(store.getSelfAccount().uin == 222222);
+
+    {
+        DeadlineTimer timer;
+        const auto    longId = timer.schedule(60'000, [] {});
+        for (int i = 0; i < 300; ++i) {
+            const auto id = timer.schedule(30'000, [] {});
+            timer.cancel(id);
+        }
+        timer.cancel(longId);
+        timer.shutdown();
+    }
+
+    store.reset();
+}
+
 } // namespace
 
 int main() {
@@ -1419,5 +1514,6 @@ int main() {
         testEmbeddedMultiForwardExtractionAndRemapping();
         testVasProtocolCodecsAndHelpers();
         TestNtStoreSkeyAndCorrelator();
+        TestNtStoreAndCorrelatorLeakRegressions();
     });
 }

@@ -24,6 +24,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <list>
 #include <memory>
 #include <optional>
 #include <string>
@@ -37,6 +38,8 @@ inline constexpr std::int64_t              kMaxSafeJsInt       = 900719925474099
 inline constexpr std::int64_t              kMinSafeJsInt       = -9007199254740991LL; // -(2^53 - 1)
 inline constexpr std::uint64_t             kMaxSafeJsUint      = 9007199254740991ULL;
 inline constexpr std::size_t               kMaxBridgeDepth     = 64;
+inline constexpr std::size_t               kMaxInternedKeys    = 2048;
+inline constexpr std::size_t               kMaxInternedKeyLen  = 128;
 inline constexpr std::uint64_t             kJsCallableTag      = 0x434C5652'4A53464EULL; // "CLVRJSFN"
 inline constexpr std::uint64_t             kJsRemoteTag        = 0x434C5652'4A534F42ULL; // "CLVRJSOB"
 inline constexpr Alka::Detail::EmbedderTag kReflectEmbedderTag = 11;
@@ -66,14 +69,37 @@ struct NativeWrapperRecord {
     v8::Global<v8::Object>                        weakSelf;
 };
 
+struct BoundCtorSite {
+    v8::Isolate*                    isolate{};
+    const Reflect::ClassDescriptor* desc{};
+    ModuleHandle                    ownerModule{};
+    v8::Global<v8::External>        weakExt;
+};
+
 struct BoundMethodSite {
+    v8::Isolate*                     isolate{};
     const Reflect::ClassDescriptor*  ownerDesc{};
     const Reflect::MethodDescriptor* method{};
+    ModuleHandle                     ownerModule{};
+    v8::Global<v8::External>         weakExt;
 };
 
 struct BoundPropertySite {
+    v8::Isolate*                       isolate{};
     const Reflect::ClassDescriptor*    ownerDesc{};
     const Reflect::PropertyDescriptor* prop{};
+    ModuleHandle                       ownerModule{};
+    v8::Global<v8::External>           weakExt;
+};
+
+struct TemplateEntry {
+    v8::Global<v8::FunctionTemplate> tmpl;
+    ModuleHandle                     ownerModule{};
+};
+
+struct InternedKeyEntry {
+    v8::Global<v8::String>           str;
+    std::list<std::string>::iterator lruIt;
 };
 
 struct CppCallableRecord {
@@ -83,9 +109,11 @@ struct CppCallableRecord {
 };
 
 struct ExternalBufferDetachRecord {
-    v8::Isolate*                isolate{};
-    v8::Global<v8::ArrayBuffer> weakAb;
-    std::atomic<bool>           detached{false};
+    v8::Isolate*                               isolate{};
+    v8::Global<v8::ArrayBuffer>                weakAb;
+    std::weak_ptr<Reflect::BufferControlBlock> block;
+    std::uint64_t                              revokeHookToken{0};
+    std::atomic<bool>                          detached{false};
 };
 
 struct PromiseReactionCell {
@@ -110,12 +138,14 @@ struct IsolateReflectState {
     v8::Global<v8::Object>                                                                       internalCtorSentinel;
     v8::Global<v8::Private>                                                                      wrapperPrivateKey;
     v8::Global<v8::Private>                                                                      callablePrivateKey;
-    std::unordered_map<const Reflect::ClassDescriptor*, v8::Global<v8::FunctionTemplate>>        templates;
+    std::unordered_map<const Reflect::ClassDescriptor*, TemplateEntry>                           templates;
     std::unordered_map<IdentityCacheKey, NativeWrapperRecord*, IdentityCacheKeyHash>             identityCache;
-    Utils::StringMap<v8::Global<v8::String>>                                                     internedKeys;
+    std::list<std::string>                                                                       internedKeyLru;
+    Utils::StringMap<InternedKeyEntry>                                                           internedKeys;
     std::unordered_map<NativeWrapperRecord*, std::unique_ptr<NativeWrapperRecord>>               wrappers;
-    std::vector<std::unique_ptr<BoundMethodSite>>                                                methodSites;
-    std::vector<std::unique_ptr<BoundPropertySite>>                                              propertySites;
+    std::unordered_map<BoundCtorSite*, std::unique_ptr<BoundCtorSite>>                           ctorSites;
+    std::unordered_map<BoundMethodSite*, std::unique_ptr<BoundMethodSite>>                       methodSites;
+    std::unordered_map<BoundPropertySite*, std::unique_ptr<BoundPropertySite>>                   propertySites;
     std::unordered_map<CppCallableRecord*, std::unique_ptr<CppCallableRecord>>                   callables;
     std::unordered_map<ExternalBufferDetachRecord*, std::shared_ptr<ExternalBufferDetachRecord>> externalAbRecords;
     std::unordered_map<PromiseReactionRecord*, std::unique_ptr<PromiseReactionRecord>>           promiseReactions;
@@ -152,6 +182,9 @@ public:
 [[nodiscard]] auto InternKey(v8::Isolate* isolate, std::string_view text) -> v8::Local<v8::String>;
 
 void OnWrapperWeakCallback(const v8::WeakCallbackInfo<NativeWrapperRecord>& data);
+void OnCtorSiteWeakCallback(const v8::WeakCallbackInfo<BoundCtorSite>& data);
+void OnMethodSiteWeakCallback(const v8::WeakCallbackInfo<BoundMethodSite>& data);
+void OnPropertySiteWeakCallback(const v8::WeakCallbackInfo<BoundPropertySite>& data);
 void OnCallableWeakCallback(const v8::WeakCallbackInfo<CppCallableRecord>& data);
 void OnExternalAbWeakCallback(const v8::WeakCallbackInfo<ExternalBufferDetachRecord>& data);
 void OnPromiseReactionWeakCallback(const v8::WeakCallbackInfo<PromiseReactionRecord>& data);

@@ -9,6 +9,7 @@
 #include <CloverNT/Core/Subsystems/KernelPublishAccess.hpp>
 #include <CloverNT/Nt/Types.hpp>
 
+#include <Alka/Js/Value.hpp>
 #include <nlohmann/json.hpp>
 
 #include <atomic>
@@ -102,6 +103,7 @@ public:
 
     void attachToSession(v8::Isolate* isolate, v8::Local<v8::Context> ctx, v8::Local<v8::Object> sessionObj);
     void ensureServiceListenersAttached(v8::Isolate* isolate, v8::Local<v8::Context> ctx);
+    void detachFromSession(v8::Isolate* isolate, v8::Local<v8::Context> ctx) noexcept;
     void reset() noexcept;
 
     [[nodiscard]] bool markSentMsgSeen(const std::string_view msgId) {
@@ -380,19 +382,34 @@ public:
     }
 
 private:
-    KernelCallbackCorrelator& mCorrelator;
-    BoundedDedupRing          mSentMsgSeen;
-    BoundedDedupRing          mRecallSeen;
-    BoundedDedupRing          mFileUploadSeen;
-    BoundedDedupRing          mGroupNotifySeen;
-    BoundedDedupRing          mFriendReqSeen;
-    BoundedDedupRing          mGroupMuteSeen;
-    std::atomic<bool>         mAttached{false};
-    std::atomic<bool>         mProfileAttached{false};
-    std::atomic<bool>         mSearchAttached{false};
-    std::atomic<bool>         mCollectionAttached{false};
-    std::atomic<bool>         mSettingAttached{false};
-    std::atomic<bool>         mVasAttached{false};
+    struct RegisteredKernelListener {
+        Alka::Value service;
+        std::string removeMethod;
+        Alka::Value token;
+    };
+
+    bool registerKernelListener(v8::Isolate*           isolate,
+                                v8::Local<v8::Context> ctx,
+                                v8::Local<v8::Object>  svcObj,
+                                std::string_view       addMethod,
+                                std::string_view       removeMethod,
+                                v8::Local<v8::Value>   proxy);
+
+    KernelCallbackCorrelator&             mCorrelator;
+    BoundedDedupRing                      mSentMsgSeen;
+    BoundedDedupRing                      mRecallSeen;
+    BoundedDedupRing                      mFileUploadSeen;
+    BoundedDedupRing                      mGroupNotifySeen;
+    BoundedDedupRing                      mFriendReqSeen;
+    BoundedDedupRing                      mGroupMuteSeen;
+    std::mutex                            mListenersMutex;
+    std::vector<RegisteredKernelListener> mRegisteredListeners;
+    std::atomic<bool>                     mAttached{false};
+    std::atomic<bool>                     mProfileAttached{false};
+    std::atomic<bool>                     mSearchAttached{false};
+    std::atomic<bool>                     mCollectionAttached{false};
+    std::atomic<bool>                     mSettingAttached{false};
+    std::atomic<bool>                     mVasAttached{false};
 };
 
 } // namespace CloverNT::Core::Nt

@@ -1048,12 +1048,18 @@ void Deasync::await(const v8::FunctionCallbackInfo<v8::Value>& args) {
 
         while (!st->done) {
             if (!state->isAttached()) {
+                st->done = true;
+                st->value.Reset();
+                st->error.Reset();
                 isolate->ThrowException(v8::Exception::Error(V8Str(isolate, "deasync.await: JS runtime detached")));
                 return;
             }
             state->tickCallback();
             if (!st->done) {
                 if (state->runEventLoopOnce() == 0 && !st->done) {
+                    st->done = true;
+                    st->value.Reset();
+                    st->error.Reset();
                     isolate->ThrowException(v8::Exception::Error(V8Str(isolate,
                                                                        "deasync.await: promise never settled and event "
                                                                        "loop has no active handles")));
@@ -1062,12 +1068,16 @@ void Deasync::await(const v8::FunctionCallbackInfo<v8::Value>& args) {
             }
         }
         if (st->failed) {
-            isolate->ThrowException(st->error.IsEmpty() ? v8::Undefined(isolate).As<v8::Value>()
-                                                        : st->error.Get(isolate));
+            const auto errLocal = st->error.IsEmpty() ? v8::Undefined(isolate).As<v8::Value>() : st->error.Get(isolate);
+            st->error.Reset();
+            st->value.Reset();
+            isolate->ThrowException(errLocal);
             return;
         }
-        args.GetReturnValue().Set(st->value.IsEmpty() ? v8::Undefined(isolate).As<v8::Value>()
-                                                      : st->value.Get(isolate));
+        const auto valLocal = st->value.IsEmpty() ? v8::Undefined(isolate).As<v8::Value>() : st->value.Get(isolate);
+        st->value.Reset();
+        st->error.Reset();
+        args.GetReturnValue().Set(valLocal);
     });
 }
 

@@ -15,7 +15,9 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <charconv>
+#include <chrono>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -52,6 +54,68 @@ constexpr std::int32_t kSettingKeyPersonalizedBubble = 103;
     return out;
 }
 
+inline void PruneVasCacheDirIfNeeded(const std::filesystem::path& rootDir) noexcept {
+    static std::atomic<std::int64_t> sLastPruneMs{0};
+    const auto                       nowMs  = NowEpochMillis();
+    auto                             prevMs = sLastPruneMs.load(std::memory_order_relaxed);
+    if (prevMs != 0 && nowMs - prevMs < 600'000) {
+        return;
+    }
+    if (!sLastPruneMs.compare_exchange_strong(prevMs, nowMs, std::memory_order_acq_rel)) {
+        return;
+    }
+    constexpr std::size_t   kMaxFiles = 512;
+    constexpr std::uint64_t kMaxBytes = 64ULL * 1024ULL * 1024ULL;
+    const auto              cutoff    = std::filesystem::file_time_type::clock::now() - std::chrono::hours(24 * 7);
+
+    struct FileEntry {
+        std::filesystem::path           path;
+        std::filesystem::file_time_type mtime;
+        std::uint64_t                   size{};
+    };
+    std::vector<FileEntry> files;
+    std::uint64_t          totalBytes = 0;
+    std::error_code        ec;
+    for (const auto& entry: std::filesystem::recursive_directory_iterator(rootDir, ec)) {
+        if (ec) {
+            break;
+        }
+        std::error_code fe;
+        if (!entry.is_regular_file(fe) || fe) {
+            continue;
+        }
+        const auto mtime = entry.last_write_time(fe);
+        if (fe) {
+            continue;
+        }
+        if (mtime < cutoff) {
+            std::filesystem::remove(entry.path(), fe);
+            continue;
+        }
+        const auto sz = entry.file_size(fe);
+        if (fe) {
+            continue;
+        }
+        totalBytes += sz;
+        files.push_back(FileEntry{.path = entry.path(), .mtime = mtime, .size = sz});
+    }
+    if (files.size() <= kMaxFiles && totalBytes <= kMaxBytes) {
+        return;
+    }
+    std::ranges::sort(files, [](const FileEntry& a, const FileEntry& b) { return a.mtime < b.mtime; });
+    std::size_t remaining = files.size();
+    for (const auto& f: files) {
+        if (remaining <= kMaxFiles && totalBytes <= kMaxBytes) {
+            break;
+        }
+        std::error_code remEc;
+        if (std::filesystem::remove(f.path, remEc) && !remEc) {
+            --remaining;
+            totalBytes = totalBytes >= f.size ? totalBytes - f.size : 0;
+        }
+    }
+}
+
 [[nodiscard]] inline auto DefaultVasCacheRootDir() -> std::filesystem::path {
     std::error_code ec;
     auto            base = Host::GetDataDirectory();
@@ -59,6 +123,7 @@ constexpr std::int32_t kSettingKeyPersonalizedBubble = 103;
         const auto dir = base / "vas_cache";
         std::filesystem::create_directories(dir, ec);
         if (!ec) {
+            PruneVasCacheDirIfNeeded(dir);
             return dir;
         }
     }
@@ -69,6 +134,7 @@ constexpr std::int32_t kSettingKeyPersonalizedBubble = 103;
     }
     const auto dir = base / "CloverNT" / "vas_cache";
     std::filesystem::create_directories(dir, ec);
+    PruneVasCacheDirIfNeeded(dir);
     return dir;
 }
 
@@ -93,8 +159,8 @@ constexpr std::int32_t kSettingKeyPersonalizedBubble = 103;
     }
     std::error_code ec;
     for (const std::string_view ext: {"avif", "png"}) {
-        const auto candidate = DefaultPendantImageCachePath(pendantId, ext);
-        if (std::filesystem::is_regular_file(candidate, ec) && !ec) {
+        if (const auto candidate = DefaultPendantImageCachePath(pendantId, ext);
+            std::filesystem::is_regular_file(candidate, ec) && !ec) {
             if (const auto sz = std::filesystem::file_size(candidate, ec); !ec && sz > 64) {
                 return PathToUtf8(candidate);
             }

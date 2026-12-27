@@ -652,6 +652,35 @@ void TestStorageJsonEscapedKvMetadata() {
     CHECK(!emptyJson.contains(std::string{kMetaKey}));
 }
 
+void TestStorageCollectionCacheEviction() {
+    using namespace CloverNT::Storage;
+    const TempDir temp("cache_evict");
+    auto          opened = PluginStorage::open(
+            "CacheEvictPlugin", StorageOptions{.backend = StorageBackend::Sqlite, .filePath = temp.path / "cache.db"});
+    CHECK(opened.has_value());
+    auto& st = **opened;
+
+    auto col1 = st.rawCollection("items");
+    CHECK(col1 != nullptr);
+    CHECK(col1->insertRaw(CloverNT::Reflect::BridgeValue{CloverNT::Reflect::BridgeValue::Object{
+                                  {"k", CloverNT::Reflect::BridgeValue{std::string{"v"}}}}}).has_value());
+    std::weak_ptr<RawCollection> weakCol1 = col1;
+    col1.reset();
+    CHECK(!weakCol1.expired()); // cached while collection exists
+
+    const auto dropped = st.dropCollection("items");
+    CHECK(dropped.has_value() && *dropped);
+    CHECK(weakCol1.expired()); // evicted from PluginStorage::Impl::collections on dropCollection()
+
+    auto col2 = st.rawCollection("items2");
+    CHECK(col2 != nullptr);
+    std::weak_ptr<RawCollection> weakCol2 = col2;
+    col2.reset();
+    CHECK(st.clearAll().has_value());
+    CHECK(weakCol2.expired()); // evicted on clearAll()
+    CHECK(st.close().has_value());
+}
+
 } // namespace
 
 int main() {
@@ -663,5 +692,6 @@ int main() {
         TestStorageLifecycleSafetyAndEdgeCases();
         TestDirectSqlStructQueryAndTypedStorageGet();
         TestStorageJsonEscapedKvMetadata();
+        TestStorageCollectionCacheEviction();
     });
 }

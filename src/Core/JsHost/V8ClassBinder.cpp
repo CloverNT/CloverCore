@@ -1,3 +1,4 @@
+#include <CloverNT/API/Utils/System.hpp>
 #include <CloverNT/Core/JsHost/ReflectBridgeInternal.hpp>
 
 #include <cstddef>
@@ -36,7 +37,8 @@ namespace {
                 return;
             }
 
-            const auto* desc = DataOf<Reflect::ClassDescriptor>(args);
+            const auto* ctorSite = DataOf<BoundCtorSite>(args);
+            const auto* desc     = ctorSite != nullptr ? ctorSite->desc : nullptr;
             if (desc == nullptr || desc->ctors.empty()) {
                 const std::string name = desc != nullptr ? std::string(desc->name) : std::string("NativeObject");
                 isolate->ThrowException(v8::Exception::TypeError(
@@ -333,8 +335,8 @@ auto PinWrapperRecord(const NativeWrapperRecord* rec) -> Expected<PinnedNativeTa
 auto GetOrBuildClassTemplate(v8::Isolate* isolate, const Reflect::ClassDescriptor* desc)
         -> v8::Local<v8::FunctionTemplate> {
     auto& st = StateForIsolate(isolate);
-    if (const auto it = st.templates.find(desc); it != st.templates.end() && !it->second.IsEmpty()) {
-        return it->second.Get(isolate);
+    if (const auto it = st.templates.find(desc); it != st.templates.end() && !it->second.tmpl.IsEmpty()) {
+        return it->second.tmpl.Get(isolate);
     }
 
     v8::Local<v8::FunctionTemplate> baseTmpl;
@@ -342,8 +344,19 @@ auto GetOrBuildClassTemplate(v8::Isolate* isolate, const Reflect::ClassDescripto
         baseTmpl = GetOrBuildClassTemplate(isolate, desc->base);
     }
 
-    const auto tmpl = v8::FunctionTemplate::New(
-            isolate, &DynamicCtorCallback, v8::External::New(isolate, const_cast<Reflect::ClassDescriptor*>(desc)));
+    const auto ownerMod = Utils::System::GetModuleHandleOf(desc);
+
+    auto        ctorSite    = std::make_unique<BoundCtorSite>();
+    ctorSite->isolate       = isolate;
+    ctorSite->desc          = desc;
+    ctorSite->ownerModule   = ownerMod;
+    auto*      rawCtorSite  = ctorSite.get();
+    const auto ctorSiteData = v8::External::New(isolate, rawCtorSite);
+    ctorSite->weakExt.Reset(isolate, ctorSiteData);
+    ctorSite->weakExt.SetWeak(rawCtorSite, &OnCtorSiteWeakCallback, v8::WeakCallbackType::kParameter);
+    st.ctorSites.emplace(rawCtorSite, std::move(ctorSite));
+
+    const auto tmpl = v8::FunctionTemplate::New(isolate, &DynamicCtorCallback, ctorSiteData);
     tmpl->SetClassName(InternKey(isolate, desc->name));
     tmpl->InstanceTemplate()->SetInternalFieldCount(1);
 
@@ -358,14 +371,18 @@ auto GetOrBuildClassTemplate(v8::Isolate* isolate, const Reflect::ClassDescripto
                static_cast<v8::PropertyAttribute>(v8::ReadOnly | v8::DontEnum));
 
     for (const auto& method: desc->methods) {
-        auto site       = std::make_unique<BoundMethodSite>();
-        site->ownerDesc = desc;
-        site->method    = &method;
-        auto* rawSite   = site.get();
-        st.methodSites.push_back(std::move(site));
+        auto site         = std::make_unique<BoundMethodSite>();
+        site->isolate     = isolate;
+        site->ownerDesc   = desc;
+        site->method      = &method;
+        site->ownerModule = ownerMod;
+        auto*      rawSite  = site.get();
         const auto nameStr  = InternKey(isolate, method.name);
         const auto siteData = v8::External::New(isolate, rawSite);
-        const int  jsLen    = static_cast<int>(method.minArity);
+        site->weakExt.Reset(isolate, siteData);
+        site->weakExt.SetWeak(rawSite, &OnMethodSiteWeakCallback, v8::WeakCallbackType::kParameter);
+        st.methodSites.emplace(rawSite, std::move(site));
+        const int jsLen = static_cast<int>(method.minArity);
 #if CLOVER_HAS_V8_FAST_API
         const v8::CFunction* fastFn = SelectFastCFunction(method.fast);
         const auto           fnTmpl = v8::FunctionTemplate::New(isolate,
@@ -385,13 +402,17 @@ auto GetOrBuildClassTemplate(v8::Isolate* isolate, const Reflect::ClassDescripto
     }
 
     for (const auto& prop: desc->properties) {
-        auto site       = std::make_unique<BoundPropertySite>();
-        site->ownerDesc = desc;
-        site->prop      = &prop;
-        auto* rawSite   = site.get();
-        st.propertySites.push_back(std::move(site));
-        const auto nameStr    = InternKey(isolate, prop.name);
-        const auto siteData   = v8::External::New(isolate, rawSite);
+        auto site         = std::make_unique<BoundPropertySite>();
+        site->isolate     = isolate;
+        site->ownerDesc   = desc;
+        site->prop        = &prop;
+        site->ownerModule = ownerMod;
+        auto*      rawSite  = site.get();
+        const auto nameStr  = InternKey(isolate, prop.name);
+        const auto siteData = v8::External::New(isolate, rawSite);
+        site->weakExt.Reset(isolate, siteData);
+        site->weakExt.SetWeak(rawSite, &OnPropertySiteWeakCallback, v8::WeakCallbackType::kParameter);
+        st.propertySites.emplace(rawSite, std::move(site));
         const auto getterTmpl = v8::FunctionTemplate::New(
                 isolate, &DynamicGetterCallback, siteData, signature, 0, v8::ConstructorBehavior::kThrow);
         v8::Local<v8::FunctionTemplate> setterTmpl;
@@ -405,7 +426,9 @@ auto GetOrBuildClassTemplate(v8::Isolate* isolate, const Reflect::ClassDescripto
         proto->SetAccessorProperty(nameStr, getterTmpl, setterTmpl, attrs);
     }
 
-    st.templates[desc].Reset(isolate, tmpl);
+    auto& entry       = st.templates[desc];
+    entry.ownerModule = ownerMod;
+    entry.tmpl.Reset(isolate, tmpl);
     return tmpl;
 }
 
