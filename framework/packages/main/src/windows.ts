@@ -19,6 +19,7 @@ import {
 import { isTrustedOrigin } from "../../protocol/src/trust";
 import { inferWindowKind, normalizeRoute } from "../../protocol/src/window-kind";
 import { errorMessage } from "../../sdk/src/shared/errors";
+import { observeWebContentsLifecycle } from "./web-contents-lifecycle";
 
 const ALLOWED_MUTABLE_WEB_PREFS = [
     "backgroundThrottling",
@@ -43,6 +44,8 @@ interface CreatedEntry {
 
 const reportedPages = new Map<number, CloverPageInfo>();
 const notifiedWindowIds = new Set<number>();
+const trackedContents = new WeakSet<WebContents>();
+const ownedBlankAuxWindows = new Map<number, Set<BrowserWindow>>();
 const beforeCreateEntries: BeforeCreateEntry[] = [];
 const createdEntries: CreatedEntry[] = [];
 const globalScopedWindowsCache = new Map<string, CloverWindowsApi>();
@@ -90,6 +93,79 @@ function matchesWindowFilter(info: CloverWindowInfo, filter?: CloverWindowFilter
         : info.kind === filter.kind;
 }
 
+function isBlankAuxUrl(url: string | undefined): boolean {
+    if (typeof url !== "string") {
+        return false;
+    }
+    const trimmed = url.trim().toLowerCase();
+    return trimmed === "" || trimmed === "about:blank";
+}
+
+function trackBlankAuxWindow(ownerId: number, childWindow: BrowserWindow): void {
+    if (!childWindow || typeof childWindow.isDestroyed !== "function" || childWindow.isDestroyed()) {
+        return;
+    }
+    let set = ownedBlankAuxWindows.get(ownerId);
+    if (!set) {
+        set = new Set();
+        ownedBlankAuxWindows.set(ownerId, set);
+    }
+    if (set.has(childWindow)) {
+        return;
+    }
+    set.add(childWindow);
+    const removeChild = (): void => {
+        const cur = ownedBlankAuxWindows.get(ownerId);
+        if (!cur) {
+            return;
+        }
+        cur.delete(childWindow);
+        if (cur.size === 0) {
+            ownedBlankAuxWindows.delete(ownerId);
+        }
+    };
+    const emitter = childWindow as unknown as {
+        once?: (event: string, listener: () => void) => void;
+    };
+    emitter.once?.("closed", removeChild);
+}
+
+function disposeOwnedBlankAuxWindows(ownerId: number): void {
+    const children = ownedBlankAuxWindows.get(ownerId);
+    if (!children || children.size === 0) {
+        return;
+    }
+    ownedBlankAuxWindows.delete(ownerId);
+    for (const childWindow of [...children]) {
+        try {
+            if (typeof childWindow.isDestroyed === "function" && childWindow.isDestroyed()) {
+                continue;
+            }
+            const childUrl = typeof childWindow.webContents?.getURL === "function"
+                ? childWindow.webContents.getURL()
+                : "";
+            if (!isBlankAuxUrl(childUrl)) {
+                continue;
+            }
+            if (typeof childWindow.close === "function") {
+                childWindow.close();
+            }
+            // QQNT may intercept close() to hide pooled aux windows; destroy guarantees
+            // the orphaned about:blank document cannot keep pinning the old opener realm.
+            if (
+                typeof childWindow.isDestroyed === "function"
+                && !childWindow.isDestroyed()
+                && typeof childWindow.destroy === "function"
+            ) {
+                childWindow.destroy();
+            }
+        }
+        catch (error: unknown) {
+            logWarn(`failed to dispose auxiliary about:blank window for owner ${ownerId}: ${errorMessage(error)}`);
+        }
+    }
+}
+
 function buildWindowInfo(contents: WebContents, electronMod = getElectron()): CloverWindowInfo | null {
     if (!isTrustedContents(contents)) {
         return null;
@@ -116,6 +192,7 @@ function buildWindowInfo(contents: WebContents, electronMod = getElectron()): Cl
         browserWindow: bw,
         reload: () => {
             if (!contents.isDestroyed()) {
+                disposeOwnedBlankAuxWindows(contents.id);
                 contents.reload();
             }
         },
@@ -127,13 +204,16 @@ function buildWindowInfo(contents: WebContents, electronMod = getElectron()): Cl
     };
 }
 
-function notifyCreatedIfReady(contents: WebContents, electronMod = getElectron()): void {
-    if (contents.isDestroyed() || notifiedWindowIds.has(contents.id)) {
-        return;
+function notifyCreatedIfReady(contents: WebContents, electronMod = getElectron()): boolean {
+    if (contents.isDestroyed()) {
+        return false;
+    }
+    if (notifiedWindowIds.has(contents.id)) {
+        return true;
     }
     const info = buildWindowInfo(contents, electronMod);
     if (!info) {
-        return;
+        return false;
     }
     notifiedWindowIds.add(contents.id);
     for (const entry of [...createdEntries]) {
@@ -147,9 +227,11 @@ function notifyCreatedIfReady(contents: WebContents, electronMod = getElectron()
             logWarn(`windows.onCreated handler (${entry.owner}) failed: ${errorMessage(error)}`);
         }
     }
+    return true;
 }
 
 function cleanupDestroyedWindow(contentsId: number): void {
+    disposeOwnedBlankAuxWindows(contentsId);
     reportedPages.delete(contentsId);
     notifiedWindowIds.delete(contentsId);
     for (const entry of createdEntries) {
@@ -167,17 +249,67 @@ function cleanupDestroyedWindow(contentsId: number): void {
 }
 
 function trackWebContentsLifecycle(contents: WebContents, electronMod: typeof import("electron")): void {
-    if (!contents || typeof contents.once !== "function") {
+    if (!contents || trackedContents.has(contents)) {
         return;
     }
+    trackedContents.add(contents);
+
     const id = contents.id;
-    contents.once("destroyed", () => cleanupDestroyedWindow(id));
-    if (typeof contents.on === "function") {
-        contents.on("did-navigate", () => notifyCreatedIfReady(contents, electronMod));
-        contents.on("did-navigate-in-page", () => notifyCreatedIfReady(contents, electronMod));
-        contents.on("dom-ready", () => notifyCreatedIfReady(contents, electronMod));
+    const emitter = contents as unknown as {
+        on?: (event: string, listener: (...args: any[]) => void) => void;
+        removeListener?: (event: string, listener: (...args: any[]) => void) => void;
+    };
+
+    let readyListenersAttached = false;
+    const detachReadyListeners = (): void => {
+        if (!readyListenersAttached) {
+            return;
+        }
+        readyListenersAttached = false;
+        emitter.removeListener?.("did-navigate", onMaybeReady);
+        emitter.removeListener?.("did-navigate-in-page", onMaybeReady);
+        emitter.removeListener?.("dom-ready", onMaybeReady);
+    };
+
+    function onMaybeReady(): void {
+        if (notifyCreatedIfReady(contents, electronMod)) {
+            detachReadyListeners();
+        }
     }
-    notifyCreatedIfReady(contents, electronMod);
+
+    observeWebContentsLifecycle(contents, {
+        onDestroyed: () => {
+            detachReadyListeners();
+            cleanupDestroyedWindow(id);
+        },
+        onMainFrameNavigate: () => {
+            disposeOwnedBlankAuxWindows(id);
+            reportedPages.delete(id);
+        },
+        onRenderProcessGone: () => {
+            disposeOwnedBlankAuxWindows(id);
+            reportedPages.delete(id);
+        },
+        onDidCreateWindow: (childWindow, details) => {
+            if (!isBlankAuxUrl(details.url)) {
+                return;
+            }
+            const ownerUrl = typeof contents.getURL === "function"
+                ? contents.getURL().toLowerCase()
+                : "";
+            if (ownerUrl.includes("qqbrowser")) {
+                return;
+            }
+            trackBlankAuxWindow(id, childWindow);
+        },
+    });
+
+    if (!notifyCreatedIfReady(contents, electronMod) && typeof emitter.on === "function") {
+        readyListenersAttached = true;
+        emitter.on("did-navigate", onMaybeReady);
+        emitter.on("did-navigate-in-page", onMaybeReady);
+        emitter.on("dom-ready", onMaybeReady);
+    }
 }
 
 export function sanitizeBeforeCreateOptions(

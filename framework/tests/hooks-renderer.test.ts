@@ -1237,6 +1237,138 @@ void test("chat.registerMenu consumes context target one-shot and does not leak 
     offAvatarMenu();
 });
 
+void test("manually disposed tracked cleanups do not accumulate or re-run on unload, while preserving style handles", async () => {
+    const env = createDomSandbox("#/main/message", "MainWindow");
+    const events: string[] = [];
+    env.ctx.__testEvents = events;
+
+    await env.ctx.__cloverntLoadRendererEntries__!([
+        {
+            name: "ChurnPlugin",
+            mode: "script",
+            epoch: 1,
+            source: `
+                const style = clovernt.dom.injectStyle(".a { color: red; }", { id: "churn-style" });
+                window.__testEvents.push("mounted:" + Boolean(style.element));
+                style.update(".a { color: blue; }");
+                window.__testEvents.push("updated:" + (style.element ? style.element.textContent : ""));
+                style();
+                style.update(".a { color: green; }");
+                window.__testEvents.push("after-dispose:" + Boolean(style.element));
+
+                const offObs = clovernt.dom.observe(".churn-item", () => {
+                    return () => window.__testEvents.push("obs-leave");
+                });
+                offObs();
+
+                let rawCleanupCalls = 0;
+                const offRaw = clovernt.on("custom:tick", () => {});
+                offRaw();
+                const cancelUnload = clovernt.onUnload(() => {
+                    rawCleanupCalls++;
+                    window.__testEvents.push("manual-unload:" + rawCleanupCalls);
+                });
+                cancelUnload();
+                window.__testEvents.push("done-init");
+            `,
+        },
+    ]);
+
+    assert.equal(env.document.getElementById("clovernt-style-churn-style"), null, "style removed on manual dispose");
+    assert.deepEqual(events, [
+        "mounted:true",
+        "updated:.a { color: blue; }",
+        "after-dispose:false",
+        "done-init",
+    ]);
+
+    await env.ctx.__cloverntApplyRendererUpdate__!({ action: "unload", name: "ChurnPlugin" });
+    assert.deepEqual(events, [
+        "mounted:true",
+        "updated:.a { color: blue; }",
+        "after-dispose:false",
+        "done-init",
+    ], "already-disposed handles and cancelled onUnload callbacks do not re-run on unload");
+});
+
+void test("dom.observe leaves elements moved outside a custom root and vue prunes unmounted components on app:unmount", () => {
+    const env = createDomSandbox("#/main/message", "MainWindow");
+    const { dom, vue } = env.ctx.clovernt;
+
+    const customRoot = new env.FakeHTMLElement("section");
+    const otherHost = new env.FakeHTMLElement("section");
+    env.document.body.append(customRoot);
+    env.document.body.append(otherHost);
+
+    const log: string[] = [];
+    const offObs = dom.observe(
+        ".scoped-node",
+        el => {
+            log.push(`enter:${el.id}`);
+            return () => log.push(`leave:${el.id}`);
+        },
+        { root: customRoot as unknown as ParentNode },
+    );
+
+    const node = new env.FakeHTMLElement("div");
+    node.id = "n1";
+    node.className = "scoped-node";
+    customRoot.append(node);
+    assert.deepEqual(log, ["enter:n1"]);
+
+    node.remove();
+    otherHost.append(node);
+    assert.deepEqual(log, ["enter:n1", "leave:n1"], "moving node outside custom root invokes cleanup");
+    offObs();
+
+    const vueEvents: string[] = [];
+    const offApp = vue.onApp(() => () => {
+        vueEvents.push("app-cleanup");
+    });
+    const offVue = vue.onComponent(
+        { name: "OrphanComp" },
+        {
+            mounted(inst) {
+                vueEvents.push(`mounted:${inst.uid}`);
+                return () => vueEvents.push(`cleanup:${inst.uid}`);
+            },
+        },
+    );
+
+    const fakeCompEl = new env.FakeHTMLElement("div");
+    env.document.body.append(fakeCompEl);
+    const orphanComp = {
+        uid: 99,
+        type: { name: "OrphanComp" },
+        props: {},
+        setupState: {},
+        vnode: { el: fakeCompEl },
+        subTree: { el: fakeCompEl },
+        isUnmounted: false,
+    };
+    const fakeApp = {
+        version: "3.4.21",
+        _instance: orphanComp,
+        mixin() {},
+        provide() {},
+    };
+    env.ctx.__VUE_DEVTOOLS_GLOBAL_HOOK__!.emit("app:init", fakeApp, "3.4.21");
+    assert.deepEqual(vueEvents, ["mounted:99"]);
+
+    // Simulate unmount where mixin unmounted hook did not fire (pre-existing walked component).
+    orphanComp.isUnmounted = true;
+    env.ctx.__VUE_DEVTOOLS_GLOBAL_HOOK__!.emit("app:unmount", fakeApp);
+    assert.deepEqual(
+        vueEvents,
+        ["mounted:99", "app-cleanup", "cleanup:99"],
+        "app:unmount runs app cleanups, prunes unmounted components, and runs mounted cleanups",
+    );
+    assert.equal(vue.forceUpdate({ name: "OrphanComp" }), 0);
+
+    offVue();
+    offApp();
+});
+
 void test("vue hook captures standalone Vue.render (_vnode) trees even when devtools component:added fires first, resets optionsCache, wires u/um hooks, and handles root swap / own _vnode / deactivated guards", () => {
     const env = createDomSandbox("#/main/message", "MainWindow");
     const { vue } = env.ctx.clovernt;
@@ -1741,4 +1873,512 @@ void test("ESM prewarm activates on chat windows, skips login/setting windows, a
     assert.equal((mod502.getReactionById as () => string)(), "patched");
     offPatch();
     assert.equal((mod502.getReactionById as () => string)(), "orig");
+});
+
+void test("stores.ts preserves qq-container consumer arg, prefers cached inner bindings, and passes false on lazy resolve", () => {
+    const env = createDomSandbox("#/main/message", "MainWindow");
+    const { stores, vue } = env.ctx.clovernt;
+
+    const cachedServiceId = Symbol("CachedChatStore");
+    const lazyServiceId = Symbol("LazyProfileStore");
+    const trackedServiceId = Symbol("TrackedStickerStore");
+    const cachedInstance = { name: "cached", ready: true };
+    const lazyInstance = { name: "lazy", ready: true };
+    const trackedInstance = { name: "tracked", ready: true };
+    const consumerObj = { id: "vue-consumer-1" };
+
+    const serviceInfos = new Map<symbol, { untracked: boolean; consumers: Set<unknown> }>([
+        [
+            cachedServiceId,
+            {
+                untracked: false,
+                consumers: new Set(),
+            },
+        ],
+        [
+            lazyServiceId,
+            {
+                untracked: false,
+                consumers: new Set(),
+            },
+        ],
+        [
+            trackedServiceId,
+            {
+                untracked: false,
+                consumers: new Set(),
+            },
+        ],
+    ]);
+    let cachedGetCalls = 0;
+    const bindingMap = new Map<unknown, Array<{ cache?: unknown }>>([
+        [
+            cachedServiceId,
+            [
+                { cache: cachedInstance },
+            ],
+        ],
+        [
+            lazyServiceId,
+            [{}],
+        ],
+        [
+            trackedServiceId,
+            [{}],
+        ],
+    ]);
+
+    const qqContainer = {
+        serviceInfos,
+        container: {
+            _bindingDictionary: {
+                _map: bindingMap,
+            },
+        },
+        isBound: (id: unknown) => bindingMap.has(id),
+        get(id: unknown, consumer?: unknown): unknown {
+            const info = serviceInfos.get(id as symbol);
+            if (info && consumer !== false) {
+                if (consumer) {
+                    info.consumers.add(consumer);
+                }
+                else {
+                    info.untracked = true;
+                }
+            }
+            if (id === cachedServiceId) {
+                cachedGetCalls++;
+                return cachedInstance;
+            }
+            if (id === lazyServiceId) {
+                return lazyInstance;
+            }
+            if (id === trackedServiceId) {
+                return trackedInstance;
+            }
+            return undefined;
+        },
+    };
+
+    // Activate stores hook and supply qq-container via Vue app provides (matching QQNT runtime).
+    assert.equal(stores.get("NonExistentStore"), undefined);
+    const fakeApp = {
+        version: "3.4.21",
+        _context: {
+            mixins: [],
+            provides: {
+                qq_container__vue: qqContainer,
+            },
+        },
+        mixin() {},
+        provide() {},
+    };
+    const offApp = vue.onApp(() => {});
+    env.ctx.__VUE_DEVTOOLS_GLOBAL_HOOK__!.emit("app:init", fakeApp, "3.4.21");
+
+    // 1. QQNT calling container.get(id, consumer) must keep consumer tracking intact (no untracked: true poisoning).
+    assert.equal(qqContainer.get(trackedServiceId, consumerObj), trackedInstance);
+    assert.equal(serviceInfos.get(trackedServiceId)!.untracked, false);
+    assert.equal(serviceInfos.get(trackedServiceId)!.consumers.has(consumerObj), true);
+    assert.equal(stores.get("TrackedStickerStore"), trackedInstance);
+
+    // 2. Cached singleton in inner container._bindingDictionary._map is discovered without calling get().
+    assert.equal(stores.get("CachedChatStore"), cachedInstance);
+    assert.equal(cachedGetCalls, 0);
+
+    // 3. Lazy uncached binding resolves with consumer=false so qq-container does not mark it untracked.
+    assert.equal(stores.get("LazyProfileStore"), lazyInstance);
+    assert.equal(serviceInfos.get(lazyServiceId)!.untracked, false);
+
+    offApp();
+});
+
+void test("vue prototype wrapper avoids per-instance closures, skips render wrapping without beforeRender, tray-notification skips prewarm, and chat.registerMenu detaches listeners", async () => {
+    // 1. Tray notification window stays lazy on ESM prewarm
+    const trayEnv = createDomSandbox("#/tray-notification", "");
+    await trayEnv.ctx.__cloverntLoadRendererEntries__!([
+        {
+            name: "DemoEsmPlugin",
+            mode: "esm",
+            epoch: 1,
+            moduleUrl: "clover://plugin/DemoEsmPlugin/renderer.js",
+        },
+    ]);
+    assert.equal(Object.getOwnPropertyDescriptor(trayEnv.ctx, "webpackChunkqq_chat"), undefined, "tray-notification stays lazy");
+    assert.equal(trayEnv.ctx.__VUE_PROD_DEVTOOLS__, undefined, "tray-notification keeps vue devtools disabled");
+
+    // 2. Standalone Vue mount without beforeRender rule does not wrap render() and shares wrapper prototype
+    const env = createDomSandbox("#/main/message", "MainWindow");
+    const { vue, chat } = env.ctx.clovernt;
+
+    const mountedIds: number[] = [];
+    const offMounted = vue.onComponent(
+        { name: "PlainBadge" },
+        {
+            mounted(inst) {
+                mountedIds.push(inst.uid);
+            },
+        },
+    );
+
+    const elA = new env.FakeHTMLElement("div");
+    const elB = new env.FakeHTMLElement("div");
+    const origRenderA = (): number => 1;
+    const origRenderB = (): number => 2;
+    const compA = {
+        uid: 501,
+        type: { name: "PlainBadge" },
+        appContext: {
+            app: null,
+            mixins: [],
+            optionsCache: new WeakMap(),
+        },
+        props: {},
+        setupState: {},
+        vnode: { el: elA },
+        subTree: { el: elA },
+        render: origRenderA,
+        u: null,
+        um: null,
+    };
+    const compB = {
+        uid: 502,
+        type: { name: "PlainBadge" },
+        appContext: compA.appContext,
+        props: {},
+        setupState: {},
+        vnode: { el: elB },
+        subTree: { el: elB },
+        render: origRenderB,
+        u: null,
+        um: null,
+    };
+    const hostA = new env.FakeHTMLElement("div");
+    const hostB = new env.FakeHTMLElement("div");
+    (hostA as unknown as { _vnode: unknown })._vnode = { component: compA };
+    (hostB as unknown as { _vnode: unknown })._vnode = { component: compB };
+
+    assert.deepEqual(mountedIds, [501, 502]);
+    assert.equal(compA.render, origRenderA, "render() stays unwrapped when no beforeRender rule is active");
+    assert.equal(compB.render, origRenderB);
+
+    const instA = vue.getInstance(elA as unknown as Element)!;
+    const instB = vue.getInstance(elB as unknown as Element)!;
+    assert.equal(instA.forceUpdate, instB.forceUpdate, "wrapped Vue instances share prototype methods");
+    assert.equal(Object.getPrototypeOf(instA), Object.getPrototypeOf(instB));
+    offMounted();
+
+    // 3. chat.registerMenu removes document listeners when last registration unregisters
+    let addedDocListeners = 0;
+    let removedDocListeners = 0;
+    const origAdd = env.document.addEventListener;
+    const origRemove = env.document.removeEventListener;
+    env.document.addEventListener = (type, fn) => {
+        addedDocListeners++;
+        origAdd.call(env.document, type, fn);
+    };
+    env.document.removeEventListener = (type, fn) => {
+        removedDocListeners++;
+        origRemove.call(env.document, type, fn);
+    };
+
+    const offMenu = chat.registerMenu("message", () => null);
+    assert.equal(addedDocListeners, 4);
+    offMenu();
+    assert.equal(removedDocListeners, 4, "all document listeners detached when last menu provider unregisters");
+});
+
+void test("vue hook avoids poisoning Vue's devtools replay buffer after init, replays pending hook callbacks, preserves delete el.__vue_app__, skips /tray-menu prewarm, and stores fast-paths repeated lazyInject reads", async () => {
+    // 1. /tray-menu skips ESM prewarm
+    const trayMenuEnv = createDomSandbox("#/tray-menu", "");
+    await trayMenuEnv.ctx.__cloverntLoadRendererEntries__!([
+        {
+            name: "DemoEsmPlugin",
+            mode: "esm",
+            epoch: 1,
+            moduleUrl: "clover://plugin/DemoEsmPlugin/renderer.js",
+        },
+    ]);
+    assert.equal(Object.getOwnPropertyDescriptor(trayMenuEnv.ctx, "webpackChunkqq_chat"), undefined, "tray-menu stays lazy");
+    assert.equal(trayMenuEnv.ctx.__VUE_PROD_DEVTOOLS__, undefined, "tray-menu keeps vue devtools disabled");
+
+    // 2. When Vue already initialized with devtools disabled (__VUE__=true, __VUE_PROD_DEVTOOLS__=false),
+    // activating vue hooks must NOT flip __VUE_PROD_DEVTOOLS__ to true (which leaks Vue's internal R buffer),
+    // while Element.prototype.__vue_app__ still captures mounts and allows delete container.__vue_app__.
+    const lateEnv = createDomSandbox("#/setting/common", "SettingWindow");
+    const lateGlobal = lateEnv.ctx as unknown as Record<string, unknown>;
+    lateGlobal.__VUE__ = true;
+    lateGlobal.__VUE_PROD_DEVTOOLS__ = false;
+
+    const capturedApps: unknown[] = [];
+    const offLateApp = lateEnv.ctx.clovernt.vue.onApp(app => {
+        capturedApps.push(app.raw);
+    });
+    assert.equal(lateGlobal.__VUE_PROD_DEVTOOLS__, false, "must not enable __VUE_PROD_DEVTOOLS__ after Vue initialized without devtools");
+
+    const hostEl = new lateEnv.FakeHTMLElement("div") as unknown as Record<string, unknown>;
+    const app1 = {
+        version: "3.4.21",
+        mixin() {},
+        provide() {},
+    };
+    const app2 = {
+        version: "3.4.21",
+        mixin() {},
+        provide() {},
+    };
+    hostEl.__vue_app__ = app1;
+    assert.deepEqual(capturedApps, [app1]);
+    assert.equal(Object.hasOwn(hostEl, "__vue_app__"), true);
+
+    delete hostEl.__vue_app__;
+    assert.equal(hostEl.__vue_app__, undefined, "delete container.__vue_app__ clears app reference cleanly");
+    assert.equal(Object.hasOwn(hostEl, "__vue_app__"), false);
+
+    hostEl.__vue_app__ = app2;
+    assert.deepEqual(capturedApps, [app1, app2], "subsequent mount on same container re-triggers prototype setter");
+    offLateApp();
+
+    // 3. When __VUE_PROD_DEVTOOLS__ was already true before hook install, __VUE_DEVTOOLS_HOOK_REPLAY__ is drained.
+    const replayEnv = createDomSandbox("#/main/message", "MainWindow");
+    const replayGlobal = replayEnv.ctx as unknown as Record<string, unknown>;
+    const replayedHooks: unknown[] = [];
+    replayGlobal.__VUE__ = true;
+    replayGlobal.__VUE_PROD_DEVTOOLS__ = true;
+    replayGlobal.__VUE_DEVTOOLS_HOOK_REPLAY__ = [
+        (hook: unknown) => {
+            replayedHooks.push(hook);
+        },
+    ];
+    const offReplay = replayEnv.ctx.clovernt.vue.onApp(() => {});
+    assert.equal(replayedHooks.length, 1);
+    assert.equal(replayedHooks[0], replayEnv.ctx.__VUE_DEVTOOLS_GLOBAL_HOOK__);
+    assert.equal((replayGlobal.__VUE_DEVTOOLS_HOOK_REPLAY__ as unknown[]).length, 0);
+    offReplay();
+
+    // 4. stores.ts fast-paths repeated container.get() hits without re-scanning subscribers,
+    // and onReady notifies all matching previously-discovered stores.
+    const storeEnv = createDomSandbox("#/main/message", "MainWindow");
+    const { stores, vue } = storeEnv.ctx.clovernt;
+    const id1 = Symbol("MultiStoreA");
+    const id2 = Symbol("MultiStoreB");
+    const s1 = { tag: "multi", n: 1 };
+    const s2 = { tag: "multi", n: 2 };
+    const qqContainer = {
+        serviceInfos: new Map(),
+        isBound: () => true,
+        get(id: unknown) {
+            return id === id1
+                ? s1
+                : s2;
+        },
+    };
+    assert.equal(stores.get("__prime__"), undefined);
+    const offStoreApp = vue.onApp(() => {});
+    storeEnv.ctx.__VUE_DEVTOOLS_GLOBAL_HOOK__!.emit("app:init", {
+        version: "3.4.21",
+        _context: {
+            mixins: [],
+            provides: {
+                qq_container__vue: qqContainer,
+            },
+        },
+        mixin() {},
+        provide() {},
+    });
+
+    assert.equal(qqContainer.get(id1), s1);
+    assert.equal(qqContainer.get(id2), s2);
+
+    let whereCalls = 0;
+    const readyHits: number[] = [];
+    const offReady = stores.onReady(
+        {
+            where: (cand): cand is { tag: string; n: number } => {
+                whereCalls++;
+                return (cand as { tag?: unknown }).tag === "multi";
+            },
+        },
+        st => {
+            readyHits.push(st.n);
+        },
+    );
+    assert.deepEqual(readyHits, [1, 2], "onReady replays all previously-discovered matching stores");
+
+    const whereBeforeHotReads = whereCalls;
+    for (let i = 0; i < 50; i++) {
+        qqContainer.get(id1);
+    }
+    assert.equal(whereCalls, whereBeforeHotReads, "repeated lazyInject container.get() calls take O(1) no-op fast path");
+
+    offReady();
+    offStoreApp();
+});
+
+void test("late-activated vue hook with __VUE_PROD_DEVTOOLS__=false walks app._container._vnode once (O(N)), hooks u/um, and cleans up on _vnode=null unmount", () => {
+    const env = createDomSandbox("#/setting/common", "SettingWindow");
+    const g = env.ctx as unknown as Record<string, unknown>;
+    g.__VUE__ = true;
+    g.__VUE_PROD_DEVTOOLS__ = false;
+
+    const appContainer = new env.FakeHTMLElement("div");
+    const rootEl = new env.FakeHTMLElement("div");
+    const childEl = new env.FakeHTMLElement("span");
+    rootEl.append(childEl);
+    appContainer.append(rootEl);
+    env.document.body.append(appContainer);
+
+    let treeWalkCount = 0;
+    const appContext: {
+        app: Record<string, unknown> | null;
+        mixins: unknown[];
+        optionsCache: WeakMap<object, unknown>;
+    } = {
+        app: null,
+        mixins: [],
+        optionsCache: new WeakMap(),
+    };
+    const childComp = {
+        uid: 702,
+        type: { name: "SettingRow" },
+        appContext,
+        props: {},
+        setupState: {},
+        vnode: { el: childEl },
+        subTree: { el: childEl },
+        isUnmounted: false,
+        u: null as Array<() => void> | null,
+        um: null as Array<() => void> | null,
+    };
+    const rootSubTree = {
+        el: rootEl,
+        get children() {
+            treeWalkCount++;
+            return [
+                { component: childComp },
+            ];
+        },
+    };
+    const rootComp = {
+        uid: 701,
+        type: { name: "SettingRoot" },
+        appContext,
+        props: {},
+        setupState: {},
+        vnode: { el: rootEl },
+        subTree: rootSubTree,
+        isUnmounted: false,
+        u: null as Array<() => void> | null,
+        um: null as Array<() => void> | null,
+    };
+    // Real Vue 3 with __VUE_PROD_DEVTOOLS__=false: app._instance is null, while _container._vnode holds the tree.
+    const rawApp = {
+        version: "3.4.21",
+        _instance: null,
+        _container: appContainer,
+        _context: appContext,
+        mixin(m: unknown) {
+            appContext.mixins.push(m);
+        },
+        provide() {},
+    };
+    appContext.app = rawApp;
+    const rootVNode = {
+        component: rootComp,
+        appContext,
+    };
+    (appContainer as unknown as { __vue_app__: unknown }).__vue_app__ = rawApp;
+    (appContainer as unknown as { _vnode: unknown })._vnode = rootVNode;
+
+    // Pre-existing dynamic modal rendered with shared app._context on a separate container must also be discovered.
+    const modalContainer = new env.FakeHTMLElement("div");
+    const modalEl = new env.FakeHTMLElement("div");
+    modalContainer.append(modalEl);
+    env.document.body.append(modalContainer);
+    const modalComp = {
+        uid: 703,
+        type: { name: "SettingRow" },
+        appContext,
+        props: {},
+        setupState: {},
+        vnode: { el: modalEl },
+        subTree: { el: modalEl },
+        isUnmounted: false,
+        u: null as Array<() => void> | null,
+        um: null as Array<() => void> | null,
+    };
+    (modalContainer as unknown as { _vnode: unknown })._vnode = {
+        component: modalComp,
+        appContext,
+    };
+
+    const events: string[] = [];
+    const offApp = env.ctx.clovernt.vue.onApp(() => () => {
+        events.push("app-cleanup");
+    });
+    const offComp = env.ctx.clovernt.vue.onComponent(
+        { name: "SettingRow" },
+        {
+            mounted(inst) {
+                events.push(`mounted:${inst.uid}`);
+                return () => events.push(`cleanup:${inst.uid}`);
+            },
+            updated(inst) {
+                events.push(`updated:${inst.uid}`);
+            },
+            unmounted(inst) {
+                events.push(`unmounted:${inst.uid}`);
+            },
+        },
+    );
+
+    assert.equal(g.__VUE_PROD_DEVTOOLS__, false);
+    assert.equal(treeWalkCount, 1, "existing app tree is walked exactly once (O(N), not O(N^2))");
+    assert.deepEqual(events, ["mounted:702", "mounted:703"]);
+    assert.equal(env.ctx.clovernt.vue.getInstance(childEl as unknown as Element)?.uid, 702);
+    assert.equal(env.ctx.clovernt.vue.getInstance(modalEl as unknown as Element)?.uid, 703);
+
+    // Pre-mixin u hook fires updated cleanly.
+    for (const fn of childComp.u ?? []) {
+        fn();
+    }
+    assert.deepEqual(events, ["mounted:702", "mounted:703", "updated:702"]);
+
+    // Closing the child modal (_vnode = null with shared appContext) unmounts modalComp but preserves root app.
+    modalComp.isUnmounted = true;
+    (modalContainer as unknown as { _vnode: unknown })._vnode = null;
+    assert.equal(events.includes("app-cleanup"), false, "unmounting non-container element preserves root app");
+    assert.deepEqual(
+        events,
+        [
+            "mounted:702",
+            "mounted:703",
+            "updated:702",
+            "cleanup:703",
+            "unmounted:703",
+        ],
+    );
+
+    // Real Vue 3 app.unmount() without devtools sets container._vnode = null and deletes container.__vue_app__.
+    childComp.isUnmounted = true;
+    rootComp.isUnmounted = true;
+    (appContainer as unknown as { _vnode: unknown })._vnode = null;
+    delete (appContainer as unknown as { __vue_app__?: unknown }).__vue_app__;
+    assert.deepEqual(
+        events,
+        [
+            "mounted:702",
+            "mounted:703",
+            "updated:702",
+            "cleanup:703",
+            "unmounted:703",
+            "cleanup:702",
+            "unmounted:702",
+            "app-cleanup",
+        ],
+        "container._vnode = null runs component unmount and app cleanups even without devtools app:unmount",
+    );
+
+    offComp();
+    offApp();
 });

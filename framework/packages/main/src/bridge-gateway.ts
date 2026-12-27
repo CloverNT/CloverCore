@@ -5,6 +5,7 @@ import type { BridgeStreamRouter } from "./bridge-stream-router";
 import { Channel } from "../../protocol/src/ipc";
 import { createBridgeStreamRouter } from "./bridge-stream-router";
 import { handle } from "./ipc";
+import { observeWebContentsLifecycle } from "./web-contents-lifecycle";
 
 export type { BridgeStreamRouter } from "./bridge-stream-router";
 export { createBridgeStreamRouter } from "./bridge-stream-router";
@@ -27,9 +28,16 @@ export function installBridgeGateway(
     const router = externalRouter ?? createBridgeStreamRouter(binding);
     const subOwner = new Map<number, WebContents>();
     const wcSubs = new Map<number, Set<number>>();
-    const hookedWebContents = new WeakSet<WebContents>();
+    const wcLifecycleCleanups = new Map<number, () => void>();
 
-    const cleanupWebContents = (wcId: number): void => {
+    const cleanupWebContents = (wcId: number, detachLifecycle = false): void => {
+        if (detachLifecycle) {
+            const detach = wcLifecycleCleanups.get(wcId);
+            if (detach) {
+                wcLifecycleCleanups.delete(wcId);
+                detach();
+            }
+        }
         const subs = wcSubs.get(wcId);
         if (!subs) {
             return;
@@ -39,6 +47,19 @@ export function installBridgeGateway(
             subOwner.delete(subId);
             router.unsubscribe(subId);
         }
+    };
+
+    const ensureWebContentsLifecycleHook = (sender: WebContents): void => {
+        const senderId = sender.id;
+        if (wcLifecycleCleanups.has(senderId)) {
+            return;
+        }
+        const detach = observeWebContentsLifecycle(sender, {
+            onDestroyed: () => cleanupWebContents(senderId, true),
+            onMainFrameNavigate: () => cleanupWebContents(senderId),
+            onRenderProcessGone: () => cleanupWebContents(senderId),
+        });
+        wcLifecycleCleanups.set(senderId, detach);
     };
 
     registerHandler(Channel.BridgeInvoke, (_event, targetPlugin, name, callArgs) => {
@@ -74,7 +95,7 @@ export function installBridgeGateway(
                 return;
             }
             if (wc.isDestroyed()) {
-                cleanupWebContents(wc.id);
+                cleanupWebContents(wc.id, true);
                 return;
             }
             wc.send(Channel.BridgeStreamBatch, subId, batch);
@@ -88,11 +109,7 @@ export function installBridgeGateway(
         }
         set.add(subId);
 
-        if (!hookedWebContents.has(sender)) {
-            hookedWebContents.add(sender);
-            const senderId = sender.id;
-            sender.once("destroyed", () => cleanupWebContents(senderId));
-        }
+        ensureWebContentsLifecycleHook(sender);
 
         return subId;
     });
@@ -117,6 +134,12 @@ export function installBridgeGateway(
     });
 
     return () => {
+        for (const detach of [
+            ...wcLifecycleCleanups.values(),
+        ]) {
+            detach();
+        }
+        wcLifecycleCleanups.clear();
         for (const subId of [
             ...subOwner.keys(),
         ]) {

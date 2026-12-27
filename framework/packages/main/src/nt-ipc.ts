@@ -14,6 +14,7 @@ import type {
 import type { CloverLogger } from "../../sdk/src/shared/log";
 import { createRequire } from "node:module";
 import { errorMessage } from "../../sdk/src/shared/errors";
+import { observeWebContentsLifecycle } from "./web-contents-lifecycle";
 import { getWindowKindForWebContents } from "./windows";
 
 const UP_CHANNEL_RE = /^(?:RM_IPCFROM_RENDERER|IPC_UP_)(.*)$/;
@@ -25,7 +26,7 @@ interface InterceptRule {
     seq: number;
     owner: string;
     matcher: CommandMatcher;
-    hooks: CloverIpcCallHooks<unknown[], unknown>;
+    hooks: CloverIpcCallHooks;
     priority: number;
     windows?: readonly CloverWindowKind[];
 }
@@ -116,6 +117,23 @@ function sweepExpiredCalls(now: number): void {
         if (now - entry.createdAt > PENDING_TTL_MS) {
             pendingCalls.delete(key);
         }
+    }
+}
+
+function clearPendingCallsForWebContents(webContentsId: number): void {
+    for (const [key, entry] of pendingCalls) {
+        if (entry.webContentsId === webContentsId) {
+            pendingCalls.delete(key);
+        }
+    }
+}
+
+function maybeClearOrphanedPendingCalls(): void {
+    if (pendingCalls.size === 0) {
+        return;
+    }
+    if (!interceptRules.some(rule => Boolean(rule.hooks.onResponse))) {
+        pendingCalls.clear();
     }
 }
 
@@ -488,6 +506,15 @@ function patchWebContentsSend(contents: WebContents): void {
     const origSend = contents.send.bind(contents);
     rawSendByContents.set(contents, origSend);
 
+    const contentsId = typeof contents.id === "number"
+        ? contents.id
+        : 0;
+    observeWebContentsLifecycle(contents, {
+        onDestroyed: () => clearPendingCallsForWebContents(contentsId),
+        onMainFrameNavigate: () => clearPendingCallsForWebContents(contentsId),
+        onRenderProcessGone: () => clearPendingCallsForWebContents(contentsId),
+    });
+
     contents.send = ((channel: string, ...sendArgs: unknown[]) => {
         if (interceptRules.length === 0 && pushRules.length === 0) {
             origSend(channel, ...sendArgs);
@@ -772,6 +799,7 @@ export function clearNtIpcOwner(ownerKey: string): void {
             pushRules.splice(i, 1);
         }
     }
+    maybeClearOrphanedPendingCalls();
 }
 
 export function createScopedIpcApi(
@@ -801,7 +829,7 @@ export function createScopedIpcApi(
                 seq: nextSeq++,
                 owner: ownerKey,
                 matcher: command,
-                hooks: hooks as unknown as CloverIpcCallHooks<unknown[], unknown>,
+                hooks: hooks as unknown as CloverIpcCallHooks,
                 priority: options?.priority ?? 0,
                 windows: options?.windows,
             };
@@ -816,6 +844,7 @@ export function createScopedIpcApi(
                 if (idx >= 0) {
                     interceptRules.splice(idx, 1);
                 }
+                maybeClearOrphanedPendingCalls();
             };
             if (registerCleanup && !registerCleanup(cleanup)) {
                 cleanup();

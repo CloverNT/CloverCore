@@ -95,6 +95,7 @@ export interface WebpackHookController {
 }
 
 const DIAGNOSTIC_TIMEOUT_MS = 15_000;
+const MAX_FACTORY_SOURCE_CACHE = 512;
 
 function findPropertyDescriptorInChain(
     obj: object,
@@ -186,6 +187,8 @@ export function createWebpackHook(onDiagnostic?: (message: string) => void): Web
         const key = String(moduleId);
         const cached = factorySourceCache.get(key);
         if (cached !== undefined) {
+            factorySourceCache.delete(key);
+            factorySourceCache.set(key, cached);
             return cached;
         }
         const raw = rawFactories.get(key) ?? webpackReq?.m?.[moduleId];
@@ -194,6 +197,13 @@ export function createWebpackHook(onDiagnostic?: (message: string) => void): Web
         }
         const src = Function.prototype.toString.call(raw);
         factorySourceCache.set(key, src);
+        while (factorySourceCache.size > MAX_FACTORY_SOURCE_CACHE) {
+            const oldestKey = factorySourceCache.keys().next().value;
+            if (oldestKey === undefined) {
+                break;
+            }
+            factorySourceCache.delete(oldestKey);
+        }
         return src;
     }
 
@@ -740,9 +750,9 @@ export function createWebpackHook(onDiagnostic?: (message: string) => void): Web
         installGlobalChunkTrap();
     }
 
-    function scheduleDiagnosticWarning(label: string | undefined, isMatched: () => boolean): void {
+    function scheduleDiagnosticWarning(label: string | undefined, isMatched: () => boolean): Cleanup | undefined {
         if (!label || !onDiagnostic || typeof setTimeout !== "function") {
-            return;
+            return undefined;
         }
         const timer = setTimeout(() => {
             if (!isMatched()) {
@@ -750,6 +760,9 @@ export function createWebpackHook(onDiagnostic?: (message: string) => void): Web
             }
         }, DIAGNOSTIC_TIMEOUT_MS);
         (timer as unknown as { unref?: () => void }).unref?.();
+        return () => {
+            clearTimeout(timer);
+        };
     }
 
     function patchMethodOnPrototype(
@@ -1019,7 +1032,7 @@ export function createWebpackHook(onDiagnostic?: (message: string) => void): Web
                 }
             }
 
-            scheduleDiagnosticWarning(filter.label, () => sub.seen.size > 0 || !onLoadSubscribers.has(sub));
+            const cancelDiag = scheduleDiagnosticWarning(filter.label, () => sub.seen.size > 0 || !onLoadSubscribers.has(sub));
 
             let active = true;
             return () => {
@@ -1027,6 +1040,7 @@ export function createWebpackHook(onDiagnostic?: (message: string) => void): Web
                     return;
                 }
                 active = false;
+                cancelDiag?.();
                 onLoadSubscribers.delete(sub);
                 for (const cleanup of [
                     ...sub.cleanups.values(),
@@ -1066,7 +1080,7 @@ export function createWebpackHook(onDiagnostic?: (message: string) => void): Web
                 }
             }
 
-            scheduleDiagnosticWarning(
+            const cancelDiag = scheduleDiagnosticWarning(
                 filter.label,
                 () => matchedPatchRuleIds.has(rule.id) || !exportPatchRules.includes(rule),
             );
@@ -1077,12 +1091,16 @@ export function createWebpackHook(onDiagnostic?: (message: string) => void): Web
                     return;
                 }
                 active = false;
+                cancelDiag?.();
+                matchedPatchRuleIds.delete(rule.id);
                 const idx = exportPatchRules.indexOf(rule);
                 if (idx >= 0) {
                     exportPatchRules.splice(idx, 1);
                     exportPatchEpoch++;
                 }
                 for (const slot of trackedExportSlots) {
+                    slot.cacheRaw = undefined;
+                    slot.cachePatched = undefined;
                     slot.cacheRuleStamp = 0;
                 }
             };

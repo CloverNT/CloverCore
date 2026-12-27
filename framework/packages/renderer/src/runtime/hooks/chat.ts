@@ -69,10 +69,10 @@ export function createChatHook(
     stores: CloverStoresApi,
 ): CloverChatApi {
     const menuRegistrations = new Set<MenuRegistration>();
-    let lastContextTarget: HTMLElement | null = null;
+    let lastContextTargetRef: WeakRef<HTMLElement> | null = null;
     let lastContextAt = 0;
     let menuObserverCleanup: Cleanup | null = null;
-    let contextListenerInstalled = false;
+    let contextListenersCleanup: Cleanup | null = null;
 
     function lookupMessageByIdInStores(msgId: string): Record<string, unknown> | null {
         if (!msgId) {
@@ -238,35 +238,50 @@ export function createChatHook(
     }
 
     function clearContextTarget(): void {
-        lastContextTarget = null;
+        lastContextTargetRef = null;
         lastContextAt = 0;
     }
 
     function ensureMenuObserver(): void {
-        if (!contextListenerInstalled && typeof document !== "undefined" && typeof document.addEventListener === "function") {
-            contextListenerInstalled = true;
-            document.addEventListener("contextmenu", ev => {
+        if (!contextListenersCleanup && typeof document !== "undefined" && typeof document.addEventListener === "function") {
+            const onContextMenu = (ev: Event): void => {
                 const t = ev.target;
-                lastContextTarget = t && typeof t === "object" && "nodeType" in t && (t as Node).nodeType === 1
+                const el = t && typeof t === "object" && "nodeType" in t && (t as Node).nodeType === 1
                     ? (t as HTMLElement)
                     : null;
-                lastContextAt = lastContextTarget
+                lastContextTargetRef = el
+                    ? new WeakRef(el)
+                    : null;
+                lastContextAt = el
                     ? Date.now()
                     : 0;
-            }, true);
+            };
 
             const onNonRightPointer = (ev: MouseEvent): void => {
                 if (typeof ev.button === "number" && ev.button !== 2) {
                     clearContextTarget();
                 }
             };
-            document.addEventListener("pointerdown", onNonRightPointer, true);
-            document.addEventListener("mousedown", onNonRightPointer, true);
-            document.addEventListener("keydown", (ev: KeyboardEvent) => {
+
+            const onKeyDown = (ev: KeyboardEvent): void => {
                 if (ev.key !== "ContextMenu" && !(ev.shiftKey && ev.key === "F10")) {
                     clearContextTarget();
                 }
-            }, true);
+            };
+
+            document.addEventListener("contextmenu", onContextMenu, true);
+            document.addEventListener("pointerdown", onNonRightPointer, true);
+            document.addEventListener("mousedown", onNonRightPointer, true);
+            document.addEventListener("keydown", onKeyDown, true);
+            contextListenersCleanup = () => {
+                if (typeof document.removeEventListener === "function") {
+                    document.removeEventListener("contextmenu", onContextMenu, true);
+                    document.removeEventListener("pointerdown", onNonRightPointer, true);
+                    document.removeEventListener("mousedown", onNonRightPointer, true);
+                    document.removeEventListener("keydown", onKeyDown, true);
+                }
+                clearContextTarget();
+            };
         }
 
         if (menuObserverCleanup || menuRegistrations.size === 0) {
@@ -274,11 +289,12 @@ export function createChatHook(
         }
 
         menuObserverCleanup = dom.observe(CONTEXT_MENU_SELECTOR, menuEl => {
-            if (!lastContextTarget || menuRegistrations.size === 0 || typeof document === "undefined") {
+            const contextTarget = lastContextTargetRef?.deref() ?? null;
+            if (!contextTarget || menuRegistrations.size === 0 || typeof document === "undefined") {
+                clearContextTarget();
                 return;
             }
 
-            const contextTarget = lastContextTarget;
             const contextAge = Date.now() - lastContextAt;
             clearContextTarget();
 
@@ -358,9 +374,15 @@ export function createChatHook(
     }
 
     function maybeStopMenuObserver(): void {
-        if (menuRegistrations.size === 0 && menuObserverCleanup) {
-            menuObserverCleanup();
-            menuObserverCleanup = null;
+        if (menuRegistrations.size === 0) {
+            if (menuObserverCleanup) {
+                menuObserverCleanup();
+                menuObserverCleanup = null;
+            }
+            if (contextListenersCleanup) {
+                contextListenersCleanup();
+                contextListenersCleanup = null;
+            }
         }
     }
 
