@@ -750,9 +750,9 @@ export function createWebpackHook(onDiagnostic?: (message: string) => void): Web
         installGlobalChunkTrap();
     }
 
-    function scheduleDiagnosticWarning(label: string | undefined, isMatched: () => boolean): void {
+    function scheduleDiagnosticWarning(label: string | undefined, isMatched: () => boolean): Cleanup | undefined {
         if (!label || !onDiagnostic || typeof setTimeout !== "function") {
-            return;
+            return undefined;
         }
         const timer = setTimeout(() => {
             if (!isMatched()) {
@@ -760,6 +760,9 @@ export function createWebpackHook(onDiagnostic?: (message: string) => void): Web
             }
         }, DIAGNOSTIC_TIMEOUT_MS);
         (timer as unknown as { unref?: () => void }).unref?.();
+        return () => {
+            clearTimeout(timer);
+        };
     }
 
     function patchMethodOnPrototype(
@@ -1029,7 +1032,7 @@ export function createWebpackHook(onDiagnostic?: (message: string) => void): Web
                 }
             }
 
-            scheduleDiagnosticWarning(filter.label, () => sub.seen.size > 0 || !onLoadSubscribers.has(sub));
+            const cancelDiag = scheduleDiagnosticWarning(filter.label, () => sub.seen.size > 0 || !onLoadSubscribers.has(sub));
 
             let active = true;
             return () => {
@@ -1037,6 +1040,7 @@ export function createWebpackHook(onDiagnostic?: (message: string) => void): Web
                     return;
                 }
                 active = false;
+                cancelDiag?.();
                 onLoadSubscribers.delete(sub);
                 for (const cleanup of [
                     ...sub.cleanups.values(),
@@ -1076,7 +1080,7 @@ export function createWebpackHook(onDiagnostic?: (message: string) => void): Web
                 }
             }
 
-            scheduleDiagnosticWarning(
+            const cancelDiag = scheduleDiagnosticWarning(
                 filter.label,
                 () => matchedPatchRuleIds.has(rule.id) || !exportPatchRules.includes(rule),
             );
@@ -1087,6 +1091,8 @@ export function createWebpackHook(onDiagnostic?: (message: string) => void): Web
                     return;
                 }
                 active = false;
+                cancelDiag?.();
+                matchedPatchRuleIds.delete(rule.id);
                 const idx = exportPatchRules.indexOf(rule);
                 if (idx >= 0) {
                     exportPatchRules.splice(idx, 1);

@@ -592,8 +592,18 @@ function shouldPrewarmHooksForPage(): boolean {
     if (info.kind === "login" || info.kind === "setting" || info.kind === "profile") {
         return false;
     }
+    const lowerRoute = info.route.toLowerCase();
+    if (
+        lowerRoute === "/tray-notification"
+        || lowerRoute.startsWith("/tray-notification/")
+        || lowerRoute === "/tray-menu"
+        || lowerRoute.startsWith("/tray-menu/")
+    ) {
+        return false;
+    }
     const lowerUrl = info.url.toLowerCase();
-    return !lowerUrl.includes("qqbrowser")
+    return lowerUrl !== "about:blank"
+        && !lowerUrl.includes("qqbrowser")
         && !lowerUrl.includes("hiddenwindow")
         && !lowerUrl.includes("hiddenpoolbasewin=1")
         && !lowerUrl.includes("screenshot.html")

@@ -6,6 +6,7 @@ import type {
     StoreMatcher,
     WaitOptions,
 } from "../../../../sdk/src/shared/hooks";
+import { WeakObjectSet } from "./weak-set";
 
 interface DiBinding {
     cache?: unknown;
@@ -13,12 +14,18 @@ interface DiBinding {
     implementationType?: { name?: string };
 }
 
+interface DiBindingDictionary {
+    _map?: Map<unknown, DiBinding[]>;
+}
+
 interface DiContainer {
-    get?: (id: unknown) => unknown;
+    get?: (...args: unknown[]) => unknown;
     isBound?: (id: unknown) => boolean;
     bind?: (...args: unknown[]) => unknown;
-    _bindingDictionary?: {
-        _map?: Map<unknown, DiBinding[]>;
+    serviceInfos?: Map<unknown, unknown>;
+    _bindingDictionary?: DiBindingDictionary;
+    container?: {
+        _bindingDictionary?: DiBindingDictionary;
     };
 }
 
@@ -41,6 +48,30 @@ const VUE_CLASS_NAME_KEY = "qq_container__vue_class_name";
 
 function isObject(val: unknown): val is Record<string, unknown> {
     return typeof val === "object" && val !== null;
+}
+
+function getBindingMap(container: DiContainer): Map<unknown, DiBinding[]> | undefined {
+    const direct = container._bindingDictionary?._map;
+    if (direct instanceof Map) {
+        return direct;
+    }
+    const inner = container.container?._bindingDictionary?._map;
+    return inner instanceof Map
+        ? inner
+        : undefined;
+}
+
+function resolveBindingIdName(serviceId: unknown, bindings: DiBinding[]): string | undefined {
+    if (typeof serviceId === "symbol") {
+        return serviceId.description;
+    }
+    if (typeof serviceId === "function") {
+        return serviceId.name;
+    }
+    if (typeof serviceId === "string") {
+        return serviceId;
+    }
+    return bindings[0]?.implementationType?.name;
 }
 
 function getStoreCandidateName(candidate: Record<string, unknown>, idHint?: unknown): string {
@@ -102,49 +133,50 @@ function matchesStoreQuery<T = unknown>(
 }
 
 export function createStoresHook(webpack: CloverWebpackApi, vue: CloverVueApi): CloverStoresApi {
-    const containers = new Set<DiContainer>();
+    const containers = new WeakObjectSet<DiContainer>();
     const discoveredStoreHints = new WeakMap<object, unknown>();
-    const discoveredStoreRefs = new Set<WeakRef<object>>();
-    const storeFinalizer = typeof FinalizationRegistry === "function"
-        ? new FinalizationRegistry<WeakRef<object>>(ref => {
-                discoveredStoreRefs.delete(ref);
-            })
-        : null;
+    const discoveredStores = new WeakObjectSet<object>();
     const readySubscribers = new Set<ReadySubscriber>();
     const waiters = new Set<StoreWaiter>();
     let containerGetterFn: (() => DiContainer | undefined) | null = null;
 
-    function rememberDiscoveredStore(store: object, idHint?: unknown): void {
-        if (!discoveredStoreHints.has(store)) {
+    function rememberDiscoveredStore(store: object, idHint?: unknown): boolean {
+        if (discoveredStores.add(store)) {
             discoveredStoreHints.set(store, idHint);
-            const ref = new WeakRef(store);
-            discoveredStoreRefs.add(ref);
-            storeFinalizer?.register(store, ref);
+            return true;
         }
-        else if (idHint !== undefined && discoveredStoreHints.get(store) === undefined) {
+        if (idHint !== undefined && discoveredStoreHints.get(store) === undefined) {
             discoveredStoreHints.set(store, idHint);
+            return true;
         }
+        return false;
     }
 
     function notifyCandidate(store: object, idHint?: unknown): void {
-        rememberDiscoveredStore(store, idHint);
-        for (const waiter of [...waiters]) {
-            if (matchesStoreQuery(store, waiter.query, idHint)) {
-                waiter.cleanup();
-                waiter.resolve(store);
+        if (!rememberDiscoveredStore(store, idHint)) {
+            return;
+        }
+        if (waiters.size > 0) {
+            for (const waiter of [...waiters]) {
+                if (matchesStoreQuery(store, waiter.query, idHint)) {
+                    waiter.cleanup();
+                    waiter.resolve(store);
+                }
             }
         }
-        for (const sub of [...readySubscribers]) {
-            if (!sub.notified.has(store) && matchesStoreQuery(store, sub.query, idHint)) {
-                sub.notified.add(store);
-                try {
-                    const cleanup = sub.cb(store);
-                    if (typeof cleanup === "function") {
-                        sub.cleanups.push(cleanup);
+        if (readySubscribers.size > 0) {
+            for (const sub of [...readySubscribers]) {
+                if (!sub.notified.has(store) && matchesStoreQuery(store, sub.query, idHint)) {
+                    sub.notified.add(store);
+                    try {
+                        const cleanup = sub.cb(store);
+                        if (typeof cleanup === "function") {
+                            sub.cleanups.push(cleanup);
+                        }
                     }
-                }
-                catch {
-                    // isolate subscriber error
+                    catch {
+                        // isolate subscriber error
+                    }
                 }
             }
         }
@@ -155,17 +187,18 @@ export function createStoresHook(webpack: CloverWebpackApi, vue: CloverVueApi): 
             return;
         }
         const c = container as unknown as DiContainer;
-        if (typeof c.get !== "function" || containers.has(c)) {
+        if (typeof c.get !== "function" || !containers.add(c)) {
             return;
         }
-        containers.add(c);
 
         if (typeof c.get === "function" && !(c.get as { __cloverntTapped?: boolean }).__cloverntTapped) {
             const origGet = c.get;
-            const wrappedGet = function(this: DiContainer, serviceId: unknown): unknown {
-                const instance = origGet.call(this, serviceId);
+            const wrappedGet = function(this: DiContainer, ...args: unknown[]): unknown {
+                // Forward all arguments (including qq-container's 2nd `consumer` arg) so
+                // reference-counted DI services are not marked `untracked: true`.
+                const instance = origGet.apply(this, args);
                 if (isObject(instance)) {
-                    notifyCandidate(instance, serviceId);
+                    notifyCandidate(instance, args[0]);
                 }
                 return instance;
             };
@@ -173,8 +206,8 @@ export function createStoresHook(webpack: CloverWebpackApi, vue: CloverVueApi): 
             c.get = wrappedGet;
         }
 
-        const bindingMap = c._bindingDictionary?._map;
-        if (bindingMap instanceof Map) {
+        const bindingMap = getBindingMap(c);
+        if (bindingMap) {
             for (const [serviceId, bindings] of bindingMap.entries()) {
                 if (!Array.isArray(bindings)) {
                     continue;
@@ -218,9 +251,12 @@ export function createStoresHook(webpack: CloverWebpackApi, vue: CloverVueApi): 
 
     function findInContainers<T = unknown>(query: string | StoreMatcher<T>): T | undefined {
         pollKnownContainers();
-        for (const c of containers) {
-            const bindingMap = c._bindingDictionary?._map;
-            if (!(bindingMap instanceof Map)) {
+        const activeContainers = containers.snapshot();
+
+        // Pass 1: prefer already-instantiated cached singletons without triggering DI creation.
+        for (const c of activeContainers) {
+            const bindingMap = getBindingMap(c);
+            if (!bindingMap) {
                 continue;
             }
             for (const [serviceId, bindings] of bindingMap.entries()) {
@@ -232,37 +268,43 @@ export function createStoresHook(webpack: CloverWebpackApi, vue: CloverVueApi): 
                         return b.cache;
                     }
                 }
-                const targetName = typeof query === "string"
-                    ? query
-                    : query.name;
-                if (targetName) {
-                    let idDesc: string | undefined;
-                    if (typeof serviceId === "symbol") {
-                        idDesc = serviceId.description;
-                    }
-                    else if (typeof serviceId === "function") {
-                        idDesc = serviceId.name;
-                    }
-                    else if (typeof serviceId === "string") {
-                        idDesc = serviceId;
-                    }
-                    else {
-                        idDesc = bindings[0]?.implementationType?.name;
-                    }
-                    if (
-                        idDesc
-                        && (idDesc === targetName || idDesc.toLowerCase() === targetName.toLowerCase())
-                        && typeof c.get === "function"
-                    ) {
-                        try {
-                            const resolved = c.get(serviceId);
-                            if (isObject(resolved) && matchesStoreQuery(resolved, query, serviceId)) {
-                                return resolved;
-                            }
+            }
+        }
+
+        // Pass 2: resolve by explicit name only when not cached yet.
+        const targetName = typeof query === "string"
+            ? query
+            : query.name;
+        if (!targetName) {
+            return undefined;
+        }
+        const lowerTarget = targetName.toLowerCase();
+        for (const c of activeContainers) {
+            if (typeof c.get !== "function") {
+                continue;
+            }
+            const bindingMap = getBindingMap(c);
+            if (!bindingMap) {
+                continue;
+            }
+            const isQqTrackedContainer = c.serviceInfos instanceof Map;
+            for (const [serviceId, bindings] of bindingMap.entries()) {
+                if (!Array.isArray(bindings)) {
+                    continue;
+                }
+                const idDesc = resolveBindingIdName(serviceId, bindings);
+                if (idDesc && (idDesc === targetName || idDesc.toLowerCase() === lowerTarget)) {
+                    try {
+                        // Passing `false` as qq-container's 2nd arg avoids marking the service `untracked: true`.
+                        const resolved = isQqTrackedContainer
+                            ? c.get(serviceId, false)
+                            : c.get(serviceId);
+                        if (isObject(resolved) && matchesStoreQuery(resolved, query, serviceId)) {
+                            return resolved;
                         }
-                        catch {
-                            // ignore unresolvable binding
-                        }
+                    }
+                    catch {
+                        // ignore unresolvable binding
                     }
                 }
             }
@@ -360,12 +402,7 @@ export function createStoresHook(webpack: CloverWebpackApi, vue: CloverVueApi): 
     const api: CloverStoresApi = {
         get<T = unknown>(query: string | StoreMatcher<T>): T | undefined {
             ensureActivated();
-            for (const ref of [...discoveredStoreRefs]) {
-                const store = ref.deref();
-                if (!store) {
-                    discoveredStoreRefs.delete(ref);
-                    continue;
-                }
+            for (const store of discoveredStores) {
                 const idHint = discoveredStoreHints.get(store);
                 if (matchesStoreQuery(store, query, idHint)) {
                     return store;
@@ -437,17 +474,34 @@ export function createStoresHook(webpack: CloverWebpackApi, vue: CloverVueApi): 
             };
             readySubscribers.add(sub);
 
-            const immediate = api.get(query);
-            if (isObject(immediate) && !sub.notified.has(immediate)) {
-                sub.notified.add(immediate);
+            const notifySub = (store: T): void => {
+                if (!isObject(store) || sub.notified.has(store)) {
+                    return;
+                }
+                sub.notified.add(store);
                 try {
-                    const cleanup = cb(immediate);
+                    const cleanup = cb(store);
                     if (typeof cleanup === "function") {
                         sub.cleanups.push(cleanup);
                     }
                 }
                 catch {
                     // isolate subscriber error
+                }
+            };
+
+            let matchedKnown = false;
+            for (const store of discoveredStores.snapshot()) {
+                const idHint = discoveredStoreHints.get(store);
+                if (matchesStoreQuery(store, query, idHint)) {
+                    matchedKnown = true;
+                    notifySub(store);
+                }
+            }
+            if (!matchedKnown) {
+                const immediate = api.get(query);
+                if (immediate !== undefined) {
+                    notifySub(immediate);
                 }
             }
 

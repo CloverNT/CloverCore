@@ -5,6 +5,7 @@ import type { BridgeStreamRouter } from "./bridge-stream-router";
 import { Channel } from "../../protocol/src/ipc";
 import { createBridgeStreamRouter } from "./bridge-stream-router";
 import { handle } from "./ipc";
+import { observeWebContentsLifecycle } from "./web-contents-lifecycle";
 
 export type { BridgeStreamRouter } from "./bridge-stream-router";
 export { createBridgeStreamRouter } from "./bridge-stream-router";
@@ -53,34 +54,12 @@ export function installBridgeGateway(
         if (wcLifecycleCleanups.has(senderId)) {
             return;
         }
-        const onDestroyed = (): void => cleanupWebContents(senderId, true);
-        const onDidStartNavigation = (
-            _event: unknown,
-            _url: string,
-            isInPlace: boolean,
-            isMainFrame: boolean,
-        ): void => {
-            if (isMainFrame && !isInPlace) {
-                cleanupWebContents(senderId);
-            }
-        };
-        const onRenderProcessGone = (): void => cleanupWebContents(senderId);
-
-        const emitter = sender as unknown as {
-            once?: (event: string, listener: (...args: any[]) => void) => void;
-            on?: (event: string, listener: (...args: any[]) => void) => void;
-            removeListener?: (event: string, listener: (...args: any[]) => void) => void;
-        };
-
-        emitter.once?.("destroyed", onDestroyed);
-        emitter.on?.("did-start-navigation", onDidStartNavigation);
-        emitter.on?.("render-process-gone", onRenderProcessGone);
-
-        wcLifecycleCleanups.set(senderId, () => {
-            emitter.removeListener?.("destroyed", onDestroyed);
-            emitter.removeListener?.("did-start-navigation", onDidStartNavigation);
-            emitter.removeListener?.("render-process-gone", onRenderProcessGone);
+        const detach = observeWebContentsLifecycle(sender, {
+            onDestroyed: () => cleanupWebContents(senderId, true),
+            onMainFrameNavigate: () => cleanupWebContents(senderId),
+            onRenderProcessGone: () => cleanupWebContents(senderId),
         });
+        wcLifecycleCleanups.set(senderId, detach);
     };
 
     registerHandler(Channel.BridgeInvoke, (_event, targetPlugin, name, callArgs) => {

@@ -579,3 +579,146 @@ void test("nt-ipc clears pending response records when WebContents is destroyed 
     assert.equal(responseCalls, 0, "pending call map cleared when last onResponse rule was removed");
     off2();
 });
+
+void test("windows lifecycle deduplicates listeners and disposes owned about:blank aux windows on reload/navigation without touching pooled app windows", () => {
+    const win = new mockElectron.BrowserWindow({ width: 800, height: 600 });
+    const wc = win.webContents as unknown as EventEmitter & MockWebContents;
+
+    // Emitting web-contents-created for the already-tracked BrowserWindow must not duplicate listeners.
+    mockElectron.app.emit("web-contents-created", {}, win.webContents);
+    assert.equal(wc.listenerCount("destroyed"), 1, "destroyed listener attached once per WebContents");
+    assert.equal(wc.listenerCount("did-navigate"), 0, "readiness listeners detached once trusted window is notified");
+
+    class MockAuxWindow extends EventEmitter {
+        closedCalls = 0;
+        destroyedCalls = 0;
+        destroyed = false;
+        private readonly interceptClose: boolean;
+        webContents: { getURL: () => string };
+
+        constructor(url: string, interceptClose = false) {
+            super();
+            this.interceptClose = interceptClose;
+            this.webContents = {
+                getURL: () => url,
+            };
+        }
+
+        isDestroyed(): boolean {
+            return this.destroyed;
+        }
+
+        close(): void {
+            this.closedCalls++;
+            if (!this.interceptClose) {
+                this.destroyed = true;
+                this.emit("closed");
+            }
+        }
+
+        destroy(): void {
+            this.destroyedCalls++;
+            this.destroyed = true;
+            this.emit("closed");
+        }
+    }
+
+    const blankAux = new MockAuxWindow("about:blank", true);
+    const pooledAppWin = new MockAuxWindow("app://./index.html#/blank", false);
+    wc.emit("did-create-window", blankAux, { url: "about:blank", frameName: "profile-card" });
+    wc.emit("did-create-window", pooledAppWin, { url: "app://./index.html#/blank", frameName: "chatPool" });
+
+    // SPA in-place navigation must not touch about:blank aux windows.
+    wc.emit("did-start-navigation", {}, "app://./index.html#/main/contact", true, true);
+    assert.equal(blankAux.destroyed, false, "in-place navigation preserves open about:blank aux windows");
+
+    // Reloading via windows API closes & destroys intercepted about:blank aux windows, but leaves app:// windows alone.
+    const listed = hooksMain.listWindows().find(item => item.id === win.webContents.id);
+    assert.ok(listed);
+    listed.reload();
+    assert.equal(blankAux.closedCalls, 1);
+    assert.equal(blankAux.destroyedCalls, 1, "intercepted about:blank aux window destroyed on reload");
+    assert.equal(pooledAppWin.closedCalls, 0, "pooled app:// child window untouched");
+
+    // Main-frame non-in-place navigation (e.g., Ctrl+R) also disposes newly opened about:blank aux windows.
+    const blankAux2 = new MockAuxWindow("about:blank", false);
+    wc.emit("did-create-window", blankAux2, { url: "about:blank", frameName: "profile-card-2" });
+    wc.emit("did-start-navigation", {}, "app://./index.html#/main/message", false, true);
+    assert.equal(blankAux2.closedCalls, 1);
+    assert.equal(blankAux2.destroyed, true);
+
+    // Modern Electron did-start-navigation event-object shape (without positional booleans) also triggers cleanup.
+    const blankAux3 = new MockAuxWindow("about:blank", false);
+    wc.emit("did-create-window", blankAux3, { url: "about:blank", frameName: "profile-card-3" });
+    wc.emit("did-start-navigation", { isSameDocument: false, isMainFrame: true });
+    assert.equal(blankAux3.closedCalls, 1);
+    assert.equal(blankAux3.destroyed, true);
+
+    // qqBrowser windows (ThumbnailWindowService drag thumbnails) are exempt from about:blank tracking.
+    const qqBrowserWc = createMockWebContents(93, "app://.", "app://./qqBrowser.html");
+    const qqBrowserEmitter = qqBrowserWc as unknown as EventEmitter;
+    mockElectron.allContents.push(qqBrowserWc);
+    mockElectron.app.emit("web-contents-created", {}, qqBrowserWc);
+    const thumbAux = new MockAuxWindow("about:blank", false);
+    qqBrowserEmitter.emit("did-create-window", thumbAux, { url: "about:blank" });
+    qqBrowserEmitter.emit("did-start-navigation", {}, "app://./qqBrowser.html", false, true);
+    assert.equal(thumbAux.closedCalls, 0, "qqBrowser about:blank thumbnail window is not prematurely closed");
+
+    qqBrowserWc.destroy();
+    win.webContents.destroy();
+});
+
+void test("nt-ipc clears pending calls on main-frame navigation and render-process-gone while preserving SPA navigation", () => {
+    const wc = createMockWebContents(92);
+    const wcEmitter = wc as unknown as EventEmitter;
+    mockElectron.allContents.push(wc);
+    mockElectron.app.emit("web-contents-created", {}, wc);
+
+    const api = hooksMain.createScopedIpcApi("PluginPendingNav");
+    let responseCalls = 0;
+    const off = api.intercept("nodeIKernelMsgService/getNavCheck", {
+        onResponse(res) {
+            responseCalls++;
+            return res;
+        },
+    });
+
+    mockElectron.ipcMain.emit(
+        "IPC_UP_92",
+        { sender: wc },
+        { type: "request", callbackId: "cb-spa", eventName: "ns-ntApi-92" },
+        [
+            { cmdName: "nodeIKernelMsgService/getNavCheck", payload: [] },
+        ],
+    );
+    wcEmitter.emit("did-start-navigation", {}, "app://./index.html#/main/contact", true, true);
+    wc.send("IPC_DOWN_92", { type: "response", callbackId: "cb-spa", eventName: "ns-ntApi-92" }, { ok: true });
+    assert.equal(responseCalls, 1, "in-place navigation keeps pending calls intact");
+
+    mockElectron.ipcMain.emit(
+        "IPC_UP_92",
+        { sender: wc },
+        { type: "request", callbackId: "cb-reload", eventName: "ns-ntApi-92" },
+        [
+            { cmdName: "nodeIKernelMsgService/getNavCheck", payload: [] },
+        ],
+    );
+    wcEmitter.emit("did-start-navigation", {}, "app://./index.html#/main/message", false, true);
+    wc.send("IPC_DOWN_92", { type: "response", callbackId: "cb-reload", eventName: "ns-ntApi-92" }, { ok: true });
+    assert.equal(responseCalls, 1, "main-frame reload clears stale pending calls");
+
+    mockElectron.ipcMain.emit(
+        "IPC_UP_92",
+        { sender: wc },
+        { type: "request", callbackId: "cb-crash", eventName: "ns-ntApi-92" },
+        [
+            { cmdName: "nodeIKernelMsgService/getNavCheck", payload: [] },
+        ],
+    );
+    wcEmitter.emit("render-process-gone", {}, { reason: "crashed" });
+    wc.send("IPC_DOWN_92", { type: "response", callbackId: "cb-crash", eventName: "ns-ntApi-92" }, { ok: true });
+    assert.equal(responseCalls, 1, "render-process-gone clears stale pending calls");
+
+    off();
+    wc.destroy();
+});
