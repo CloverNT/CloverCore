@@ -1,6 +1,7 @@
 import type { CloverBinding, DebugLogRecord } from "../../main/src/binding";
 import type { Events, HostEnvironment, PacketApi } from "../../protocol/src/clovernt.gen";
 import type { CloverCommands } from "../../sdk/src/commands";
+import type { CloverJsHook } from "../../sdk/src/jshook";
 import type { CloverLogger } from "../../sdk/src/shared/log";
 import type { WsConnection } from "./ws-server";
 
@@ -29,6 +30,7 @@ export interface DebugCloverGlobal {
     readonly env: HostEnvironment;
     readonly events: Events;
     readonly commands?: DebugCommandsApi;
+    readonly jsHook?: CloverJsHook;
     readonly packet: PacketApi;
     readonly nt: Record<string, unknown>;
     readonly log: (scope: string) => CloverLogger;

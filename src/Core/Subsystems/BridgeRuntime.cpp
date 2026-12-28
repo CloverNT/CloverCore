@@ -1,5 +1,6 @@
 #include <CloverNT/API/Events/EventBus.hpp>
 #include <CloverNT/Core/Subsystems/BridgeRuntime.hpp>
+#include <CloverNT/Core/Utils/CoreLogger.hpp>
 #include <CloverNT/Core/Utils/System.hpp>
 
 #include <map>
@@ -12,16 +13,30 @@
 
 namespace CloverNT::Core::Subsystems {
 
+BridgeRuntime::BridgeRuntime() : mNativeIpcServer(std::make_unique<BridgeIpc::NativeBridgeServer>(this)) {}
+
+BridgeRuntime::~BridgeRuntime() {
+    stopNativeIpcServer();
+}
+
 auto BridgeRuntime::onLoad() -> Expected<void> {
     return {};
 }
 
 auto BridgeRuntime::onEnable() -> Expected<void> {
     mWorkerPool.start();
+#if !defined(CloverNT_HEADLESS_MODE)
+    if (auto res = startNativeIpcServer(); !res) {
+        CoreLogger().warn("[BridgeRuntime] NativeBridge IPC failed to start: {}", res.error().message);
+    } else {
+        CoreLogger().info("[BridgeRuntime] NativeBridge IPC listening on {}", nativeIpcEndpoint());
+    }
+#endif
     return {};
 }
 
 auto BridgeRuntime::onDisable() -> Expected<void> {
+    stopNativeIpcServer();
     clearRendererStreamSink();
     clearJsThreadDispatcher();
 
@@ -236,8 +251,47 @@ auto BridgeRuntime::subscribeFromRenderer(const std::string_view targetPlugin, c
     return mStreamHub.subscribeFromRenderer(targetPlugin, name);
 }
 
+auto BridgeRuntime::subscribeFromRendererNative(const std::string_view              targetPlugin,
+                                                const std::string_view              name,
+                                                Bridge::Detail::StreamSubscriberPtr subscriber)
+        -> Expected<Bridge::BridgeHandleId> {
+    return mStreamHub.subscribeFromRendererNative(targetPlugin, name, std::move(subscriber));
+}
+
 bool BridgeRuntime::unsubscribeFromRenderer(const Bridge::BridgeHandleId id) noexcept {
     return mStreamHub.unsubscribeFromRenderer(id);
+}
+
+auto BridgeRuntime::startNativeIpcServer(const std::string_view endpointOverride) -> Expected<void> {
+    if (!mNativeIpcServer) {
+        mNativeIpcServer = std::make_unique<BridgeIpc::NativeBridgeServer>(this);
+    }
+    return mNativeIpcServer->start(endpointOverride);
+}
+
+void BridgeRuntime::stopNativeIpcServer() noexcept {
+    if (mNativeIpcServer) {
+        mNativeIpcServer->stop();
+    }
+}
+
+bool BridgeRuntime::isNativeIpcServerRunning() const noexcept {
+    return mNativeIpcServer && mNativeIpcServer->isRunning();
+}
+
+auto BridgeRuntime::nativeIpcEndpoint() const -> std::string {
+    return mNativeIpcServer ? mNativeIpcServer->endpoint() : std::string{};
+}
+
+auto BridgeRuntime::openCrossProcessSharedMemory(const std::string_view plugin,
+                                                 const std::string_view name,
+                                                 const std::size_t      byteLength,
+                                                 const bool             create)
+        -> Expected<std::shared_ptr<BridgeIpc::NativeSharedMemory>> {
+    if (!mNativeIpcServer) {
+        mNativeIpcServer = std::make_unique<BridgeIpc::NativeBridgeServer>(this);
+    }
+    return mNativeIpcServer->openSharedMemory(plugin, name, byteLength, create);
 }
 
 auto BridgeRuntime::clearPlugin(const std::string_view ownerKey) -> Expected<void> {
@@ -248,6 +302,9 @@ auto BridgeRuntime::clearPlugin(const std::string_view ownerKey) -> Expected<voi
     mRpcRouter.clearPlugin(ownerKey);
     mStreamHub.clearPlugin(ownerKey);
     mSharedMemory.clearPlugin(ownerKey);
+    if (mNativeIpcServer) {
+        mNativeIpcServer->clearPluginSharedMemory(ownerKey);
+    }
     return {};
 }
 

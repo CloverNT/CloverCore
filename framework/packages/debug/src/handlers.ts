@@ -43,6 +43,7 @@ const CAPABILITIES = [
     "events",
     "commands",
     "bridge",
+    "jsHook",
     "nt",
     "packet",
 ] as const;
@@ -859,6 +860,40 @@ export function createMethodHandlers(hub: DebugSessionHub): Map<string, MethodHa
         return {
             unsubscribed: session.removeCleanup("packet", id),
         };
+    });
+
+    register("jsHook.status", () => {
+        const jh = adapter.cloverGlobal.jsHook;
+        if (!jh) {
+            return { ready: false };
+        }
+        return jh.status();
+    });
+
+    register("jsHook.discoverScripts", () => {
+        const jh = adapter.cloverGlobal.jsHook;
+        if (!jh) {
+            throw new RpcError(RpcErrorCode.Unavailable, "jsHook subsystem unavailable");
+        }
+        return { discovered: jh.discoverScripts() };
+    });
+
+    register("jsHook.search", params => {
+        const jh = adapter.cloverGlobal.jsHook;
+        if (!jh) {
+            throw new RpcError(RpcErrorCode.Unavailable, "jsHook subsystem unavailable");
+        }
+        const query = (params.query ?? params) as Record<string, unknown>;
+        return { functions: jh.search(query) };
+    });
+
+    register("jsHook.inspect", params => {
+        const jh = adapter.cloverGlobal.jsHook;
+        if (!jh) {
+            throw new RpcError(RpcErrorCode.Unavailable, "jsHook subsystem unavailable");
+        }
+        const query = (params.query ?? params) as Record<string, unknown>;
+        return jh.inspect(query);
     });
 
     return handlers;

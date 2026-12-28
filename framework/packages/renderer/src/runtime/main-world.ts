@@ -1,4 +1,5 @@
 import type { RendererEntry, RendererPluginUpdateEvent } from "../../../protocol/src/ipc";
+import type { CloverJsHook } from "../../../sdk/src/jshook";
 import type { CloverRendererContext } from "../../../sdk/src/plugin";
 import type {
     Cleanup,
@@ -271,6 +272,7 @@ function trackCleanup<T extends Cleanup | CloverStyleHandle>(fn: T, boundOwner?:
 
 const win = window as unknown as {
     __clovernt_ipc__?: PreloadIpcBridge;
+    __cloverntNativeJsHook__?: CloverJsHook & { clearOwner?: (owner: string) => void };
     clovernt?: PreloadIpcBridge & Record<string, unknown>;
     __cloverntLoadRendererEntries__?: (entries: RendererEntry[]) => Promise<void>;
     __cloverntApplyRendererUpdate__?: (update: RendererPluginUpdateEvent) => Promise<void>;
@@ -353,9 +355,15 @@ function createScopedBridge(boundOwner?: string): CloverRendererBridgeApi {
             const rawPlugin = rawBridge.plugin(pluginName);
             const scoped: CloverRendererPluginBridge = Object.freeze({
                 pluginName: rawPlugin.pluginName,
+                get transport() {
+                    return rawPlugin.transport;
+                },
                 call: rawPlugin.call,
+                callSync: rawPlugin.callSync,
                 callWire: rawPlugin.callWire,
+                callWireSync: rawPlugin.callWireSync,
                 callTyped: rawPlugin.callTyped,
+                sharedMemory: rawPlugin.sharedMemory,
                 async subscribe<T = unknown>(name: string, onBatch: (batch: T[]) => void): Promise<() => void> {
                     const owner = resolveCurrentOwner(boundOwner);
                     const unsubscribe = await rawPlugin.subscribe(name, onBatch);
@@ -418,8 +426,77 @@ function createScopedChat(boundOwner?: string): CloverChatApi {
     };
 }
 
+function createScopedJsHook(boundOwner?: string): CloverJsHook | undefined {
+    const raw = win.__cloverntNativeJsHook__;
+    if (!raw) {
+        return undefined;
+    }
+    const scoped: CloverJsHook = {
+        status: () => raw.status(),
+        discoverScripts: () => raw.discoverScripts(),
+        inline(target, detour, options) {
+            const owner = resolveCurrentOwner(boundOwner) ?? boundOwner ?? "renderer";
+            const opts = { ...options, owner } as Parameters<CloverJsHook["inline"]>[2];
+            const handle = raw.inline(target, detour, opts);
+            trackCleanup(() => {
+                try {
+                    handle.remove();
+                }
+                catch {
+                    // ignore already-removed handle
+                }
+            }, owner);
+            return handle;
+        },
+        inlineBatch(specs) {
+            const owner = resolveCurrentOwner(boundOwner) ?? boundOwner ?? "renderer";
+            const scopedSpecs = specs.map(spec => ({
+                target: spec.target,
+                detour: spec.detour,
+                options: { ...spec.options, owner },
+            }));
+            const handles = typeof raw.inlineBatch === "function"
+                ? raw.inlineBatch(scopedSpecs)
+                : scopedSpecs.map(s => raw.inline(s.target, s.detour, s.options));
+            for (const handle of handles) {
+                trackCleanup(() => {
+                    try {
+                        handle.remove();
+                    }
+                    catch {
+                        // ignore already-removed handle
+                    }
+                }, owner);
+            }
+            return handles;
+        },
+        patch(target, ops, options) {
+            const owner = resolveCurrentOwner(boundOwner) ?? boundOwner ?? "renderer";
+            const opts = { ...options, owner } as Parameters<CloverJsHook["patch"]>[2];
+            const handle = raw.patch(target, ops, opts);
+            trackCleanup(() => {
+                try {
+                    handle.remove();
+                }
+                catch {
+                    // ignore already-removed handle
+                }
+            }, owner);
+            return handle;
+        },
+        search: query => raw.search(query),
+        inspect: target => raw.inspect(target),
+        enable: id => raw.enable(id),
+        disable: id => raw.disable(id),
+        remove: id => raw.remove(id),
+        isEnabled: id => raw.isEnabled(id),
+    };
+    return Object.freeze(scoped);
+}
+
 function createOwnerScopedClovernt(boundOwner?: string) {
     const scopedUi = createScopedUi(boundOwner);
+    let cachedJsHook: CloverJsHook | undefined;
     return {
         ...ipc,
         on(channel: string, listener: (...args: unknown[]) => void): () => void {
@@ -435,6 +512,12 @@ function createOwnerScopedClovernt(boundOwner?: string) {
         stores: createScopedStores(boundOwner),
         vue: createScopedVue(boundOwner),
         chat: createScopedChat(boundOwner),
+        get jsHook(): CloverJsHook | undefined {
+            if (!cachedJsHook) {
+                cachedJsHook = createScopedJsHook(boundOwner);
+            }
+            return cachedJsHook;
+        },
     };
 }
 
@@ -457,6 +540,12 @@ async function unloadRendererPlugin(name: string): Promise<void> {
         catch (error: unknown) {
             ipc.log(`clovernt:${name}`).error(`renderer cleanup failed: ${errorMessage(error)}`);
         }
+    }
+    try {
+        win.__cloverntNativeJsHook__?.clearOwner?.(name);
+    }
+    catch {
+        // ignore native jsHook clear error during teardown
     }
 }
 

@@ -1,6 +1,6 @@
 set(_clover_platform_sys_libs "")
 if (WIN32)
-    list(APPEND _clover_platform_sys_libs LLVMDemangle dbghelp)
+    list(APPEND _clover_platform_sys_libs LLVMDemangle dbghelp advapi32)
 elseif (NOT APPLE)
     list(APPEND _clover_platform_sys_libs dl)
 endif ()
@@ -80,10 +80,13 @@ clover_add_module(CloverBridge
         Core/Bridge/SharedMemoryTable.cpp
         Core/Bridge/StreamHub.cpp
         Core/Bridge/RpcRouter.cpp
+        Core/Bridge/NativeBridgeIpc.cpp
         Core/Bridge/BridgeApi.cpp
         Core/Subsystems/BridgeRuntime.cpp
         PUBLIC_DEPS
         CloverEvent
+        PRIVATE_DEPS
+        $<$<PLATFORM_ID:Windows>:advapi32>
 )
 
 clover_add_module(CloverHook
@@ -96,6 +99,43 @@ clover_add_module(CloverHook
         PRIVATE_DEPS
         libhat
         Mortis
+)
+
+clover_add_module(CloverJsHook
+        SOURCES
+        Core/JsHook/V8AbiProbe.cpp
+        Core/JsHook/IgnitionTable.cpp
+        Core/JsHook/IgnitionIr.cpp
+        Core/JsHook/ScriptCapture.cpp
+        Core/JsHook/V8DeoptGate.cpp
+        Core/JsHook/SfiTrampoline.cpp
+        Core/JsHook/BytecodeRewriter.cpp
+        Core/JsHook/JsHookApi.cpp
+        Core/JsHook/JsHookV8Glue.cpp
+        Core/Subsystems/JsHookRuntime.cpp
+        PUBLIC_DEPS
+        CloverFoundation
+        CloverEvent
+        CloverHook
+        PRIVATE_DEPS
+        libhat
+        Mortis
+        ${CLOVER_NODE_TARGET}
+)
+
+clover_add_module(CloverRendererAgent
+        SOURCES
+        Renderer/RendererAgent.cpp
+        PUBLIC_DEPS
+        CloverFoundation
+        CloverEvent
+        CloverBridge
+        CloverHook
+        CloverJsHook
+        PRIVATE_DEPS
+        libhat
+        Mortis
+        ${CLOVER_NODE_TARGET}
 )
 
 if (CLOVER_RUNTIME_MODE STREQUAL "desktop")
@@ -282,6 +322,7 @@ clover_add_module(CloverJsHost
         Core/Bindings/EventBinding.cpp
         Core/Bindings/CommandBinding.cpp
         Core/Bindings/BridgeBinding.cpp
+        Core/Bindings/JsHookBinding.cpp
         Core/Bindings/PacketBinding.cpp
         Core/Bindings/StorageBinding.cpp
         Core/Bindings/Nt/CommonBinding.cpp
@@ -305,6 +346,7 @@ clover_add_module(CloverJsHost
         CloverEsmResolver
         CloverBridge
         CloverHook
+        CloverJsHook
         CloverCommand
         CloverNtRuntime
         PRIVATE_DEPS
@@ -323,6 +365,7 @@ set(_clover_core_modules
         CloverEvent
         CloverBridge
         CloverHook
+        CloverJsHook
         CloverPluginModel
         CloverEsmResolver
         CloverNtProtocol
@@ -382,6 +425,56 @@ if (APPLE)
 elseif (NOT WIN32)
     target_link_options(CloverCore PRIVATE
             "LINKER:--exclude-libs,libc++.a:libc++abi.a:libhat.a:libMortis.a:libAlka.a:libclover_sqlite3.a")
+endif ()
+
+if (CLOVER_RUNTIME_MODE STREQUAL "desktop")
+    set(_clover_renderer_modules
+            CloverFoundation
+            CloverEvent
+            CloverBridge
+            CloverHook
+            CloverJsHook
+            CloverShim
+            CloverRendererAgent
+    )
+    set(_clover_renderer_objects "")
+    foreach (_mod IN LISTS _clover_renderer_modules)
+        list(APPEND _clover_renderer_objects "$<TARGET_OBJECTS:${_mod}>")
+    endforeach ()
+
+    add_library(CloverRenderer SHARED Renderer/Entry.cpp ${_clover_renderer_objects})
+    add_library(CloverNT::Renderer ALIAS CloverRenderer)
+
+    clover_configure_target_visibility(CloverRenderer)
+    set_target_properties(CloverRenderer PROPERTIES PREFIX "")
+    target_compile_definitions(CloverRenderer PRIVATE CloverNT_EXPORTS CloverNT_CORE_BUILD)
+    target_include_directories(CloverRenderer PRIVATE "${PROJECT_SOURCE_DIR}/include")
+    target_link_libraries(CloverRenderer
+            PRIVATE
+            CloverNT::CompileOptions
+            CloverNT::Libcxx
+            libhat
+            Mortis
+            ${CLOVER_NODE_TARGET}
+            CloverNT::Runtime
+            ${_clover_platform_sys_libs}
+    )
+    if (WIN32)
+        target_link_libraries(CloverRenderer PRIVATE delayimp)
+        target_link_options(CloverRenderer PRIVATE
+                "/DELAYLOAD:dbghelp.dll"
+                "/DELAYLOAD:CloverLoader.dll")
+    endif ()
+    clovernt_target_enable_shim(CloverRenderer)
+    if (APPLE)
+        set_target_properties(CloverRenderer PROPERTIES BUILD_RPATH "@loader_path" INSTALL_RPATH "@loader_path")
+        target_link_options(CloverRenderer PRIVATE
+                "LINKER:-undefined,dynamic_lookup"
+                $<$<NOT:$<CONFIG:Debug>>:LINKER:-dead_strip>)
+    elseif (NOT WIN32)
+        target_link_options(CloverRenderer PRIVATE
+                "LINKER:--exclude-libs,libc++.a:libc++abi.a:libhat.a:libMortis.a")
+    endif ()
 endif ()
 
 include("${PROJECT_SOURCE_DIR}/cmake/StageDist.cmake")

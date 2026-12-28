@@ -152,5 +152,6 @@ void PluginsGetter(v8::Local<v8::Name> property, const v8::PropertyCallbackInfo<
 void EventsGetter(v8::Local<v8::Name> property, const v8::PropertyCallbackInfo<v8::Value>& info);
 void BridgeGetter(v8::Local<v8::Name> property, const v8::PropertyCallbackInfo<v8::Value>& info);
 void CommandsGetter(v8::Local<v8::Name> property, const v8::PropertyCallbackInfo<v8::Value>& info);
+void JsHookGetter(v8::Local<v8::Name> property, const v8::PropertyCallbackInfo<v8::Value>& info);
 
 } // namespace CloverNT::Core::JsHost

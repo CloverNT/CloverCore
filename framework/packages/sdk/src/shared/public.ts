@@ -125,12 +125,28 @@ export interface CloverFontsApi {
     onChange: (listener: (fonts: CloverFontSettings) => void) => () => void;
 }
 
+export interface CloverNativeSharedMemoryHandle {
+    readonly byteLength: number;
+    readonly osName: string;
+    read: (offset?: number, length?: number) => Uint8Array;
+    write: (data: Uint8Array | ArrayBuffer, offset?: number) => number;
+    readInt32: (byteOffset: number) => number;
+    writeInt32: (byteOffset: number, value: number) => void;
+    close: () => void;
+}
+
 export interface CloverRendererPluginBridge {
     readonly pluginName: string;
 
+    readonly transport?: "native" | "ipc";
+
     call: <R = unknown>(name: string, ...args: unknown[]) => Promise<R>;
 
+    callSync?: <R = unknown>(name: string, ...args: unknown[]) => R;
+
     callWire: (name: string, frame: Uint8Array) => Promise<Uint8Array>;
+
+    callWireSync?: (name: string, frame: Uint8Array) => Uint8Array;
 
     callTyped: <A extends unknown[], R>(
         name: string,
@@ -140,6 +156,8 @@ export interface CloverRendererPluginBridge {
     ) => Promise<R>;
 
     subscribe: <T = unknown>(name: string, onBatch: (batch: T[]) => void) => Promise<() => void>;
+
+    sharedMemory?: (name: string, byteLength?: number, create?: boolean) => CloverNativeSharedMemoryHandle;
 }
 
 export interface CloverRendererBridgeApi {

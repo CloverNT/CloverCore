@@ -46,8 +46,31 @@ import type {
     WebpackTarget,
 } from "../shared/hooks";
 import type { CloverLogger } from "../shared/log";
-import type { CloverFontsApi, CloverRendererBridgeApi, CloverRuntimeApi } from "../shared/public";
+import type {
+    JsHookFunctionInfo,
+    JsHookHandle,
+    JsHookInspectReport,
+    JsHookOptions,
+    JsHookStatus,
+} from "../clovernt.gen";
+import type {
+    CloverJsHook,
+    JsHookBatchInlineSpec,
+    JsHookIrKind,
+    JsHookIrPatternStep,
+    JsHookMatchPolicy,
+    JsHookPatchOp,
+    JsHookTarget,
+    JsHookTargetQuery,
+} from "../jshook";
+import type {
+    CloverFontsApi,
+    CloverNativeSharedMemoryHandle,
+    CloverRendererBridgeApi,
+    CloverRuntimeApi,
+} from "../shared/public";
 import type { CloverUiApi } from "../shared/settings";
+import { ir } from "../jshook";
 import { lazySubProxy } from "../loader";
 import { defineRendererPlugin } from "../plugin";
 import { cloverntRenderer } from "../runtime";
@@ -59,10 +82,12 @@ export type {
     CloverDomApi,
     CloverDomObserveOptions,
     CloverFontsApi,
+    CloverJsHook,
     CloverLogger,
     CloverMenuItem,
     CloverMenuProvider,
     CloverMenuScope,
+    CloverNativeSharedMemoryHandle,
     CloverPageApi,
     CloverPageInfo,
     CloverRendererBridgeApi,
@@ -84,6 +109,18 @@ export type {
     CloverWebpackApi,
     CloverWebpackModule,
     CloverWindowKind,
+    JsHookBatchInlineSpec,
+    JsHookFunctionInfo,
+    JsHookHandle,
+    JsHookInspectReport,
+    JsHookIrKind,
+    JsHookIrPatternStep,
+    JsHookMatchPolicy,
+    JsHookOptions,
+    JsHookPatchOp,
+    JsHookStatus,
+    JsHookTarget,
+    JsHookTargetQuery,
     ProtoAccessorPatch,
     ProtoMethodWrapper,
     ProtoPatch,
@@ -113,6 +150,16 @@ export const webpack: CloverWebpackApi = lazySubProxy(() => cloverntRenderer.web
 export const stores: CloverStoresApi = lazySubProxy(() => cloverntRenderer.stores);
 export const vue: CloverVueApi = lazySubProxy(() => cloverntRenderer.vue);
 export const chat: CloverChatApi = lazySubProxy(() => cloverntRenderer.chat);
+export const jsHook: CloverJsHook = lazySubProxy(() => cloverntRenderer.jsHook);
+
+export function hasJsHook(): boolean {
+    try {
+        return Boolean(cloverntRenderer.jsHook?.status?.()?.ready);
+    }
+    catch {
+        return false;
+    }
+}
 
 export function log(scope: string): CloverLogger {
     return cloverntRenderer.log(scope);
@@ -130,5 +177,5 @@ export function on(channel: string, listener: (...args: unknown[]) => void): () 
     return cloverntRenderer.on(channel, listener);
 }
 
-export { cloverntRenderer, defineRendererPlugin };
+export { cloverntRenderer, defineRendererPlugin, ir };
 export default cloverntRenderer;

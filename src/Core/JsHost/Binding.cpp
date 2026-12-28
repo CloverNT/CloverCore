@@ -1109,6 +1109,7 @@ auto CloverntGlobal::create(JsRuntimeState& state, const v8::Local<v8::Context> 
     (void) clover->SetNativeDataProperty(context, V8Str(isolate, "events"), &EventsGetter, nullptr, ext);
     (void) clover->SetNativeDataProperty(context, V8Str(isolate, "bridge"), &BridgeGetter, nullptr, ext);
     (void) clover->SetNativeDataProperty(context, V8Str(isolate, "commands"), &CommandsGetter, nullptr, ext);
+    (void) clover->SetNativeDataProperty(context, V8Str(isolate, "jsHook"), &JsHookGetter, nullptr, ext);
     SetProperty(context, clover, "packet", Bindings::MintPacket(context, state));
     SetProperty(context, clover, "nt", Bindings::MintNtClient(context, state));
     if (state.mHostPlatform) {
@@ -1173,6 +1174,18 @@ void CommandsGetter(v8::Local<v8::Name>, const v8::PropertyCallbackInfo<v8::Valu
         v8::Isolate* const isolate = info.GetIsolate();
         const auto         context = isolate->GetCurrentContext();
         info.GetReturnValue().Set(state->scopedCommandsForOwner(context, state->resolveCallerOwner(isolate)));
+    });
+}
+
+void JsHookGetter(v8::Local<v8::Name>, const v8::PropertyCallbackInfo<v8::Value>& info) {
+    GuardedCallback(info, [&] {
+        auto* state = StateOf(info);
+        if (state == nullptr) {
+            return;
+        }
+        v8::Isolate* const isolate = info.GetIsolate();
+        const auto         context = isolate->GetCurrentContext();
+        info.GetReturnValue().Set(state->scopedJsHookForOwner(context, state->resolveCallerOwner(isolate)));
     });
 }
 

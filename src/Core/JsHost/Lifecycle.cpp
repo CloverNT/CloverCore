@@ -16,6 +16,7 @@
 #include <CloverNT/Core/JsHost/ReflectBridge.hpp>
 #include <CloverNT/Core/JsHost/Support.hpp>
 #include <CloverNT/Core/Plugin/PluginOwner.hpp>
+#include <CloverNT/Core/Subsystems/JsHookRuntime.hpp>
 #include <CloverNT/Runtime/Kernel.hpp>
 
 #include <algorithm>
@@ -1010,6 +1011,7 @@ auto CloverContext::create(JsRuntimeState& state, const v8::Local<v8::Context> c
     SetProperty(context, ctxObj, "events", Bindings::MintEvents(context, state, ownerKey));
     SetProperty(context, ctxObj, "bridge", Bindings::MintBridge(context, state, ownerKey));
     SetProperty(context, ctxObj, "commands", Bindings::MintCommands(context, state, ownerKey));
+    SetProperty(context, ctxObj, "jsHook", Bindings::MintJsHook(context, state, ownerKey));
     SetProperty(context, ctxObj, "packet", Bindings::MintPacket(context, state));
     SetProperty(context, ctxObj, "storage", Bindings::MintStorage(context, state, record.name));
     if (const auto cloverGlobal = GetProperty(context, context->Global(), "clovernt");
@@ -1508,6 +1510,10 @@ auto PluginLifecycle::unload(JsRuntimeState& state, const std::string_view name)
     record->scopedEvents.Reset();
     record->scopedBridge.Reset();
     record->scopedCommands.Reset();
+    record->scopedJsHook.Reset();
+    if (auto* const jsHookRt = Subsystems::JsHookRuntime::Current(); jsHookRt != nullptr) {
+        jsHookRt->clearPluginResources(context, record->key);
+    }
     (void) Command::CommandRegistry::clearPlugin(record->key);
     (void) Bridge::Bridge::clearPlugin(record->key);
     (void) Event::EventBus::clearPlugin(record->key);

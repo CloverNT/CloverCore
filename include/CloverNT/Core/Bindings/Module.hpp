@@ -3,6 +3,7 @@
 #include <CloverNT/Core/Bindings/BridgeBinding.hpp>
 #include <CloverNT/Core/Bindings/CommandBinding.hpp>
 #include <CloverNT/Core/Bindings/EventBinding.hpp>
+#include <CloverNT/Core/Bindings/JsHookBinding.hpp>
 #include <CloverNT/Core/Bindings/PacketBinding.hpp>
 #include <CloverNT/Core/Bindings/RuntimeBinding.hpp>
 #include <CloverNT/Core/Bindings/StorageBinding.hpp>
@@ -37,6 +38,12 @@ inline constexpr auto kCoreModuleMembers = Alka::members(Alka::enumType<LogLevel
                                                          Alka::type<BridgeSharedMemoryOptionsDto>,
                                                          Alka::type<BridgePeerApi>,
                                                          Alka::type<BridgeApi>,
+                                                         Alka::type<JsHookStatusDto>,
+                                                         Alka::type<JsHookFunctionDto>,
+                                                         Alka::type<JsHookInspectDto>,
+                                                         Alka::type<JsHookOptionsDto>,
+                                                         Alka::type<JsHookHandleApi>,
+                                                         Alka::type<JsHookApi>,
                                                          Alka::type<PacketApi>,
                                                          Alka::type<StorageOpenOptionsDto>,
                                                          Alka::type<StorageSortFieldDto>,

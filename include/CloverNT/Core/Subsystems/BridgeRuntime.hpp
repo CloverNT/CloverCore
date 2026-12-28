@@ -3,6 +3,7 @@
 #include <CloverNT/API/Bridge.hpp>
 #include <CloverNT/Core/Bridge/BoundedWorkerPool.hpp>
 #include <CloverNT/Core/Bridge/BridgeCommon.hpp>
+#include <CloverNT/Core/Bridge/NativeBridgeIpc.hpp>
 #include <CloverNT/Core/Bridge/RpcRouter.hpp>
 #include <CloverNT/Core/Bridge/SharedMemoryTable.hpp>
 #include <CloverNT/Core/Bridge/StreamHub.hpp>
@@ -43,8 +44,8 @@ public:
         std::vector<InspectSharedMemory> sharedMemories;
     };
 
-    BridgeRuntime()                                = default;
-    ~BridgeRuntime() override                      = default;
+    BridgeRuntime();
+    ~BridgeRuntime() override;
     BridgeRuntime(const BridgeRuntime&)            = delete;
     BridgeRuntime& operator=(const BridgeRuntime&) = delete;
 
@@ -154,7 +155,23 @@ public:
     [[nodiscard]] auto subscribeFromRenderer(std::string_view targetPlugin, std::string_view name)
             -> Expected<Bridge::BridgeHandleId>;
 
+    [[nodiscard]] auto subscribeFromRendererNative(std::string_view                    targetPlugin,
+                                                   std::string_view                    name,
+                                                   Bridge::Detail::StreamSubscriberPtr subscriber)
+            -> Expected<Bridge::BridgeHandleId>;
+
     bool unsubscribeFromRenderer(Bridge::BridgeHandleId id) noexcept;
+
+    [[nodiscard]] auto startNativeIpcServer(std::string_view endpointOverride = {}) -> Expected<void>;
+    void               stopNativeIpcServer() noexcept;
+    [[nodiscard]] bool isNativeIpcServerRunning() const noexcept;
+    [[nodiscard]] auto nativeIpcEndpoint() const -> std::string;
+
+    [[nodiscard]] auto openCrossProcessSharedMemory(std::string_view plugin,
+                                                    std::string_view name,
+                                                    std::size_t      byteLength,
+                                                    bool             create = true)
+            -> Expected<std::shared_ptr<BridgeIpc::NativeSharedMemory>>;
 
     [[nodiscard]] auto inspect() const -> std::vector<InspectPluginNamespace>;
 
@@ -173,6 +190,8 @@ private:
     JsThreadPoster            mJsPoster;
     IsOnJsThreadFn            mIsOnJsThread;
     RendererStreamSink        mRendererSink;
+
+    std::unique_ptr<BridgeIpc::NativeBridgeServer> mNativeIpcServer;
 };
 
 } // namespace CloverNT::Core::Subsystems

@@ -415,7 +415,7 @@ private:
         }
     }
 
-    void deliverBatch(const SubscriberList& subs, const std::span<const Bridge::Detail::StreamItemPtr> batch) {
+    void deliverBatch(const SubscriberList& subs, const std::span<const Bridge::Detail::StreamItemPtr> batch) const {
         IBridgeTransport* transport;
         {
             std::lock_guard lock(mSubMutex);
@@ -628,6 +628,51 @@ auto StreamHub::subscribeFromRenderer(const std::string_view targetPlugin, const
         return Reflect::BridgeUnexpected(Reflect::BridgeErrorCode::InvalidArgument,
                                          "target plugin name cannot be empty");
     }
+    const auto targetLogical = LogicalPluginOf(targetPlugin);
+    const auto subId         = mNextHandleId.fetch_add(1, std::memory_order_relaxed);
+    auto       sub           = std::make_shared<RendererSinkSubscriber>(&mTransport, subId, targetLogical);
+    if (auto valid = ValidateEndpointName(name); !valid) {
+        return Unexpected(std::move(valid).error());
+    }
+    std::shared_ptr<StreamChannel> channel;
+    {
+        std::unique_lock lock(mMutex);
+        const auto       nsIt = mNamespaces.find(targetLogical);
+        if (nsIt == mNamespaces.end()) {
+            return Reflect::BridgeUnexpected(Reflect::BridgeErrorCode::EndpointNotFound,
+                                             "stream '" + std::string(name) + "' not found in plugin '" +
+                                                     targetLogical + "'");
+        }
+        const auto stIt = nsIt->second.find(name);
+        if (stIt == nsIt->second.end() || !stIt->second) {
+            return Reflect::BridgeUnexpected(Reflect::BridgeErrorCode::EndpointNotFound,
+                                             "stream '" + std::string(name) + "' not found in plugin '" +
+                                                     targetLogical + "'");
+        }
+        if (stIt->second->options().exposure != Bridge::Exposure::Renderer) {
+            return Reflect::BridgeUnexpected(Reflect::BridgeErrorCode::PermissionDenied,
+                                             "stream '" + std::string(name) + "' in plugin '" + targetLogical +
+                                                     "' is not exposed to Renderer (set Exposure::Renderer)");
+        }
+        channel = stIt->second;
+        mSubById.emplace(subId, SubIndexEntry{.channel = channel});
+    }
+
+    channel->addSubscriber(subId, std::move(sub));
+    return subId;
+}
+
+auto StreamHub::subscribeFromRendererNative(const std::string_view              targetPlugin,
+                                            const std::string_view              name,
+                                            Bridge::Detail::StreamSubscriberPtr subscriber)
+        -> Expected<Bridge::BridgeHandleId> {
+    if (targetPlugin.empty()) {
+        return Reflect::BridgeUnexpected(Reflect::BridgeErrorCode::InvalidArgument,
+                                         "target plugin name cannot be empty");
+    }
+    if (!subscriber) {
+        return Reflect::BridgeUnexpected(Reflect::BridgeErrorCode::InvalidArgument, "stream subscriber is null");
+    }
     if (auto valid = ValidateEndpointName(name); !valid) {
         return Unexpected(std::move(valid).error());
     }
@@ -658,8 +703,7 @@ auto StreamHub::subscribeFromRenderer(const std::string_view targetPlugin, const
         mSubById.emplace(subId, SubIndexEntry{.channel = channel});
     }
 
-    auto sub = std::make_shared<RendererSinkSubscriber>(&mTransport, subId, targetLogical);
-    channel->addSubscriber(subId, std::move(sub));
+    channel->addSubscriber(subId, std::move(subscriber));
     return subId;
 }
 

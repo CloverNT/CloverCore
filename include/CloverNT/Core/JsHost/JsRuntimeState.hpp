@@ -192,6 +192,8 @@ struct JsRuntimeState {
             -> v8::Local<v8::Value>;
     [[nodiscard]] auto scopedCommandsForOwner(v8::Local<v8::Context> context, const std::string& owner)
             -> v8::Local<v8::Value>;
+    [[nodiscard]] auto scopedJsHookForOwner(v8::Local<v8::Context> context, const std::string& owner)
+            -> v8::Local<v8::Value>;
     void               notifyLifecycleHook(std::string_view type, const JsPluginRecord& record) const;
     static auto        logger() -> Logger&;
     [[nodiscard]] auto loggerHandle(const std::string& scope) -> LoggerHandle&;
@@ -240,30 +242,30 @@ struct JsRuntimeState {
     std::size_t mBootPendingAsyncCount{};
     bool        mBootAnyLoadedTouchesView{};
 
-    v8::Global<v8::Object>              mElectron;
-    v8::Global<v8::Object>              mApp;
-    v8::Global<v8::Object>              mIpcMain;
-    v8::Global<v8::Object>              mModuleBuiltin;
-    v8::Global<v8::Object>              mModuleCache;
-    v8::Global<v8::Function>            mOriginalModuleLoad;
-    v8::Global<v8::Function>            mPatchedModuleLoad;
-    bool                                mModuleLoadPatched{};
-    v8::Global<v8::Function>            mOriginalResolveFilename;
-    v8::Global<v8::Function>            mPatchedResolveFilename;
-    bool                                mResolveFilenamePatched{};
-    v8::Global<v8::Object>              mProcessObj;
-    v8::Global<v8::Function>            mOriginalProcessDlopen;
-    v8::Global<v8::Function>            mPatchedProcessDlopen;
-    bool                                mProcessDlopenPatched{};
-    v8::Global<v8::Function>            mLifecycleNotifyHook;
-    v8::Global<v8::Function>            mContextDecoratorHook;
-    v8::Global<v8::Function>            mHeadlessDebugShutdown;
-    LogConsumerId                       mLogSinkConsumerId{};
-    v8::Global<v8::Function>            mRendererLogListener;
-    v8::Global<v8::Function>            mSessionCreatedListener;
-    v8::Global<v8::Function>            mAppQuitListener;
-    bool                                mRendererEntriesHandled{};
-    v8::Global<v8::Function>            mProcessTickCallback;
+    v8::Global<v8::Object>                     mElectron;
+    v8::Global<v8::Object>                     mApp;
+    v8::Global<v8::Object>                     mIpcMain;
+    v8::Global<v8::Object>                     mModuleBuiltin;
+    v8::Global<v8::Object>                     mModuleCache;
+    v8::Global<v8::Function>                   mOriginalModuleLoad;
+    v8::Global<v8::Function>                   mPatchedModuleLoad;
+    bool                                       mModuleLoadPatched{};
+    v8::Global<v8::Function>                   mOriginalResolveFilename;
+    v8::Global<v8::Function>                   mPatchedResolveFilename;
+    bool                                       mResolveFilenamePatched{};
+    v8::Global<v8::Object>                     mProcessObj;
+    v8::Global<v8::Function>                   mOriginalProcessDlopen;
+    v8::Global<v8::Function>                   mPatchedProcessDlopen;
+    bool                                       mProcessDlopenPatched{};
+    v8::Global<v8::Function>                   mLifecycleNotifyHook;
+    v8::Global<v8::Function>                   mContextDecoratorHook;
+    v8::Global<v8::Function>                   mHeadlessDebugShutdown;
+    LogConsumerId                              mLogSinkConsumerId{};
+    v8::Global<v8::Function>                   mRendererLogListener;
+    v8::Global<v8::Function>                   mSessionCreatedListener;
+    v8::Global<v8::Function>                   mAppQuitListener;
+    bool                                       mRendererEntriesHandled{};
+    v8::Global<v8::Function>                   mProcessTickCallback;
     bool                                       mElectronReady{};
     bool                                       mHeadlessReady{};
     std::vector<std::unique_ptr<SessionEntry>> mSessions;
@@ -332,6 +334,7 @@ struct JsRuntimeState {
         v8::Global<v8::Object>               scopedEvents;
         v8::Global<v8::Object>               scopedBridge;
         v8::Global<v8::Object>               scopedCommands;
+        v8::Global<v8::Object>               scopedJsHook;
     };
     std::unique_ptr<EsmLoader>                                          mEsmLoader;
     JsPluginRecord*                                                     mLoadingRecord{};
@@ -340,7 +343,7 @@ struct JsRuntimeState {
     std::unordered_map<std::string, std::uint64_t>                      mReloadEpochs;
     std::vector<std::string>                                            mActiveOwnerStack;
 
-    [[nodiscard]] auto                        allocatePluginBinding(JsPluginRecord* record) -> std::shared_ptr<PluginBinding>;
+    [[nodiscard]] auto allocatePluginBinding(JsPluginRecord* record) -> std::shared_ptr<PluginBinding>;
     std::vector<std::weak_ptr<PluginBinding>> mBindings;
 
     std::mutex                                                                     mManagedExternalsMutex;

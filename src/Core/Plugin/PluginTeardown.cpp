@@ -1,4 +1,5 @@
 #include <CloverNT/Core/Plugin/PluginRuntimeInternal.hpp>
+#include <CloverNT/Core/Subsystems/JsHookRuntime.hpp>
 
 namespace CloverNT::Core::Plugin {
 
@@ -141,6 +142,9 @@ auto PluginRuntime::teardownUnit(std::shared_ptr<ApiPlugin::Plugin> const& unit,
             cleanupOk = false;
         }
     }
+    if (auto* const jsHookRt = Subsystems::JsHookRuntime::Current(); jsHookRt != nullptr) {
+        jsHookRt->clearPluginResources(ownerStr);
+    }
     if (auto clearedCommands = Command::CommandRegistry::clearPlugin(ownerStr); !clearedCommands) {
         AppendError(errors, ownerStr + " failed to clear plugin commands: " + clearedCommands.error().message);
         cleanupOk = false;
@@ -282,6 +286,9 @@ auto PluginRuntime::unloadPlugin(const std::string_view name) -> Expected<void> 
             return Unexpected(result.error());
         }
         std::vector<std::string> errors;
+        if (auto* const jsHookRt = Subsystems::JsHookRuntime::Current(); jsHookRt != nullptr) {
+            jsHookRt->clearPluginResources(pluginName);
+        }
         if (auto clearedCommands = Command::CommandRegistry::clearPlugin(pluginName); !clearedCommands) {
             AppendError(errors, pluginName + " failed to clear plugin commands: " + clearedCommands.error().message);
         }

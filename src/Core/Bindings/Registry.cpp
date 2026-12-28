@@ -3,6 +3,7 @@
 #include <CloverNT/Core/Bindings/BridgeBinding.hpp>
 #include <CloverNT/Core/Bindings/CommandBinding.hpp>
 #include <CloverNT/Core/Bindings/EventBinding.hpp>
+#include <CloverNT/Core/Bindings/JsHookBinding.hpp>
 #include <CloverNT/Core/Bindings/Nt/SystemBinding.hpp>
 #include <CloverNT/Core/Bindings/PacketBinding.hpp>
 #include <CloverNT/Core/Bindings/Registry.hpp>
@@ -39,6 +40,7 @@ namespace {
         Utils::StringMap<std::unique_ptr<EventsApi>>         events;
         Utils::StringMap<std::unique_ptr<BridgeApi>>         bridges;
         Utils::StringMap<std::unique_ptr<CommandsApi>>       commands;
+        Utils::StringMap<std::unique_ptr<JsHookApi>>         jsHooks;
         Utils::StringMap<std::unique_ptr<BridgePeerApi>>     bridgePeers;
         Utils::StringMap<std::unique_ptr<PluginStorageApi>>  storages;
         Utils::StringMap<std::unique_ptr<PluginStorageApi>>  customStorages;
@@ -142,6 +144,8 @@ void EnsureAlkaClasses(v8::Isolate* isolate) {
                         BridgeApi,
                         JsCommandOutput,
                         CommandsApi,
+                        JsHookHandleApi,
+                        JsHookApi,
                         PacketApi,
                         StorageCollectionApi,
                         SqliteDatabaseApi,
@@ -199,6 +203,13 @@ auto MintCommands(const v8::Local<v8::Context> context, JsHost::JsRuntimeState& 
         -> v8::Local<v8::Value> {
     return MintKeyed(&StateBindings::commands, context, state, ownerName, [&] {
         return std::make_unique<CommandsApi>(&state, ownerName);
+    });
+}
+
+auto MintJsHook(const v8::Local<v8::Context> context, JsHost::JsRuntimeState& state, const std::string& ownerName)
+        -> v8::Local<v8::Value> {
+    return MintKeyed(&StateBindings::jsHooks, context, state, ownerName, [&] {
+        return std::make_unique<JsHookApi>(&state, ownerName);
     });
 }
 
@@ -423,6 +434,7 @@ void EvictPluginBindings(JsHost::JsRuntimeState& state, v8::Isolate*, const std:
     std::vector<std::unique_ptr<EventsApi>>         doomedEvents;
     std::vector<std::unique_ptr<BridgeApi>>         doomedBridges;
     std::vector<std::unique_ptr<CommandsApi>>       doomedCommands;
+    std::vector<std::unique_ptr<JsHookApi>>         doomedJsHooks;
     std::vector<std::unique_ptr<BridgePeerApi>>     doomedPeers;
     {
         auto& [mutex, instances] = Registry();
@@ -486,6 +498,14 @@ void EvictPluginBindings(JsHost::JsRuntimeState& state, v8::Isolate*, const std:
             if (OwnerKeyMatchesLogicalPlugin(it->first, logicalPlugin)) {
                 doomedCommands.push_back(std::move(it->second));
                 it = sb.commands.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        for (auto it = sb.jsHooks.begin(); it != sb.jsHooks.end();) {
+            if (OwnerKeyMatchesLogicalPlugin(it->first, logicalPlugin)) {
+                doomedJsHooks.push_back(std::move(it->second));
+                it = sb.jsHooks.erase(it);
             } else {
                 ++it;
             }

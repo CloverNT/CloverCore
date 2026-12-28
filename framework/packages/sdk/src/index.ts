@@ -55,6 +55,12 @@ export type {
     GuildSelfProfile,
     GuildSummaryInfo,
     HostEnvironment,
+    JsHook,
+    JsHookFunctionInfo,
+    JsHookHandle,
+    JsHookInspectReport,
+    JsHookOptions,
+    JsHookStatus,
     LoginStateInfo,
     MarketFaceDetail,
     MediaResourceInfo,
@@ -180,6 +186,17 @@ export type {
     StringArgDef,
     ValueFlagOptions,
 } from "./commands";
+export { ir } from "./jshook";
+export type {
+    CloverJsHook,
+    JsHookBatchInlineSpec,
+    JsHookIrKind,
+    JsHookIrPatternStep,
+    JsHookMatchPolicy,
+    JsHookPatchOp,
+    JsHookTarget,
+    JsHookTargetQuery,
+} from "./jshook";
 export { EventPriority } from "./events";
 export type {
     CancellableEventContext,

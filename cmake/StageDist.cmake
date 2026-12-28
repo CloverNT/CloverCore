@@ -7,11 +7,20 @@ set(CLOVERCORE_DIST "${PROJECT_BINARY_DIR}/dist/CloverCore")
 
 configure_file("${PROJECT_SOURCE_DIR}/clover.json.in" "${CLOVERCORE_DIST}/clover.json" @ONLY)
 
+set(_clover_stage_renderer_args "")
+if (TARGET CloverRenderer)
+    list(APPEND _clover_stage_renderer_args
+            "-DCLOVERRENDERER_BIN=$<TARGET_FILE:CloverRenderer>"
+            "-DCLOVERRENDERER_MAIN=CloverRenderer${CMAKE_SHARED_LIBRARY_SUFFIX}")
+    add_dependencies(CloverCore CloverRenderer)
+endif ()
+
 add_custom_command(TARGET CloverCore POST_BUILD
         COMMAND ${CMAKE_COMMAND}
         "-DCLOVER_RUNTIME_MODE=${CLOVER_RUNTIME_MODE}"
         "-DCLOVERCORE_BIN=$<TARGET_FILE:CloverCore>"
         "-DCLOVERCORE_MAIN=${CLOVERCORE_MAIN}"
+        ${_clover_stage_renderer_args}
         "-DCLOVERCORE_DIST=${CLOVERCORE_DIST}"
         "-DFRAMEWORK_DIST_DIR=${PROJECT_SOURCE_DIR}/framework/dist/framework"
         "-DSDK_DIST_DIR=${PROJECT_SOURCE_DIR}/framework/dist/sdk"

@@ -5,6 +5,7 @@
 #include <CloverNT/API/Logger.hpp>
 #include <CloverNT/API/Plugin/PluginManager.hpp>
 #include <CloverNT/API/Reflect/Reflect.hpp>
+#include <CloverNT/Core/Bridge/NativeBridgeIpc.hpp>
 #include <CloverNT/Core/Plugin/PluginOwner.hpp>
 #include <CloverNT/Core/Subsystems/BridgeRuntime.hpp>
 #include <CloverNT/Core/Subsystems/EventRuntime.hpp>
@@ -838,6 +839,165 @@ void TestStreamHubCloseAndOverwriteSubCleanup() {
     }
 }
 
+void TestNativeBridgeIpcFastPath() {
+    auto bridgeRt = Core::Subsystems::SubsystemManager::getInstance().getSubsystem<Core::Subsystems::BridgeRuntime>();
+    CHECK(bridgeRt != nullptr);
+
+    const Reflect::ScopedOwnerPlugin owner{"NativeFastPlugin"};
+
+    auto hAdd = Bridge::Bridge::handle(
+            "addPair",
+            [](const std::int32_t a, const std::int32_t b, const std::string& label) -> std::string {
+                return label + "=" + std::to_string(a + b);
+            },
+            Bridge::HandleOptions{.visibility = Bridge::Visibility::Public, .exposure = Bridge::Exposure::Renderer});
+    CHECK(hAdd.has_value());
+
+    auto hWire = Bridge::Bridge::handle(
+            "echoSample",
+            [](const WireCrossLangSample& in) -> WireCrossLangSample {
+                WireCrossLangSample out = in;
+                out.seq += 100u;
+                out.tag = "NATIVE:" + in.tag;
+                return out;
+            },
+            Bridge::HandleOptions{
+                    .visibility = Bridge::Visibility::Public,
+                    .exposure   = Bridge::Exposure::Renderer,
+            });
+    CHECK(hWire.has_value());
+
+    auto mainOnlyStream = Bridge::Bridge::createStream<int>(
+            "secretStream",
+            Bridge::StreamOptions{.visibility = Bridge::Visibility::Public, .exposure = Bridge::Exposure::MainOnly});
+    CHECK(mainOnlyStream.has_value());
+
+    auto pubStream = Bridge::Bridge::createStream<TelemetryFrame>(
+            "telemetry",
+            Bridge::StreamOptions{.visibility = Bridge::Visibility::Public, .exposure = Bridge::Exposure::Renderer});
+    CHECK(pubStream.has_value());
+
+    const std::string ep = Core::BridgeIpc::DefaultEndpointForPid(Core::BridgeIpc::CurrentProcessId()) + "_unit_test";
+    CHECK(bridgeRt->startNativeIpcServer(ep).has_value());
+    CHECK(bridgeRt->isNativeIpcServerRunning());
+
+    auto serverShm = bridgeRt->openCrossProcessSharedMemory("NativeFastPlugin", "frameBuf", 4096, /*create=*/true);
+    CHECK(serverShm.has_value());
+    constexpr const char kGreeting[] = "ZERO_COPY_OS_SHM_OK";
+    std::memcpy((*serverShm)->data(), kGreeting, sizeof(kGreeting));
+
+    Core::BridgeIpc::NativeBridgeClient client;
+    CHECK(client.connect(ep, 2000).has_value());
+    CHECK(client.isConnected());
+    auto pingPid = client.ping();
+    CHECK(pingPid.has_value() && *pingPid == Core::BridgeIpc::CurrentProcessId());
+
+    {
+        std::vector<Reflect::BridgeValue> args;
+        args.emplace_back(std::int64_t{19});
+        args.emplace_back(std::int64_t{23});
+        args.emplace_back(std::string{"sum"});
+        auto res = client.callValueSync("NativeFastPlugin", "addPair", args);
+        CHECK(res.has_value());
+        CHECK(std::get<std::string>(res->data) == "sum=42");
+    }
+
+    {
+        const WireCrossLangSample req{.seq = 7u, .tag = "fast", .note = "pipe", .weights = {1.5f, 2.5f}};
+        auto                      reqBuf = Reflect::EncodeWireArgs(req);
+        CHECK(reqBuf.has_value());
+        const auto  sp = reqBuf->span();
+        std::vector reqBytes(reinterpret_cast<const std::uint8_t*>(sp.data()),
+                             reinterpret_cast<const std::uint8_t*>(sp.data()) + sp.size());
+
+        auto respBytes = client.callWireSync("NativeFastPlugin", "echoSample", reqBytes);
+        CHECK(respBytes.has_value());
+        auto decoded = Reflect::DecodeWire<WireCrossLangSample>(
+                std::span(reinterpret_cast<const std::byte*>(respBytes->data()), respBytes->size()));
+        CHECK(decoded.has_value());
+        CHECK(decoded->seq == 107u);
+        CHECK(decoded->tag == "NATIVE:fast");
+        CHECK(decoded->note.has_value() && *decoded->note == "pipe");
+
+        constexpr int kInFlight = 200;
+        std::atomic   okCount{0};
+        std::latch    doneLatch{kInFlight};
+        const auto    t0 = std::chrono::steady_clock::now();
+        for (int i = 0; i < kInFlight; ++i) {
+            client.callWireAsync(
+                    "NativeFastPlugin", "echoSample", reqBytes, [&](Expected<std::vector<std::uint8_t>> r) {
+                        if (r.has_value() && !r->empty()) {
+                            okCount.fetch_add(1, std::memory_order_relaxed);
+                        }
+                        doneLatch.count_down();
+                    });
+        }
+        doneLatch.wait();
+        const auto us =
+                std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
+        CHECK(okCount.load() == kInFlight);
+        std::cout << "[INFO] NativeBridgeIpc: " << kInFlight << " pipelined CloverWire RPCs completed in " << us
+                  << " us (" << (us / static_cast<double>(kInFlight)) << " us/call)\n";
+    }
+
+    {
+        auto denied =
+                client.subscribeStream("NativeFastPlugin", "secretStream", [](std::vector<Reflect::BridgeValue>) {});
+        CHECK(!denied.has_value());
+
+        std::mutex              m;
+        std::condition_variable cv;
+        std::vector<int>        receivedSeqs;
+        auto                    subId =
+                client.subscribeStream("NativeFastPlugin", "telemetry", [&](std::vector<Reflect::BridgeValue> batch) {
+                    std::lock_guard lock(m);
+                    for (const auto& item: batch) {
+                        if (const auto* seqField = item.findField("seq")) {
+                            if (const auto* u = std::get_if<std::uint64_t>(&seqField->data)) {
+                                receivedSeqs.push_back(static_cast<int>(*u));
+                            } else if (const auto* s = std::get_if<std::int64_t>(&seqField->data)) {
+                                receivedSeqs.push_back(static_cast<int>(*s));
+                            }
+                        }
+                    }
+                    cv.notify_all();
+                });
+        CHECK(subId.has_value());
+
+        for (std::uint64_t s = 1; s <= 5; ++s) {
+            CHECK(pubStream->push(TelemetryFrame{.seq = s, .cpu = 0.25 * static_cast<double>(s), .unit = "core"})
+                          .has_value());
+        }
+        {
+            std::unique_lock lock(m);
+            CHECK(cv.wait_for(lock, std::chrono::seconds(2), [&] { return receivedSeqs.size() == 5; }));
+        }
+        CHECK(receivedSeqs == (std::vector{1, 2, 3, 4, 5}));
+        CHECK(client.unsubscribeStream(*subId));
+    }
+
+    {
+        auto clientShm = client.openSharedMemory("NativeFastPlugin", "frameBuf", 4096, /*create=*/false);
+        CHECK(clientShm.has_value());
+        CHECK(std::string_view(reinterpret_cast<const char*>((*clientShm)->data())) == kGreeting);
+
+        constexpr const char kReply[] = "MUTATED_IN_RENDERER";
+        std::memcpy((*clientShm)->data(), kReply, sizeof(kReply));
+        CHECK(std::string_view(reinterpret_cast<const char*>((*serverShm)->data())) == kReply);
+    }
+
+    const auto st = client.stats();
+    CHECK(st.connected);
+    CHECK(st.callsCompleted >= 1);
+    CHECK(st.wireCallsCompleted >= 201);
+    CHECK(st.streamBatchesReceived >= 1);
+    CHECK(st.shmSegmentsMapped >= 1);
+
+    client.disconnect();
+    bridgeRt->stopNativeIpcServer();
+    CHECK(Bridge::Bridge::clearPlugin("NativeFastPlugin").has_value());
+}
+
 } // namespace
 
 int main() {
@@ -850,7 +1010,7 @@ int main() {
                 (void) m.destroy();
             }
         }
-    } guard{mgr};
+    } guard{.m = mgr};
 
     return Test::RunSuite("CloverBridgeTests", [&] {
         const auto init = mgr.initialize();
@@ -872,6 +1032,7 @@ int main() {
         TestBoundedStreamsCoalescingAndSharedMemory();
         TestJsThreadPolicySchemaSafetyAndRingWrapAround();
         TestStreamHubCloseAndOverwriteSubCleanup();
+        TestNativeBridgeIpcFastPath();
 
         guard.active = false;
         CHECK(mgr.destroy().has_value());

@@ -1,0 +1,2315 @@
+#include <CloverNT/Core/JsHook/V8AbiProbe.hpp>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <bit>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <format>
+#include <limits>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <vector>
+
+#if defined(CloverNT_SYSTEM_WINDOWS)
+    #ifndef WIN32_LEAN_AND_MEAN
+        #define WIN32_LEAN_AND_MEAN
+    #endif
+    #ifndef NOMINMAX
+        #define NOMINMAX
+    #endif
+    #include <Windows.h>
+#elif defined(CloverNT_SYSTEM_LINUX)
+    #include <fstream>
+#elif defined(CloverNT_SYSTEM_MACOS)
+    #include <mach/mach.h>
+    #include <mach/mach_vm.h>
+#endif
+
+namespace CloverNT::Core::JsHook {
+
+namespace {
+
+    using Addr = v8::internal::Address;
+    using I    = v8::internal::Internals;
+
+    [[nodiscard]] auto MakeJsHookError(std::string message, CommonErrorCode code = CommonErrorCode::OperationFailed)
+            -> Error {
+        return Error{
+                .category = ErrorCategory::System,
+                .code     = static_cast<std::int32_t>(code),
+                .message  = std::move(message),
+        };
+    }
+
+    [[nodiscard]] bool IsPlausibleUserPointer(const Addr addr) noexcept {
+        if (addr < 0x10000ULL) {
+            return false;
+        }
+#if defined(CloverNT_SYSTEM_WINDOWS) && (defined(CloverNT_ARCH_X64) || defined(CloverNT_ARCH_ARM64))
+        if (addr >= 0x0000800000000000ULL) {
+            return false;
+        }
+#elif defined(CloverNT_ARCH_X64) || defined(CloverNT_ARCH_ARM64)
+        if (addr >= 0x0001000000000000ULL) {
+            return false;
+        }
+#endif
+        return true;
+    }
+
+    [[nodiscard]] bool IsPlausibleHeapObject(const Addr addr) noexcept {
+        return (addr & 3u) == 1u && IsPlausibleUserPointer(addr - v8::internal::kHeapObjectTag);
+    }
+
+    class ProbeMem {
+    public:
+        ProbeMem() {
+#if defined(CloverNT_SYSTEM_LINUX)
+            refreshLinuxMaps();
+#endif
+        }
+
+        [[nodiscard]] bool isReadable(const std::uintptr_t addr, const std::size_t bytes) noexcept {
+            if (bytes == 0 || !IsPlausibleUserPointer(addr) ||
+                addr > std::numeric_limits<std::uintptr_t>::max() - bytes) {
+                return false;
+            }
+            const std::uintptr_t end = addr + bytes;
+            if (addr >= mCacheStart && end <= mCacheEnd) {
+                return true;
+            }
+#if defined(CloverNT_SYSTEM_WINDOWS)
+            MEMORY_BASIC_INFORMATION mbi{};
+            if (::VirtualQuery(reinterpret_cast<LPCVOID>(addr), &mbi, sizeof(mbi)) == 0 || mbi.State != MEM_COMMIT) {
+                return false;
+            }
+            constexpr DWORD kBad  = PAGE_NOACCESS | PAGE_GUARD;
+            constexpr DWORD kRead = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ |
+                                    PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+            if ((mbi.Protect & kBad) != 0 || (mbi.Protect & kRead) == 0) {
+                return false;
+            }
+            const auto rStart = reinterpret_cast<std::uintptr_t>(mbi.BaseAddress);
+            const auto rEnd   = rStart + mbi.RegionSize;
+            if (end > rEnd) {
+                return isReadable(rEnd, end - rEnd);
+            }
+            mCacheStart = rStart;
+            mCacheEnd   = rEnd;
+            return true;
+#elif defined(CloverNT_SYSTEM_MACOS)
+            mach_vm_address_t              regionAddr = addr;
+            mach_vm_size_t                 regionSize = 0;
+            vm_region_basic_info_data_64_t info{};
+            mach_msg_type_number_t         infoCount  = VM_REGION_BASIC_INFO_COUNT_64;
+            mach_port_t                    objectName = MACH_PORT_NULL;
+            if (::mach_vm_region(::mach_task_self(),
+                                 &regionAddr,
+                                 &regionSize,
+                                 VM_REGION_BASIC_INFO_64,
+                                 reinterpret_cast<vm_region_info_t>(&info),
+                                 &infoCount,
+                                 &objectName) != KERN_SUCCESS) {
+                return false;
+            }
+            if (addr < regionAddr || (info.protection & VM_PROT_READ) == 0) {
+                return false;
+            }
+            const auto rEnd = static_cast<std::uintptr_t>(regionAddr + regionSize);
+            if (end > rEnd) {
+                return isReadable(rEnd, end - rEnd);
+            }
+            mCacheStart = static_cast<std::uintptr_t>(regionAddr);
+            mCacheEnd   = rEnd;
+            return true;
+#elif defined(CloverNT_SYSTEM_LINUX)
+            auto checkCached = [&]() -> bool {
+                auto it = std::ranges::upper_bound(mLinuxRanges, addr, {}, &Range::start);
+                if (it == mLinuxRanges.begin()) {
+                    return false;
+                }
+                --it;
+                if (addr >= it->start && end <= it->end) {
+                    mCacheStart = it->start;
+                    mCacheEnd   = it->end;
+                    return true;
+                }
+                return false;
+            };
+            if (checkCached()) {
+                return true;
+            }
+            refreshLinuxMaps();
+            return checkCached();
+#else
+            return true;
+#endif
+        }
+
+        template <typename T>
+        [[nodiscard]] bool readRawAddr(const std::uintptr_t addr, T& out) noexcept {
+            if (!isReadable(addr, sizeof(T))) {
+                return false;
+            }
+            std::memcpy(&out, reinterpret_cast<const void*>(addr), sizeof(T));
+            return true;
+        }
+
+        template <typename T>
+        [[nodiscard]] bool readObj(const Addr heapObj, const std::int32_t offset, T& out) noexcept {
+            if (!IsPlausibleHeapObject(heapObj) || offset < 0) {
+                return false;
+            }
+            return readRawAddr(heapObj - v8::internal::kHeapObjectTag + static_cast<std::ptrdiff_t>(offset), out);
+        }
+
+        [[nodiscard]] bool
+        readTaggedMain(const V8AbiLayout& abi, const Addr heapObj, const std::int32_t offset, Addr& out) noexcept {
+            if (abi.pointerCompression) {
+                std::uint32_t raw = 0;
+                if (!readObj(heapObj, offset, raw)) {
+                    return false;
+                }
+                out = (raw & 1u) == 0u || raw == V8AbiLayout::kClearedWeakHeapObjectLower32
+                              ? static_cast<Addr>(raw)
+                              : abi.mainCageBase + static_cast<Addr>(raw);
+                return true;
+            }
+            return readObj(heapObj, offset, out);
+        }
+
+        [[nodiscard]] bool
+        readTaggedTrusted(const V8AbiLayout& abi, const Addr heapObj, const std::int32_t offset, Addr& out) noexcept {
+            if (abi.pointerCompression) {
+                std::uint32_t raw = 0;
+                if (!readObj(heapObj, offset, raw)) {
+                    return false;
+                }
+                if ((raw & 1u) == 0u || raw == V8AbiLayout::kClearedWeakHeapObjectLower32) {
+                    out = raw;
+                    return true;
+                }
+                const auto base =
+                        abi.sandboxEnabled && abi.trustedCageBase != 0 ? abi.trustedCageBase : abi.mainCageBase;
+                out = base + static_cast<Addr>(raw);
+                return true;
+            }
+            return readObj(heapObj, offset, out);
+        }
+
+        [[nodiscard]] auto readMap(const V8AbiLayout& abi, const Addr heapObj) noexcept -> Addr {
+            if (!IsPlausibleHeapObject(heapObj)) {
+                return 0;
+            }
+            Addr map = 0;
+            if (abi.pointerCompression) {
+                std::uint32_t rawMap = 0;
+                if (!readObj(heapObj, I::kHeapObjectMapOffset, rawMap) || (rawMap & 3u) != 1u) {
+                    return 0;
+                }
+                map = abi.mainCageBase + static_cast<Addr>(rawMap);
+            } else {
+                if (!readObj(heapObj, I::kHeapObjectMapOffset, map)) {
+                    return 0;
+                }
+            }
+            return IsPlausibleHeapObject(map) ? map : 0;
+        }
+
+        [[nodiscard]] auto readInstanceType(const V8AbiLayout& abi, const Addr heapObj) noexcept -> std::uint16_t {
+            const Addr map = readMap(abi, heapObj);
+            if (map == 0) {
+                return V8AbiLayout::kInvalidInstanceType;
+            }
+            if (abi.instanceTypeMap != V8AbiLayout::kInvalidInstanceType) {
+                const Addr    m2     = readMap(abi, map);
+                std::uint16_t m2Type = V8AbiLayout::kInvalidInstanceType;
+                if (m2 == 0 || readMap(abi, m2) != m2 || !readObj(m2, I::kMapInstanceTypeOffset, m2Type) ||
+                    m2Type != abi.instanceTypeMap) {
+                    return V8AbiLayout::kInvalidInstanceType;
+                }
+            }
+            std::uint16_t itype = V8AbiLayout::kInvalidInstanceType;
+            return readObj(map, I::kMapInstanceTypeOffset, itype) ? itype : V8AbiLayout::kInvalidInstanceType;
+        }
+
+        [[nodiscard]] auto resolveTrustedHandle(const V8AbiLayout& abi, const std::uint32_t handle) noexcept -> Addr {
+            if (!abi.sandboxEnabled || abi.trustedPointerTableBase == nullptr || handle == 0 ||
+                (handle & v8::internal::kCodePointerHandleMarker) != 0) {
+                return 0;
+            }
+            const std::uint32_t index = handle >> v8::internal::kTrustedPointerHandleShift;
+            std::uint64_t       raw   = 0;
+            if (!readRawAddr(reinterpret_cast<std::uintptr_t>(abi.trustedPointerTableBase) +
+                                     static_cast<std::uintptr_t>(index) * sizeof(std::uint64_t),
+                             raw) ||
+                raw == 0) {
+                return 0;
+            }
+            if (abi.pointerCompression && abi.trustedCageBase != 0) {
+                const auto low32 = static_cast<std::uint32_t>(raw);
+                return (low32 & 1u) != 0u ? abi.trustedCageBase + static_cast<Addr>(low32) : 0;
+            }
+            const Addr ptr = raw & 0x0000FFFFFFFFFFFFULL;
+            return IsPlausibleHeapObject(ptr) ? ptr : 0;
+        }
+
+        [[nodiscard]] auto resolveCodeHandle(const V8AbiLayout& abi, const std::uint32_t handle) noexcept -> Addr {
+            if (!abi.sandboxEnabled || abi.codePointerTableBase == 0 || handle == 0 ||
+                (handle & v8::internal::kCodePointerHandleMarker) == 0) {
+                return 0;
+            }
+            const std::uint32_t index = handle >> v8::internal::kCodePointerHandleShift;
+            const auto    entryAddr   = abi.codePointerTableBase +
+                                        static_cast<std::uintptr_t>(index) * v8::internal::kCodePointerTableEntrySize;
+            std::uint64_t raw         = 0;
+            if (!readRawAddr(entryAddr + v8::internal::kCodePointerTableEntryCodeObjectOffset, raw) || raw == 0 ||
+                (raw & 2ULL) != 0) {
+                return 0;
+            }
+            const Addr ptr = (raw & 0x0000FFFFFFFFFFFFULL) | v8::internal::kHeapObjectTag;
+            return IsPlausibleHeapObject(ptr) ? ptr : 0;
+        }
+
+        [[nodiscard]] bool isString(const V8AbiLayout& abi, const Addr candidate) noexcept {
+            const auto itype = readInstanceType(abi, candidate);
+            return itype != V8AbiLayout::kInvalidInstanceType &&
+                   itype < static_cast<std::uint16_t>(I::kFirstNonstringType);
+        }
+
+    private:
+        std::uintptr_t mCacheStart{0};
+        std::uintptr_t mCacheEnd{0};
+#if defined(CloverNT_SYSTEM_LINUX)
+        struct Range {
+            std::uintptr_t start;
+            std::uintptr_t end;
+        };
+        std::vector<Range> mLinuxRanges;
+
+        void refreshLinuxMaps() {
+            mLinuxRanges.clear();
+            std::ifstream f("/proc/self/maps");
+            std::string   line;
+            while (std::getline(f, line)) {
+                const auto dash  = line.find('-');
+                const auto space = line.find(' ');
+                if (dash == std::string::npos || space == std::string::npos || space + 1 >= line.size() ||
+                    line[space + 1] != 'r') {
+                    continue;
+                }
+                const auto s = std::strtoull(line.c_str(), nullptr, 16);
+                const auto e = std::strtoull(line.c_str() + dash + 1, nullptr, 16);
+                if (e > s) {
+                    mLinuxRanges.push_back(Range{static_cast<std::uintptr_t>(s), static_cast<std::uintptr_t>(e)});
+                }
+            }
+        }
+#endif
+    };
+
+    [[nodiscard]] auto CompileScriptWithMeta(v8::Isolate*                 isolate,
+                                             const v8::Local<v8::Context> context,
+                                             const std::string_view       sourceUtf8,
+                                             const std::string_view       resourceName,
+                                             int&                         outScriptId) -> v8::MaybeLocal<v8::Value> {
+        v8::Local<v8::String> src;
+        if (!v8::String::NewFromUtf8(
+                     isolate, sourceUtf8.data(), v8::NewStringType::kNormal, static_cast<int>(sourceUtf8.size()))
+                     .ToLocal(&src)) {
+            return {};
+        }
+        v8::Local<v8::String> name;
+        if (!v8::String::NewFromUtf8(
+                     isolate, resourceName.data(), v8::NewStringType::kNormal, static_cast<int>(resourceName.size()))
+                     .ToLocal(&name)) {
+            return {};
+        }
+        const v8::ScriptOrigin     origin(name);
+        v8::ScriptCompiler::Source compilerSource(src, origin);
+        v8::Local<v8::Script>      script;
+        if (!v8::ScriptCompiler::Compile(context, &compilerSource).ToLocal(&script)) {
+            return {};
+        }
+        outScriptId = script->GetUnboundScript()->GetId();
+        return script->Run(context);
+    }
+
+    [[nodiscard]] auto GetObjProp(v8::Isolate*                 isolate,
+                                  const v8::Local<v8::Context> context,
+                                  const v8::Local<v8::Object>  obj,
+                                  const std::string_view       key) -> v8::Local<v8::Value> {
+        v8::Local<v8::String> k;
+        if (!v8::String::NewFromUtf8(isolate, key.data(), v8::NewStringType::kNormal, static_cast<int>(key.size()))
+                     .ToLocal(&k)) {
+            return {};
+        }
+        v8::Local<v8::Value> val;
+        if (!obj->Get(context, k).ToLocal(&val)) {
+            return {};
+        }
+        return val;
+    }
+
+    [[nodiscard]] auto ReadV8StringUtf8(v8::Isolate* isolate, const v8::Local<v8::String> str) -> std::string {
+        if (str.IsEmpty()) {
+            return {};
+        }
+#if defined(V8_MAJOR_VERSION) && (V8_MAJOR_VERSION > 13 || (V8_MAJOR_VERSION == 13 && V8_MINOR_VERSION >= 3))
+        const std::size_t utf8Len = str->Utf8LengthV2(isolate);
+        std::string       out(utf8Len, '\0');
+        if (utf8Len > 0) {
+            str->WriteUtf8V2(isolate, out.data(), utf8Len, v8::String::WriteFlags::kReplaceInvalidUtf8);
+        }
+        return out;
+#else
+        const int   utf8Len = str->Utf8Length(isolate);
+        std::string out(utf8Len > 0 ? static_cast<std::size_t>(utf8Len) : 0, '\0');
+        if (utf8Len > 0) {
+            str->WriteUtf8(isolate, out.data(), utf8Len, nullptr, v8::String::NO_NULL_TERMINATION);
+        }
+        return out;
+#endif
+    }
+
+    [[nodiscard]] bool SafeCheckHeapObjectStringMatches(ProbeMem&              mem,
+                                                        v8::Isolate*           isolate,
+                                                        const V8AbiLayout&     abi,
+                                                        const Addr             candidate,
+                                                        const std::string_view expected) noexcept {
+        if (!mem.isString(abi, candidate)) {
+            return false;
+        }
+        const auto s = abi.tryReadString(isolate, candidate);
+        return s && *s == expected;
+    }
+
+    struct ArrayMatchInfo {
+        bool         matched{false};
+        bool         lengthIsSmi{true};
+        std::int32_t lengthOffset{v8::internal::kApiTaggedSize};
+        std::int32_t elementsOffset{I::kFixedArrayHeaderSize};
+        std::int32_t length{0};
+    };
+
+    [[nodiscard]] auto ProbeArrayForMagicStrings(ProbeMem&              mem,
+                                                 v8::Isolate*           isolate,
+                                                 const V8AbiLayout&     abi,
+                                                 const Addr             arr,
+                                                 const std::string_view s1,
+                                                 const std::string_view s2) -> ArrayMatchInfo {
+        ArrayMatchInfo out{};
+        if (!IsPlausibleHeapObject(arr)) {
+            return out;
+        }
+        const auto tagged = static_cast<std::int32_t>(abi.taggedSize);
+        struct CandLayout {
+            std::int32_t lenOff;
+            std::int32_t elemOff;
+            bool         isSmi;
+        };
+        const std::array<CandLayout, 2> layouts = {{
+                {.lenOff = tagged, .elemOff = 2 * tagged, .isSmi = true},
+                {.lenOff = tagged, .elemOff = 2 * tagged, .isSmi = false},
+        }};
+        for (const auto& [lenOff, elemOff, isSmi]: layouts) {
+            std::int32_t len = 0;
+            if (isSmi) {
+                Addr raw = 0;
+                if (!mem.readTaggedMain(abi, arr, lenOff, raw) || !V8AbiLayout::isSmi(raw)) {
+                    continue;
+                }
+                len = V8AbiLayout::smiToInt(raw);
+            } else {
+                if (!mem.readObj(arr, lenOff, len)) {
+                    continue;
+                }
+            }
+            if (len < 2 || len > 128) {
+                continue;
+            }
+            bool found1 = false;
+            bool found2 = false;
+            for (std::int32_t i = 0; i < len; ++i) {
+                Addr elem = 0;
+                if (!mem.readTaggedMain(abi, arr, elemOff + i * tagged, elem)) {
+                    break;
+                }
+                if (!found1 && SafeCheckHeapObjectStringMatches(mem, isolate, abi, elem, s1)) {
+                    found1 = true;
+                }
+                if (!found2 && SafeCheckHeapObjectStringMatches(mem, isolate, abi, elem, s2)) {
+                    found2 = true;
+                }
+                if (found1 && found2) {
+                    out.matched        = true;
+                    out.lengthIsSmi    = isSmi;
+                    out.lengthOffset   = lenOff;
+                    out.elementsOffset = elemOff;
+                    out.length         = len;
+                    return out;
+                }
+            }
+        }
+        return out;
+    }
+
+    template <typename InternalsT = I>
+    [[nodiscard]] auto ProbeJsDispatchTableBase(v8::Isolate* isolate) noexcept -> std::uintptr_t {
+        const auto isoAddr = reinterpret_cast<std::uintptr_t>(isolate);
+        if constexpr (requires { InternalsT::kIsolateJSDispatchTableOffset; }) {
+
+            std::uintptr_t base = 0;
+            std::memcpy(&base,
+                        reinterpret_cast<const void*>(isoAddr + InternalsT::kIsolateJSDispatchTableOffset),
+                        sizeof(base));
+            return base;
+        } else if constexpr (requires { InternalsT::kJSDispatchTableOffset; }) {
+
+            std::uintptr_t tableOrBase = 0;
+            std::memcpy(&tableOrBase,
+                        reinterpret_cast<const void*>(isoAddr + InternalsT::kJSDispatchTableOffset),
+                        sizeof(tableOrBase));
+            return tableOrBase;
+        } else {
+            return 0;
+        }
+    }
+
+} // namespace
+
+auto V8AbiLayout::wrapAddress(v8::Isolate* isolate, const v8::internal::Address addr) noexcept -> v8::Local<v8::Value> {
+    if (isolate == nullptr || addr == 0) {
+        return {};
+    }
+#ifdef V8_ENABLE_DIRECT_HANDLE
+    return std::bit_cast<v8::Local<v8::Value>>(addr);
+#else
+
+    v8::Local<v8::Value> local = v8::Local<v8::Value>::New(isolate, v8::Undefined(isolate));
+    auto*                slot  = std::bit_cast<v8::internal::Address*>(local);
+    if (slot == nullptr) {
+        return {};
+    }
+
+    if (slot == I::GetRootSlot(isolate, I::kUndefinedValueRootIndex)) {
+
+        local = v8::Local<v8::Value>::New(isolate, v8::Integer::New(isolate, 0));
+        slot  = std::bit_cast<v8::internal::Address*>(local);
+    }
+    if (slot == nullptr) {
+        return {};
+    }
+    *slot = addr;
+    return local;
+#endif
+}
+
+auto V8AbiLayout::resolveTrustedPointerHandle(const std::uint32_t handle) const noexcept -> Addr {
+    if (!sandboxEnabled || trustedPointerTableBase == nullptr || handle == 0) {
+        return 0;
+    }
+    if ((handle & v8::internal::kCodePointerHandleMarker) != 0) {
+        return 0;
+    }
+    const std::uint32_t index    = handle >> v8::internal::kTrustedPointerHandleShift;
+    auto*               entryPtr = reinterpret_cast<std::uint64_t*>(trustedPointerTableBase) + index;
+    const auto          raw      = std::atomic_ref(*entryPtr).load(std::memory_order_acquire);
+    if (raw == 0) {
+        return 0;
+    }
+    if (pointerCompression && trustedCageBase != 0) {
+        const auto low32 = static_cast<std::uint32_t>(raw);
+        if ((low32 & 3u) != 1u || low32 < 0x1000u) {
+            return 0;
+        }
+        return trustedCageBase + static_cast<Addr>(low32);
+    }
+
+    const Addr ptr = raw & 0x0000FFFFFFFFFFFFULL;
+    return isHeapObject(ptr) ? ptr : 0;
+}
+
+auto V8AbiLayout::resolveCodePointerHandle(const std::uint32_t handle) const noexcept -> Addr {
+    if (!sandboxEnabled || codePointerTableBase == 0 || handle == 0 ||
+        (handle & v8::internal::kCodePointerHandleMarker) == 0) {
+        return 0;
+    }
+    const std::uint32_t index = handle >> v8::internal::kCodePointerHandleShift;
+    const auto          entryAddr =
+            codePointerTableBase + static_cast<std::uintptr_t>(index) * v8::internal::kCodePointerTableEntrySize;
+    auto* codeFieldPtr =
+            reinterpret_cast<std::uint64_t*>(entryAddr + v8::internal::kCodePointerTableEntryCodeObjectOffset);
+    const auto raw = std::atomic_ref(*codeFieldPtr).load(std::memory_order_acquire);
+    if (raw == 0 || (raw & 2ULL) != 0) {
+        return 0;
+    }
+    // CodePointerTableEntry::GetCodeObject(): bit 0 is kMarkingBit; OR with kHeapObjectTag (1).
+    const Addr ptr = (raw & 0x0000FFFFFFFFFFFFULL) | v8::internal::kHeapObjectTag;
+    return IsPlausibleHeapObject(ptr) ? ptr : 0;
+}
+
+auto V8AbiLayout::extractBytecodeFromCodeOrData(const Addr dataObj) const noexcept -> Addr {
+    if (!IsPlausibleHeapObject(dataObj)) {
+        return 0;
+    }
+    const auto itype = readInstanceTypeFast(dataObj);
+    if (itype == instanceTypeBytecodeArray) {
+        return dataObj;
+    }
+    if (itype == kInvalidInstanceType ||
+        itype < static_cast<std::uint16_t>(v8::internal::Internals::kFirstNonstringType) ||
+        (instanceTypeSfi != 0 && itype == instanceTypeSfi) ||
+        (instanceTypeScript != 0 && itype == instanceTypeScript) ||
+        (instanceTypeHeapNumber != 0 && itype == instanceTypeHeapNumber)) {
+        return 0;
+    }
+
+    auto unwrapInterpreterData = [&](const Addr cand) noexcept -> Addr {
+        if (!IsPlausibleHeapObject(cand)) {
+            return 0;
+        }
+        if (pointerCompression && bytecodeArrayMapWord != 0 &&
+            readRaw<std::uint32_t>(cand, I::kHeapObjectMapOffset) == bytecodeArrayMapWord) {
+            return cand;
+        }
+        const auto ct = readInstanceTypeFast(cand);
+        if (ct == instanceTypeBytecodeArray) {
+            return cand;
+        }
+        if (ct == kInvalidInstanceType ||
+            ct < static_cast<std::uint16_t>(v8::internal::Internals::kFirstNonstringType)) {
+            return 0;
+        }
+        const auto step     = static_cast<std::int32_t>(taggedSize);
+        const auto startOff = sandboxEnabled ? 2 * step : step;
+        for (std::int32_t off = startOff; off <= 3 * step; off += step) {
+            const Addr inner = sandboxEnabled ? readTaggedTrusted(cand, off) : readTaggedMain(cand, off);
+            if (IsPlausibleHeapObject(inner) && readInstanceTypeFast(inner) == instanceTypeBytecodeArray) {
+                return inner;
+            }
+        }
+        return 0;
+    };
+
+    if (codeBytecodeFieldOffset < 0 || instanceTypeCode == 0 || itype != instanceTypeCode) {
+        return 0;
+    }
+    Addr cand = 0;
+    if (codeBytecodeFieldIsIndirect) {
+        cand = resolveTrustedPointerHandle(readRaw<std::uint32_t>(dataObj, codeBytecodeFieldOffset));
+    } else {
+        cand = sandboxEnabled ? readTaggedTrusted(dataObj, codeBytecodeFieldOffset)
+                              : readTaggedMain(dataObj, codeBytecodeFieldOffset);
+    }
+    return unwrapInterpreterData(cand);
+}
+
+auto V8AbiLayout::readBytecodeSelfTrustedHandle(const Addr bytecodeArray) const noexcept -> std::uint32_t {
+    if (!sandboxEnabled || !sfiTrustedFunctionDataIsIndirect || bytecodeSelfIndirectPointerOffset < 0 ||
+        !IsPlausibleHeapObject(bytecodeArray)) {
+        return 0;
+    }
+    const auto h = readRaw<std::uint32_t>(bytecodeArray, bytecodeSelfIndirectPointerOffset);
+    if (h != 0 && (h & v8::internal::kCodePointerHandleMarker) == 0 &&
+        resolveTrustedPointerHandle(h) == bytecodeArray) {
+        return h;
+    }
+    return 0;
+}
+
+auto V8AbiLayout::readSfiTrustedDataRaw(const Addr sfi) const noexcept -> std::uint64_t {
+    if (!IsPlausibleHeapObject(sfi) || sfiTrustedFunctionDataOffset < 0) {
+        return 0;
+    }
+    if (sfiTrustedFunctionDataIsIndirect || pointerCompression) {
+        return readRaw<std::uint32_t>(sfi, sfiTrustedFunctionDataOffset);
+    }
+    return readRaw<Addr>(sfi, sfiTrustedFunctionDataOffset);
+}
+
+auto V8AbiLayout::readSfiBytecodeTrustedDataRaw(const Addr sfi) const noexcept -> std::uint64_t {
+    const auto raw = readSfiTrustedDataRaw(sfi);
+    if (!sfiTrustedFunctionDataIsIndirect) {
+        if (const Addr bc = readSfiBytecodeArray(sfi); bc != 0) {
+            return pointerCompression ? static_cast<std::uint32_t>(bc) : static_cast<std::uint64_t>(bc);
+        }
+        return raw;
+    }
+    const auto handle = static_cast<std::uint32_t>(raw);
+    if (handle != 0 && (handle & v8::internal::kCodePointerHandleMarker) == 0) {
+        if (const Addr direct = resolveTrustedPointerHandle(handle);
+            IsPlausibleHeapObject(direct) && readInstanceTypeFast(direct) == instanceTypeBytecodeArray) {
+            return handle;
+        }
+    }
+    if (const Addr bc = readSfiBytecodeArray(sfi); bc != 0) {
+        if (const auto selfHandle = readBytecodeSelfTrustedHandle(bc); selfHandle != 0) {
+            return selfHandle;
+        }
+    }
+    return raw;
+}
+
+void V8AbiLayout::writeSfiTrustedDataRaw(const Addr sfi, const std::uint64_t raw) const noexcept {
+    if (!IsPlausibleHeapObject(sfi) || sfiTrustedFunctionDataOffset < 0) {
+        return;
+    }
+    if (sfiTrustedFunctionDataIsIndirect || pointerCompression) {
+        writeRaw<std::uint32_t>(sfi, sfiTrustedFunctionDataOffset, static_cast<std::uint32_t>(raw));
+    } else {
+        writeRaw<Addr>(sfi, sfiTrustedFunctionDataOffset, raw);
+    }
+}
+
+auto V8AbiLayout::readSfiBytecodeArray(const Addr sfi) const noexcept -> Addr {
+    if (!IsPlausibleHeapObject(sfi) || sfiTrustedFunctionDataOffset < 0) {
+        return 0;
+    }
+    if (sfiTrustedFunctionDataIsIndirect) {
+        const auto handle = readRaw<std::uint32_t>(sfi, sfiTrustedFunctionDataOffset);
+        if (handle == 0) {
+            return 0;
+        }
+        if ((handle & v8::internal::kCodePointerHandleMarker) == 0) {
+            const Addr obj = resolveTrustedPointerHandle(handle);
+            if (!IsPlausibleHeapObject(obj)) {
+                return 0;
+            }
+            if (pointerCompression && bytecodeArrayMapWord != 0) {
+                return readRaw<std::uint32_t>(obj, I::kHeapObjectMapOffset) == bytecodeArrayMapWord ? obj : 0;
+            }
+            return readInstanceTypeFast(obj) == instanceTypeBytecodeArray ? obj : 0;
+        }
+        return extractBytecodeFromCodeOrData(resolveCodePointerHandle(handle));
+    }
+    const Addr dataObj = readTaggedMain(sfi, sfiTrustedFunctionDataOffset);
+    return extractBytecodeFromCodeOrData(dataObj);
+}
+
+bool V8AbiLayout::isSfiCompiledToBaselineOrJit(const Addr sfi) const noexcept {
+    if (!IsPlausibleHeapObject(sfi) || sfiTrustedFunctionDataOffset < 0) {
+        return false;
+    }
+    if (sfiTrustedFunctionDataIsIndirect) {
+        const auto handle = readRaw<std::uint32_t>(sfi, sfiTrustedFunctionDataOffset);
+        if ((handle & v8::internal::kCodePointerHandleMarker) != 0) {
+            return true;
+        }
+        const Addr dataObj = resolveTrustedPointerHandle(handle);
+        if (!IsPlausibleHeapObject(dataObj)) {
+            return false;
+        }
+        const auto itype = readInstanceTypeFast(dataObj);
+        return itype != kInvalidInstanceType && itype != instanceTypeBytecodeArray;
+    }
+    const Addr dataObj = readTaggedMain(sfi, sfiTrustedFunctionDataOffset);
+    if (!IsPlausibleHeapObject(dataObj)) {
+        return false;
+    }
+    const auto itype = readInstanceTypeFast(dataObj);
+    return itype != kInvalidInstanceType && itype != instanceTypeBytecodeArray;
+}
+
+bool V8AbiLayout::isJsFunctionJitCompiled(const Addr fn) const noexcept {
+    if (!IsPlausibleHeapObject(fn) || !jsDispatchTableValid || jsDispatchEntrypointOffset < 0 ||
+        interpreterTrampolineEntrypoint == 0) {
+        return false;
+    }
+    const auto handle = readJsFunctionDispatchHandle(fn);
+    if (handle == 0) {
+        return false;
+    }
+    const auto idx       = handle >> jsDispatchHandleShift;
+    const auto entryAddr = jsDispatchTableBase + static_cast<std::uintptr_t>(idx) * jsDispatchEntrySize;
+    const auto ep        = std::atomic_ref(*reinterpret_cast<std::uintptr_t*>(entryAddr + jsDispatchEntrypointOffset))
+                                   .load(std::memory_order_acquire);
+    return ep != 0 && ep != interpreterTrampolineEntrypoint &&
+           (compileLazyEntrypoint == 0 || ep != compileLazyEntrypoint);
+}
+
+auto V8AbiLayout::readFixedArrayLength(const Addr arr) const noexcept -> std::int32_t {
+    if (!IsPlausibleHeapObject(arr)) {
+        return 0;
+    }
+    const Addr raw = readTaggedMain(arr, fixedArrayLengthOffset);
+    return isSmi(raw) ? smiToInt(raw) : 0;
+}
+
+auto V8AbiLayout::readFixedArrayElement(const Addr arr, const std::int32_t index) const noexcept -> Addr {
+    if (!IsPlausibleHeapObject(arr) || index < 0) {
+        return 0;
+    }
+    return readTaggedMain(arr, fixedArrayElementsOffset + index * static_cast<std::int32_t>(taggedSize));
+}
+
+auto V8AbiLayout::readConstantPoolLength(const Addr pool) const noexcept -> std::int32_t {
+    if (!IsPlausibleHeapObject(pool)) {
+        return 0;
+    }
+    if (constantPoolLengthIsSmi) {
+        const Addr raw = readTaggedMain(pool, constantPoolLengthOffset);
+        return isSmi(raw) ? smiToInt(raw) : 0;
+    }
+    return readRaw<std::int32_t>(pool, constantPoolLengthOffset);
+}
+
+auto V8AbiLayout::readConstantPoolElement(const Addr pool, const std::int32_t index) const noexcept -> Addr {
+    if (!IsPlausibleHeapObject(pool) || index < 0) {
+        return 0;
+    }
+
+    return readTaggedMain(pool, constantPoolElementsOffset + index * static_cast<std::int32_t>(taggedSize));
+}
+
+void V8AbiLayout::writeConstantPoolElement(const Addr pool, const std::int32_t index, const Addr value) const noexcept {
+    if (!IsPlausibleHeapObject(pool) || index < 0) {
+        return;
+    }
+    writeTaggedMain(pool, constantPoolElementsOffset + index * static_cast<std::int32_t>(taggedSize), value);
+}
+
+auto V8AbiLayout::readBytecodeLength(const Addr bytecodeArray) const noexcept -> std::int32_t {
+    if (!IsPlausibleHeapObject(bytecodeArray) || bytecodeLengthOffset < 0) {
+        return 0;
+    }
+    if (bytecodeLengthIsSmi) {
+        const Addr raw = readTaggedMain(bytecodeArray, bytecodeLengthOffset);
+        return isSmi(raw) ? smiToInt(raw) : 0;
+    }
+    return readRaw<std::int32_t>(bytecodeArray, bytecodeLengthOffset);
+}
+
+auto V8AbiLayout::readBytecodeBytes(const Addr bytecodeArray) const noexcept -> const std::uint8_t* {
+    if (!IsPlausibleHeapObject(bytecodeArray) || bytecodeBytesOffset < 0) {
+        return nullptr;
+    }
+    return reinterpret_cast<const std::uint8_t*>(bytecodeArray - v8::internal::kHeapObjectTag +
+                                                 static_cast<std::ptrdiff_t>(bytecodeBytesOffset));
+}
+
+auto V8AbiLayout::writableBytecodeBytes(const Addr bytecodeArray) const noexcept -> std::uint8_t* {
+    if (!IsPlausibleHeapObject(bytecodeArray) || bytecodeBytesOffset < 0) {
+        return nullptr;
+    }
+    return reinterpret_cast<std::uint8_t*>(bytecodeArray - v8::internal::kHeapObjectTag +
+                                           static_cast<std::ptrdiff_t>(bytecodeBytesOffset));
+}
+
+auto V8AbiLayout::readBytecodeConstantPool(const Addr bytecodeArray) const noexcept -> Addr {
+    if (!IsPlausibleHeapObject(bytecodeArray) || bytecodeConstantPoolOffset < 0) {
+        return 0;
+    }
+    return bytecodeConstantPoolUsesTrustedCage ? readTaggedTrusted(bytecodeArray, bytecodeConstantPoolOffset)
+                                               : readTaggedMain(bytecodeArray, bytecodeConstantPoolOffset);
+}
+
+auto V8AbiLayout::readBytecodeHandlerTable(const Addr bytecodeArray) const noexcept -> Addr {
+    if (!IsPlausibleHeapObject(bytecodeArray) || bytecodeHandlerTableOffset < 0) {
+        return 0;
+    }
+    return bytecodeHandlerTableUsesTrustedCage ? readTaggedTrusted(bytecodeArray, bytecodeHandlerTableOffset)
+                                               : readTaggedMain(bytecodeArray, bytecodeHandlerTableOffset);
+}
+
+auto V8AbiLayout::readBytecodeFrameSize(const Addr bytecodeArray) const noexcept -> std::int32_t {
+    if (!IsPlausibleHeapObject(bytecodeArray) || bytecodeFrameSizeOffset < 0) {
+        return 0;
+    }
+    return readRaw<std::int32_t>(bytecodeArray, bytecodeFrameSizeOffset);
+}
+
+auto V8AbiLayout::readBytecodeParameterCount(const Addr bytecodeArray) const noexcept -> std::int32_t {
+    if (!IsPlausibleHeapObject(bytecodeArray) || bytecodeParameterSizeOffset < 0) {
+        return 0;
+    }
+    const std::int32_t raw =
+            bytecodeParameterSizeIsU16
+                    ? static_cast<std::int32_t>(readRaw<std::uint16_t>(bytecodeArray, bytecodeParameterSizeOffset))
+                    : readRaw<std::int32_t>(bytecodeArray, bytecodeParameterSizeOffset);
+    return bytecodeParameterUnitBytes > 1 ? raw / static_cast<std::int32_t>(bytecodeParameterUnitBytes) : raw;
+}
+
+auto V8AbiLayout::readHandlerTableLength(const Addr handlerTable) const noexcept -> std::int32_t {
+    if (!IsPlausibleHeapObject(handlerTable)) {
+        return 0;
+    }
+    if (handlerTableLengthIsSmi) {
+        const Addr raw = readTaggedMain(handlerTable, handlerTableLengthOffset);
+        return isSmi(raw) ? smiToInt(raw) : 0;
+    }
+    return readRaw<std::int32_t>(handlerTable, handlerTableLengthOffset);
+}
+
+auto V8AbiLayout::readHandlerTableData(const Addr handlerTable) const noexcept -> const std::uint8_t* {
+    if (!IsPlausibleHeapObject(handlerTable)) {
+        return nullptr;
+    }
+    return reinterpret_cast<const std::uint8_t*>(handlerTable - v8::internal::kHeapObjectTag +
+                                                 static_cast<std::ptrdiff_t>(handlerTableDataOffset));
+}
+
+auto V8AbiLayout::readJsFunctionSfi(const Addr fn) const noexcept -> Addr {
+    if (!IsPlausibleHeapObject(fn) || jsFunctionSharedOffset < 0) {
+        return 0;
+    }
+    return readTaggedMain(fn, jsFunctionSharedOffset);
+}
+
+void V8AbiLayout::writeJsFunctionSfi(const Addr fn, const Addr sfi) const noexcept {
+    if (!IsPlausibleHeapObject(fn) || jsFunctionSharedOffset < 0) {
+        return;
+    }
+    writeTaggedMain(fn, jsFunctionSharedOffset, sfi);
+}
+
+auto V8AbiLayout::readJsFunctionContext(const Addr fn) const noexcept -> Addr {
+    if (!IsPlausibleHeapObject(fn) || jsFunctionContextOffset < 0) {
+        return 0;
+    }
+    return readTaggedMain(fn, jsFunctionContextOffset);
+}
+
+void V8AbiLayout::writeJsFunctionContext(const Addr fn, const Addr ctx) const noexcept {
+    if (!IsPlausibleHeapObject(fn) || jsFunctionContextOffset < 0) {
+        return;
+    }
+    writeTaggedMain(fn, jsFunctionContextOffset, ctx);
+}
+
+auto V8AbiLayout::readJsFunctionFeedbackCell(const Addr fn) const noexcept -> Addr {
+    if (!IsPlausibleHeapObject(fn) || jsFunctionFeedbackCellOffset < 0) {
+        return 0;
+    }
+    return readTaggedMain(fn, jsFunctionFeedbackCellOffset);
+}
+
+void V8AbiLayout::clearFeedbackCellValue(const Addr feedbackCell) const noexcept {
+    if (!IsPlausibleHeapObject(feedbackCell) || feedbackCellValueOffset < 0) {
+        return;
+    }
+
+    if (manyClosuresCell != 0 && feedbackCell == manyClosuresCell) {
+        return;
+    }
+    const Addr curVal = readTaggedMain(feedbackCell, feedbackCellValueOffset);
+    if (!IsPlausibleHeapObject(curVal)) {
+        return;
+    }
+
+    if (instanceTypeFeedbackVector != 0 && readInstanceTypeFast(curVal) != instanceTypeFeedbackVector) {
+        return;
+    }
+    const Addr resetVal = emptyClosureFeedbackCellArray != 0 ? emptyClosureFeedbackCellArray : undefinedValue;
+    if (resetVal == 0) {
+        return;
+    }
+    writeTaggedMain(feedbackCell, feedbackCellValueOffset, resetVal);
+}
+
+auto V8AbiLayout::readJsFunctionDispatchHandle(const Addr fn) const noexcept -> std::uint32_t {
+    if (!IsPlausibleHeapObject(fn) || jsFunctionDispatchHandleOffset < 0) {
+        return 0;
+    }
+    return readRaw<std::uint32_t>(fn, jsFunctionDispatchHandleOffset);
+}
+
+auto V8AbiLayout::readSfiFeedbackMetadata(const Addr sfi) const noexcept -> Addr {
+    if (!IsPlausibleHeapObject(sfi) || sfiOuterScopeOrFeedbackMetadataOffset < 0) {
+        return 0;
+    }
+    return readTaggedMain(sfi, sfiOuterScopeOrFeedbackMetadataOffset);
+}
+
+void V8AbiLayout::writeSfiFeedbackMetadata(const Addr sfi, const Addr fm) const noexcept {
+    if (!IsPlausibleHeapObject(sfi) || sfiOuterScopeOrFeedbackMetadataOffset < 0) {
+        return;
+    }
+    writeTaggedMain(sfi, sfiOuterScopeOrFeedbackMetadataOffset, fm);
+}
+
+auto V8AbiLayout::readSfiNameOrScopeInfo(const Addr sfi) const noexcept -> Addr {
+    if (!IsPlausibleHeapObject(sfi) || sfiNameOrScopeInfoOffset < 0) {
+        return 0;
+    }
+    return readTaggedMain(sfi, sfiNameOrScopeInfoOffset);
+}
+
+void V8AbiLayout::writeSfiNameOrScopeInfo(const Addr sfi, const Addr val) const noexcept {
+    if (!IsPlausibleHeapObject(sfi) || sfiNameOrScopeInfoOffset < 0) {
+        return;
+    }
+    writeTaggedMain(sfi, sfiNameOrScopeInfoOffset, val);
+}
+
+auto V8AbiLayout::readSfiFormalParamCount(const Addr sfi) const noexcept -> std::uint16_t {
+    if (!IsPlausibleHeapObject(sfi) || sfiFormalParameterCountOffset < 0) {
+        return 0;
+    }
+    const auto raw = readRaw<std::uint16_t>(sfi, sfiFormalParameterCountOffset);
+    if (sfiFormalParamCountIncludesReceiver && raw > 0) {
+        return static_cast<std::uint16_t>(raw - 1);
+    }
+    return raw;
+}
+
+auto V8AbiLayout::readSfiFlags(const Addr sfi) const noexcept -> std::uint32_t {
+    if (!IsPlausibleHeapObject(sfi) || sfiFlagsOffset < 0) {
+        return 0;
+    }
+    return readRaw<std::uint32_t>(sfi, sfiFlagsOffset);
+}
+
+void V8AbiLayout::writeSfiFlags(const Addr sfi, const std::uint32_t flags) const noexcept {
+    if (!IsPlausibleHeapObject(sfi) || sfiFlagsOffset < 0) {
+        return;
+    }
+    writeRaw<std::uint32_t>(sfi, sfiFlagsOffset, flags);
+}
+
+auto V8AbiLayout::readSfiScript(const Addr sfi) const noexcept -> Addr {
+    if (!IsPlausibleHeapObject(sfi) || sfiScriptOffset < 0) {
+        return 0;
+    }
+    const Addr cand = readTaggedMain(sfi, sfiScriptOffset);
+    if (!IsPlausibleHeapObject(cand)) {
+        return 0;
+    }
+
+    if (instanceTypeScript != 0 && readInstanceTypeFast(cand) != instanceTypeScript) {
+        return 0;
+    }
+    return cand;
+}
+
+auto V8AbiLayout::readScriptInfos(const Addr script) const noexcept -> Addr {
+    if (!IsPlausibleHeapObject(script) || scriptInfosOffset < 0) {
+        return 0;
+    }
+    if (instanceTypeScript != 0 && readInstanceTypeFast(script) != instanceTypeScript) {
+        return 0;
+    }
+    return readTaggedMain(script, scriptInfosOffset);
+}
+
+auto V8AbiLayout::readScriptName(v8::Isolate* isolate, const Addr script) const -> std::string {
+    if (!IsPlausibleHeapObject(script) || scriptNameOffset < 0) {
+        return {};
+    }
+    if (instanceTypeScript != 0 && readInstanceTypeFast(script) != instanceTypeScript) {
+        return {};
+    }
+    const Addr nameObj = readTaggedMain(script, scriptNameOffset);
+    if (const auto s = tryReadString(isolate, nameObj)) {
+        return *s;
+    }
+    return {};
+}
+
+bool V8AbiLayout::isStringObject(const Addr obj) const noexcept {
+    if (!IsPlausibleHeapObject(obj)) {
+        return false;
+    }
+    const auto itype = readInstanceTypeFast(obj);
+    return itype != kInvalidInstanceType && itype < static_cast<std::uint16_t>(I::kFirstNonstringType);
+}
+
+auto V8AbiLayout::tryReadString(v8::Isolate* isolate, const Addr obj) const -> std::optional<std::string> {
+    if (isolate == nullptr || !isStringObject(obj)) {
+        return std::nullopt;
+    }
+    const v8::HandleScope scope(isolate);
+    const auto            val = wrapAddress(isolate, obj);
+    if (val.IsEmpty() || !val->IsString()) {
+        return std::nullopt;
+    }
+    return ReadV8StringUtf8(isolate, val.As<v8::String>());
+}
+
+auto V8AbiLayout::tryReadNumber(v8::Isolate* isolate, const Addr obj) const -> std::optional<double> {
+    if (isSmi(obj)) {
+        return smiToInt(obj);
+    }
+    if (isolate == nullptr || !IsPlausibleHeapObject(obj)) {
+        return std::nullopt;
+    }
+    if (instanceTypeHeapNumber != 0 && readInstanceTypeFast(obj) != instanceTypeHeapNumber) {
+        return std::nullopt;
+    }
+    const v8::HandleScope scope(isolate);
+    const auto            val = wrapAddress(isolate, obj);
+    if (val.IsEmpty() || !val->IsNumber()) {
+        return std::nullopt;
+    }
+    return val.As<v8::Number>()->Value();
+}
+
+bool V8AbiLayout::resetDispatchHandleToInterpreter(const std::uint32_t handle) const noexcept {
+    if (!jsDispatchTableValid || jsDispatchTableBase == 0 || jsDispatchHandleShift >= 32 ||
+        jsDispatchEntrypointOffset < 0 || interpreterTrampolineEntrypoint == 0 || handle == 0) {
+        return false;
+    }
+    const std::uint32_t index     = handle >> jsDispatchHandleShift;
+    const auto          entryAddr = jsDispatchTableBase + static_cast<std::uintptr_t>(index) * jsDispatchEntrySize;
+    std::atomic_ref(*reinterpret_cast<std::uintptr_t*>(entryAddr + jsDispatchEntrypointOffset))
+            .store(interpreterTrampolineEntrypoint, std::memory_order_release);
+    if (jsDispatchCodeOffset >= 0 && interpreterTrampolineCode != 0) {
+        if (pointerCompression) {
+            std::atomic_ref(*reinterpret_cast<std::uint32_t*>(entryAddr + jsDispatchCodeOffset))
+                    .store(static_cast<std::uint32_t>(interpreterTrampolineCode), std::memory_order_release);
+        } else {
+            std::atomic_ref(*reinterpret_cast<Addr*>(entryAddr + jsDispatchCodeOffset))
+                    .store(interpreterTrampolineCode, std::memory_order_release);
+        }
+    } else if (jsDispatchParamWordOffset >= 0 && jsDispatchParamBitMask != 0) {
+
+        auto*                 wordPtr = reinterpret_cast<std::uint64_t*>(entryAddr + jsDispatchParamWordOffset);
+        const std::atomic_ref atom(*wordPtr);
+        std::uint64_t         cur = atom.load(std::memory_order_acquire);
+        for (int tries = 0; tries < 8; ++tries) {
+            const std::uint64_t next =
+                    (cur & jsDispatchParamBitMask) | (jsDispatchCodeWordTemplate & ~jsDispatchParamBitMask);
+            if (atom.compare_exchange_weak(cur, next, std::memory_order_release, std::memory_order_acquire)) {
+                break;
+            }
+        }
+    }
+    return true;
+}
+
+bool V8AbiLayout::resetFunctionDispatchToInterpreter(const Addr fn) const noexcept {
+    return resetDispatchHandleToInterpreter(readJsFunctionDispatchHandle(fn));
+}
+
+auto V8AbiLayout::summary() const -> std::string {
+    return std::format("V8AbiLayout(valid={}, ptrCompr={}, sandbox={}, tagged={}, "
+                       "JSFn[sfi={},ctx={},fb={},fbVal={},dh={}], "
+                       "SFI[data={},indirect={},name={},fm={},script={},params={},flags={}], "
+                       "BC[len={},cp={},ht={},frame={},param={},newTgt={},bytes={}], "
+                       "Script[name={},id={},infos={}], "
+                       "OBP[type={},off={},bias={},pairs={}], "
+                       "CPT[ok={},bcOff={},ind={},selfOff={}], "
+                       "JDT[valid={},shift={},epOff={},codeOff={},paramOff={},paramWordOff={}])",
+                       valid,
+                       pointerCompression,
+                       sandboxEnabled,
+                       taggedSize,
+                       jsFunctionSharedOffset,
+                       jsFunctionContextOffset,
+                       jsFunctionFeedbackCellOffset,
+                       feedbackCellValueOffset,
+                       jsFunctionDispatchHandleOffset,
+                       sfiTrustedFunctionDataOffset,
+                       sfiTrustedFunctionDataIsIndirect,
+                       sfiNameOrScopeInfoOffset,
+                       sfiOuterScopeOrFeedbackMetadataOffset,
+                       sfiScriptOffset,
+                       sfiFormalParameterCountOffset,
+                       sfiFlagsOffset,
+                       bytecodeLengthOffset,
+                       bytecodeConstantPoolOffset,
+                       bytecodeHandlerTableOffset,
+                       bytecodeFrameSizeOffset,
+                       bytecodeParameterSizeOffset,
+                       bytecodeIncomingNewTargetOffset,
+                       bytecodeBytesOffset,
+                       scriptNameOffset,
+                       scriptIdOffset,
+                       scriptInfosOffset,
+                       instanceTypeObjectBoilerplate,
+                       objectBoilerplateElementsOffset,
+                       objectBoilerplateLengthBias,
+                       objectBoilerplateLengthIsPairs,
+                       codePointerTableBase != 0,
+                       codeBytecodeFieldOffset,
+                       codeBytecodeFieldIsIndirect,
+                       bytecodeSelfIndirectPointerOffset,
+                       jsDispatchTableValid,
+                       jsDispatchHandleShift,
+                       jsDispatchEntrypointOffset,
+                       jsDispatchCodeOffset,
+                       jsDispatchParamCountOffset,
+                       jsDispatchParamWordOffset);
+}
+
+auto V8AbiProbe::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context> context) -> Expected<V8AbiLayout> {
+    if (isolate == nullptr || context.IsEmpty()) {
+        return Unexpected(MakeJsHookError("V8AbiProbe: isolate or context is null", CommonErrorCode::InvalidArgument));
+    }
+
+    const v8::HandleScope    handleScope(isolate);
+    const v8::Context::Scope contextScope(context);
+    const v8::TryCatch       tryCatch(isolate);
+
+    V8AbiLayout abi{};
+    abi.pointerCompression = v8::internal::PointerCompressionIsEnabled();
+    abi.sandboxEnabled     = v8::internal::SandboxIsEnabled();
+    abi.taggedSize         = static_cast<std::size_t>(v8::internal::kApiTaggedSize);
+
+    abi.undefinedValue = V8AbiLayout::unwrapLocal(v8::Undefined(isolate));
+    abi.nullValue      = V8AbiLayout::unwrapLocal(v8::Null(isolate));
+    abi.trueValue      = V8AbiLayout::unwrapLocal(v8::True(isolate));
+    abi.falseValue     = V8AbiLayout::unwrapLocal(v8::False(isolate));
+
+    if (abi.pointerCompression) {
+        abi.mainCageBase =
+                *reinterpret_cast<const Addr*>(reinterpret_cast<std::uintptr_t>(isolate) + I::kIsolateCageBaseOffset);
+        if (abi.mainCageBase == 0 && IsPlausibleHeapObject(abi.undefinedValue)) {
+            abi.mainCageBase = abi.undefinedValue & ~0xFFFFFFFFULL;
+        }
+    }
+
+#ifdef V8_ENABLE_SANDBOX
+    abi.trustedCageBase         = *reinterpret_cast<const Addr*>(reinterpret_cast<std::uintptr_t>(isolate) +
+                                                                 I::kIsolateTrustedCageBaseOffset);
+    abi.trustedPointerTableBase = *reinterpret_cast<Addr* const*>(reinterpret_cast<std::uintptr_t>(isolate) +
+                                                                  I::kIsolateTrustedPointerTableOffset +
+                                                                  I::kTrustedPointerTableBasePointerOffset);
+    if constexpr (requires { I::kIsolateCodePointerTableBaseAddressOffset; }) {
+        abi.codePointerTableBase = *reinterpret_cast<const std::uintptr_t*>(
+                reinterpret_cast<std::uintptr_t>(isolate) + I::kIsolateCodePointerTableBaseAddressOffset);
+    }
+#endif
+
+    constexpr std::string_view kMainProbeSrc = R"JS(
+(function() {
+  function makeClosure(tag) {
+    return function closureProbe(a, b, c) {
+      return tag + a + b + c;
+    };
+  }
+  const f1 = makeClosure(0x13371);
+  const f2 = makeClosure(0x24482);
+  const f0 = function arity0() { return 0; };
+  const fTrue = function retTrue() { return true; };
+  const fSmi = function retSmi() { return 42; };
+  const fStrings = function stringsFn(p0) {
+    return p0 ? "__CLOVER_CALIB_S1__" : "__CLOVER_CALIB_S2__";
+  };
+  const f5 = function arity5(p0, p1, p2, p3, p4) {
+    try {
+      return p0(p1, p2, p3, p4);
+    } catch (e) {
+      return e;
+    }
+  };
+  const f11 = function arity11(a0,a1,a2,a3,a4,a5,a6,a7,a8,a9,a10) { return a0 + a10; };
+  const fStrict = function strictFn() { "use strict"; return 1; };
+  const fArrow = (x) => x + 1;
+  const fAsync = async function asyncFn(x) { return await x; };
+  const fGen = function* genFn(x) { yield x; };
+  const fAsyncGen = async function* asyncGenFn(x) { yield await x; };
+  const fAsyncArrow = async (x) => await x;
+  const _methodHolder = {
+    m(x) { return x + 1; },
+    async am(x) { return await x; },
+    *gm(x) { yield x; },
+    async *agm(x) { yield await x; },
+    get g() { return 1; },
+    set s(v) { return v; },
+  };
+  const fMethod = _methodHolder.m;
+  const fAsyncMethod = _methodHolder.am;
+  const fGenMethod = _methodHolder.gm;
+  const fAsyncGenMethod = _methodHolder.agm;
+  const fGetter = Object.getOwnPropertyDescriptor(_methodHolder, "g").get;
+  const fSetter = Object.getOwnPropertyDescriptor(_methodHolder, "s").set;
+  const fObjLit = function objLitFn() { return { __cl_k1__: 1, __cl_k2__: 2 }; };
+  const fNum = function numFn() { return 1234567.875; };
+  const fLocals = function localsFn(a) {
+    let v0=a, v1=1, v2=2, v3=3, v4=4, v5=5, v6=6, v7=7, v8=8, v9=9;
+    return v0+v1+v2+v3+v4+v5+v6+v7+v8+v9;
+  };
+  const fNewTarget = function newTgtFn() { return new.target; };
+  const fCold = function coldFbFn(a, b) { return a + b; };
+  const fWarm = function warmFbFn(a, b) { return a + b; };
+  const fSparkplug = new Function("p0", "let s = p0 | 0; " +
+    Array.from({ length: 650 }, (_, i) => "s = (s + " + ((i & 7) + 1) + ") | 0;").join("") +
+    " return s ? \"__CLOVER_SP_S1__\" : \"__CLOVER_SP_S2__\";");
+  class _FbClass {
+    mA() { return 1; }
+    mB() { return 2; }
+  }
+  const fClsA = _FbClass.prototype.mA;
+  const fClsB = _FbClass.prototype.mB;
+  const fUninvoked = (function() { return function uninvokedFn() { const o = { a: 1 }; return o.a; }; })();
+
+  f1(1, 2, 3);
+  f2(1, 2, 3);
+  f0();
+  fTrue();
+  fSmi();
+  fStrings(1);
+  f5(function(a,b,c,d){ return a+b+c+d; }, 2, 3, 4, 5);
+  f11(0,1,2,3,4,5,6,7,8,9,10);
+  fStrict();
+  fArrow(1);
+  fAsync(1);
+  fGen(1).next();
+  fAsyncGen(1).next();
+  fAsyncArrow(1);
+  fMethod(1);
+  fAsyncMethod(1);
+  fGenMethod(1).next();
+  fAsyncGenMethod(1).next();
+  fGetter.call(_methodHolder);
+  fSetter.call(_methodHolder, 1);
+  fObjLit();
+  fNum();
+  fLocals(1);
+  fNewTarget();
+  fCold(1, 2);
+  for (let wi = 0; wi < 64; ++wi) { fWarm(wi, 1); }
+  for (let si = 0; si < 600; ++si) { fSparkplug(si & 1); }
+
+  return { f1, f2, f0, fTrue, fSmi, fStrings, f5, f11, fStrict, fArrow, fAsync, fGen, fAsyncGen, fAsyncArrow, fMethod, fAsyncMethod, fGenMethod, fAsyncGenMethod, fGetter, fSetter, fObjLit, fNum, fLocals, fNewTarget, fCold, fWarm, fSparkplug, fClsA, fClsB, fUninvoked };
+})()
+)JS";
+
+    int mainScriptId  = 0;
+    int otherScriptId = 0;
+
+    v8::Local<v8::Value> mainVal;
+    if (!CompileScriptWithMeta(isolate, context, kMainProbeSrc, "__clover_calib_main__", mainScriptId)
+                 .ToLocal(&mainVal) ||
+        !mainVal->IsObject()) {
+        return Unexpected(MakeJsHookError("V8AbiProbe: failed to evaluate main calibration script"));
+    }
+
+    v8::Local<v8::Value> otherVal;
+    if (!CompileScriptWithMeta(isolate,
+                               context,
+                               "(function otherScriptFn(x){ return x + 7; })",
+                               "__clover_calib_other__",
+                               otherScriptId)
+                 .ToLocal(&otherVal) ||
+        !otherVal->IsFunction()) {
+        return Unexpected(MakeJsHookError("V8AbiProbe: failed to evaluate secondary calibration script"));
+    }
+
+    {
+        v8::Local<v8::Value> arg = v8::Integer::New(isolate, 1);
+        (void) otherVal.As<v8::Function>()->Call(context, v8::Undefined(isolate), 1, &arg);
+    }
+
+    const auto bag       = mainVal.As<v8::Object>();
+    auto       getFnAddr = [&](const std::string_view key) -> Addr {
+        const auto v = GetObjProp(isolate, context, bag, key);
+        return !v.IsEmpty() && v->IsFunction() ? V8AbiLayout::unwrapLocal(v) : 0;
+    };
+
+    const Addr                  f1              = getFnAddr("f1");
+    const Addr                  f2              = getFnAddr("f2");
+    const Addr                  f0              = getFnAddr("f0");
+    const Addr                  fTrue           = getFnAddr("fTrue");
+    const Addr                  fSmi            = getFnAddr("fSmi");
+    const Addr                  fStrings        = getFnAddr("fStrings");
+    const Addr                  f5              = getFnAddr("f5");
+    const Addr                  f11             = getFnAddr("f11");
+    const Addr                  fStrict         = getFnAddr("fStrict");
+    const Addr                  fArrow          = getFnAddr("fArrow");
+    const Addr                  fAsync          = getFnAddr("fAsync");
+    const Addr                  fGen            = getFnAddr("fGen");
+    const Addr                  fAsyncGen       = getFnAddr("fAsyncGen");
+    const Addr                  fAsyncArrow     = getFnAddr("fAsyncArrow");
+    const Addr                  fMethod         = getFnAddr("fMethod");
+    const Addr                  fAsyncMethod    = getFnAddr("fAsyncMethod");
+    const Addr                  fGenMethod      = getFnAddr("fGenMethod");
+    const Addr                  fAsyncGenMethod = getFnAddr("fAsyncGenMethod");
+    const Addr                  fGetter         = getFnAddr("fGetter");
+    const Addr                  fSetter         = getFnAddr("fSetter");
+    const Addr                  fObjLit         = getFnAddr("fObjLit");
+    [[maybe_unused]] const Addr fNum            = getFnAddr("fNum");
+    const Addr                  fLocals         = getFnAddr("fLocals");
+    const Addr                  fNewTarget      = getFnAddr("fNewTarget");
+    const Addr                  fCold           = getFnAddr("fCold");
+    const Addr                  fWarm           = getFnAddr("fWarm");
+    const Addr                  fClsA           = getFnAddr("fClsA");
+    const Addr                  fClsB           = getFnAddr("fClsB");
+    const Addr                  fUninvoked      = getFnAddr("fUninvoked");
+    const Addr                  fOther          = V8AbiLayout::unwrapLocal(otherVal);
+
+    if (f1 == 0 || f2 == 0 || f0 == 0 || fTrue == 0 || fSmi == 0 || f5 == 0 || f11 == 0 || fOther == 0) {
+        return Unexpected(MakeJsHookError("V8AbiProbe: missing calibration function handles"));
+    }
+
+    ProbeMem mem;
+
+    if (const Addr f0Map = mem.readMap(abi, f0); f0Map != 0) {
+        if (const Addr m2 = mem.readMap(abi, f0Map); m2 != 0 && mem.readMap(abi, m2) == m2) {
+            std::uint16_t mapItype = V8AbiLayout::kInvalidInstanceType;
+            if (mem.readObj(m2, I::kMapInstanceTypeOffset, mapItype) && mapItype != V8AbiLayout::kInvalidInstanceType &&
+                mapItype >= static_cast<std::uint16_t>(I::kFirstNonstringType)) {
+                abi.instanceTypeMap = mapItype;
+            }
+        }
+    }
+
+    {
+        const auto sIntern = v8::String::NewFromUtf8Literal(
+                isolate, "__clover_intern_probe_7f3a__", v8::NewStringType::kInternalized);
+        const auto sNormal =
+                v8::String::NewFromUtf8Literal(isolate, "__clover_normal_probe_9c1b__", v8::NewStringType::kNormal);
+        if (!sIntern.IsEmpty() && !sNormal.IsEmpty()) {
+            const auto tInt = mem.readInstanceType(abi, V8AbiLayout::unwrapLocal(sIntern));
+            if (const auto tNorm = mem.readInstanceType(abi, V8AbiLayout::unwrapLocal(sNormal));
+                tInt != V8AbiLayout::kInvalidInstanceType && tNorm != V8AbiLayout::kInvalidInstanceType &&
+                tInt < static_cast<std::uint16_t>(I::kFirstNonstringType) &&
+                tNorm < static_cast<std::uint16_t>(I::kFirstNonstringType)) {
+                if (const auto diff = static_cast<std::uint16_t>(tInt ^ tNorm);
+                    diff != 0 && (tInt & diff) == 0 && (tNorm & diff) == diff) {
+                    abi.stringNotInternalizedBit = diff;
+                }
+            }
+        }
+    }
+
+    if (const Addr heapNumAddr = V8AbiLayout::unwrapLocal(v8::Number::New(isolate, 1234567.875));
+        IsPlausibleHeapObject(heapNumAddr)) {
+        if (const auto t = mem.readInstanceType(abi, heapNumAddr); t != V8AbiLayout::kInvalidInstanceType) {
+            abi.instanceTypeHeapNumber = t;
+        }
+    }
+
+    const auto tagged          = static_cast<std::int32_t>(abi.taggedSize);
+    abi.instanceTypeJsFunction = mem.readInstanceType(abi, f0);
+
+    for (std::int32_t off = tagged; off <= 16 * tagged; off += tagged) {
+        Addr v1 = 0, v2 = 0, v0 = 0, v5 = 0;
+        if (!mem.readTaggedMain(abi, f1, off, v1) || !mem.readTaggedMain(abi, f2, off, v2) ||
+            !mem.readTaggedMain(abi, f0, off, v0) || !mem.readTaggedMain(abi, f5, off, v5)) {
+            continue;
+        }
+        if (!IsPlausibleHeapObject(v1) || !IsPlausibleHeapObject(v2)) {
+            continue;
+        }
+
+        if (abi.jsFunctionContextOffset < 0 && v1 != v2) {
+            bool found1 = false;
+            bool found2 = false;
+            for (std::int32_t slotOff = 2 * tagged; slotOff <= 16 * tagged; slotOff += tagged) {
+                Addr e1 = 0, e2 = 0;
+                if (mem.readTaggedMain(abi, v1, slotOff, e1) && V8AbiLayout::isSmi(e1) &&
+                    V8AbiLayout::smiToInt(e1) == 0x13371) {
+                    found1 = true;
+                }
+                if (mem.readTaggedMain(abi, v2, slotOff, e2) && V8AbiLayout::isSmi(e2) &&
+                    V8AbiLayout::smiToInt(e2) == 0x24482) {
+                    found2 = true;
+                }
+            }
+            if (found1 && found2) {
+                abi.jsFunctionContextOffset = off;
+            }
+        }
+
+        if (abi.jsFunctionSharedOffset < 0 && v1 == v2 && IsPlausibleHeapObject(v0) && IsPlausibleHeapObject(v5) &&
+            v0 != v5 && v1 != v0) {
+            Addr v11 = 0;
+            if (!mem.readTaggedMain(abi, f11, off, v11) || !IsPlausibleHeapObject(v11)) {
+                continue;
+            }
+            const auto t1 = mem.readInstanceType(abi, v1);
+            const auto t0 = mem.readInstanceType(abi, v0);
+            const auto t5 = mem.readInstanceType(abi, v5);
+            if (const auto t11 = mem.readInstanceType(abi, v11);
+                t1 == V8AbiLayout::kInvalidInstanceType || t1 != t0 || t1 != t5 || t1 != t11) {
+                continue;
+            }
+            for (std::int32_t pOff = tagged; pOff <= 96; pOff += 2) {
+                std::uint16_t p0{}, p1{}, p5{}, p11{};
+                if (!mem.readObj(v0, pOff, p0) || !mem.readObj(v1, pOff, p1) || !mem.readObj(v5, pOff, p5) ||
+                    !mem.readObj(v11, pOff, p11)) {
+                    continue;
+                }
+                if (p0 == 0 && p1 == 3 && p5 == 5 && p11 == 11) {
+                    abi.jsFunctionSharedOffset              = off;
+                    abi.instanceTypeSfi                     = t1;
+                    abi.sfiFormalParameterCountOffset       = pOff;
+                    abi.sfiFormalParamCountIncludesReceiver = false;
+                    break;
+                }
+                if (p0 == 1 && p1 == 4 && p5 == 6 && p11 == 12) {
+                    abi.jsFunctionSharedOffset              = off;
+                    abi.instanceTypeSfi                     = t1;
+                    abi.sfiFormalParameterCountOffset       = pOff;
+                    abi.sfiFormalParamCountIncludesReceiver = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    if (abi.jsFunctionSharedOffset < 0 || abi.jsFunctionContextOffset < 0) {
+        return Unexpected(
+                MakeJsHookError(std::format("V8AbiProbe: failed to locate JSFunction offsets (sfi={}, ctx={})",
+                                            abi.jsFunctionSharedOffset,
+                                            abi.jsFunctionContextOffset)));
+    }
+
+    const Addr sfi0 = abi.readJsFunctionSfi(f0);
+    if (abi.pointerCompression && IsPlausibleHeapObject(sfi0)) {
+        (void) mem.readObj(sfi0, I::kHeapObjectMapOffset, abi.sfiMapWord);
+    }
+    const Addr                  sfiTrue           = abi.readJsFunctionSfi(fTrue);
+    const Addr                  sfiSmi            = abi.readJsFunctionSfi(fSmi);
+    const Addr                  sfiStrings        = abi.readJsFunctionSfi(fStrings);
+    [[maybe_unused]] const Addr sfi1              = abi.readJsFunctionSfi(f1);
+    const Addr                  sfi5              = abi.readJsFunctionSfi(f5);
+    const Addr                  sfi11             = abi.readJsFunctionSfi(f11);
+    const Addr                  sfiStrict         = abi.readJsFunctionSfi(fStrict);
+    const Addr                  sfiArrow          = abi.readJsFunctionSfi(fArrow);
+    const Addr                  sfiAsync          = abi.readJsFunctionSfi(fAsync);
+    const Addr                  sfiGen            = abi.readJsFunctionSfi(fGen);
+    const Addr                  sfiAsyncGen       = abi.readJsFunctionSfi(fAsyncGen);
+    const Addr                  sfiAsyncArrow     = fAsyncArrow != 0 ? abi.readJsFunctionSfi(fAsyncArrow) : 0;
+    const Addr                  sfiMethod         = fMethod != 0 ? abi.readJsFunctionSfi(fMethod) : 0;
+    const Addr                  sfiAsyncMethod    = fAsyncMethod != 0 ? abi.readJsFunctionSfi(fAsyncMethod) : 0;
+    const Addr                  sfiGenMethod      = fGenMethod != 0 ? abi.readJsFunctionSfi(fGenMethod) : 0;
+    const Addr                  sfiAsyncGenMethod = fAsyncGenMethod != 0 ? abi.readJsFunctionSfi(fAsyncGenMethod) : 0;
+    const Addr                  sfiGetter         = fGetter != 0 ? abi.readJsFunctionSfi(fGetter) : 0;
+    const Addr                  sfiSetter         = fSetter != 0 ? abi.readJsFunctionSfi(fSetter) : 0;
+    const Addr                  sfiObjLit         = abi.readJsFunctionSfi(fObjLit);
+    const Addr                  sfiLocals         = abi.readJsFunctionSfi(fLocals);
+    const Addr                  sfiNewTarget      = abi.readJsFunctionSfi(fNewTarget);
+    const Addr                  sfiOther          = abi.readJsFunctionSfi(fOther);
+
+    if (const auto jdtRawBase = ProbeJsDispatchTableBase(isolate); IsPlausibleUserPointer(jdtRawBase)) {
+        std::vector<std::uintptr_t> candidateBases;
+        candidateBases.push_back(jdtRawBase);
+        std::uintptr_t derefBase = 0;
+        if (mem.readRawAddr(jdtRawBase, derefBase) && IsPlausibleUserPointer(derefBase)) {
+            candidateBases.push_back(derefBase);
+        }
+
+        for (const auto base: candidateBases) {
+            for (std::int32_t dhOff = tagged; dhOff <= 16 * tagged && !abi.jsDispatchTableValid; dhOff += 4) {
+                if (dhOff == abi.jsFunctionSharedOffset || dhOff == abi.jsFunctionContextOffset) {
+                    continue;
+                }
+                std::uint32_t h0{}, h1{}, h5{}, h11{};
+                if (!mem.readObj(f0, dhOff, h0) || !mem.readObj(f1, dhOff, h1) || !mem.readObj(f5, dhOff, h5) ||
+                    !mem.readObj(f11, dhOff, h11)) {
+                    continue;
+                }
+                if (h0 == 0 || h1 == 0 || h5 == 0 || h11 == 0 || h0 == h5 || h5 == h11) {
+                    continue;
+                }
+                for (constexpr std::array kShifts = {8u, 9u, 10u, 7u, 0u}; const auto shift: kShifts) {
+                    const std::uint32_t i0  = h0 >> shift;
+                    const std::uint32_t i1  = h1 >> shift;
+                    const std::uint32_t i5  = h5 >> shift;
+                    const std::uint32_t i11 = h11 >> shift;
+                    if (i0 == 0 || i0 > 4'000'000u || i1 > 4'000'000u || i5 > 4'000'000u || i11 > 4'000'000u) {
+                        continue;
+                    }
+                    for (constexpr std::array<std::size_t, 2> kEntrySizes = {16u, 24u};
+                         const auto                           entrySize: kEntrySizes) {
+                        const auto e0  = base + static_cast<std::uintptr_t>(i0) * entrySize;
+                        const auto e1  = base + static_cast<std::uintptr_t>(i1) * entrySize;
+                        const auto e5  = base + static_cast<std::uintptr_t>(i5) * entrySize;
+                        const auto e11 = base + static_cast<std::uintptr_t>(i11) * entrySize;
+                        if (!mem.isReadable(e0, entrySize) || !mem.isReadable(e1, entrySize) ||
+                            !mem.isReadable(e5, entrySize) || !mem.isReadable(e11, entrySize)) {
+                            continue;
+                        }
+
+                        std::int32_t paramOff = -1;
+                        for (std::int32_t po = 0; po < static_cast<std::int32_t>(entrySize); po += 2) {
+                            std::uint16_t p0{}, p1{}, p5{}, p11{};
+                            std::memcpy(&p0, reinterpret_cast<const void*>(e0 + po), 2);
+                            std::memcpy(&p1, reinterpret_cast<const void*>(e1 + po), 2);
+                            std::memcpy(&p5, reinterpret_cast<const void*>(e5 + po), 2);
+                            std::memcpy(&p11, reinterpret_cast<const void*>(e11 + po), 2);
+                            if (p0 == 1 && p1 == 4 && p5 == 6 && p11 == 12) {
+                                paramOff = po;
+                                break;
+                            }
+                        }
+                        if (paramOff < 0) {
+                            continue;
+                        }
+
+                        std::int32_t   epOff = -1;
+                        std::uintptr_t epVal = 0;
+                        for (std::int32_t eo = 0; eo + 8 <= static_cast<std::int32_t>(entrySize); eo += 8) {
+                            std::uintptr_t a0{}, a5{}, a11{};
+                            std::memcpy(&a0, reinterpret_cast<const void*>(e0 + eo), 8);
+                            std::memcpy(&a5, reinterpret_cast<const void*>(e5 + eo), 8);
+                            std::memcpy(&a11, reinterpret_cast<const void*>(e11 + eo), 8);
+                            if (IsPlausibleUserPointer(a0) && a0 == a5 && a0 == a11 && (a0 & 1u) == 0u) {
+                                epOff = eo;
+                                epVal = a0;
+                                break;
+                            }
+                        }
+                        if (epOff < 0) {
+                            continue;
+                        }
+
+                        std::int32_t codeOff = -1;
+                        Addr         codeVal = 0;
+                        for (std::int32_t co = 0; co + tagged <= static_cast<std::int32_t>(entrySize); co += tagged) {
+                            if (co == epOff || (co >= paramOff && co < paramOff + 2)) {
+                                continue;
+                            }
+                            Addr c0 = 0, c5 = 0, c11 = 0;
+                            if (abi.pointerCompression) {
+                                std::uint32_t r0{}, r5{}, r11{};
+                                std::memcpy(&r0, reinterpret_cast<const void*>(e0 + co), 4);
+                                std::memcpy(&r5, reinterpret_cast<const void*>(e5 + co), 4);
+                                std::memcpy(&r11, reinterpret_cast<const void*>(e11 + co), 4);
+                                if (r0 == r5 && r0 == r11 && (r0 & 1u) == 1u) {
+                                    c0 = (abi.sandboxEnabled && abi.trustedCageBase != 0 ? abi.trustedCageBase
+                                                                                         : abi.mainCageBase) +
+                                         r0;
+                                    c5 = c11 = c0;
+                                }
+                            } else {
+                                std::memcpy(&c0, reinterpret_cast<const void*>(e0 + co), 8);
+                                std::memcpy(&c5, reinterpret_cast<const void*>(e5 + co), 8);
+                                std::memcpy(&c11, reinterpret_cast<const void*>(e11 + co), 8);
+                            }
+                            if (IsPlausibleHeapObject(c0) && c0 == c5 && c0 == c11) {
+                                codeOff = co;
+                                codeVal = c0;
+                                break;
+                            }
+                        }
+
+                        abi.jsDispatchTableBase             = base;
+                        abi.jsDispatchEntrySize             = entrySize;
+                        abi.jsDispatchHandleShift           = shift;
+                        abi.jsDispatchParamCountOffset      = paramOff;
+                        abi.jsDispatchEntrypointOffset      = epOff;
+                        abi.jsDispatchCodeOffset            = codeOff;
+                        abi.jsFunctionDispatchHandleOffset  = dhOff;
+                        abi.interpreterTrampolineEntrypoint = epVal;
+                        abi.interpreterTrampolineCode       = codeVal;
+                        if (const std::int32_t pWordOff = paramOff & ~7;
+                            pWordOff + 8 <= static_cast<std::int32_t>(entrySize)) {
+                            std::uint64_t w0 = 0, w5 = 0;
+                            std::memcpy(&w0, reinterpret_cast<const void*>(e0 + pWordOff), 8);
+                            std::memcpy(&w5, reinterpret_cast<const void*>(e5 + pWordOff), 8);
+                            const std::uint32_t bitShift = static_cast<std::uint32_t>((paramOff - pWordOff) * 8);
+                            if (const std::uint64_t pMask = 0xFFFFULL << bitShift; (w0 & ~pMask) == (w5 & ~pMask)) {
+                                abi.jsDispatchParamWordOffset  = pWordOff;
+                                abi.jsDispatchCodeWordTemplate = w0;
+                                abi.jsDispatchParamBitMask     = pMask;
+                            }
+                        }
+                        abi.jsDispatchTableValid = true;
+                        break;
+                    }
+                    if (abi.jsDispatchTableValid) {
+                        break;
+                    }
+                }
+            }
+            if (abi.jsDispatchTableValid) {
+                break;
+            }
+        }
+    }
+
+    for (std::int32_t off = tagged; off <= 16 * tagged && abi.sfiScriptOffset < 0; off += tagged) {
+        Addr sc0 = 0, sc5 = 0, scOther = 0;
+        if (!mem.readTaggedMain(abi, sfi0, off, sc0) || !mem.readTaggedMain(abi, sfi5, off, sc5) ||
+            !mem.readTaggedMain(abi, sfiOther, off, scOther)) {
+            continue;
+        }
+        if (!IsPlausibleHeapObject(sc0) || sc0 != sc5 || !IsPlausibleHeapObject(scOther) || sc0 == scOther) {
+            continue;
+        }
+        const auto sc0Type = mem.readInstanceType(abi, sc0);
+        if (sc0Type == V8AbiLayout::kInvalidInstanceType || sc0Type != mem.readInstanceType(abi, scOther)) {
+            continue;
+        }
+
+        std::int32_t nameOff = -1;
+        for (std::int32_t sOff = tagged; sOff <= 20 * tagged; sOff += tagged) {
+            Addr n0 = 0, nOther = 0;
+            if (mem.readTaggedMain(abi, sc0, sOff, n0) && mem.readTaggedMain(abi, scOther, sOff, nOther) &&
+                SafeCheckHeapObjectStringMatches(mem, isolate, abi, n0, "__clover_calib_main__") &&
+                SafeCheckHeapObjectStringMatches(mem, isolate, abi, nOther, "__clover_calib_other__")) {
+                nameOff = sOff;
+                break;
+            }
+        }
+        if (nameOff >= 0) {
+            abi.sfiScriptOffset    = off;
+            abi.instanceTypeScript = sc0Type;
+            abi.scriptNameOffset   = nameOff;
+
+            for (std::int32_t sOff = tagged; sOff <= 24 * tagged; sOff += tagged) {
+                Addr val = 0;
+                if (!mem.readTaggedMain(abi, sc0, sOff, val)) {
+                    continue;
+                }
+                if (abi.scriptIdOffset < 0 && V8AbiLayout::isSmi(val) && V8AbiLayout::smiToInt(val) == mainScriptId) {
+                    Addr valOther = 0;
+                    if (mem.readTaggedMain(abi, scOther, sOff, valOther) && V8AbiLayout::isSmi(valOther) &&
+                        V8AbiLayout::smiToInt(valOther) == otherScriptId) {
+                        abi.scriptIdOffset = sOff;
+                    }
+                }
+                if (abi.scriptInfosOffset < 0 && IsPlausibleHeapObject(val)) {
+                    Addr rawWlen = 0;
+                    if (mem.readTaggedMain(abi, val, abi.fixedArrayLengthOffset, rawWlen) &&
+                        V8AbiLayout::isSmi(rawWlen)) {
+                        if (const std::int32_t wlen = V8AbiLayout::smiToInt(rawWlen); wlen >= 10 && wlen <= 256) {
+                            bool has0 = false, has5 = false, has11 = false;
+                            for (std::int32_t wi = 0; wi < wlen; ++wi) {
+                                Addr rawElem = 0;
+                                if (!mem.readTaggedMain(
+                                            abi, val, abi.fixedArrayElementsOffset + wi * tagged, rawElem)) {
+                                    break;
+                                }
+                                const Addr elem = V8AbiLayout::clearWeak(rawElem);
+                                if (elem == sfi0) {
+                                    has0 = true;
+                                } else if (elem == sfi5) {
+                                    has5 = true;
+                                } else if (elem == sfi11) {
+                                    has11 = true;
+                                }
+                            }
+                            if (has0 && has5 && has11) {
+                                abi.scriptInfosOffset          = sOff;
+                                abi.instanceTypeWeakFixedArray = mem.readInstanceType(abi, val);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    auto inspectBytecodeCandidate = [&](const Addr bcCand) -> bool {
+        if (!IsPlausibleHeapObject(bcCand)) {
+            return false;
+        }
+        const auto bcType = mem.readInstanceType(abi, bcCand);
+        if (bcType == V8AbiLayout::kInvalidInstanceType) {
+            return false;
+        }
+        for (std::int32_t cpOff = tagged; cpOff <= 16 * tagged; cpOff += tagged) {
+            for (const bool useTrusted: {abi.sandboxEnabled && abi.pointerCompression, false}) {
+                Addr       cp = 0;
+                const bool ok = useTrusted ? mem.readTaggedTrusted(abi, bcCand, cpOff, cp)
+                                           : mem.readTaggedMain(abi, bcCand, cpOff, cp);
+                if (!ok) {
+                    continue;
+                }
+                if (const auto match = ProbeArrayForMagicStrings(
+                            mem, isolate, abi, cp, "__CLOVER_CALIB_S1__", "__CLOVER_CALIB_S2__");
+                    match.matched) {
+                    abi.instanceTypeBytecodeArray           = bcType;
+                    abi.bytecodeConstantPoolOffset          = cpOff;
+                    abi.bytecodeConstantPoolUsesTrustedCage = useTrusted;
+                    abi.constantPoolLengthIsSmi             = match.lengthIsSmi;
+                    abi.constantPoolLengthOffset            = match.lengthOffset;
+                    abi.constantPoolElementsOffset          = match.elementsOffset;
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+
+    if (abi.sandboxEnabled) {
+        for (std::int32_t off = tagged; off <= 16 * tagged && abi.sfiTrustedFunctionDataOffset < 0; off += 4) {
+            std::uint32_t handle = 0;
+            if (mem.readObj(sfiStrings, off, handle)) {
+                if (const Addr cand = mem.resolveTrustedHandle(abi, handle); inspectBytecodeCandidate(cand)) {
+                    abi.sfiTrustedFunctionDataOffset     = off;
+                    abi.sfiTrustedFunctionDataIsIndirect = true;
+                }
+            }
+        }
+    }
+    if (abi.sfiTrustedFunctionDataOffset < 0) {
+        for (std::int32_t off = tagged; off <= 16 * tagged && abi.sfiTrustedFunctionDataOffset < 0; off += tagged) {
+            Addr cand = 0;
+            if (mem.readTaggedMain(abi, sfiStrings, off, cand) && inspectBytecodeCandidate(cand)) {
+                abi.sfiTrustedFunctionDataOffset     = off;
+                abi.sfiTrustedFunctionDataIsIndirect = false;
+            }
+        }
+    }
+
+    if (abi.sfiTrustedFunctionDataOffset < 0 || abi.bytecodeConstantPoolOffset < 0) {
+        return Unexpected(MakeJsHookError(
+                std::format("V8AbiProbe: failed to locate SFI->BytecodeArray->ConstantPool (sfiData={}, cp={})",
+                            abi.sfiTrustedFunctionDataOffset,
+                            abi.bytecodeConstantPoolOffset)));
+    }
+
+    if (abi.sandboxEnabled && abi.sfiTrustedFunctionDataIsIndirect) {
+        const auto hStrings  = static_cast<std::uint32_t>(abi.readSfiTrustedDataRaw(sfiStrings));
+        const Addr bcStrings = mem.resolveTrustedHandle(abi, hStrings);
+        if (IsPlausibleHeapObject(bcStrings) && hStrings != 0) {
+            for (std::int32_t off = 4; off <= 16; off += 4) {
+                std::uint32_t candH = 0;
+                if (mem.readObj(bcStrings, off, candH) && candH == hStrings) {
+                    abi.bytecodeSelfIndirectPointerOffset = off;
+                    break;
+                }
+            }
+        }
+    }
+
+    const Addr bc0 = abi.readSfiBytecodeArray(sfi0);
+    if (abi.pointerCompression && IsPlausibleHeapObject(bc0)) {
+        (void) mem.readObj(bc0, I::kHeapObjectMapOffset, abi.bytecodeArrayMapWord);
+    }
+    const Addr bcTrue      = abi.readSfiBytecodeArray(sfiTrue);
+    const Addr bcSmi       = abi.readSfiBytecodeArray(sfiSmi);
+    const Addr bc5         = abi.readSfiBytecodeArray(sfi5);
+    const Addr bc11        = abi.readSfiBytecodeArray(sfi11);
+    const Addr bcStrict    = abi.readSfiBytecodeArray(sfiStrict);
+    const Addr bcLocals    = abi.readSfiBytecodeArray(sfiLocals);
+    const Addr bcNewTarget = abi.readSfiBytecodeArray(sfiNewTarget);
+    const Addr bcObjLit    = abi.readSfiBytecodeArray(sfiObjLit);
+
+    if (bc0 == 0 || bcTrue == 0 || bcSmi == 0 || bc5 == 0 || bc11 == 0 || bcStrict == 0 || bcLocals == 0 ||
+        bcNewTarget == 0) {
+        return Unexpected(MakeJsHookError("V8AbiProbe: failed to resolve BytecodeArray on calibration SFIs"));
+    }
+
+    for (std::int32_t off = tagged; off <= 64; off += 4) {
+        std::int32_t l0{}, lTrue{}, lSmi{}, l5{};
+        if (mem.readObj(bc0, off, l0) && mem.readObj(bcTrue, off, lTrue) && mem.readObj(bcSmi, off, lSmi) &&
+            mem.readObj(bc5, off, l5) && l0 == 2 && lTrue == 2 && lSmi == 3 && l5 > 12 && l5 < 1024) {
+            abi.bytecodeLengthOffset = off;
+            abi.bytecodeLengthIsSmi  = false;
+            break;
+        }
+        if (off % tagged == 0) {
+            Addr s0{}, sTrue{}, sSmi{}, s5{};
+            if (mem.readTaggedMain(abi, bc0, off, s0) && mem.readTaggedMain(abi, bcTrue, off, sTrue) &&
+                mem.readTaggedMain(abi, bcSmi, off, sSmi) && mem.readTaggedMain(abi, bc5, off, s5) &&
+                V8AbiLayout::isSmi(s0) && V8AbiLayout::isSmi(sTrue) && V8AbiLayout::isSmi(sSmi) &&
+                V8AbiLayout::isSmi(s5) && V8AbiLayout::smiToInt(s0) == 2 && V8AbiLayout::smiToInt(sTrue) == 2 &&
+                V8AbiLayout::smiToInt(sSmi) == 3 && V8AbiLayout::smiToInt(s5) > 12 &&
+                V8AbiLayout::smiToInt(s5) < 1024) {
+                abi.bytecodeLengthOffset = off;
+                abi.bytecodeLengthIsSmi  = true;
+                break;
+            }
+        }
+    }
+
+    for (std::int32_t off = 16; off <= 96; ++off) {
+        std::uint8_t b0_0{}, b0_1{}, bt_0{}, bt_1{}, bs_0{}, bs_1{}, bs_2{}, bst_0{}, bst_1{}, bst_2{};
+        if (!mem.readObj(bc0, off, b0_0) || !mem.readObj(bc0, off + 1, b0_1) || !mem.readObj(bcTrue, off, bt_0) ||
+            !mem.readObj(bcTrue, off + 1, bt_1) || !mem.readObj(bcSmi, off, bs_0) ||
+            !mem.readObj(bcSmi, off + 1, bs_1) || !mem.readObj(bcSmi, off + 2, bs_2) ||
+            !mem.readObj(bcStrict, off, bst_0) || !mem.readObj(bcStrict, off + 1, bst_1) ||
+            !mem.readObj(bcStrict, off + 2, bst_2)) {
+            continue;
+        }
+        if (b0_1 == bt_1 && b0_1 == bs_2 && b0_1 == bst_2 && b0_0 != bt_0 && b0_0 != bs_0 && bt_0 != bs_0 &&
+            bs_0 == bst_0 && bs_1 == 42 && bst_1 == 1) {
+            abi.bytecodeBytesOffset = off;
+            break;
+        }
+    }
+
+    if (abi.bytecodeLengthOffset < 0 || abi.bytecodeBytesOffset < 0) {
+        return Unexpected(MakeJsHookError(
+                std::format("V8AbiProbe: failed to locate BytecodeArray length/bytes (len={}, bytes={})",
+                            abi.bytecodeLengthOffset,
+                            abi.bytecodeBytesOffset)));
+    }
+
+    for (std::int32_t off = tagged; off + 4 <= abi.bytecodeBytesOffset; off += 2) {
+        constexpr std::int32_t kPtrSize = sizeof(void*);
+        if (off == abi.bytecodeLengthOffset || off == abi.bytecodeConstantPoolOffset) {
+            continue;
+        }
+
+        if (off % 4 == 0 && abi.bytecodeFrameSizeOffset < 0) {
+            std::int32_t fs0{}, fsL{};
+            if (mem.readObj(bc0, off, fs0) && mem.readObj(bcLocals, off, fsL) && fs0 >= 0 && fs0 <= 64 * kPtrSize &&
+                fs0 % kPtrSize == 0 && fsL >= fs0 + 8 * kPtrSize && fsL <= 256 * kPtrSize && fsL % kPtrSize == 0) {
+                abi.bytecodeFrameSizeOffset = off;
+            }
+        }
+
+        if (abi.bytecodeParameterSizeOffset < 0) {
+            std::uint16_t u0{}, u5{}, u11{};
+            if (mem.readObj(bc0, off, u0) && mem.readObj(bc5, off, u5) && mem.readObj(bc11, off, u11) && u0 == 1 &&
+                u5 == 6 && u11 == 12) {
+                abi.bytecodeParameterSizeOffset = off;
+                abi.bytecodeParameterSizeIsU16  = true;
+                abi.bytecodeParameterUnitBytes  = 1;
+            } else if (off % 4 == 0) {
+                std::int32_t i0{}, i5{}, i11{};
+                if (mem.readObj(bc0, off, i0) && mem.readObj(bc5, off, i5) && mem.readObj(bc11, off, i11)) {
+                    if (i0 == kPtrSize && i5 == 6 * kPtrSize && i11 == 12 * kPtrSize) {
+                        abi.bytecodeParameterSizeOffset = off;
+                        abi.bytecodeParameterSizeIsU16  = false;
+                        abi.bytecodeParameterUnitBytes  = static_cast<std::size_t>(kPtrSize);
+                    } else if (i0 == 1 && i5 == 6 && i11 == 12) {
+                        abi.bytecodeParameterSizeOffset = off;
+                        abi.bytecodeParameterSizeIsU16  = false;
+                        abi.bytecodeParameterUnitBytes  = 1;
+                    }
+                }
+            }
+        }
+
+        if (off % 4 == 0 && abi.bytecodeIncomingNewTargetOffset < 0) {
+            std::int32_t nt0{}, nt1{};
+            if (mem.readObj(bc0, off, nt0) && mem.readObj(bcNewTarget, off, nt1) && nt0 == 0 && nt1 < 0 && nt1 > -64) {
+                abi.bytecodeIncomingNewTargetOffset = off;
+            }
+        }
+    }
+
+    for (std::int32_t off = tagged; off + tagged <= abi.bytecodeBytesOffset; off += tagged) {
+        if (off == abi.bytecodeConstantPoolOffset || off == abi.bytecodeLengthOffset ||
+            off == abi.bytecodeFrameSizeOffset || off == abi.bytecodeParameterSizeOffset ||
+            off == abi.bytecodeIncomingNewTargetOffset) {
+            continue;
+        }
+        for (const bool useTrusted: {abi.sandboxEnabled && abi.pointerCompression, false}) {
+            Addr       ht0 = 0, ht5 = 0;
+            const bool ok0 =
+                    useTrusted ? mem.readTaggedTrusted(abi, bc0, off, ht0) : mem.readTaggedMain(abi, bc0, off, ht0);
+            const bool ok5 =
+                    useTrusted ? mem.readTaggedTrusted(abi, bc5, off, ht5) : mem.readTaggedMain(abi, bc5, off, ht5);
+            if (!ok0 || !ok5 || !IsPlausibleHeapObject(ht0) || !IsPlausibleHeapObject(ht5) || ht0 == ht5) {
+                continue;
+            }
+            const auto t0 = mem.readInstanceType(abi, ht0);
+            if (const auto t5 = mem.readInstanceType(abi, ht5);
+                t0 == 0 || t0 == V8AbiLayout::kInvalidInstanceType || t0 != t5) {
+                continue;
+            }
+
+            std::int32_t iLen0{}, iLen5{};
+            if (mem.readObj(ht0, tagged, iLen0) && mem.readObj(ht5, tagged, iLen5) && iLen0 == 0 && iLen5 >= 16 &&
+                iLen5 <= 512 && iLen5 % 4 == 0) {
+                abi.bytecodeHandlerTableOffset          = off;
+                abi.bytecodeHandlerTableUsesTrustedCage = useTrusted;
+                abi.handlerTableLengthIsSmi             = false;
+                abi.handlerTableLengthOffset            = tagged;
+                abi.handlerTableDataOffset              = 2 * tagged;
+                break;
+            }
+            Addr rawLen0 = 0, rawLen5 = 0;
+            if (mem.readTaggedMain(abi, ht0, tagged, rawLen0) && mem.readTaggedMain(abi, ht5, tagged, rawLen5) &&
+                V8AbiLayout::isSmi(rawLen0) && V8AbiLayout::isSmi(rawLen5) && V8AbiLayout::smiToInt(rawLen0) == 0 &&
+                V8AbiLayout::smiToInt(rawLen5) >= 16 && V8AbiLayout::smiToInt(rawLen5) <= 512 &&
+                V8AbiLayout::smiToInt(rawLen5) % 4 == 0) {
+                abi.bytecodeHandlerTableOffset          = off;
+                abi.bytecodeHandlerTableUsesTrustedCage = useTrusted;
+                abi.handlerTableLengthIsSmi             = true;
+                abi.handlerTableLengthOffset            = tagged;
+                abi.handlerTableDataOffset              = 2 * tagged;
+                break;
+            }
+        }
+        if (abi.bytecodeHandlerTableOffset >= 0) {
+            break;
+        }
+    }
+
+    if (bcObjLit != 0) {
+        const Addr cp  = abi.readBytecodeConstantPool(bcObjLit);
+        const auto len = abi.readConstantPoolLength(cp);
+        for (std::int32_t i = 0; i < len && abi.instanceTypeObjectBoilerplate == 0; ++i) {
+            const Addr elem = abi.readConstantPoolElement(cp, i);
+            if (!IsPlausibleHeapObject(elem) || mem.isString(abi, elem)) {
+                continue;
+            }
+            Addr rawLenAddr = 0;
+            if (!mem.readTaggedMain(abi, elem, tagged, rawLenAddr) || !V8AbiLayout::isSmi(rawLenAddr)) {
+                continue;
+            }
+            const std::int32_t rawLen = V8AbiLayout::smiToInt(rawLenAddr);
+            if (rawLen < 2 || rawLen > 8) {
+                continue;
+            }
+            for (const std::int32_t elemOff: {2 * tagged, 3 * tagged, 4 * tagged, 5 * tagged}) {
+                Addr k0{}, v0{}, k1{}, v1{};
+                if (!mem.readTaggedMain(abi, elem, elemOff, k0) ||
+                    !mem.readTaggedMain(abi, elem, elemOff + tagged, v0) ||
+                    !mem.readTaggedMain(abi, elem, elemOff + 2 * tagged, k1) ||
+                    !mem.readTaggedMain(abi, elem, elemOff + 3 * tagged, v1)) {
+                    continue;
+                }
+                if (SafeCheckHeapObjectStringMatches(mem, isolate, abi, k0, "__cl_k1__") && V8AbiLayout::isSmi(v0) &&
+                    V8AbiLayout::smiToInt(v0) == 1 &&
+                    SafeCheckHeapObjectStringMatches(mem, isolate, abi, k1, "__cl_k2__") && V8AbiLayout::isSmi(v1) &&
+                    V8AbiLayout::smiToInt(v1) == 2) {
+                    abi.instanceTypeObjectBoilerplate   = mem.readInstanceType(abi, elem);
+                    abi.objectBoilerplateElementsOffset = elemOff;
+                    if (rawLen == 2) {
+                        abi.objectBoilerplateLengthIsPairs = true;
+                        abi.objectBoilerplateLengthBias    = 0;
+                    } else {
+                        abi.objectBoilerplateLengthIsPairs = false;
+                        abi.objectBoilerplateLengthBias    = rawLen >= 4 ? rawLen - 4 : 0;
+                    }
+                    if (abi.pointerCompression) {
+                        (void) mem.readObj(elem, I::kHeapObjectMapOffset, abi.objectBoilerplateMapWord);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    for (std::int32_t off = tagged; off <= 96 && abi.sfiFlagsOffset < 0; off += 4) {
+        if (off == abi.sfiTrustedFunctionDataOffset || off == abi.sfiScriptOffset ||
+            off == abi.sfiFormalParameterCountOffset) {
+            continue;
+        }
+        std::uint32_t fl0{}, fl5{}, flStrict{}, flArrow{}, flAsync{}, flGen{}, flAsyncGen{};
+        if (!mem.readObj(sfi0, off, fl0) || !mem.readObj(sfi5, off, fl5) || !mem.readObj(sfiStrict, off, flStrict) ||
+            !mem.readObj(sfiArrow, off, flArrow) || !mem.readObj(sfiAsync, off, flAsync) ||
+            !mem.readObj(sfiGen, off, flGen) || !mem.readObj(sfiAsyncGen, off, flAsyncGen)) {
+            continue;
+        }
+
+        const std::uint32_t strictDiff = fl0 ^ flStrict;
+        if (strictDiff == 0 || std::popcount(strictDiff) > 2) {
+            continue;
+        }
+        for (std::uint32_t shift = 0; shift <= 27; ++shift) {
+            const std::uint32_t mask = 0x1Fu << shift;
+            const std::uint32_t k0   = (fl0 & mask) >> shift;
+            const std::uint32_t k5   = (fl5 & mask) >> shift;
+            const std::uint32_t kSt  = (flStrict & mask) >> shift;
+            const std::uint32_t kA   = (flArrow & mask) >> shift;
+            const std::uint32_t kAs  = (flAsync & mask) >> shift;
+            const std::uint32_t kG   = (flGen & mask) >> shift;
+            if (const std::uint32_t kAG = (flAsyncGen & mask) >> shift;
+                k0 == k5 && k0 == kSt && k0 != kA && k0 != kAs && k0 != kG && k0 != kAG && kA != kAs && kA != kG &&
+                kA != kAG && kAs != kG && kAs != kAG && kG != kAG && k0 < 28 && kA < 28 && kAs < 28 && kG < 28 &&
+                kAG < 28) {
+                abi.sfiFlagsOffset        = off;
+                abi.sfiFlagStrictMask     = strictDiff & ~mask;
+                abi.sfiFlagKindShift      = shift;
+                abi.sfiFlagKindMask       = mask;
+                abi.sfiKindNormal         = k0;
+                abi.sfiKindArrow          = kA;
+                abi.sfiKindAsync          = kAs;
+                abi.sfiKindGenerator      = kG;
+                abi.sfiKindAsyncGenerator = kAG;
+                auto extractKind          = [&](const Addr sfiAddr) -> std::uint32_t {
+                    std::uint32_t rawFl = 0;
+                    return sfiAddr != 0 && mem.readObj(sfiAddr, off, rawFl) ? (rawFl & mask) >> shift : 0xFFFFFFFFu;
+                };
+                abi.sfiKindAsyncArrow                  = extractKind(sfiAsyncArrow);
+                abi.sfiKindConciseMethod               = extractKind(sfiMethod);
+                abi.sfiKindAsyncConciseMethod          = extractKind(sfiAsyncMethod);
+                abi.sfiKindConciseGeneratorMethod      = extractKind(sfiGenMethod);
+                abi.sfiKindAsyncConciseGeneratorMethod = extractKind(sfiAsyncGenMethod);
+                abi.sfiKindGetter                      = extractKind(sfiGetter);
+                abi.sfiKindSetter                      = extractKind(sfiSetter);
+                break;
+            }
+        }
+    }
+
+    for (std::int32_t off = tagged; off <= 16 * tagged && abi.jsFunctionFeedbackCellOffset < 0; off += tagged) {
+        if (off == abi.jsFunctionSharedOffset || off == abi.jsFunctionContextOffset ||
+            off == abi.jsFunctionDispatchHandleOffset) {
+            continue;
+        }
+        Addr v0 = 0, v5 = 0, v1 = 0;
+        if (!mem.readTaggedMain(abi, f0, off, v0) || !mem.readTaggedMain(abi, f5, off, v5) ||
+            !mem.readTaggedMain(abi, f1, off, v1)) {
+            continue;
+        }
+        if (!IsPlausibleHeapObject(v0) || !IsPlausibleHeapObject(v5) || !IsPlausibleHeapObject(v1)) {
+            continue;
+        }
+        if (v0 == v5 || v0 == v1 || v5 == v1) {
+            continue;
+        }
+        const auto t0 = mem.readInstanceType(abi, v0);
+        const auto t5 = mem.readInstanceType(abi, v5);
+        if (const auto t1 = mem.readInstanceType(abi, v1);
+            t0 != V8AbiLayout::kInvalidInstanceType && t0 == t5 && t0 == t1 && t0 != abi.instanceTypeSfi) {
+            abi.jsFunctionFeedbackCellOffset = off;
+        }
+    }
+
+    if (abi.jsFunctionFeedbackCellOffset >= 0 && fCold != 0 && fWarm != 0) {
+        const Addr fcCold = abi.readJsFunctionFeedbackCell(fCold);
+        if (const Addr fcWarm = abi.readJsFunctionFeedbackCell(fWarm);
+            IsPlausibleHeapObject(fcCold) && IsPlausibleHeapObject(fcWarm)) {
+            for (std::int32_t off = tagged; off <= 6 * tagged; off += tagged) {
+                Addr vc = 0, vw = 0;
+                if (!mem.readTaggedMain(abi, fcCold, off, vc) || !mem.readTaggedMain(abi, fcWarm, off, vw) ||
+                    !IsPlausibleHeapObject(vc) || !IsPlausibleHeapObject(vw) || vc == vw) {
+                    continue;
+                }
+                Addr       vcLen = 0;
+                const bool vcIsEmptyReset =
+                        vc == abi.undefinedValue || (mem.readTaggedMain(abi, vc, tagged, vcLen) &&
+                                                     V8AbiLayout::isSmi(vcLen) && V8AbiLayout::smiToInt(vcLen) == 0);
+                if (vcIsEmptyReset && vw != abi.undefinedValue) {
+                    abi.feedbackCellValueOffset    = off;
+                    abi.instanceTypeFeedbackVector = mem.readInstanceType(abi, vw);
+                    if (vc != abi.undefinedValue) {
+                        abi.emptyClosureFeedbackCellArray = vc;
+                    }
+                    break;
+                }
+            }
+        }
+        if (fClsA != 0 && fClsB != 0) {
+            const Addr fcA = abi.readJsFunctionFeedbackCell(fClsA);
+            if (const Addr fcB = abi.readJsFunctionFeedbackCell(fClsB); IsPlausibleHeapObject(fcA) && fcA == fcB) {
+                abi.manyClosuresCell = fcA;
+            }
+        }
+        if (abi.emptyClosureFeedbackCellArray == 0 && fUninvoked != 0 && abi.feedbackCellValueOffset >= 0) {
+            if (const Addr fcU = abi.readJsFunctionFeedbackCell(fUninvoked); IsPlausibleHeapObject(fcU)) {
+                Addr vu = 0, vuLen = 0;
+                if (mem.readTaggedMain(abi, fcU, abi.feedbackCellValueOffset, vu) && IsPlausibleHeapObject(vu) &&
+                    vu != abi.undefinedValue && mem.readTaggedMain(abi, vu, tagged, vuLen) &&
+                    V8AbiLayout::isSmi(vuLen) && V8AbiLayout::smiToInt(vuLen) == 0) {
+                    abi.emptyClosureFeedbackCellArray = vu;
+                }
+            }
+        }
+
+        if (fUninvoked != 0 && abi.jsDispatchTableValid && abi.jsDispatchEntrypointOffset >= 0) {
+            if (const auto dh = abi.readJsFunctionDispatchHandle(fUninvoked); dh != 0) {
+                const auto idx = dh >> abi.jsDispatchHandleShift;
+                const auto entryAddr =
+                        abi.jsDispatchTableBase + static_cast<std::uintptr_t>(idx) * abi.jsDispatchEntrySize;
+                std::uintptr_t ep = 0;
+                if (mem.readRawAddr(entryAddr + abi.jsDispatchEntrypointOffset, ep) && ep != 0 &&
+                    ep != abi.interpreterTrampolineEntrypoint) {
+                    abi.compileLazyEntrypoint = ep;
+                }
+            }
+        }
+    }
+
+    for (std::int32_t off = tagged; off <= 16 * tagged && abi.sfiOuterScopeOrFeedbackMetadataOffset < 0;
+         off += tagged) {
+        if (off == abi.sfiTrustedFunctionDataOffset || off == abi.sfiScriptOffset) {
+            continue;
+        }
+        Addr m0 = 0, mTrue = 0, mSmi = 0, m5 = 0, m11 = 0;
+        if (!mem.readTaggedMain(abi, sfi0, off, m0) || !mem.readTaggedMain(abi, sfiTrue, off, mTrue) ||
+            !mem.readTaggedMain(abi, sfiSmi, off, mSmi) || !mem.readTaggedMain(abi, sfi5, off, m5) ||
+            !mem.readTaggedMain(abi, sfi11, off, m11)) {
+            continue;
+        }
+        if (!IsPlausibleHeapObject(m0) || m0 != mTrue || m0 != mSmi || !IsPlausibleHeapObject(m5) ||
+            !IsPlausibleHeapObject(m11) || m5 == m0 || m11 == m0 || m5 == m11) {
+            continue;
+        }
+        const auto t0 = mem.readInstanceType(abi, m0);
+        const auto t5 = mem.readInstanceType(abi, m5);
+        if (const auto t11 = mem.readInstanceType(abi, m11); t0 != V8AbiLayout::kInvalidInstanceType && t0 == t5 &&
+                                                             t0 == t11 && t0 != abi.instanceTypeScript &&
+                                                             t0 != abi.instanceTypeSfi) {
+            abi.sfiOuterScopeOrFeedbackMetadataOffset = off;
+            abi.instanceTypeFeedbackMetadata          = t0;
+        }
+    }
+
+    auto fieldMatchesName = [&](const Addr val, const std::string_view expectedName) -> bool {
+        if (SafeCheckHeapObjectStringMatches(mem, isolate, abi, val, expectedName)) {
+            return true;
+        }
+        if (!IsPlausibleHeapObject(val)) {
+            return false;
+        }
+        for (std::int32_t i = tagged; i <= 16 * tagged; i += tagged) {
+            Addr elem = 0;
+            if (mem.readTaggedMain(abi, val, i, elem) &&
+                SafeCheckHeapObjectStringMatches(mem, isolate, abi, elem, expectedName)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    for (std::int32_t off = tagged; off <= 16 * tagged && abi.sfiNameOrScopeInfoOffset < 0; off += tagged) {
+        if (off == abi.sfiTrustedFunctionDataOffset || off == abi.sfiScriptOffset ||
+            off == abi.sfiOuterScopeOrFeedbackMetadataOffset) {
+            continue;
+        }
+        Addr n0 = 0, n5 = 0;
+        if (mem.readTaggedMain(abi, sfi0, off, n0) && mem.readTaggedMain(abi, sfi5, off, n5) &&
+            fieldMatchesName(n0, "arity0") && fieldMatchesName(n5, "arity5")) {
+            abi.sfiNameOrScopeInfoOffset = off;
+        }
+    }
+
+    const auto fSparkplugVal = GetObjProp(isolate, context, bag, "fSparkplug");
+    if (!fSparkplugVal.IsEmpty() && fSparkplugVal->IsFunction()) {
+        const auto fnSp      = fSparkplugVal.As<v8::Function>();
+        auto       liveSfiSp = [&]() noexcept -> Addr { return abi.readJsFunctionSfi(V8AbiLayout::unwrapLocal(fnSp)); };
+        auto       isBaselineInstalled = [&]() noexcept -> bool {
+            const Addr s = liveSfiSp();
+            if (!IsPlausibleHeapObject(s)) {
+                return false;
+            }
+            if (abi.sfiTrustedFunctionDataIsIndirect) {
+                return (static_cast<std::uint32_t>(abi.readSfiTrustedDataRaw(s)) &
+                        v8::internal::kCodePointerHandleMarker) != 0;
+            }
+            const Addr d = abi.readTaggedMain(s, abi.sfiTrustedFunctionDataOffset);
+            return IsPlausibleHeapObject(d) && mem.readInstanceType(abi, d) != abi.instanceTypeBytecodeArray;
+        };
+        if (!isBaselineInstalled()) {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(15);
+            for (int attempt = 0; attempt < 30 && !isBaselineInstalled(); ++attempt) {
+                for (int k = 0; k < 64; ++k) {
+                    v8::Local<v8::Value> arg = v8::Integer::New(isolate, k & 1);
+                    (void) fnSp->Call(context, v8::Undefined(isolate), 1, &arg);
+                }
+                if (isBaselineInstalled() || std::chrono::steady_clock::now() >= deadline) {
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::microseconds(500));
+            }
+        }
+
+        const Addr curSfiSp = liveSfiSp();
+        if (abi.sandboxEnabled && abi.sfiTrustedFunctionDataIsIndirect && curSfiSp != 0 &&
+            abi.codePointerTableBase != 0) {
+            const auto spHandle = static_cast<std::uint32_t>(abi.readSfiTrustedDataRaw(curSfiSp));
+            if ((spHandle & v8::internal::kCodePointerHandleMarker) != 0) {
+                const auto                  origCptBase = abi.codePointerTableBase;
+                std::vector<std::uintptr_t> cptCandidates;
+                cptCandidates.push_back(origCptBase);
+                std::uintptr_t deref = 0;
+                if (mem.readRawAddr(origCptBase, deref) && IsPlausibleUserPointer(deref)) {
+                    cptCandidates.push_back(deref);
+                }
+
+                auto matchesSparkplugBc = [&](const Addr cand) -> bool {
+                    if (!IsPlausibleHeapObject(cand)) {
+                        return false;
+                    }
+                    Addr bc = 0;
+                    if (mem.readInstanceType(abi, cand) == abi.instanceTypeBytecodeArray) {
+                        bc = cand;
+                    } else {
+                        for (std::int32_t ioff = 2 * tagged; ioff <= 3 * tagged; ioff += tagged) {
+                            Addr x = 0;
+                            if (mem.readTaggedTrusted(abi, cand, ioff, x) && IsPlausibleHeapObject(x) &&
+                                mem.readInstanceType(abi, x) == abi.instanceTypeBytecodeArray) {
+                                bc = x;
+                                break;
+                            }
+                        }
+                    }
+                    if (bc == 0) {
+                        return false;
+                    }
+                    const Addr cp = abi.readBytecodeConstantPool(bc);
+                    return ProbeArrayForMagicStrings(mem, isolate, abi, cp, "__CLOVER_SP_S1__", "__CLOVER_SP_S2__")
+                            .matched;
+                };
+
+                bool calibrated = false;
+                for (const auto candBase: cptCandidates) {
+                    abi.codePointerTableBase = candBase;
+                    const Addr codeObj       = mem.resolveCodeHandle(abi, spHandle);
+                    const auto codeType      = IsPlausibleHeapObject(codeObj) ? mem.readInstanceType(abi, codeObj)
+                                                                              : V8AbiLayout::kInvalidInstanceType;
+                    if (!IsPlausibleHeapObject(codeObj) || codeType == V8AbiLayout::kInvalidInstanceType ||
+                        codeType < static_cast<std::uint16_t>(I::kFirstNonstringType)) {
+                        continue;
+                    }
+                    for (std::int32_t off = 2 * tagged; off <= 128 && !calibrated; off += 4) {
+                        Addr directCand = 0;
+                        if (mem.readTaggedTrusted(abi, codeObj, off, directCand) && matchesSparkplugBc(directCand)) {
+                            abi.instanceTypeCode            = codeType;
+                            abi.codeBytecodeFieldOffset     = off;
+                            abi.codeBytecodeFieldIsIndirect = false;
+                            calibrated                      = true;
+                            break;
+                        }
+                        std::uint32_t h = 0;
+                        if (mem.readObj(codeObj, off, h) && h != 0 &&
+                            (h & v8::internal::kCodePointerHandleMarker) == 0) {
+                            if (const Addr indCand = mem.resolveTrustedHandle(abi, h); matchesSparkplugBc(indCand)) {
+                                abi.instanceTypeCode            = codeType;
+                                abi.codeBytecodeFieldOffset     = off;
+                                abi.codeBytecodeFieldIsIndirect = true;
+                                calibrated                      = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (calibrated) {
+                        break;
+                    }
+                }
+                if (!calibrated) {
+                    abi.codePointerTableBase = origCptBase;
+                }
+            }
+        } else if (!abi.sfiTrustedFunctionDataIsIndirect && curSfiSp != 0) {
+            Addr dataObj = 0;
+            if (mem.readTaggedMain(abi, curSfiSp, abi.sfiTrustedFunctionDataOffset, dataObj) &&
+                IsPlausibleHeapObject(dataObj)) {
+                const auto dt = mem.readInstanceType(abi, dataObj);
+                if (dt != V8AbiLayout::kInvalidInstanceType && dt != abi.instanceTypeBytecodeArray) {
+                    bool calibrated = false;
+                    for (std::int32_t off = tagged; off <= 128 && !calibrated; off += tagged) {
+                        Addr cand = 0;
+                        if (!mem.readTaggedMain(abi, dataObj, off, cand) || !IsPlausibleHeapObject(cand)) {
+                            continue;
+                        }
+                        Addr bc = mem.readInstanceType(abi, cand) == abi.instanceTypeBytecodeArray ? cand : 0;
+                        if (bc == 0) {
+                            for (std::int32_t ioff = tagged; ioff <= 3 * tagged; ioff += tagged) {
+                                Addr inner = 0;
+                                if (mem.readTaggedMain(abi, cand, ioff, inner) && IsPlausibleHeapObject(inner) &&
+                                    mem.readInstanceType(abi, inner) == abi.instanceTypeBytecodeArray) {
+                                    bc = inner;
+                                    break;
+                                }
+                            }
+                        }
+                        if (bc != 0 && ProbeArrayForMagicStrings(mem,
+                                                                 isolate,
+                                                                 abi,
+                                                                 abi.readBytecodeConstantPool(bc),
+                                                                 "__CLOVER_SP_S1__",
+                                                                 "__CLOVER_SP_S2__")
+                                               .matched) {
+                            abi.instanceTypeCode            = dt;
+                            abi.codeBytecodeFieldOffset     = off;
+                            abi.codeBytecodeFieldIsIndirect = false;
+                            calibrated                      = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    abi.valid = abi.jsFunctionSharedOffset >= 0 && abi.jsFunctionContextOffset >= 0 &&
+                abi.sfiTrustedFunctionDataOffset >= 0 && abi.bytecodeLengthOffset >= 0 &&
+                abi.bytecodeBytesOffset >= 0 && abi.bytecodeConstantPoolOffset >= 0;
+
+    if (!abi.valid) {
+        return Unexpected(MakeJsHookError("V8AbiProbe: incomplete layout calibration: " + abi.summary()));
+    }
+    return abi;
+}
+
+} // namespace CloverNT::Core::JsHook

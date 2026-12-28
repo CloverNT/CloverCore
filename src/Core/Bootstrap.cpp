@@ -10,6 +10,7 @@
 #include <CloverNT/Core/Subsystems/CommandRuntime.hpp>
 #include <CloverNT/Core/Subsystems/EventRuntime.hpp>
 #include <CloverNT/Core/Subsystems/HookRuntime.hpp>
+#include <CloverNT/Core/Subsystems/JsHookRuntime.hpp>
 #include <CloverNT/Core/Subsystems/SubsystemManager.hpp>
 #include <CloverNT/Core/Utils/CoreLogger.hpp>
 #include <CloverNT/Core/Utils/System.hpp>
@@ -33,6 +34,13 @@ namespace {
                     "HookRuntime",
                     "Manage CloverNT memory hooks and patches.",
                     Subsystems::SubsystemDeps<Subsystems::EventRuntime>());
+            !r) {
+            return r;
+        }
+        if (auto r = manager.registerSubsystem<Subsystems::JsHookRuntime>(
+                    "JsHookRuntime",
+                    "Deep V8 Ignition bytecode inline hooking and patching.",
+                    Subsystems::SubsystemDeps<Subsystems::EventRuntime, Subsystems::HookRuntime>());
             !r) {
             return r;
         }
@@ -72,6 +80,9 @@ namespace {
             return r;
         }
         if (auto r = manager.enableSubsystem<Subsystems::HookRuntime>(); !r) {
+            return r;
+        }
+        if (auto r = manager.enableSubsystem<Subsystems::JsHookRuntime>(); !r) {
             return r;
         }
         if (auto r = manager.enableSubsystem<Nt::NtSubsystem>(); !r) {
@@ -138,6 +149,13 @@ auto InitializeCoreRuntime() -> Expected<void> {
 auto AttachNodeEnvironment(const Platform::EnvironmentContext& environment) -> Expected<void> {
     Platform::NodeEnvironment::publish(environment);
     JsHost::InstallReflectBufferAllocator(environment.isolate);
+    if (auto* const jsHookRt = Subsystems::JsHookRuntime::Current();
+        jsHookRt != nullptr && environment.isolate != nullptr) {
+        const v8::HandleScope scope(environment.isolate);
+        if (const auto ctx = environment.isolate->GetCurrentContext(); !ctx.IsEmpty()) {
+            (void) jsHookRt->ensureAttached(environment.isolate, ctx, /*installCompilerHooks=*/true);
+        }
+    }
     if (auto* const ntSub = Nt::NtSubsystem::Current(); ntSub != nullptr) {
         ntSub->onNodeEnvironmentAttached();
     }
@@ -145,6 +163,9 @@ auto AttachNodeEnvironment(const Platform::EnvironmentContext& environment) -> E
 }
 
 void StopNodeBridge() noexcept {
+    if (const auto* const jsHookRt = Subsystems::JsHookRuntime::Current(); jsHookRt != nullptr) {
+        jsHookRt->detachIsolate();
+    }
     if (auto* const ntSub = Nt::NtSubsystem::Current(); ntSub != nullptr) {
         ntSub->onNodeEnvironmentDetaching();
     }

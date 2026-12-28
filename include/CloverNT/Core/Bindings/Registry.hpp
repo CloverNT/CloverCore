@@ -33,6 +33,9 @@ void EnsureAlkaClasses(v8::Isolate* isolate);
 [[nodiscard]] auto MintCommands(v8::Local<v8::Context>  context,
                                 JsHost::JsRuntimeState& state,
                                 const std::string&      ownerName) -> v8::Local<v8::Value>;
+[[nodiscard]] auto MintJsHook(v8::Local<v8::Context>  context,
+                              JsHost::JsRuntimeState& state,
+                              const std::string&      ownerName) -> v8::Local<v8::Value>;
 [[nodiscard]] auto MintPacket(v8::Local<v8::Context> context, JsHost::JsRuntimeState& state) -> v8::Local<v8::Value>;
 [[nodiscard]] auto MintNtClient(v8::Local<v8::Context> context, JsHost::JsRuntimeState& state) -> v8::Local<v8::Value>;
 [[nodiscard]] auto MintStorage(v8::Local<v8::Context>                     context,

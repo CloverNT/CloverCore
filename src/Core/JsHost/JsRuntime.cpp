@@ -136,9 +136,7 @@ bool JsRuntimeState::addSession(v8::Isolate* isolate, const v8::Local<v8::Object
     if (isolate == nullptr || session.IsEmpty()) {
         return false;
     }
-    std::erase_if(mSessions, [](const std::unique_ptr<SessionEntry>& e) {
-        return !e || e->weakSession.IsEmpty();
-    });
+    std::erase_if(mSessions, [](const std::unique_ptr<SessionEntry>& e) { return !e || e->weakSession.IsEmpty(); });
     for (const auto& existing: mSessions) {
         if (existing && !existing->weakSession.IsEmpty() && existing->weakSession.Get(isolate)->StrictEquals(session)) {
             return false;
@@ -722,6 +720,30 @@ auto JsRuntimeState::scopedCommandsForOwner(const v8::Local<v8::Context> context
     return minted;
 }
 
+auto JsRuntimeState::scopedJsHookForOwner(const v8::Local<v8::Context> context, const std::string& owner)
+        -> v8::Local<v8::Value> {
+    v8::Isolate* const isolate   = mIsolate != nullptr ? mIsolate : v8::Isolate::GetCurrent();
+    bool               hasRecord = false;
+    {
+        std::lock_guard lock(mMutex);
+        if (const auto it = mRecords.find(owner); it != mRecords.end() && it->second) {
+            hasRecord = true;
+            if (!it->second->scopedJsHook.IsEmpty()) {
+                return it->second->scopedJsHook.Get(isolate);
+            }
+        }
+    }
+    const auto minted = Bindings::MintJsHook(context, *this, owner);
+    if (hasRecord && !minted.IsEmpty() && minted->IsObject()) {
+        std::lock_guard lock(mMutex);
+        if (const auto it = mRecords.find(owner);
+            it != mRecords.end() && it->second && it->second->scopedJsHook.IsEmpty()) {
+            it->second->scopedJsHook.Reset(isolate, minted.As<v8::Object>());
+        }
+    }
+    return minted;
+}
+
 void JsRuntimeState::notifyLifecycleHook(const std::string_view type, const JsPluginRecord& record) const {
     v8::Isolate*            isolate;
     v8::Local<v8::Function> hookFn;
@@ -761,7 +783,7 @@ void JsRuntimeState::onAlkaAsync(uv_async_t* handle) {
     if (self == nullptr) {
         return;
     }
-    v8::Isolate*     isolate{};
+    v8::Isolate*     isolate;
     Alka::Dispatcher dispatcher;
     {
         std::lock_guard lock(self->mMutex);
@@ -845,8 +867,8 @@ void JsRuntimeState::detach() {
     }
 
     if (!isOnMainThread()) {
-        LogConsumerId logSinkId = 0;
-        auto          deferred  = std::make_unique<DeferredCleanup>();
+        LogConsumerId logSinkId;
+        auto          deferred = std::make_unique<DeferredCleanup>();
         {
             std::lock_guard lock(mMutex);
             logSinkId = std::exchange(mLogSinkConsumerId, 0);
@@ -974,7 +996,7 @@ void JsRuntimeState::evictNativeModule(const ModuleHandle module) {
     if (module == nullptr || Utils::System::IsProcessShuttingDown()) {
         return;
     }
-    v8::Isolate* isolate = nullptr;
+    v8::Isolate* isolate;
     {
         std::lock_guard lock(mMutex);
         if (!mAttached || mDetaching) {
@@ -992,7 +1014,7 @@ void JsRuntimeState::evictNativeModule(const ModuleHandle module) {
         return;
     }
     (void) runOnMainThread([this, module]() -> Expected<void> {
-        v8::Isolate* liveIso = nullptr;
+        v8::Isolate* liveIso;
         {
             std::lock_guard lock(mMutex);
             liveIso = mIsolate;

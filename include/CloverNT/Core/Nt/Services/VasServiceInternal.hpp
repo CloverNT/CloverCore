@@ -75,8 +75,7 @@ inline void PruneVasCacheDirIfNeeded(const std::filesystem::path& rootDir) noexc
     };
     std::vector<FileEntry> files;
     std::uint64_t          totalBytes = 0;
-    std::error_code        ec;
-    for (const auto& entry: std::filesystem::recursive_directory_iterator(rootDir, ec)) {
+    for (std::error_code ec; const auto& entry: std::filesystem::recursive_directory_iterator(rootDir, ec)) {
         if (ec) {
             break;
         }
@@ -108,8 +107,7 @@ inline void PruneVasCacheDirIfNeeded(const std::filesystem::path& rootDir) noexc
         if (remaining <= kMaxFiles && totalBytes <= kMaxBytes) {
             break;
         }
-        std::error_code remEc;
-        if (std::filesystem::remove(f.path, remEc) && !remEc) {
+        if (std::error_code remEc; std::filesystem::remove(f.path, remEc) && !remEc) {
             --remaining;
             totalBytes = totalBytes >= f.size ? totalBytes - f.size : 0;
         }
@@ -262,12 +260,12 @@ inline void PruneVasCacheDirIfNeeded(const std::filesystem::path& rootDir) noexc
             }
         }
         for (const std::string_view nestedName: {"special_shape_aio_file.zip", "aio_file.zip"}) {
-            const auto nestedFull = localPath / Utf8ToPath(nestedName);
-            if (std::filesystem::is_regular_file(nestedFull, ec) && !ec) {
+            if (const auto nestedFull = localPath / Utf8ToPath(nestedName);
+                std::filesystem::is_regular_file(nestedFull, ec) && !ec) {
                 const auto raw = ReadBinaryFileBytes(nestedFull);
                 if (auto extracted = Protocol::ExtractAvatarPendantImageFromArchive(raw)) {
-                    const auto outPath = DefaultPendantImageCachePath(pendantId, extracted->extension);
-                    if (WriteBinaryFileAtomic(outPath, extracted->data)) {
+                    if (const auto outPath = DefaultPendantImageCachePath(pendantId, extracted->extension);
+                        WriteBinaryFileAtomic(outPath, extracted->data)) {
                         return PathToUtf8(outPath);
                     }
                 }
@@ -542,7 +540,7 @@ inline void PruneVasCacheDirIfNeeded(const std::filesystem::path& rootDir) noexc
     return out;
 }
 
-[[nodiscard]] inline auto SetSingleNumSetting(const std::int32_t key, const std::int32_t value) -> Async::Future<void> {
+[[nodiscard]] inline auto SetSingleNumSetting(const std::int32_t key, const std::int32_t value) -> Async::Future<> {
     auto res = co_await CallKernelVoid(
             "SettingService",
             "setSettingForNum",

@@ -19,6 +19,7 @@ import type {
 } from "./clovernt.gen";
 import type { CloverCommands } from "./commands";
 import type { CloverEvents } from "./events";
+import type { CloverJsHook } from "./jshook";
 import type { PreloadCloverApi, RendererCloverApi } from "./runtime";
 import type { Cleanup, CloverIpcApi, CloverWindowsApi } from "./shared/hooks";
 import type { CloverLogger } from "./shared/log";
@@ -193,6 +194,7 @@ export interface CloverContext {
     readonly events: CloverEvents;
     readonly commands: CloverCommands;
     readonly bridge: Bridge;
+    readonly jsHook: CloverJsHook;
     readonly packet: PacketApi;
     readonly nt: NtClientApi;
     readonly ipc: CloverIpcApi;

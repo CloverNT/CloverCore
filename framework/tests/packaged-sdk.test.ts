@@ -124,6 +124,7 @@ void test("published SDK resolves in a downstream plugin without exposing framew
         "encodeWireVoid",
         "fnv1a64",
         "formatDurationMs",
+        "ir",
         "nt",
         "parseDurationDefault",
         "seg",

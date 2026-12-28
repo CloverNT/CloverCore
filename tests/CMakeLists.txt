@@ -1,6 +1,6 @@
 set(_test_sys_libs "")
 if (WIN32)
-    list(APPEND _test_sys_libs LLVMDemangle dbghelp)
+    list(APPEND _test_sys_libs LLVMDemangle dbghelp advapi32)
 elseif (NOT APPLE)
     list(APPEND _test_sys_libs dl)
 endif ()
@@ -57,6 +57,22 @@ clover_add_test(CloverHookTests
 )
 if (WIN32)
     target_link_options(CloverHookTests PRIVATE /DELAYLOAD:CloverLoader.dll)
+endif ()
+
+if (CLOVER_RUNTIME_MODE STREQUAL "headless")
+    clover_add_test(CloverJsHookTests
+            SOURCES JsHookTests.cpp
+            MODULES ${_base_test_modules} CloverBridge CloverHook CloverJsHook CloverRendererAgent
+            DEPS ${_base_test_deps} libhat Mortis ${CLOVER_NODE_TARGET} $<$<PLATFORM_ID:Windows>:delayimp>
+    )
+    if (WIN32)
+        target_link_options(CloverJsHookTests PRIVATE /DELAYLOAD:CloverLoader.dll)
+        add_custom_command(TARGET CloverJsHookTests POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_RUNTIME_DLLS:CloverJsHookTests>"
+                "$<TARGET_FILE_DIR:CloverJsHookTests>"
+                COMMAND_EXPAND_LISTS)
+    endif ()
 endif ()
 
 if (CLOVER_RUNTIME_MODE STREQUAL "desktop")

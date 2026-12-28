@@ -9,6 +9,7 @@ import type {
 } from "./clovernt.gen";
 import type { CloverCommands } from "./commands";
 import type { CloverEvents } from "./events";
+import type { CloverJsHook } from "./jshook";
 import type { SqliteOpenOptions, TypedPluginConfig, TypedPluginStorage, TypedSqliteDatabase } from "./plugin";
 import type {
     CloverChatApi,
@@ -43,6 +44,7 @@ export interface MainCloverApi {
     readonly events: CloverEvents;
     readonly commands: CloverCommands;
     readonly bridge: Bridge;
+    readonly jsHook: CloverJsHook;
     readonly packet: PacketApi;
     readonly nt: NtClientApi;
     readonly ipc: CloverIpcApi;
@@ -114,6 +116,9 @@ export interface RendererCloverApi extends PreloadCloverApi {
     readonly vue: CloverVueApi;
 
     readonly chat: CloverChatApi;
+
+    /** Available when CloverRenderer native module is injected into the renderer process. */
+    readonly jsHook?: CloverJsHook;
 }
 
 export type CloverApi = MainCloverApi | PreloadCloverApi | RendererCloverApi;

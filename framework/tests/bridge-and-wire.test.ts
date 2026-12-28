@@ -437,3 +437,104 @@ void test("installBridgeGateway cleans up stream subscriptions on main-frame rel
     assert.equal(listeners.get("did-start-navigation")?.size ?? 0, 0, "gateway dispose detaches navigation listener");
     assert.equal(listeners.get("render-process-gone")?.size ?? 0, 0, "gateway dispose detaches crash listener");
 });
+
+void test("createPluginBridgeApi accelerates call, callWire, callTyped, subscribe, and sharedMemory over CloverRenderer native transport with zero Mojo IPC", async () => {
+    let ipcCalls = 0;
+    const mockIpc = {
+        invoke: async () => {
+            ipcCalls++;
+            return "from-ipc";
+        },
+        subscribe: () => {
+            ipcCalls++;
+            return () => {};
+        },
+    };
+
+    const listeners = new Map<number, (batch: unknown[]) => void>();
+    let nextSubId = 1;
+    let connected = true;
+    const shmBacking = new Uint8Array(64);
+
+    const mockNative = {
+        isConnected: () => connected,
+        hasForegroundTaskRunner: () => true,
+        call: async (plugin: string, method: string, ...args: unknown[]) => ({ via: "native", plugin, method, args }),
+        callSync: (plugin: string, method: string, ...args: unknown[]) => `${plugin}:${method}:${String(args[0])}`,
+        callWire: async (_plugin: string, _method: string, frame: Uint8Array) => {
+            const out = new Uint8Array(frame.length);
+            out.set(frame);
+            return out;
+        },
+        callWireSync: (_plugin: string, _method: string, frame: Uint8Array) => new Uint8Array([...frame, 0xFF]),
+        subscribe: (_plugin: string, _name: string, onBatch: (batch: unknown[]) => void) => {
+            const id = nextSubId++;
+            listeners.set(id, onBatch);
+            return id;
+        },
+        unsubscribe: (id: number) => listeners.delete(id),
+        openSharedMemory: (_plugin: string, name: string, byteLength = 64) => ({
+            byteLength,
+            osName: `Local\\Test_${name}`,
+            read: (off = 0, len = byteLength) => shmBacking.slice(off, off + len),
+            write: (data: Uint8Array | ArrayBuffer, off = 0) => {
+                const view = data instanceof Uint8Array ? data : new Uint8Array(data);
+                shmBacking.set(view, off);
+                return view.byteLength;
+            },
+            readInt32: (off: number) => new DataView(shmBacking.buffer).getInt32(off, true),
+            writeInt32: (off: number, value: number) => new DataView(shmBacking.buffer).setInt32(off, value, true),
+            close: () => {},
+        }),
+    };
+
+    const bridge = createPluginBridgeApi(mockIpc as never, mockNative);
+    const peer = bridge.plugin("FastPlugin");
+
+    assert.equal(peer.transport, "native");
+    assert.deepEqual(await peer.call("echo", 123), {
+        via: "native",
+        plugin: "FastPlugin",
+        method: "echo",
+        args: [123],
+    });
+    assert.equal(peer.callSync?.("echo", "fast"), "FastPlugin:echo:fast");
+
+    const wireOut = await peer.callWire("bin", new Uint8Array([1, 2, 3]));
+    assert.deepEqual([...wireOut], [1, 2, 3]);
+    assert.deepEqual([...(peer.callWireSync?.("bin", new Uint8Array([4, 5])) ?? [])], [4, 5, 0xFF]);
+
+    // callTyped uses native callWire under the hood
+    const numSchema = wireMod.Wire.u32;
+    const echoWireNative = {
+        ...mockNative,
+        callWire: async () => wireMod.encodeWire(numSchema, 999),
+    };
+    const typedPeer = createPluginBridgeApi(mockIpc as never, echoWireNative).plugin("TypedPlugin");
+    assert.equal(await typedPeer.callTyped("getNum", [wireMod.Wire.u32], numSchema, 42), 999);
+
+    // Direct native push-stream subscription
+    const batches: unknown[][] = [];
+    const unsub = await peer.subscribe<number>("metrics", b => batches.push(b));
+    listeners.get(1)?.([10, 20, 30]);
+    assert.deepEqual(batches, [[10, 20, 30]]);
+    unsub();
+    assert.equal(listeners.size, 0);
+
+    // Zero-IPC OS SharedMemory handle
+    const shm = peer.sharedMemory?.("ring", 64, true);
+    assert.ok(shm);
+    shm.writeInt32(0, 777);
+    assert.equal(shm.readInt32(0), 777);
+    shm.write(new Uint8Array([9, 8, 7]), 4);
+    assert.deepEqual([...shm.read(4, 3)], [9, 8, 7]);
+
+    // Zero Mojo IPC calls occurred while native transport was connected!
+    assert.equal(ipcCalls, 0);
+
+    // Automatic graceful fallback to Mojo IPC if native transport disconnects!
+    connected = false;
+    assert.equal(peer.transport, "ipc");
+    assert.equal(await peer.call("fallback"), "from-ipc");
+    assert.equal(ipcCalls, 1);
+});

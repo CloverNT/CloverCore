@@ -52,6 +52,11 @@ public:
     [[nodiscard]] auto subscribeFromRenderer(std::string_view targetPlugin, std::string_view name)
             -> Expected<Bridge::BridgeHandleId>;
 
+    [[nodiscard]] auto subscribeFromRendererNative(std::string_view                    targetPlugin,
+                                                   std::string_view                    name,
+                                                   Bridge::Detail::StreamSubscriberPtr subscriber)
+            -> Expected<Bridge::BridgeHandleId>;
+
     bool unsubscribeFromRenderer(Bridge::BridgeHandleId id) noexcept;
 
     void clearPlugin(std::string_view ownerKey);
