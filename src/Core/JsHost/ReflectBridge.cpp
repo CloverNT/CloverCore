@@ -174,8 +174,7 @@ namespace Detail {
         }
         st.internedKeyLru.emplace_front(text);
         const auto lruIt = st.internedKeyLru.begin();
-        st.internedKeys.emplace(
-                *lruIt, InternedKeyEntry{.str = v8::Global<v8::String>(isolate, str), .lruIt = lruIt});
+        st.internedKeys.emplace(*lruIt, InternedKeyEntry{.str = v8::Global<v8::String>(isolate, str), .lruIt = lruIt});
         return str;
     }
 

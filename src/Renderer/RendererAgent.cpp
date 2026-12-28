@@ -1,4 +1,4 @@
-#include <CloverNT/Core/JsHook/JsHookV8Glue.hpp>
+#include <CloverNT/Core/JsHook/JsHookV8Binding.hpp>
 #include <CloverNT/Core/Renderer/RendererAgent.hpp>
 #include <CloverNT/Core/Subsystems/JsHookRuntime.hpp>
 
@@ -10,8 +10,6 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <deque>
-#include <format>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -60,7 +58,7 @@ namespace {
         std::function<void()> mFn;
     };
 
-    [[nodiscard]] auto Str(v8::Isolate* isolate, const std::string_view sv) -> v8::Local<v8::String> {
+    [[nodiscard]] auto ToV8String(v8::Isolate* isolate, const std::string_view sv) -> v8::Local<v8::String> {
         return v8::String::NewFromUtf8(isolate, sv.data(), v8::NewStringType::kNormal, static_cast<int>(sv.size()))
                 .ToLocalChecked();
     }
@@ -74,24 +72,24 @@ namespace {
     }
 
     template <std::size_t N>
-    void WriteProp(v8::Isolate*                 isolate,
-                 const v8::Local<v8::Context> ctx,
-                 const v8::Local<v8::Object>  obj,
-                 const char (&key)[N],
-                 const v8::Local<v8::Value> val) {
+    void WriteProperty(v8::Isolate*                 isolate,
+                       const v8::Local<v8::Context> ctx,
+                       const v8::Local<v8::Object>  obj,
+                       const char (&key)[N],
+                       const v8::Local<v8::Value> val) {
         (void) obj->CreateDataProperty(ctx, v8::String::NewFromUtf8Literal(isolate, key), val);
     }
 
-    void WritePropDynamic(v8::Isolate*                 isolate,
-                        const v8::Local<v8::Context> ctx,
-                        const v8::Local<v8::Object>  obj,
-                        const std::string_view       key,
-                        const v8::Local<v8::Value>   val) {
-        (void) obj->CreateDataProperty(ctx, Str(isolate, key), val);
+    void WriteDynamicProperty(v8::Isolate*                 isolate,
+                              const v8::Local<v8::Context> ctx,
+                              const v8::Local<v8::Object>  obj,
+                              const std::string_view       key,
+                              const v8::Local<v8::Value>   val) {
+        (void) obj->CreateDataProperty(ctx, ToV8String(isolate, key), val);
     }
 
-    void ThrowErr(v8::Isolate* isolate, const std::string_view msg) {
-        isolate->ThrowException(v8::Exception::Error(Str(isolate, msg)));
+    void ThrowError(v8::Isolate* isolate, const std::string_view msg) {
+        isolate->ThrowException(v8::Exception::Error(ToV8String(isolate, msg)));
     }
 
     [[nodiscard]] auto MakeUint8Array(v8::Isolate* isolate, const void* data, const std::size_t size)
@@ -266,7 +264,7 @@ namespace {
                     } else if constexpr (std::same_as<Alt, double>) {
                         return v8::Number::New(isolate, alt);
                     } else if constexpr (std::same_as<Alt, std::string>) {
-                        return Str(isolate, alt);
+                        return ToV8String(isolate, alt);
                     } else if constexpr (std::same_as<Alt, Reflect::BridgeValue::Bytes>) {
                         return MakeUint8Array(isolate, alt.data(), alt.size());
                     } else if constexpr (std::same_as<Alt, Reflect::BridgeTypedBytes>) {
@@ -312,7 +310,7 @@ namespace {
                     } else if constexpr (std::same_as<Alt, Reflect::BridgeValue::Object>) {
                         const auto obj = v8::Object::New(isolate);
                         for (const auto& [k, v]: alt) {
-                            WritePropDynamic(isolate, ctx, obj, k, BridgeValueToV8(isolate, ctx, v, depth + 1));
+                            WriteDynamicProperty(isolate, ctx, obj, k, BridgeValueToV8(isolate, ctx, v, depth + 1));
                         }
                         return obj;
                     } else {
@@ -344,42 +342,44 @@ namespace {
         return false;
     }
 
-    struct ShmHandleBox {
+    struct SharedMemoryBinding {
         std::shared_ptr<BridgeIpc::NativeSharedMemory> shm;
-        v8::Global<v8::External>                       weakExt;
+        v8::Global<v8::External>                       weakExternal;
     };
 
-    [[nodiscard]] auto MakeShmV8Handle(v8::Isolate*                                   isolate,
-                                       const v8::Local<v8::Context>                   ctx,
-                                       std::shared_ptr<BridgeIpc::NativeSharedMemory> shm) -> v8::Local<v8::Object> {
-        const auto obj = v8::Object::New(isolate);
-        auto*      box = new ShmHandleBox{.shm = std::move(shm), .weakExt = {}};
-        const auto ext = v8::External::New(isolate, box);
-        box->weakExt.Reset(isolate, ext);
-        box->weakExt.SetWeak(
-                box,
-                [](const v8::WeakCallbackInfo<ShmHandleBox>& info) {
+    [[nodiscard]] auto CreateSharedMemoryObject(v8::Isolate*                                   isolate,
+                                                const v8::Local<v8::Context>                   ctx,
+                                                std::shared_ptr<BridgeIpc::NativeSharedMemory> shm)
+            -> v8::Local<v8::Object> {
+        const auto obj     = v8::Object::New(isolate);
+        auto*      binding = new SharedMemoryBinding{.shm = std::move(shm), .weakExternal = {}};
+        const auto ext     = v8::External::New(isolate, binding);
+        binding->weakExternal.Reset(isolate, ext);
+        binding->weakExternal.SetWeak(
+                binding,
+                [](const v8::WeakCallbackInfo<SharedMemoryBinding>& info) {
                     auto* b = info.GetParameter();
-                    b->weakExt.Reset();
+                    b->weakExternal.Reset();
                     delete b;
                 },
                 v8::WeakCallbackType::kParameter);
 
-        WriteProp(isolate, ctx, obj, "byteLength", v8::Number::New(isolate, static_cast<double>(box->shm->size())));
-        WriteProp(isolate, ctx, obj, "osName", Str(isolate, box->shm->osName()));
+        WriteProperty(
+                isolate, ctx, obj, "byteLength", v8::Number::New(isolate, static_cast<double>(binding->shm->size())));
+        WriteProperty(isolate, ctx, obj, "osName", ToV8String(isolate, binding->shm->osName()));
 
         auto bind = [&]<std::size_t N>(const char (&name)[N], const v8::FunctionCallback cb) {
             if (v8::Local<v8::Function> fn; v8::Function::New(ctx, cb, ext).ToLocal(&fn)) {
-                WriteProp(isolate, ctx, obj, name, fn);
+                WriteProperty(isolate, ctx, obj, name, fn);
             }
         };
 
         bind("read", [](const v8::FunctionCallbackInfo<v8::Value>& info) {
             auto*       iso = info.GetIsolate();
             const auto  c   = iso->GetCurrentContext();
-            const auto* b   = static_cast<ShmHandleBox*>(info.Data().As<v8::External>()->Value());
+            const auto* b   = static_cast<SharedMemoryBinding*>(info.Data().As<v8::External>()->Value());
             if (b == nullptr || !b->shm || !b->shm->valid()) {
-                ThrowErr(iso, "NativeSharedMemory handle is closed");
+                ThrowError(iso, "NativeSharedMemory handle is closed");
                 return;
             }
             const auto total = b->shm->size();
@@ -387,7 +387,7 @@ namespace {
                                        ? static_cast<std::size_t>(info[0]->NumberValue(c).FromMaybe(0.0))
                                        : 0uz;
             if (off > total) {
-                ThrowErr(iso, "SharedMemory read offset out of bounds");
+                ThrowError(iso, "SharedMemory read offset out of bounds");
                 return;
             }
             const auto len =
@@ -400,25 +400,25 @@ namespace {
         bind("write", [](const v8::FunctionCallbackInfo<v8::Value>& info) {
             auto*       iso = info.GetIsolate();
             const auto  c   = iso->GetCurrentContext();
-            const auto* b   = static_cast<ShmHandleBox*>(info.Data().As<v8::External>()->Value());
+            const auto* b   = static_cast<SharedMemoryBinding*>(info.Data().As<v8::External>()->Value());
             if (b == nullptr || !b->shm || !b->shm->valid()) {
-                ThrowErr(iso, "NativeSharedMemory handle is closed");
+                ThrowError(iso, "NativeSharedMemory handle is closed");
                 return;
             }
             if (info.Length() < 1) {
-                ThrowErr(iso, "SharedMemory.write(data, offset?) requires data");
+                ThrowError(iso, "SharedMemory.write(data, offset?) requires data");
                 return;
             }
             std::vector<std::uint8_t> bytes;
             if (!ExtractBytesFromV8(info[0], bytes)) {
-                ThrowErr(iso, "SharedMemory.write expects a TypedArray or ArrayBuffer");
+                ThrowError(iso, "SharedMemory.write expects a TypedArray or ArrayBuffer");
                 return;
             }
             const auto off = info.Length() >= 2 && info[1]->IsNumber()
                                      ? static_cast<std::size_t>(info[1]->NumberValue(c).FromMaybe(0.0))
                                      : 0uz;
             if (off + bytes.size() > b->shm->size()) {
-                ThrowErr(iso, "SharedMemory write exceeds segment byteLength");
+                ThrowError(iso, "SharedMemory write exceeds segment byteLength");
                 return;
             }
             if (!bytes.empty()) {
@@ -430,16 +430,16 @@ namespace {
         bind("readInt32", [](const v8::FunctionCallbackInfo<v8::Value>& info) {
             auto*       iso = info.GetIsolate();
             const auto  c   = iso->GetCurrentContext();
-            const auto* b   = static_cast<ShmHandleBox*>(info.Data().As<v8::External>()->Value());
+            const auto* b   = static_cast<SharedMemoryBinding*>(info.Data().As<v8::External>()->Value());
             if (b == nullptr || !b->shm || !b->shm->valid()) {
-                ThrowErr(iso, "NativeSharedMemory handle is closed");
+                ThrowError(iso, "NativeSharedMemory handle is closed");
                 return;
             }
             const auto off = info.Length() >= 1 && info[0]->IsNumber()
                                      ? static_cast<std::size_t>(info[0]->NumberValue(c).FromMaybe(0.0))
                                      : 0uz;
             if (off + 4 > b->shm->size() || off % 4 != 0) {
-                ThrowErr(iso, "SharedMemory readInt32 offset unaligned or out of bounds");
+                ThrowError(iso, "SharedMemory readInt32 offset unaligned or out of bounds");
                 return;
             }
             const auto val = std::atomic_ref(*reinterpret_cast<std::int32_t*>(b->shm->data() + off))
@@ -450,19 +450,19 @@ namespace {
         bind("writeInt32", [](const v8::FunctionCallbackInfo<v8::Value>& info) {
             auto*       iso = info.GetIsolate();
             const auto  c   = iso->GetCurrentContext();
-            const auto* b   = static_cast<ShmHandleBox*>(info.Data().As<v8::External>()->Value());
+            const auto* b   = static_cast<SharedMemoryBinding*>(info.Data().As<v8::External>()->Value());
             if (b == nullptr || !b->shm || !b->shm->valid()) {
-                ThrowErr(iso, "NativeSharedMemory handle is closed");
+                ThrowError(iso, "NativeSharedMemory handle is closed");
                 return;
             }
             if (info.Length() < 2) {
-                ThrowErr(iso, "SharedMemory.writeInt32(byteOffset, value) requires 2 arguments");
+                ThrowError(iso, "SharedMemory.writeInt32(byteOffset, value) requires 2 arguments");
                 return;
             }
             const auto off = static_cast<std::size_t>(info[0]->NumberValue(c).FromMaybe(0.0));
             const auto val = info[1]->Int32Value(c).FromMaybe(0);
             if (off + 4 > b->shm->size() || off % 4 != 0) {
-                ThrowErr(iso, "SharedMemory writeInt32 offset unaligned or out of bounds");
+                ThrowError(iso, "SharedMemory writeInt32 offset unaligned or out of bounds");
                 return;
             }
             std::atomic_ref(*reinterpret_cast<std::int32_t*>(b->shm->data() + off))
@@ -470,7 +470,7 @@ namespace {
         });
 
         bind("close", [](const v8::FunctionCallbackInfo<v8::Value>& info) {
-            if (auto* b = static_cast<ShmHandleBox*>(info.Data().As<v8::External>()->Value()); b != nullptr) {
+            if (auto* b = static_cast<SharedMemoryBinding*>(info.Data().As<v8::External>()->Value()); b != nullptr) {
                 b->shm.reset();
             }
         });
@@ -485,13 +485,10 @@ namespace {
         std::shared_ptr<v8::TaskRunner> taskRunner;
         std::atomic<bool>               alive{true};
 
-        std::mutex                        queueMutex;
-        std::deque<std::function<void()>> fallbackTasks;
-
         std::atomic<std::uint64_t>                                           nextResolverId{1};
         std::unordered_map<std::uint64_t, v8::Global<v8::Promise::Resolver>> pendingResolvers;
 
-        std::mutex                                                  streamCbMutex;
+        std::mutex                                                  streamCallbackMutex;
         std::unordered_map<std::uint64_t, v8::Global<v8::Function>> streamCallbacks;
 
         void teardownOnV8Thread() {
@@ -501,7 +498,7 @@ namespace {
                 gRes.Reset();
             pendingResolvers.clear();
             {
-                std::lock_guard lock(streamCbMutex);
+                std::lock_guard lock(streamCallbackMutex);
                 for (auto& [subId, fn]: streamCallbacks) {
                     fn.Reset();
                     if (client != nullptr)
@@ -509,40 +506,18 @@ namespace {
                 }
                 streamCallbacks.clear();
             }
-            {
-                std::lock_guard lock(queueMutex);
-                fallbackTasks.clear();
-            }
         }
 
         void postToMainThread(std::function<void()> task) {
-            if (!alive.load(std::memory_order_acquire))
+            if (!alive.load(std::memory_order_acquire) || !taskRunner)
                 return;
-            if (taskRunner) {
-                taskRunner->PostTask(std::make_unique<LambdaTask>(std::move(task)));
-                return;
-            }
-            std::lock_guard lock(queueMutex);
-            fallbackTasks.push_back(std::move(task));
-        }
-
-        auto drainFallback() -> std::size_t {
-            std::deque<std::function<void()>> local;
-            {
-                std::lock_guard lock(queueMutex);
-                local.swap(fallbackTasks);
-            }
-            for (auto& fn: local) {
-                if (fn)
-                    fn();
-            }
-            return local.size();
+            taskRunner->PostTask(std::make_unique<LambdaTask>(std::move(task)));
         }
     };
 
-    struct BridgeV8Box {
+    struct BridgeBinding {
         std::shared_ptr<NativeBridgeV8State> state;
-        v8::Global<v8::External>             weakExt;
+        v8::Global<v8::External>             weakExternal;
     };
 
 } // namespace
@@ -551,7 +526,7 @@ auto CreateNativeBridgeV8Object(v8::Isolate*                    isolate,
                                 const v8::Local<v8::Context>    context,
                                 BridgeIpc::NativeBridgeClient*  client,
                                 std::shared_ptr<v8::TaskRunner> taskRunner) -> v8::MaybeLocal<v8::Object> {
-    if (isolate == nullptr || context.IsEmpty() || client == nullptr) {
+    if (isolate == nullptr || context.IsEmpty() || client == nullptr || !taskRunner) {
         return {};
     }
 
@@ -563,76 +538,70 @@ auto CreateNativeBridgeV8Object(v8::Isolate*                    isolate,
     st->context.Reset(isolate, context);
     st->context.SetWeak();
 
-    auto*      box = new BridgeV8Box{.state = st, .weakExt = {}};
-    const auto ext = v8::External::New(isolate, box);
-    box->weakExt.Reset(isolate, ext);
-    // Attach to `ext` so destructured methods keep `box` alive until unreachable.
-    box->weakExt.SetWeak(
-            box,
-            [](const v8::WeakCallbackInfo<BridgeV8Box>& info) {
+    auto*      binding = new BridgeBinding{.state = st, .weakExternal = {}};
+    const auto ext     = v8::External::New(isolate, binding);
+    binding->weakExternal.Reset(isolate, ext);
+    binding->weakExternal.SetWeak(
+            binding,
+            [](const v8::WeakCallbackInfo<BridgeBinding>& info) {
                 auto* b = info.GetParameter();
                 if (b->state)
                     b->state->teardownOnV8Thread();
-                b->weakExt.Reset();
+                b->weakExternal.Reset();
                 delete b;
             },
             v8::WeakCallbackType::kParameter);
 
     auto bind = [&]<std::size_t N>(const char (&name)[N], const v8::FunctionCallback cb) {
         if (v8::Local<v8::Function> fn; v8::Function::New(context, cb, ext).ToLocal(&fn)) {
-            WriteProp(isolate, context, obj, name, fn);
+            WriteProperty(isolate, context, obj, name, fn);
         }
     };
 
     bind("isConnected", [](const v8::FunctionCallbackInfo<v8::Value>& info) {
-        auto* b = static_cast<BridgeV8Box*>(info.Data().As<v8::External>()->Value());
+        auto* b = static_cast<BridgeBinding*>(info.Data().As<v8::External>()->Value());
         info.GetReturnValue().Set(b != nullptr && b->state && b->state->alive.load(std::memory_order_acquire) &&
                                   b->state->client != nullptr && b->state->client->isConnected());
-    });
-
-    bind("hasForegroundTaskRunner", [](const v8::FunctionCallbackInfo<v8::Value>& info) {
-        auto* b = static_cast<BridgeV8Box*>(info.Data().As<v8::External>()->Value());
-        info.GetReturnValue().Set(b != nullptr && b->state && b->state->alive.load(std::memory_order_acquire) &&
-                                  static_cast<bool>(b->state->taskRunner));
     });
 
     bind("status", [](const v8::FunctionCallbackInfo<v8::Value>& info) {
         auto*      iso = info.GetIsolate();
         auto       ctx = iso->GetCurrentContext();
-        auto*      b   = static_cast<BridgeV8Box*>(info.Data().As<v8::External>()->Value());
+        auto*      b   = static_cast<BridgeBinding*>(info.Data().As<v8::External>()->Value());
         const auto s   = b != nullptr && b->state && b->state->alive.load(std::memory_order_acquire) &&
                                          b->state->client != nullptr
                                  ? b->state->client->stats()
                                  : BridgeIpc::NativeBridgeStats{};
         const auto o   = v8::Object::New(iso);
-        WriteProp(iso, ctx, o, "connected", v8::Boolean::New(iso, s.connected));
-        WriteProp(iso, ctx, o, "mainPid", v8::Number::New(iso, s.mainPid));
-        WriteProp(iso, ctx, o, "protocolVersion", v8::Number::New(iso, s.protocolVersion));
-        WriteProp(iso, ctx, o, "callsCompleted", v8::Number::New(iso, static_cast<double>(s.callsCompleted)));
-        WriteProp(iso, ctx, o, "wireCallsCompleted", v8::Number::New(iso, static_cast<double>(s.wireCallsCompleted)));
-        WriteProp(iso, ctx, o, "bytesSent", v8::Number::New(iso, static_cast<double>(s.bytesSent)));
-        WriteProp(iso, ctx, o, "bytesReceived", v8::Number::New(iso, static_cast<double>(s.bytesReceived)));
-        WriteProp(iso,
-                ctx,
-                o,
-                "streamBatchesReceived",
-                v8::Number::New(iso, static_cast<double>(s.streamBatchesReceived)));
-        WriteProp(iso, ctx, o, "shmSegmentsMapped", v8::Number::New(iso, static_cast<double>(s.shmSegmentsMapped)));
-        WriteProp(iso, ctx, o, "endpoint", Str(iso, s.endpoint));
+        WriteProperty(iso, ctx, o, "connected", v8::Boolean::New(iso, s.connected));
+        WriteProperty(iso, ctx, o, "mainPid", v8::Number::New(iso, s.mainPid));
+        WriteProperty(iso, ctx, o, "protocolVersion", v8::Number::New(iso, s.protocolVersion));
+        WriteProperty(iso, ctx, o, "callsCompleted", v8::Number::New(iso, static_cast<double>(s.callsCompleted)));
+        WriteProperty(
+                iso, ctx, o, "wireCallsCompleted", v8::Number::New(iso, static_cast<double>(s.wireCallsCompleted)));
+        WriteProperty(iso, ctx, o, "bytesSent", v8::Number::New(iso, static_cast<double>(s.bytesSent)));
+        WriteProperty(iso, ctx, o, "bytesReceived", v8::Number::New(iso, static_cast<double>(s.bytesReceived)));
+        WriteProperty(iso,
+                      ctx,
+                      o,
+                      "streamBatchesReceived",
+                      v8::Number::New(iso, static_cast<double>(s.streamBatchesReceived)));
+        WriteProperty(iso, ctx, o, "shmSegmentsMapped", v8::Number::New(iso, static_cast<double>(s.shmSegmentsMapped)));
+        WriteProperty(iso, ctx, o, "endpoint", ToV8String(iso, s.endpoint));
         info.GetReturnValue().Set(o);
     });
 
     bind("callSync", [](const v8::FunctionCallbackInfo<v8::Value>& info) {
         auto* iso = info.GetIsolate();
         auto  ctx = iso->GetCurrentContext();
-        auto* b   = static_cast<BridgeV8Box*>(info.Data().As<v8::External>()->Value());
+        auto* b   = static_cast<BridgeBinding*>(info.Data().As<v8::External>()->Value());
         if (b == nullptr || !b->state || !b->state->alive.load(std::memory_order_acquire) ||
             b->state->client == nullptr) {
-            ThrowErr(iso, "nativeBridge is closed");
+            ThrowError(iso, "nativeBridge is closed");
             return;
         }
         if (info.Length() < 2 || !info[0]->IsString() || !info[1]->IsString()) {
-            ThrowErr(iso, "nativeBridge.callSync(plugin, method, ...args) requires plugin and method");
+            ThrowError(iso, "nativeBridge.callSync(plugin, method, ...args) requires plugin and method");
             return;
         }
         std::vector<Reflect::BridgeValue> args;
@@ -640,14 +609,14 @@ auto CreateNativeBridgeV8Object(v8::Isolate*                    isolate,
         for (int i = 2; i < info.Length(); ++i) {
             auto cv = V8ToBridgeValue(iso, ctx, info[i]);
             if (!cv) {
-                ThrowErr(iso, cv.error().message);
+                ThrowError(iso, cv.error().message);
                 return;
             }
             args.push_back(std::move(*cv));
         }
         auto res = b->state->client->callValueSync(ToStdString(iso, info[0]), ToStdString(iso, info[1]), args);
         if (!res) {
-            ThrowErr(iso, res.error().message);
+            ThrowError(iso, res.error().message);
             return;
         }
         info.GetReturnValue().Set(BridgeValueToV8(iso, ctx, *res));
@@ -656,7 +625,7 @@ auto CreateNativeBridgeV8Object(v8::Isolate*                    isolate,
     bind("call", [](const v8::FunctionCallbackInfo<v8::Value>& info) {
         auto*       iso           = info.GetIsolate();
         const auto  ctx           = iso->GetCurrentContext();
-        const auto* b             = static_cast<BridgeV8Box*>(info.Data().As<v8::External>()->Value());
+        const auto* b             = static_cast<BridgeBinding*>(info.Data().As<v8::External>()->Value());
         auto        resolverMaybe = v8::Promise::Resolver::New(ctx);
         if (resolverMaybe.IsEmpty())
             return;
@@ -665,12 +634,12 @@ auto CreateNativeBridgeV8Object(v8::Isolate*                    isolate,
 
         if (b == nullptr || !b->state || !b->state->alive.load(std::memory_order_acquire) ||
             b->state->client == nullptr) {
-            (void) resolver->Reject(ctx, v8::Exception::Error(Str(iso, "nativeBridge is closed")));
+            (void) resolver->Reject(ctx, v8::Exception::Error(ToV8String(iso, "nativeBridge is closed")));
             return;
         }
         if (info.Length() < 2 || !info[0]->IsString() || !info[1]->IsString()) {
-            (void) resolver->Reject(ctx,
-                                    v8::Exception::TypeError(Str(iso, "nativeBridge.call(plugin, method, ...args)")));
+            (void) resolver->Reject(
+                    ctx, v8::Exception::TypeError(ToV8String(iso, "nativeBridge.call(plugin, method, ...args)")));
             return;
         }
         std::vector<Reflect::BridgeValue> args;
@@ -678,7 +647,7 @@ auto CreateNativeBridgeV8Object(v8::Isolate*                    isolate,
         for (int i = 2; i < info.Length(); ++i) {
             auto cv = V8ToBridgeValue(iso, ctx, info[i]);
             if (!cv) {
-                (void) resolver->Reject(ctx, v8::Exception::Error(Str(iso, cv.error().message)));
+                (void) resolver->Reject(ctx, v8::Exception::Error(ToV8String(iso, cv.error().message)));
                 return;
             }
             args.push_back(std::move(*cv));
@@ -709,7 +678,8 @@ auto CreateNativeBridgeV8Object(v8::Isolate*                    isolate,
                         const auto               r = gRes.Get(state->isolate);
                         gRes.Reset();
                         if (!*outcomePtr) {
-                            (void) r->Reject(c, v8::Exception::Error(Str(state->isolate, outcomePtr->error().message)));
+                            (void) r->Reject(
+                                    c, v8::Exception::Error(ToV8String(state->isolate, outcomePtr->error().message)));
                         } else {
                             (void) r->Resolve(c, BridgeValueToV8(state->isolate, c, **outcomePtr));
                         }
@@ -720,24 +690,24 @@ auto CreateNativeBridgeV8Object(v8::Isolate*                    isolate,
 
     bind("callWireSync", [](const v8::FunctionCallbackInfo<v8::Value>& info) {
         auto*       iso = info.GetIsolate();
-        const auto* b   = static_cast<BridgeV8Box*>(info.Data().As<v8::External>()->Value());
+        const auto* b   = static_cast<BridgeBinding*>(info.Data().As<v8::External>()->Value());
         if (b == nullptr || !b->state || !b->state->alive.load(std::memory_order_acquire) ||
             b->state->client == nullptr) {
-            ThrowErr(iso, "nativeBridge is closed");
+            ThrowError(iso, "nativeBridge is closed");
             return;
         }
         if (info.Length() < 3 || !info[0]->IsString() || !info[1]->IsString()) {
-            ThrowErr(iso, "nativeBridge.callWireSync(plugin, method, frame) requires 3 args");
+            ThrowError(iso, "nativeBridge.callWireSync(plugin, method, frame) requires 3 args");
             return;
         }
         std::vector<std::uint8_t> reqFrame;
         if (!ExtractBytesFromV8(info[2], reqFrame)) {
-            ThrowErr(iso, "nativeBridge.callWireSync frame must be a Uint8Array or ArrayBuffer");
+            ThrowError(iso, "nativeBridge.callWireSync frame must be a Uint8Array or ArrayBuffer");
             return;
         }
         auto res = b->state->client->callWireSync(ToStdString(iso, info[0]), ToStdString(iso, info[1]), reqFrame);
         if (!res) {
-            ThrowErr(iso, res.error().message);
+            ThrowError(iso, res.error().message);
             return;
         }
         info.GetReturnValue().Set(MakeUint8Array(iso, res->data(), res->size()));
@@ -746,7 +716,7 @@ auto CreateNativeBridgeV8Object(v8::Isolate*                    isolate,
     bind("callWire", [](const v8::FunctionCallbackInfo<v8::Value>& info) {
         auto*       iso           = info.GetIsolate();
         const auto  ctx           = iso->GetCurrentContext();
-        const auto* b             = static_cast<BridgeV8Box*>(info.Data().As<v8::External>()->Value());
+        const auto* b             = static_cast<BridgeBinding*>(info.Data().As<v8::External>()->Value());
         auto        resolverMaybe = v8::Promise::Resolver::New(ctx);
         if (resolverMaybe.IsEmpty())
             return;
@@ -755,17 +725,18 @@ auto CreateNativeBridgeV8Object(v8::Isolate*                    isolate,
 
         if (b == nullptr || !b->state || !b->state->alive.load(std::memory_order_acquire) ||
             b->state->client == nullptr) {
-            (void) resolver->Reject(ctx, v8::Exception::Error(Str(iso, "nativeBridge is closed")));
+            (void) resolver->Reject(ctx, v8::Exception::Error(ToV8String(iso, "nativeBridge is closed")));
             return;
         }
         if (info.Length() < 3 || !info[0]->IsString() || !info[1]->IsString()) {
-            (void) resolver->Reject(ctx,
-                                    v8::Exception::TypeError(Str(iso, "nativeBridge.callWire(plugin, method, frame)")));
+            (void) resolver->Reject(
+                    ctx, v8::Exception::TypeError(ToV8String(iso, "nativeBridge.callWire(plugin, method, frame)")));
             return;
         }
         std::vector<std::uint8_t> reqFrame;
         if (!ExtractBytesFromV8(info[2], reqFrame)) {
-            (void) resolver->Reject(ctx, v8::Exception::TypeError(Str(iso, "CloverWire frame must be a Uint8Array")));
+            (void) resolver->Reject(ctx,
+                                    v8::Exception::TypeError(ToV8String(iso, "CloverWire frame must be a Uint8Array")));
             return;
         }
         auto       state      = b->state;
@@ -793,7 +764,8 @@ auto CreateNativeBridgeV8Object(v8::Isolate*                    isolate,
                         const auto               r = gRes.Get(state->isolate);
                         gRes.Reset();
                         if (!*outcomePtr) {
-                            (void) r->Reject(c, v8::Exception::Error(Str(state->isolate, outcomePtr->error().message)));
+                            (void) r->Reject(
+                                    c, v8::Exception::Error(ToV8String(state->isolate, outcomePtr->error().message)));
                         } else {
                             (void) r->Resolve(
                                     c, MakeUint8Array(state->isolate, (*outcomePtr)->data(), (*outcomePtr)->size()));
@@ -805,14 +777,14 @@ auto CreateNativeBridgeV8Object(v8::Isolate*                    isolate,
 
     bind("subscribe", [](const v8::FunctionCallbackInfo<v8::Value>& info) {
         auto*       iso = info.GetIsolate();
-        const auto* b   = static_cast<BridgeV8Box*>(info.Data().As<v8::External>()->Value());
+        const auto* b   = static_cast<BridgeBinding*>(info.Data().As<v8::External>()->Value());
         if (b == nullptr || !b->state || !b->state->alive.load(std::memory_order_acquire) ||
             b->state->client == nullptr) {
-            ThrowErr(iso, "nativeBridge is closed");
+            ThrowError(iso, "nativeBridge is closed");
             return;
         }
         if (info.Length() < 3 || !info[0]->IsString() || !info[1]->IsString() || !info[2]->IsFunction()) {
-            ThrowErr(iso, "nativeBridge.subscribe(plugin, streamName, onBatch) requires 3 args");
+            ThrowError(iso, "nativeBridge.subscribe(plugin, streamName, onBatch) requires 3 args");
             return;
         }
         auto       state   = b->state;
@@ -837,7 +809,7 @@ auto CreateNativeBridgeV8Object(v8::Isolate*                    isolate,
 
                         v8::Local<v8::Function> fn;
                         {
-                            std::lock_guard lock(state->streamCbMutex);
+                            std::lock_guard lock(state->streamCallbackMutex);
                             if (const auto it = state->streamCallbacks.find(id); it != state->streamCallbacks.end()) {
                                 fn = it->second.Get(state->isolate);
                             }
@@ -858,11 +830,11 @@ auto CreateNativeBridgeV8Object(v8::Isolate*                    isolate,
                     });
                 });
         if (!res) {
-            ThrowErr(iso, res.error().message);
+            ThrowError(iso, res.error().message);
             return;
         }
         {
-            std::lock_guard lock(state->streamCbMutex);
+            std::lock_guard lock(state->streamCallbackMutex);
             state->streamCallbacks.emplace(*res, v8::Global<v8::Function>(iso, cbLocal));
         }
         subId->store(*res, std::memory_order_release);
@@ -872,7 +844,7 @@ auto CreateNativeBridgeV8Object(v8::Isolate*                    isolate,
     bind("unsubscribe", [](const v8::FunctionCallbackInfo<v8::Value>& info) {
         auto*       iso = info.GetIsolate();
         const auto  ctx = iso->GetCurrentContext();
-        const auto* b   = static_cast<BridgeV8Box*>(info.Data().As<v8::External>()->Value());
+        const auto* b   = static_cast<BridgeBinding*>(info.Data().As<v8::External>()->Value());
         if (b == nullptr || !b->state || !b->state->alive.load(std::memory_order_acquire) ||
             b->state->client == nullptr) {
             info.GetReturnValue().Set(false);
@@ -884,7 +856,7 @@ auto CreateNativeBridgeV8Object(v8::Isolate*                    isolate,
             return;
         }
         {
-            std::lock_guard lock(b->state->streamCbMutex);
+            std::lock_guard lock(b->state->streamCallbackMutex);
             if (const auto it = b->state->streamCallbacks.find(id); it != b->state->streamCallbacks.end()) {
                 it->second.Reset();
                 b->state->streamCallbacks.erase(it);
@@ -896,14 +868,15 @@ auto CreateNativeBridgeV8Object(v8::Isolate*                    isolate,
     bind("openSharedMemory", [](const v8::FunctionCallbackInfo<v8::Value>& info) {
         auto*       iso = info.GetIsolate();
         const auto  ctx = iso->GetCurrentContext();
-        const auto* b   = static_cast<BridgeV8Box*>(info.Data().As<v8::External>()->Value());
+        const auto* b   = static_cast<BridgeBinding*>(info.Data().As<v8::External>()->Value());
         if (b == nullptr || !b->state || !b->state->alive.load(std::memory_order_acquire) ||
             b->state->client == nullptr) {
-            ThrowErr(iso, "nativeBridge is closed");
+            ThrowError(iso, "nativeBridge is closed");
             return;
         }
         if (info.Length() < 2 || !info[0]->IsString() || !info[1]->IsString()) {
-            ThrowErr(iso, "nativeBridge.openSharedMemory(plugin, name, byteLength?, create?) requires plugin and name");
+            ThrowError(iso,
+                       "nativeBridge.openSharedMemory(plugin, name, byteLength?, create?) requires plugin and name");
             return;
         }
         const auto byteLen = info.Length() >= 3 && info[2]->IsNumber()
@@ -913,17 +886,10 @@ auto CreateNativeBridgeV8Object(v8::Isolate*                    isolate,
         auto       res     = b->state->client->openSharedMemory(
                 ToStdString(iso, info[0]), ToStdString(iso, info[1]), byteLen, create);
         if (!res) {
-            ThrowErr(iso, res.error().message);
+            ThrowError(iso, res.error().message);
             return;
         }
-        info.GetReturnValue().Set(MakeShmV8Handle(iso, ctx, std::move(*res)));
-    });
-
-    bind("_drainPending", [](const v8::FunctionCallbackInfo<v8::Value>& info) {
-        const auto* b = static_cast<BridgeV8Box*>(info.Data().As<v8::External>()->Value());
-        info.GetReturnValue().Set(b != nullptr && b->state && b->state->alive.load(std::memory_order_acquire)
-                                          ? static_cast<double>(b->state->drainFallback())
-                                          : 0.0);
+        info.GetReturnValue().Set(CreateSharedMemoryObject(iso, ctx, std::move(*res)));
     });
 
     return obj;
@@ -967,15 +933,8 @@ namespace {
     }
 #endif
 
-    [[nodiscard]] auto ReadWeakContextRaw(const v8::Global<v8::Context>& g) noexcept -> v8::internal::Address {
-        if (g.IsEmpty())
-            return 0;
-        const auto* slot = reinterpret_cast<const v8::internal::Address* const*>(&g);
-        return (slot != nullptr && *slot != nullptr) ? **slot : 0;
-    }
-
     enum class ContextTrust : std::uint8_t {
-        NonWindow = 0, // Permanently non-main-world (preload/worker) -> safe to cache & skip forever
+        NonWindow = 0,
         UntrustedWindow,
         TrustedMainWorld,
     };
@@ -1020,16 +979,11 @@ struct RendererAgent::Impl {
     std::atomic<bool>               qqntHooked{false};
     std::atomic<bool>               moduleBindAttempted{false};
     std::atomic<bool>               moduleBound{false};
-    std::atomic<bool>               initPlatformHit{false};
     std::atomic<bool>               bridgeRetryAttempted{false};
     std::atomic<v8::Platform*>      v8Platform{nullptr};
-    std::mutex                      mutex;
     BridgeIpc::NativeBridgeClient   bridgeClient;
     Subsystems::JsHookRuntime       jsHookRuntime;
     std::atomic<bool>               jsHookAttachAttempted{false};
-    std::string                     jsHookAttachError;
-    std::string                     bridgeConnectError;
-    std::string                     shimBindSummary;
     std::shared_ptr<v8::TaskRunner> foregroundTaskRunner;
 
     std::atomic<v8::Isolate*>                             seenContextsIsolate{nullptr};
@@ -1067,7 +1021,7 @@ struct RendererAgent::Impl {
         if (raw == 0)
             return false;
         for (const auto& g: seenContexts) {
-            if (ReadWeakContextRaw(g) == raw) {
+            if (JsHook::V8AbiLayout::readGlobalRaw(g) == raw) {
                 return true;
             }
         }
@@ -1083,7 +1037,7 @@ struct RendererAgent::Impl {
         if (raw == 0)
             return;
         for (const auto& g: seenContexts) {
-            if (ReadWeakContextRaw(g) == raw)
+            if (JsHook::V8AbiLayout::readGlobalRaw(g) == raw)
                 return;
         }
         std::size_t slot = kContextCacheLen;
@@ -1104,7 +1058,6 @@ struct RendererAgent::Impl {
 
     static void DetourInitPlatform(Mortis::OriginalFunction<InitPlatformFnSig>& orig, v8::Platform* platform) {
         if (auto* self = sSelf.load(std::memory_order_acquire); self != nullptr) {
-            self->initPlatformHit.store(true, std::memory_order_release);
             if (auto* setFlags = self->setFlagsFn.load(std::memory_order_acquire); setFlags != nullptr) {
                 setFlags("--no-lazy --no-concurrent-sparkplug");
             }
@@ -1162,10 +1115,7 @@ struct RendererAgent::Impl {
         }
 
         if (!jsHookAttachAttempted.exchange(true, std::memory_order_acq_rel)) {
-            if (auto res = jsHookRuntime.ensureAttached(isolate, ctx, true); !res) {
-                std::lock_guard lock(mutex);
-                jsHookAttachError = res.error().message;
-            }
+            (void) jsHookRuntime.ensureAttached(isolate, ctx, true);
         }
 
         if (jsHookRuntime.isReady()) {
@@ -1178,48 +1128,12 @@ struct RendererAgent::Impl {
         }
 
         if (!bridgeClient.isConnected() && !bridgeRetryAttempted.exchange(true, std::memory_order_acq_rel)) {
-            if (auto br = bridgeClient.connect({}, 50); !br) {
-                std::lock_guard lock(mutex);
-                if (bridgeConnectError.empty())
-                    bridgeConnectError = br.error().message;
-            } else {
-                std::lock_guard lock(mutex);
-                bridgeConnectError.clear();
-            }
+            (void) bridgeClient.connect({}, 50);
         }
         if (v8::Local<v8::Object> brObj;
             CreateNativeBridgeV8Object(isolate, ctx, &bridgeClient, foregroundTaskRunner).ToLocal(&brObj)) {
             v8::PropertyDescriptor desc(brObj, false);
             (void) global->DefineProperty(ctx, bridgeKey, desc);
-        }
-
-        {
-            const auto  diag = v8::Object::New(isolate);
-            const auto  st   = jsHookRuntime.status();
-            std::string errCopy, bindCopy, bridgeErrCopy;
-            {
-                std::lock_guard lock(mutex);
-                errCopy       = jsHookAttachError;
-                bindCopy      = shimBindSummary;
-                bridgeErrCopy = bridgeConnectError;
-            }
-            const auto brStats = bridgeClient.stats();
-            WriteProp(isolate, ctx, diag, "jsHookReady", v8::Boolean::New(isolate, st.ready));
-            WriteProp(isolate, ctx, diag, "compilerHooked", v8::Boolean::New(isolate, st.compilerHooked));
-            WriteProp(isolate, ctx, diag, "abiSummary", Str(isolate, st.abiSummary));
-            WriteProp(isolate, ctx, diag, "jsHookError", Str(isolate, errCopy));
-            WriteProp(isolate, ctx, diag, "shimBind", Str(isolate, bindCopy));
-            WriteProp(isolate,
-                    ctx,
-                    diag,
-                    "initPlatformHit",
-                    v8::Boolean::New(isolate, initPlatformHit.load(std::memory_order_acquire)));
-            WriteProp(isolate, ctx, diag, "bridgeConnected", v8::Boolean::New(isolate, bridgeClient.isConnected()));
-            WriteProp(isolate, ctx, diag, "bridgeEndpoint", Str(isolate, brStats.endpoint));
-            WriteProp(isolate, ctx, diag, "bridgeError", Str(isolate, bridgeErrCopy));
-            v8::PropertyDescriptor desc(diag, false);
-            (void) global->DefineProperty(
-                    ctx, v8::String::NewFromUtf8Literal(isolate, "__cloverntRendererDiag__"), desc);
         }
 
         cacheContext(isolate, ctx);
@@ -1238,7 +1152,7 @@ struct RendererAgent::Impl {
                     cnt->fetch_sub(1, std::memory_order_release);
                 }
             } guard{&self->inFlight};
-            static thread_local bool sInAttach = false;
+            thread_local bool sInAttach = false;
             if (!sInAttach && self->started.load(std::memory_order_acquire)) {
                 sInAttach = true;
                 self->maybeAttachToContext(v8::Isolate::GetCurrent(), context);
@@ -1272,18 +1186,18 @@ struct RendererAgent::Impl {
         return orig(isolate, source, options, reason);
     }
 
-#if defined(_WIN32)
-    void installDirectV8Hooks(HMODULE const qqntMod) {
-        if (qqntMod == nullptr)
-            return;
-        auto directProc = [&](const char* mangled) -> void* {
-            return reinterpret_cast<void*>(GetProcAddress(qqntMod, mangled));
-        };
-        if (void* pSetFlags = directProc("?SetFlagsFromString@V8@v8@@SAXPEBD@Z"); pSetFlags != nullptr) {
-            setFlagsFn.store(reinterpret_cast<SetFlagsFnSig*>(pSetFlags), std::memory_order_release);
+    template <class Resolver>
+    void installV8HooksWith(Resolver&& resolve) {
+        if (!setFlagsFn.load(std::memory_order_acquire)) {
+            if (void* p = resolve("?SetFlagsFromString@V8@v8@@SAXPEBD@Z", "v8::V8::SetFlagsFromString(char const*)");
+                p != nullptr) {
+                setFlagsFn.store(reinterpret_cast<SetFlagsFnSig*>(p), std::memory_order_release);
+            }
         }
         if (!initPlatformHook.has_value()) {
-            if (void* p = directProc("?InitializePlatform@V8@v8@@SAXPEAVPlatform@2@@Z"); p != nullptr) {
+            if (void* p = resolve("?InitializePlatform@V8@v8@@SAXPEAVPlatform@2@@Z",
+                                  "v8::V8::InitializePlatform(v8::Platform*)");
+                p != nullptr) {
                 if (auto h = Mortis::InlineHook::Create<InitPlatformFnSig>(reinterpret_cast<Mortis::Address>(p),
                                                                            &DetourInitPlatform)) {
                     initPlatformHook.emplace(std::move(*h));
@@ -1291,9 +1205,11 @@ struct RendererAgent::Impl {
             }
         }
         if (!compileScriptHook.has_value()) {
-            if (void* p =
-                        directProc("?Compile@ScriptCompiler@v8@@SA?AV?$MaybeLocal@VScript@v8@@@2@"
-                                   "V?$Local@VContext@v8@@@2@PEAVSource@12@W4CompileOptions@12@W4NoCacheReason@12@@Z");
+            if (void* p = resolve("?Compile@ScriptCompiler@v8@@SA?AV?$MaybeLocal@VScript@v8@@@2@"
+                                  "V?$Local@VContext@v8@@@2@PEAVSource@12@W4CompileOptions@12@W4NoCacheReason@12@@Z",
+                                  "v8::ScriptCompiler::Compile(v8::Local<v8::Context>, "
+                                  "v8::ScriptCompiler::Source*, v8::ScriptCompiler::CompileOptions, "
+                                  "v8::ScriptCompiler::NoCacheReason)");
                 p != nullptr) {
                 if (auto h = Mortis::InlineHook::Create<CompileScriptFnSig>(reinterpret_cast<Mortis::Address>(p),
                                                                             &DetourCompileScript)) {
@@ -1302,8 +1218,11 @@ struct RendererAgent::Impl {
             }
         }
         if (!compileUnboundScriptHook.has_value()) {
-            if (void* p = directProc("?CompileUnboundScript@ScriptCompiler@v8@@SA?AV?$MaybeLocal@VUnboundScript@v8@@@2@"
-                                     "PEAVIsolate@2@PEAVSource@12@W4CompileOptions@12@W4NoCacheReason@12@@Z");
+            if (void* p = resolve("?CompileUnboundScript@ScriptCompiler@v8@@SA?AV?$MaybeLocal@VUnboundScript@v8@@@2@"
+                                  "PEAVIsolate@2@PEAVSource@12@W4CompileOptions@12@W4NoCacheReason@12@@Z",
+                                  "v8::ScriptCompiler::CompileUnboundScript(v8::Isolate*, "
+                                  "v8::ScriptCompiler::Source*, v8::ScriptCompiler::CompileOptions, "
+                                  "v8::ScriptCompiler::NoCacheReason)");
                 p != nullptr) {
                 if (auto h = Mortis::InlineHook::Create<CompileUnboundScriptFnSig>(reinterpret_cast<Mortis::Address>(p),
                                                                                    &DetourCompileUnboundScript)) {
@@ -1311,6 +1230,15 @@ struct RendererAgent::Impl {
                 }
             }
         }
+    }
+
+#if defined(_WIN32)
+    void installDirectV8Hooks(HMODULE const qqntMod) {
+        if (qqntMod == nullptr)
+            return;
+        installV8HooksWith([qqntMod](const char* mangled, const char*) -> void* {
+            return reinterpret_cast<void*>(GetProcAddress(qqntMod, mangled));
+        });
     }
 #endif
 
@@ -1321,67 +1249,21 @@ struct RendererAgent::Impl {
         Shim::RefreshExports();
     #if defined(_WIN32)
         if (HMODULE selfMod = GetSelfModuleHandle(); selfMod != nullptr) {
-            auto            bindRes = Shim::BindModule(selfMod,
-                                                       Shim::BindOptions{
-                                                               .moduleLabel     = "CloverRenderer",
-                                                               .installTripwire = false,
-                                                               .strict          = false,
-                                                       });
-            std::lock_guard lock(mutex);
-            shimBindSummary = bindRes ? std::format("direct={},shimmed={},unresolved={}",
-                                                    bindRes->directCount,
-                                                    bindRes->shimmedCount,
-                                                    bindRes->unresolved.size())
-                                      : "error:" + bindRes.error().message;
+            (void) Shim::BindModule(selfMod,
+                                    Shim::BindOptions{
+                                            .moduleLabel     = "CloverRenderer",
+                                            .installTripwire = false,
+                                            .strict          = false,
+                                    });
         }
     #endif
 
-        if (!setFlagsFn.load(std::memory_order_acquire)) {
-            if (void* p = Shim::Resolve("v8::V8::SetFlagsFromString(char const*)"); p != nullptr) {
-                setFlagsFn.store(reinterpret_cast<SetFlagsFnSig*>(p), std::memory_order_release);
-            }
-        }
-        if (!initPlatformHook.has_value()) {
-            if (void* p = Shim::Resolve("v8::V8::InitializePlatform(v8::Platform*)"); p != nullptr) {
-                if (auto h = Mortis::InlineHook::Create<InitPlatformFnSig>(reinterpret_cast<Mortis::Address>(p),
-                                                                           &DetourInitPlatform)) {
-                    initPlatformHook.emplace(std::move(*h));
-                }
-            }
-        }
-        if (!compileScriptHook.has_value()) {
-            if (void* p = Shim::Resolve("v8::ScriptCompiler::Compile(v8::Local<v8::Context>, "
-                                        "v8::ScriptCompiler::Source*, v8::ScriptCompiler::CompileOptions, "
-                                        "v8::ScriptCompiler::NoCacheReason)");
-                p != nullptr) {
-                if (auto h = Mortis::InlineHook::Create<CompileScriptFnSig>(reinterpret_cast<Mortis::Address>(p),
-                                                                            &DetourCompileScript)) {
-                    compileScriptHook.emplace(std::move(*h));
-                }
-            }
-        }
-        if (!compileUnboundScriptHook.has_value()) {
-            if (void* p = Shim::Resolve("v8::ScriptCompiler::CompileUnboundScript(v8::Isolate*, "
-                                        "v8::ScriptCompiler::Source*, v8::ScriptCompiler::CompileOptions, "
-                                        "v8::ScriptCompiler::NoCacheReason)");
-                p != nullptr) {
-                if (auto h = Mortis::InlineHook::Create<CompileUnboundScriptFnSig>(reinterpret_cast<Mortis::Address>(p),
-                                                                                   &DetourCompileUnboundScript)) {
-                    compileUnboundScriptHook.emplace(std::move(*h));
-                }
-            }
-        }
+        installV8HooksWith([](const char*, const char* demangled) -> void* { return Shim::Resolve(demangled); });
 
         moduleBound.store(true, std::memory_order_release);
 
         if (!bridgeClient.isConnected()) {
-            if (auto br = bridgeClient.connect({}, 150); !br) {
-                std::lock_guard lock(mutex);
-                bridgeConnectError = br.error().message;
-            } else {
-                std::lock_guard lock(mutex);
-                bridgeConnectError.clear();
-            }
+            (void) bridgeClient.connect({}, 150);
         }
 #endif
     }

@@ -92,9 +92,7 @@ function createPluginAbortController(): PluginAbortController {
                 try {
                     fn();
                 }
-                catch {
-                    // ignore abort listener failure
-                }
+                catch {}
             }
         },
     };
@@ -233,13 +231,10 @@ function trackCleanup<T extends Cleanup | CloverStyleHandle>(fn: T, boundOwner?:
     const active = activePlugins.get(owner);
     if (!active) {
         if (boundOwner) {
-            // Plugin already unloaded while an async task was in flight; clean up immediately.
             try {
                 fn();
             }
-            catch {
-                // ignore immediate cleanup error
-            }
+            catch {}
         }
         return fn;
     }
@@ -254,7 +249,6 @@ function trackCleanup<T extends Cleanup | CloverStyleHandle>(fn: T, boundOwner?:
         fn();
     }) as T;
 
-    // Preserve extra handle properties (e.g. CloverStyleHandle.update / .element).
     const descriptors = Object.getOwnPropertyDescriptors(fn);
     for (const key of Reflect.ownKeys(descriptors)) {
         if (key === "length" || key === "name" || key === "prototype") {
@@ -442,9 +436,7 @@ function createScopedJsHook(boundOwner?: string): CloverJsHook | undefined {
                 try {
                     handle.remove();
                 }
-                catch {
-                    // ignore already-removed handle
-                }
+                catch {}
             }, owner);
             return handle;
         },
@@ -455,17 +447,13 @@ function createScopedJsHook(boundOwner?: string): CloverJsHook | undefined {
                 detour: spec.detour,
                 options: { ...spec.options, owner },
             }));
-            const handles = typeof raw.inlineBatch === "function"
-                ? raw.inlineBatch(scopedSpecs)
-                : scopedSpecs.map(s => raw.inline(s.target, s.detour, s.options));
+            const handles = raw.inlineBatch(scopedSpecs);
             for (const handle of handles) {
                 trackCleanup(() => {
                     try {
                         handle.remove();
                     }
-                    catch {
-                        // ignore already-removed handle
-                    }
+                    catch {}
                 }, owner);
             }
             return handles;
@@ -478,9 +466,7 @@ function createScopedJsHook(boundOwner?: string): CloverJsHook | undefined {
                 try {
                     handle.remove();
                 }
-                catch {
-                    // ignore already-removed handle
-                }
+                catch {}
             }, owner);
             return handle;
         },
@@ -544,9 +530,7 @@ async function unloadRendererPlugin(name: string): Promise<void> {
     try {
         win.__cloverntNativeJsHook__?.clearOwner?.(name);
     }
-    catch {
-        // ignore native jsHook clear error during teardown
-    }
+    catch {}
 }
 
 async function runSingleRendererEntry(entry: RendererEntry): Promise<void> {
@@ -575,9 +559,7 @@ async function runSingleRendererEntry(entry: RendererEntry): Promise<void> {
             try {
                 void fn();
             }
-            catch {
-                // ignore immediate cleanup error
-            }
+            catch {}
             return () => {};
         }
         let active = true;

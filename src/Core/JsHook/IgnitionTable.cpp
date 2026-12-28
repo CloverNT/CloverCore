@@ -100,14 +100,14 @@ namespace {
         return out;
     }
 
-    struct RoSection {
+    struct ReadOnlySection {
         const std::uint8_t* data{nullptr};
         std::size_t         size{0};
     };
 
-    [[nodiscard]] auto GetV8ModuleReadOnlySections() -> std::vector<RoSection> {
-        std::vector<RoSection> sections;
-        const void*            anchor = nullptr;
+    [[nodiscard]] auto GetV8ModuleReadOnlySections() -> std::vector<ReadOnlySection> {
+        std::vector<ReadOnlySection> sections;
+        const void*                  anchor = nullptr;
 #if !defined(CloverNT_HEADLESS_MODE)
         anchor = Shim::Resolve("v8::Isolate::GetCurrent()");
 #endif
@@ -155,7 +155,7 @@ namespace {
                 const std::size_t rawSize = sec->Misc.VirtualSize > 0 ? sec->Misc.VirtualSize : sec->SizeOfRawData;
                 if (const std::size_t clampedSize = std::min<std::size_t>(rawSize, imageSize - sec->VirtualAddress);
                     clampedSize > 0) {
-                    sections.push_back(RoSection{
+                    sections.push_back(ReadOnlySection{
                             .data = base + sec->VirtualAddress,
                             .size = clampedSize,
                     });
@@ -177,7 +177,7 @@ namespace {
             for (ElfW(Half) i = 0; i < ehdr->e_phnum; ++i) {
                 if (phdr[i].p_type == PT_LOAD && (phdr[i].p_flags & PF_R) != 0 && (phdr[i].p_flags & PF_W) == 0 &&
                     (phdr[i].p_flags & PF_X) == 0 && phdr[i].p_memsz > 0) {
-                    sections.push_back(RoSection{
+                    sections.push_back(ReadOnlySection{
                             .data = base + phdr[i].p_vaddr,
                             .size = phdr[i].p_memsz,
                     });
@@ -215,7 +215,7 @@ namespace {
                     const auto* sec = reinterpret_cast<const section_64*>(seg + 1);
                     for (uint32_t s = 0; s < seg->nsects; ++s) {
                         if (std::strcmp(sec[s].sectname, "__const") == 0 && sec[s].size > 0) {
-                            sections.push_back(RoSection{
+                            sections.push_back(ReadOnlySection{
                                     .data = reinterpret_cast<const std::uint8_t*>(
                                             static_cast<std::uintptr_t>(sec[s].addr + aslrSlide)),
                                     .size = static_cast<std::size_t>(sec[s].size),
@@ -737,7 +737,7 @@ auto IgnitionTable::opcodeByte(const SemanticOpcode sem) const noexcept -> std::
     return static_cast<std::uint8_t>(mBySemantic[idx]);
 }
 
-auto IgnitionTable::describe(const std::uint8_t rawOpcode) const noexcept -> const OpcodeDesc& {
+auto IgnitionTable::describe(const std::uint8_t rawOpcode) const noexcept -> const OpcodeDescriptor& {
     return mByRaw[rawOpcode];
 }
 
@@ -994,7 +994,7 @@ auto IgnitionTable::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context>
     tbl.mBySemantic.fill(-1);
 
     auto registerOp = [&](const std::uint8_t raw, SemanticOpcode sem, const std::initializer_list<OperandKind> ops) {
-        OpcodeDesc d{};
+        OpcodeDescriptor d{};
         d.known        = true;
         d.rawOpcode    = raw;
         d.semantic     = sem;
@@ -1100,7 +1100,6 @@ auto IgnitionTable::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context>
     }
 
     {
-        // > 256 constants forces Wide LdaConstant
         std::string src = "function(i){ const a = [";
         for (int i = 0; i < 270; ++i) {
             if (i > 0)
@@ -1110,7 +1109,6 @@ auto IgnitionTable::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context>
         src += "]; return '__after_270__'; }";
         if (const auto pW = probe(src)) {
             const auto& b = pW->bytes;
-            // Trailing pattern: [Wide, LdaConstant, lo, hi, Return]
             if (const std::uint8_t ldaCst = *tbl.opcodeByte(SemanticOpcode::LdaConstant);
                 b.size() >= 5 && b[b.size() - 1] == opReturn && b[b.size() - 4] == ldaCst) {
                 tbl.mWidePrefix = b[b.size() - 5];
@@ -1434,22 +1432,19 @@ auto IgnitionTable::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context>
         }
     }
 
-    if (const auto p = probe("function(){ let x = 1; return (function(){ return x; })(); }"); p) {
-
-        if (const auto pInner = probe("(function(){ let x = 1; return function(){ return x; }; })()");
-            pInner && pInner->bytes.size() == 3 && pInner->bytes[2] == opReturn) {
-            registerOp(pInner->bytes[0], SemanticOpcode::LdaCurrentContextSlot, {OperandKind::Idx});
-        }
-        if (const auto pInnerConst = probe("(function(){ const x = 1; return function(){ return x; }; })()");
-            pInnerConst && pInnerConst->bytes.size() == 3 && pInnerConst->bytes[2] == opReturn &&
-            pInnerConst->bytes[0] != tbl.opcodeByte(SemanticOpcode::LdaCurrentContextSlot).value_or(0xFF)) {
-            registerOp(pInnerConst->bytes[0], SemanticOpcode::LdaImmutableCurrentContextSlot, {OperandKind::Idx});
-        }
-        if (const auto pInnerSet = probe("(function(){ let x = 1; return function(v){ x = v; return x; }; })()", false);
-            pInnerSet && pInnerSet->bytes.size() == 5 && pInnerSet->bytes[4] == opReturn &&
-            pInnerSet->bytes[0] == *tbl.opcodeByte(SemanticOpcode::Ldar)) {
-            registerOp(pInnerSet->bytes[2], SemanticOpcode::StaCurrentContextSlot, {OperandKind::Idx});
-        }
+    if (const auto pInner = probe("(function(){ let x = 1; return function(){ return x; }; })()");
+        pInner && pInner->bytes.size() == 3 && pInner->bytes[2] == opReturn) {
+        registerOp(pInner->bytes[0], SemanticOpcode::LdaCurrentContextSlot, {OperandKind::Idx});
+    }
+    if (const auto pInnerConst = probe("(function(){ const x = 1; return function(){ return x; }; })()");
+        pInnerConst && pInnerConst->bytes.size() == 3 && pInnerConst->bytes[2] == opReturn &&
+        pInnerConst->bytes[0] != tbl.opcodeByte(SemanticOpcode::LdaCurrentContextSlot).value_or(0xFF)) {
+        registerOp(pInnerConst->bytes[0], SemanticOpcode::LdaImmutableCurrentContextSlot, {OperandKind::Idx});
+    }
+    if (const auto pInnerSet = probe("(function(){ let x = 1; return function(v){ x = v; return x; }; })()", false);
+        pInnerSet && pInnerSet->bytes.size() == 5 && pInnerSet->bytes[4] == opReturn &&
+        pInnerSet->bytes[0] == *tbl.opcodeByte(SemanticOpcode::Ldar)) {
+        registerOp(pInnerSet->bytes[2], SemanticOpcode::StaCurrentContextSlot, {OperandKind::Idx});
     }
 
     {
@@ -1476,13 +1471,12 @@ auto IgnitionTable::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context>
                     candOp  = b[n - 5];
                     candIdx = static_cast<std::int32_t>(b[n - 4]);
                 }
-                const Addr reflectApplyAddr = V8AbiLayout::unwrapLocal(reflectApplyVal);
-                const Addr arrayFnAddr      = V8AbiLayout::unwrapLocal(arrayVal);
-                const Addr         nativeCtx = abi.readJsFunctionContext(p->fnAddr);
-                const auto         tagged    = static_cast<std::int32_t>(abi.taggedSize);
-                const std::int32_t rawLen    = V8AbiLayout::isHeapObject(nativeCtx)
-                                                       ? abi.readFixedArrayLength(nativeCtx)
-                                                       : 0;
+                const Addr         reflectApplyAddr = V8AbiLayout::unwrapLocal(reflectApplyVal);
+                const Addr         arrayFnAddr      = V8AbiLayout::unwrapLocal(arrayVal);
+                const Addr         nativeCtx        = abi.readJsFunctionContext(p->fnAddr);
+                const auto         tagged           = static_cast<std::int32_t>(abi.taggedSize);
+                const std::int32_t rawLen =
+                        V8AbiLayout::isHeapObject(nativeCtx) ? abi.readFixedArrayLength(nativeCtx) : 0;
                 if (candIdx > 0 && rawLen > candIdx && rawLen <= 4096) {
                     std::int32_t verifiedBaseOff = -1;
                     for (const std::int32_t baseOff: {2 * tagged, tagged, 0}) {

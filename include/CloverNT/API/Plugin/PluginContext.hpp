@@ -93,6 +93,11 @@ public:
         return mPlugin->commands<CommandRegistryT>();
     }
 
+    template <class InlineT = JsHook::Inline, class PatchT = JsHook::Patch>
+    [[nodiscard]] auto jsHook() const -> ScopedJsHookFacade<InlineT, PatchT> {
+        return mPlugin->jsHook<InlineT, PatchT>();
+    }
+
 private:
     NativePlugin* mPlugin{};
 };

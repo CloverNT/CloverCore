@@ -221,7 +221,7 @@ enum class SemanticOpcode : std::uint16_t {
     kCount,
 };
 
-struct OpcodeDesc {
+struct OpcodeDescriptor {
     bool                        known{false};
     std::uint8_t                rawOpcode{0};
     SemanticOpcode              semantic{SemanticOpcode::Unknown};
@@ -271,7 +271,7 @@ public:
     }
 
     [[nodiscard]] auto opcodeByte(SemanticOpcode sem) const noexcept -> std::optional<std::uint8_t>;
-    [[nodiscard]] auto describe(std::uint8_t rawOpcode) const noexcept -> const OpcodeDesc&;
+    [[nodiscard]] auto describe(std::uint8_t rawOpcode) const noexcept -> const OpcodeDescriptor&;
     [[nodiscard]] auto semanticOf(std::uint8_t rawOpcode) const noexcept -> SemanticOpcode;
     [[nodiscard]] auto invertBranch(SemanticOpcode sem) const noexcept -> std::optional<SemanticOpcode>;
 
@@ -308,9 +308,9 @@ public:
 
     [[nodiscard]] bool canEmitZeroFeedbackCall() const noexcept {
         return mValid && mReflectApplyContextIndex >= 0 && mArrayFunctionContextIndex >= 0 &&
-               opcodeByte(SemanticOpcode::CallJSRuntime).has_value() &&
-               opcodeByte(SemanticOpcode::Star).has_value() && opcodeByte(SemanticOpcode::Mov).has_value() &&
-               opcodeByte(SemanticOpcode::LdaUndefined).has_value() && opcodeByte(SemanticOpcode::Return).has_value();
+               opcodeByte(SemanticOpcode::CallJSRuntime).has_value() && opcodeByte(SemanticOpcode::Star).has_value() &&
+               opcodeByte(SemanticOpcode::Mov).has_value() && opcodeByte(SemanticOpcode::LdaUndefined).has_value() &&
+               opcodeByte(SemanticOpcode::Return).has_value();
     }
 
     [[nodiscard]] auto decodeOne(const std::uint8_t* bytes, std::uint32_t totalLen, std::uint32_t offset) const noexcept
@@ -349,7 +349,7 @@ private:
     std::int32_t                                                               mClosureReg{-1};
     std::int32_t                                                               mReflectApplyContextIndex{-1};
     std::int32_t                                                               mArrayFunctionContextIndex{-1};
-    std::array<OpcodeDesc, 256>                                                mByRaw{};
+    std::array<OpcodeDescriptor, 256>                                          mByRaw{};
     std::array<std::int16_t, static_cast<std::size_t>(SemanticOpcode::kCount)> mBySemantic{};
 };
 

@@ -9,7 +9,7 @@
 namespace CloverNT::Core::JsHook {
 
 [[nodiscard]] auto
-ParseTargetQueryFromV8(v8::Isolate* isolate, v8::Local<v8::Context> context, v8::Local<v8::Value> val, int depth = 0)
+ParseTargetQueryFromV8(v8::Isolate* isolate, v8::Local<v8::Context> context, v8::Local<v8::Value> value, int depth = 0)
         -> Expected<TargetQuery>;
 
 [[nodiscard]] auto ParsePatchPlanFromV8(v8::Isolate*           isolate,

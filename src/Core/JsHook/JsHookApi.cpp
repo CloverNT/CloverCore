@@ -1,6 +1,7 @@
 #include <CloverNT/API/JsHook/JsHook.hpp>
 #include <CloverNT/API/Plugin/Plugin.hpp>
-#include <CloverNT/API/Plugin/PluginManager.hpp>
+#include <CloverNT/API/Plugin/PluginActivity.hpp>
+#include <CloverNT/Core/Plugin/PluginOwner.hpp>
 #include <CloverNT/Core/Subsystems/JsHookRuntime.hpp>
 
 #include <utility>
@@ -8,6 +9,13 @@
 namespace CloverNT::JsHook {
 
 namespace {
+
+    [[nodiscard]] auto CurrentContext() -> v8::Local<v8::Context> {
+        if (auto* iso = v8::Isolate::GetCurrent(); iso != nullptr) {
+            return iso->GetCurrentContext();
+        }
+        return {};
+    }
 
     [[nodiscard]] auto RequireRuntime(const v8::Local<v8::Context> context)
             -> Expected<Core::Subsystems::JsHookRuntime*> {
@@ -21,14 +29,15 @@ namespace {
         }
         if (!rt->isReady()) {
             v8::Isolate* iso = v8::Isolate::GetCurrent();
-            if (iso == nullptr || context.IsEmpty()) {
+            const auto   ctx = !context.IsEmpty() ? context : CurrentContext();
+            if (iso == nullptr || ctx.IsEmpty()) {
                 return Unexpected(Error{
                         .category = ErrorCategory::System,
                         .code     = static_cast<std::int32_t>(CommonErrorCode::InvalidState),
                         .message  = "JsHookRuntime requires an active V8 Isolate & Context",
                 });
             }
-            if (auto r = rt->ensureAttached(iso, context); !r) {
+            if (auto r = rt->ensureAttached(iso, ctx); !r) {
                 return Unexpected(r.error());
             }
         }
@@ -40,19 +49,9 @@ namespace {
             return options.ownerName;
         }
         if (const auto locked = options.owner.lock()) {
-            return std::string(locked->name());
+            return Core::Plugin::OwnerKeyOf(*locked);
         }
-        if (const auto cur = Plugin::PluginManager::currentPlugin()) {
-            return std::string(cur->name());
-        }
-        return "CloverCore";
-    }
-
-    [[nodiscard]] auto CurrentContextFallback() -> v8::Local<v8::Context> {
-        if (auto* iso = v8::Isolate::GetCurrent(); iso != nullptr) {
-            return iso->GetCurrentContext();
-        }
-        return {};
+        return Plugin::CurrentOwnerPluginName();
     }
 
 } // namespace
@@ -109,7 +108,7 @@ auto Handle::enable() const -> Expected<void> {
                 .message  = "JsHookRuntime is unavailable",
         });
     }
-    return rt->enableResource(CurrentContextFallback(), mId);
+    return rt->enableResource(CurrentContext(), mId);
 }
 
 auto Handle::disable() const -> Expected<void> {
@@ -128,7 +127,7 @@ auto Handle::disable() const -> Expected<void> {
                 .message  = "JsHookRuntime is unavailable",
         });
     }
-    return rt->disableResource(CurrentContextFallback(), mId);
+    return rt->disableResource(CurrentContext(), mId);
 }
 
 auto Handle::remove() -> Expected<void> {
@@ -140,7 +139,7 @@ auto Handle::remove() -> Expected<void> {
     if (rt == nullptr) {
         return {};
     }
-    return rt->removeResource(CurrentContextFallback(), id);
+    return rt->removeResource(CurrentContext(), id);
 }
 
 auto Handle::release() noexcept -> ResourceId {
@@ -187,6 +186,15 @@ auto Inline::Create(const v8::Local<v8::Context> context,
     return Handle(*id);
 }
 
+auto Inline::Create(const v8::Local<v8::Function> targetFn, DetourFn detour, const Options& options)
+        -> Expected<Handle> {
+    return Create(CurrentContext(), targetFn, std::move(detour), options);
+}
+
+auto Inline::Create(const TargetQuery& query, DetourFn detour, const Options& options) -> Expected<Handle> {
+    return Create(CurrentContext(), query, std::move(detour), options);
+}
+
 auto Patch::Create(const v8::Local<v8::Context>  context,
                    const v8::Local<v8::Function> targetFn,
                    const PatchBuilder&           builder,
@@ -225,12 +233,25 @@ auto Patch::Create(const v8::Local<v8::Context> context,
     return Handle(*id);
 }
 
+auto Patch::Create(const v8::Local<v8::Function> targetFn, const PatchBuilder& builder, const Options& options)
+        -> Expected<Handle> {
+    return Create(CurrentContext(), targetFn, builder, options);
+}
+
+auto Patch::Create(const TargetQuery& query, const PatchBuilder& builder, const Options& options) -> Expected<Handle> {
+    return Create(CurrentContext(), query, builder, options);
+}
+
 auto Search(const v8::Local<v8::Context> context, const TargetQuery& query) -> Expected<std::vector<FunctionIr>> {
     auto rt = RequireRuntime(context);
     if (!rt) {
         return Unexpected(rt.error());
     }
     return (*rt)->search(context, query);
+}
+
+auto Search(const TargetQuery& query) -> Expected<std::vector<FunctionIr>> {
+    return Search(CurrentContext(), query);
 }
 
 auto Inspect(const v8::Local<v8::Context> context, const v8::Local<v8::Function> fn) -> Expected<InspectReport> {
@@ -247,6 +268,14 @@ auto Inspect(const v8::Local<v8::Context> context, const TargetQuery& query) -> 
         return Unexpected(rt.error());
     }
     return (*rt)->inspectQuery(context, query);
+}
+
+auto Inspect(const v8::Local<v8::Function> fn) -> Expected<InspectReport> {
+    return Inspect(CurrentContext(), fn);
+}
+
+auto Inspect(const TargetQuery& query) -> Expected<InspectReport> {
+    return Inspect(CurrentContext(), query);
 }
 
 } // namespace CloverNT::JsHook

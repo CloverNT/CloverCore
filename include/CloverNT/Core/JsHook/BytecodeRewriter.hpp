@@ -1,11 +1,11 @@
 #pragma once
 
 #include <CloverNT/API/Expected.hpp>
+#include <CloverNT/Core/JsHook/FunctionTrampoline.hpp>
 #include <CloverNT/Core/JsHook/IgnitionIr.hpp>
 #include <CloverNT/Core/JsHook/IgnitionTable.hpp>
-#include <CloverNT/Core/JsHook/SfiTrampoline.hpp>
 #include <CloverNT/Core/JsHook/V8AbiProbe.hpp>
-#include <CloverNT/Core/JsHook/V8DeoptGate.hpp>
+#include <CloverNT/Core/JsHook/V8Deoptimizer.hpp>
 
 #include <cstdint>
 #include <functional>
@@ -95,13 +95,13 @@ public:
     BytecodeRewriter(const BytecodeRewriter&)            = delete;
     BytecodeRewriter& operator=(const BytecodeRewriter&) = delete;
 
-    [[nodiscard]] auto initialize(v8::Isolate*           isolate,
-                                  v8::Local<v8::Context> context,
-                                  const V8AbiLayout*     abi,
-                                  const IgnitionTable*   table,
-                                  V8DeoptGate*           deoptGate,
-                                  SfiTrampolineManager*  trampolineMgr,
-                                  bool                   promoteNow = true) -> Expected<void>;
+    [[nodiscard]] auto initialize(v8::Isolate*               isolate,
+                                  v8::Local<v8::Context>     context,
+                                  const V8AbiLayout*         abi,
+                                  const IgnitionTable*       table,
+                                  V8Deoptimizer*             deoptimizer,
+                                  FunctionTrampolineManager* trampolineManager,
+                                  bool                       promoteNow = true) -> Expected<void>;
     void               shutdown() noexcept;
 
     [[nodiscard]] bool isInitialized() const noexcept;
@@ -119,8 +119,7 @@ public:
 
     void removeAllForOwner(v8::Local<v8::Context> context, std::string_view owner);
 
-    void               copyOrigBytecodeMap(
-            std::vector<std::pair<v8::internal::Address, v8::internal::Address>>& out) const;
+    void copyOriginalBytecodeMap(std::vector<std::pair<v8::internal::Address, v8::internal::Address>>& out) const;
     [[nodiscard]] auto originalBytecodeOf(v8::internal::Address targetSfi) const noexcept -> v8::internal::Address;
 
     [[nodiscard]] auto activePatchCount() const noexcept -> std::size_t;

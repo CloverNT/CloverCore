@@ -186,17 +186,6 @@ export type {
     StringArgDef,
     ValueFlagOptions,
 } from "./commands";
-export { ir } from "./jshook";
-export type {
-    CloverJsHook,
-    JsHookBatchInlineSpec,
-    JsHookIrKind,
-    JsHookIrPatternStep,
-    JsHookMatchPolicy,
-    JsHookPatchOp,
-    JsHookTarget,
-    JsHookTargetQuery,
-} from "./jshook";
 export { EventPriority } from "./events";
 export type {
     CancellableEventContext,
@@ -251,6 +240,17 @@ export type {
     VasThemeChangedEvent,
     VasVipDataChangedEvent,
 } from "./events";
+export { ir } from "./jshook";
+export type {
+    CloverJsHook,
+    JsHookBatchInlineSpec,
+    JsHookIrKind,
+    JsHookIrPatternStep,
+    JsHookMatchPolicy,
+    JsHookPatchOp,
+    JsHookTarget,
+    JsHookTargetQuery,
+} from "./jshook";
 export type {
     BaseManifest,
     BuiltinManifest,

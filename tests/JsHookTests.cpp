@@ -2,16 +2,17 @@
 
 #include <CloverNT/API/Bridge.hpp>
 #include <CloverNT/API/JsHook/JsHook.hpp>
+#include <CloverNT/API/Plugin/PluginActivity.hpp>
 #include <CloverNT/API/Plugin/PluginManager.hpp>
 #include <CloverNT/Core/Bridge/NativeBridgeIpc.hpp>
 #include <CloverNT/Core/JsHook/BytecodeRewriter.hpp>
+#include <CloverNT/Core/JsHook/FunctionTrampoline.hpp>
 #include <CloverNT/Core/JsHook/IgnitionIr.hpp>
 #include <CloverNT/Core/JsHook/IgnitionTable.hpp>
-#include <CloverNT/Core/JsHook/JsHookV8Glue.hpp>
+#include <CloverNT/Core/JsHook/JsHookV8Binding.hpp>
 #include <CloverNT/Core/JsHook/ScriptCapture.hpp>
-#include <CloverNT/Core/JsHook/SfiTrampoline.hpp>
 #include <CloverNT/Core/JsHook/V8AbiProbe.hpp>
-#include <CloverNT/Core/JsHook/V8DeoptGate.hpp>
+#include <CloverNT/Core/JsHook/V8Deoptimizer.hpp>
 #include <CloverNT/Core/Renderer/RendererAgent.hpp>
 #include <CloverNT/Core/Subsystems/BridgeRuntime.hpp>
 #include <CloverNT/Core/Subsystems/EventRuntime.hpp>
@@ -236,7 +237,7 @@ void TestV8AbiProbeAndIgnitionTable(v8::Isolate* isolate) {
     capture.trackUnboundScript(isolate, unboundV2);
 
     const auto allSfis = capture.collectAllSfis(isolate, abi);
-    CHECK(allSfis.size() >= 6); // top-level + IIFEs + decoys + targets
+    CHECK(allSfis.size() >= 6);
     std::vector<FunctionIr> corpus;
     for (const auto sfi: allSfis) {
         if (auto r = IgnitionIrLifter::lift(isolate, abi, ign, sfi)) {
@@ -275,7 +276,6 @@ void TestV8AbiProbeAndIgnitionTable(v8::Isolate* isolate) {
     CHECK(matchedV2);
     CHECK(matchCount == 2);
 
-    // Test suggestUniqueSignature against V1 corpus!
     std::vector<FunctionIr> v1Corpus;
     for (const auto sfi: ScriptCapture::collectSfisFromScript(abi, abi.readSfiScript(sfiV1))) {
         if (auto r = IgnitionIrLifter::lift(isolate, abi, ign, sfi)) {
@@ -342,7 +342,7 @@ void TestV8AbiProbeAndIgnitionTable(v8::Isolate* isolate) {
     }
 }
 
-void TestSfiTrampolineAndDeopt(v8::Isolate* isolate) {
+void TestFunctionTrampolineAndDeopt(v8::Isolate* isolate) {
     using namespace CloverNT::Core::JsHook;
 
     const v8::Isolate::Scope isolateScope(isolate);
@@ -358,13 +358,13 @@ void TestSfiTrampolineAndDeopt(v8::Isolate* isolate) {
     CHECK(ignRes.has_value());
     const auto& ign = *ignRes;
 
-    V8DeoptGate deoptGate;
-    deoptGate.attach(isolate, &abi);
+    V8Deoptimizer deoptimizer;
+    deoptimizer.attach(isolate, &abi);
 
-    SfiTrampolineManager trampMgr;
-    const auto           initRes = trampMgr.initialize(isolate, context, &abi, &deoptGate, &ign);
+    FunctionTrampolineManager trampolineManager;
+    const auto                initRes = trampolineManager.initialize(isolate, context, &abi, &deoptimizer, &ign);
     if (!initRes) {
-        std::cerr << "SfiTrampolineManager::initialize failed: " << initRes.error().message << "\n";
+        std::cerr << "FunctionTrampolineManager::initialize failed: " << initRes.error().message << "\n";
     }
     CHECK(initRes.has_value());
 
@@ -413,7 +413,7 @@ void TestSfiTrampolineAndDeopt(v8::Isolate* isolate) {
     const auto sfiInc = abi.readJsFunctionSfi(V8AbiLayout::unwrapLocal(c1));
     CHECK(sfiInc == abi.readJsFunctionSfi(V8AbiLayout::unwrapLocal(c2)));
 
-    auto hClosure = trampMgr.addDetour(
+    auto hClosure = trampolineManager.addDetour(
             context,
             sfiInc,
             DetourSpec{
@@ -441,19 +441,19 @@ void TestSfiTrampolineAndDeopt(v8::Isolate* isolate) {
               31);
     }
 
-    CHECK(trampMgr.disableDetour(context, *hClosure).has_value());
+    CHECK(trampolineManager.disableDetour(context, *hClosure).has_value());
     {
         v8::Local<v8::Value> arg = v8::Integer::New(isolate, 5);
         CHECK(c1->Call(context, v8::Undefined(isolate), 1, &arg).ToLocalChecked()->Int32Value(context).FromJust() ==
               36);
     }
-    CHECK(trampMgr.enableDetour(context, *hClosure).has_value());
+    CHECK(trampolineManager.enableDetour(context, *hClosure).has_value());
     {
         v8::Local<v8::Value> arg = v8::Integer::New(isolate, 5);
         CHECK(c1->Call(context, v8::Undefined(isolate), 1, &arg).ToLocalChecked()->Int32Value(context).FromJust() ==
               46);
     }
-    CHECK(trampMgr.removeDetour(context, *hClosure).has_value());
+    CHECK(trampolineManager.removeDetour(context, *hClosure).has_value());
     {
         v8::Local<v8::Value> arg = v8::Integer::New(isolate, 5);
         CHECK(c1->Call(context, v8::Undefined(isolate), 1, &arg).ToLocalChecked()->Int32Value(context).FromJust() ==
@@ -507,7 +507,7 @@ void TestSfiTrampolineAndDeopt(v8::Isolate* isolate) {
 
     const auto sfiAdd     = abi.readJsFunctionSfi(V8AbiLayout::unwrapLocal(addFn));
     auto       jsDetourFn = evalJs("(function(orig, x) { return orig(x + 1) * 10; })").As<v8::Function>();
-    auto       hAddHigh   = trampMgr.addDetour(
+    auto       hAddHigh   = trampolineManager.addDetour(
             context,
             sfiAdd,
             DetourSpec{
@@ -522,21 +522,21 @@ void TestSfiTrampolineAndDeopt(v8::Isolate* isolate) {
                     },
             },
             addFn);
-    auto hAddMid = trampMgr.addDetour(context,
-                                      sfiAdd,
-                                      DetourSpec{
-                                              .owner    = "plugin.js",
-                                              .priority = 50,
-                                              .jsDetour = jsDetourFn,
-                                      },
-                                      addFn);
+    auto hAddMid = trampolineManager.addDetour(context,
+                                               sfiAdd,
+                                               DetourSpec{
+                                                       .owner    = "plugin.js",
+                                                       .priority = 50,
+                                                       .jsDetour = jsDetourFn,
+                                               },
+                                               addFn);
     CHECK(hAddHigh.has_value() && hAddMid.has_value());
     {
         v8::Local<v8::Value> arg = v8::Integer::New(isolate, 3);
         const int            res = addFn->Call(context, obj, 1, &arg).ToLocalChecked()->Int32Value(context).FromJust();
         CHECK(res == 545);
     }
-    trampMgr.removeAllForOwner(context, "plugin.js");
+    trampolineManager.removeAllForOwner(context, "plugin.js");
     {
         v8::Local<v8::Value> arg = v8::Integer::New(isolate, 3);
         const int            res = addFn->Call(context, obj, 1, &arg).ToLocalChecked()->Int32Value(context).FromJust();
@@ -544,7 +544,7 @@ void TestSfiTrampolineAndDeopt(v8::Isolate* isolate) {
     }
 
     const auto sfiBox = abi.readJsFunctionSfi(V8AbiLayout::unwrapLocal(boxFn));
-    auto       hBox   = trampMgr.addDetour(
+    auto       hBox   = trampolineManager.addDetour(
             context,
             sfiBox,
             DetourSpec{
@@ -578,7 +578,7 @@ void TestSfiTrampolineAndDeopt(v8::Isolate* isolate) {
     }
 
     const auto sfiArrow = abi.readJsFunctionSfi(V8AbiLayout::unwrapLocal(arrowFn));
-    auto       hArrow   = trampMgr.addDetour(
+    auto       hArrow   = trampolineManager.addDetour(
             context,
             sfiArrow,
             DetourSpec{
@@ -599,7 +599,7 @@ void TestSfiTrampolineAndDeopt(v8::Isolate* isolate) {
     }
 
     const auto sfiAsync = abi.readJsFunctionSfi(V8AbiLayout::unwrapLocal(asyncFn));
-    auto       hAsync   = trampMgr.addDetour(
+    auto       hAsync   = trampolineManager.addDetour(
             context,
             sfiAsync,
             DetourSpec{
@@ -620,12 +620,11 @@ void TestSfiTrampolineAndDeopt(v8::Isolate* isolate) {
         isolate->PerformMicrotaskCheckpoint();
         auto prom = promVal.As<v8::Promise>();
         CHECK(prom->State() == v8::Promise::kFulfilled);
-        // (4 + 100) * 3 = 312!
         CHECK(prom->Result()->Int32Value(context).FromJust() == 312);
     }
 
     const auto sfiGen = abi.readJsFunctionSfi(V8AbiLayout::unwrapLocal(genFn));
-    auto       hGen   = trampMgr.addDetour(
+    auto       hGen   = trampolineManager.addDetour(
             context,
             sfiGen,
             DetourSpec{
@@ -694,7 +693,7 @@ void TestSfiTrampolineAndDeopt(v8::Isolate* isolate) {
     }
 
     const auto sfiHot = abi.readJsFunctionSfi(V8AbiLayout::unwrapLocal(hotCallee));
-    auto       hHot   = trampMgr.addDetour(
+    auto       hHot   = trampolineManager.addDetour(
             context,
             sfiHot,
             DetourSpec{
@@ -705,7 +704,7 @@ void TestSfiTrampolineAndDeopt(v8::Isolate* isolate) {
                     },
             },
             {},
-            /*deoptExisting=*/true);
+            true);
     CHECK(hHot.has_value());
 
     {
@@ -728,7 +727,7 @@ void TestSfiTrampolineAndDeopt(v8::Isolate* isolate) {
                       .FromJust() == 416);
     }
 
-    CHECK(trampMgr.removeDetour(context, *hHot).has_value());
+    CHECK(trampolineManager.removeDetour(context, *hHot).has_value());
     {
         v8::Local<v8::Value> n = v8::Integer::New(isolate, 4);
         CHECK(hotCaller->Call(context, v8::Undefined(isolate), 1, &n)
@@ -787,22 +786,22 @@ void TestSfiTrampolineAndDeopt(v8::Isolate* isolate) {
 
     const auto sfiZeroCall = abi.readJsFunctionSfi(V8AbiLayout::unwrapLocal(zeroCallTarget));
 
-    CHECK(!trampMgr.needsHeapDeoptForSfi(sfiZeroCall));
+    CHECK(trampolineManager.needsHeapDeoptForFunction(sfiZeroCall));
 
     const auto sfiColdCall    = abi.readJsFunctionSfi(V8AbiLayout::unwrapLocal(coldCallTarget));
     const auto fmColdBefore   = abi.readSfiFeedbackMetadata(sfiColdCall);
-    const bool coldNeedsDeopt = trampMgr.needsHeapDeoptForSfi(sfiColdCall);
+    const bool coldNeedsDeopt = trampolineManager.needsHeapDeoptForFunction(sfiColdCall);
     auto       jsDetourVal    = evalJs("(function(orig, x) { return orig(x) + 10; })").As<v8::Function>();
-    auto       hColdCall      = trampMgr.addDetour(context,
-                                                   sfiColdCall,
-                                                   DetourSpec{
-                                                           .owner    = "plugin.reuse.cold",
-                                                           .jsDetour = jsDetourVal,
-                                                   },
-                                                   {},
-                                                   /*deoptExisting=*/true);
+    auto       hColdCall      = trampolineManager.addDetour(context,
+                                                            sfiColdCall,
+                                                            DetourSpec{
+                                                                    .owner    = "plugin.reuse.cold",
+                                                                    .jsDetour = jsDetourVal,
+                                                            },
+                                                            {},
+                                                            true);
     CHECK(hColdCall.has_value());
-    CHECK(trampMgr.reusesOrigFeedbackMetadata(sfiColdCall));
+    CHECK(trampolineManager.reusesOriginalFeedbackMetadata(sfiColdCall));
     CHECK(abi.readSfiFeedbackMetadata(sfiColdCall) == fmColdBefore);
     {
         for (int i = 0; i < 100000; ++i) {
@@ -816,7 +815,7 @@ void TestSfiTrampolineAndDeopt(v8::Isolate* isolate) {
             }
         }
     }
-    CHECK(trampMgr.removeDetour(context, *hColdCall).has_value());
+    CHECK(trampolineManager.removeDetour(context, *hColdCall).has_value());
     {
         v8::Local<v8::Value> arg = v8::Integer::New(isolate, 5);
         CHECK(coldCallTarget->Call(context, v8::Undefined(isolate), 1, &arg)
@@ -830,7 +829,7 @@ void TestSfiTrampolineAndDeopt(v8::Isolate* isolate) {
     const bool hotFnJit    = abi.isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(hotCallCallee));
     std::cout << "[INFO] ReuseCallSlot check: coldNeedsDeopt=" << coldNeedsDeopt
               << ", hotCallCallee(sfiBaseline=" << hotBaseline << ", fnJit=" << hotFnJit << ")\n";
-    auto hHotCall = trampMgr.addDetour(
+    auto hHotCall = trampolineManager.addDetour(
             context,
             sfiHotCall,
             DetourSpec{
@@ -841,9 +840,10 @@ void TestSfiTrampolineAndDeopt(v8::Isolate* isolate) {
                     },
             },
             {},
-            /*deoptExisting=*/true);
+            true);
     CHECK(hHotCall.has_value());
-    CHECK(trampMgr.reusesOrigFeedbackMetadata(abi.readJsFunctionSfi(V8AbiLayout::unwrapLocal(hotCallCallee))));
+    CHECK(trampolineManager.reusesOriginalFeedbackMetadata(
+            abi.readJsFunctionSfi(V8AbiLayout::unwrapLocal(hotCallCallee))));
     {
         v8::Local<v8::Value> n   = v8::Integer::New(isolate, 4);
         const int            res = hotCallCaller->Call(context, v8::Undefined(isolate), 1, &n)
@@ -852,11 +852,12 @@ void TestSfiTrampolineAndDeopt(v8::Isolate* isolate) {
                                            .FromJust();
         CHECK(res == 416);
     }
-    CHECK(trampMgr.removeDetour(context, *hHotCall).has_value());
-    std::cout << "[INFO] ReuseCallSlot (immutable FM_orig + 100k JIT tier-up + 200k inlined hot-deopt) PASSED!\n";
+    CHECK(trampolineManager.removeDetour(context, *hHotCall).has_value());
+    std::cout << "[INFO] ReuseCallSlot (immutable feedback metadata + 100k JIT tier-up + 200k inlined hot-deopt) "
+                 "PASSED!\n";
 
-    trampMgr.shutdown();
-    deoptGate.detach();
+    trampolineManager.shutdown();
+    deoptimizer.detach();
 }
 
 void TestBytecodeRewriterTierM1AndM2(v8::Isolate* isolate) {
@@ -875,14 +876,14 @@ void TestBytecodeRewriterTierM1AndM2(v8::Isolate* isolate) {
     CHECK(ignRes.has_value());
     const auto& ign = *ignRes;
 
-    V8DeoptGate deoptGate;
-    deoptGate.attach(isolate, &abi);
+    V8Deoptimizer deoptimizer;
+    deoptimizer.attach(isolate, &abi);
 
-    SfiTrampolineManager trampMgr;
-    CHECK(trampMgr.initialize(isolate, context, &abi, &deoptGate, &ign).has_value());
+    FunctionTrampolineManager trampolineManager;
+    CHECK(trampolineManager.initialize(isolate, context, &abi, &deoptimizer, &ign).has_value());
 
     BytecodeRewriter rewriter;
-    const auto       rwInit = rewriter.initialize(isolate, context, &abi, &ign, &deoptGate, &trampMgr);
+    const auto       rwInit = rewriter.initialize(isolate, context, &abi, &ign, &deoptimizer, &trampolineManager);
     if (!rwInit) {
         std::cerr << "BytecodeRewriter::initialize failed: " << rwInit.error().message << "\n";
     }
@@ -1171,19 +1172,19 @@ void TestBytecodeRewriterTierM1AndM2(v8::Isolate* isolate) {
     }
 
     const auto liveSfiComplex = abi.readJsFunctionSfi(V8AbiLayout::unwrapLocal(complexFn));
-    auto       hOuter =
-            trampMgr.addDetour(context,
-                               liveSfiComplex,
-                               DetourSpec{
-                                       .owner        = "plugin.compose",
-                                       .nativeDetour = [](const NativeCallContext& ctx) -> v8::MaybeLocal<v8::Value> {
-                                           auto                  r = ctx.callOriginal().ToLocalChecked();
-                                           v8::String::Utf8Value sv(ctx.isolate, r);
-                                           std::string           out = std::string("OUTER(") + (*sv ? *sv : "") + ")";
-                                           return v8::String::NewFromUtf8(ctx.isolate, out.c_str()).ToLocalChecked();
-                                       },
-                               },
-                               complexFn);
+    auto       hOuter         = trampolineManager.addDetour(
+            context,
+            liveSfiComplex,
+            DetourSpec{
+                    .owner        = "plugin.compose",
+                    .nativeDetour = [](const NativeCallContext& ctx) -> v8::MaybeLocal<v8::Value> {
+                        auto                  r = ctx.callOriginal().ToLocalChecked();
+                        v8::String::Utf8Value sv(ctx.isolate, r);
+                        std::string           out = std::string("OUTER(") + (*sv ? *sv : "") + ")";
+                        return v8::String::NewFromUtf8(ctx.isolate, out.c_str()).ToLocalChecked();
+                    },
+            },
+            complexFn);
     CHECK(hOuter.has_value());
     {
         v8::Local<v8::Value>  args[4] = {peerObj,
@@ -1194,7 +1195,7 @@ void TestBytecodeRewriterTierM1AndM2(v8::Isolate* isolate) {
         CHECK(std::string_view(*s) == "OUTER(OK:P1:[HOOKED]DM:yo#13)");
     }
 
-    CHECK(trampMgr.removeDetour(context, *hOuter).has_value());
+    CHECK(trampolineManager.removeDetour(context, *hOuter).has_value());
     {
         v8::Local<v8::Value>  args[4] = {peerObj,
                                          v8::Integer::New(isolate, 0),
@@ -1232,8 +1233,8 @@ void TestBytecodeRewriterTierM1AndM2(v8::Isolate* isolate) {
                  "JIT/GC PASSED!\n";
 
     rewriter.shutdown();
-    trampMgr.shutdown();
-    deoptGate.detach();
+    trampolineManager.shutdown();
+    deoptimizer.detach();
 }
 
 void TestPublicApiAndPreExecWatch(v8::Isolate* isolate) {
@@ -1246,7 +1247,7 @@ void TestPublicApiAndPreExecWatch(v8::Isolate* isolate) {
     const v8::Context::Scope contextScope(context);
 
     JsHookRuntime runtime;
-    const auto    att = runtime.ensureAttached(isolate, context, /*installCompilerHooks=*/true);
+    const auto    att = runtime.ensureAttached(isolate, context, true);
     if (!att) {
         std::cerr << "JsHookRuntime::ensureAttached failed: " << att.error().message << "\n";
     }
@@ -1380,7 +1381,7 @@ void TestRendererV8SurfaceAndNativeBridge(v8::Isolate* isolate, v8::Platform* pl
 
     const std::string ep = DefaultEndpointForPid(CurrentProcessId()) + "_renderer_v8_test";
     CHECK(bridgeRt->startNativeIpcServer(ep).has_value());
-    auto shm = bridgeRt->openCrossProcessSharedMemory("RendererTargetPlugin", "sharedRing", 256, /*create=*/true);
+    auto shm = bridgeRt->openCrossProcessSharedMemory("RendererTargetPlugin", "sharedRing", 256, true);
     CHECK(shm.has_value());
     std::atomic_ref<std::int32_t>(*reinterpret_cast<std::int32_t*>((*shm)->data()))
             .store(1337, std::memory_order_release);
@@ -1395,7 +1396,7 @@ void TestRendererV8SurfaceAndNativeBridge(v8::Isolate* isolate, v8::Platform* pl
         const v8::Context::Scope contextScope(context);
 
         JsHookRuntime jsHookRt;
-        CHECK(jsHookRt.ensureAttached(isolate, context, /*installCompilerHooks=*/false).has_value());
+        CHECK(jsHookRt.ensureAttached(isolate, context, false).has_value());
 
         auto jhObj = CloverNT::Core::JsHook::CreateJsHookV8Object(isolate, context, &jsHookRt, "renderer.plugin")
                              .ToLocalChecked();
@@ -1437,7 +1438,6 @@ void TestRendererV8SurfaceAndNativeBridge(v8::Isolate* isolate, v8::Platform* pl
                     r1, r2, syncProd, initialAtomic,
                     hasIr: rep.irText.length > 0,
                     connected: __cloverntNativeBridge__.isConnected(),
-                    hasRunner: __cloverntNativeBridge__.hasForegroundTaskRunner(),
                 });
             })()
         )JS";
@@ -1454,7 +1454,6 @@ void TestRendererV8SurfaceAndNativeBridge(v8::Isolate* isolate, v8::Platform* pl
         CHECK(out.find("\"initialAtomic\":1337") != std::string::npos);
         CHECK(out.find("\"hasIr\":true") != std::string::npos);
         CHECK(out.find("\"connected\":true") != std::string::npos);
-        CHECK(out.find("\"hasRunner\":true") != std::string::npos);
 
         CHECK(std::atomic_ref<std::int32_t>(*reinterpret_cast<std::int32_t*>((*shm)->data()))
                       .load(std::memory_order_acquire) == 4242);
@@ -1562,7 +1561,7 @@ void TestAuditHardeningRegressions(v8::Isolate* isolate) {
     const v8::Context::Scope contextScope(context);
 
     JsHookRuntime runtime;
-    CHECK(runtime.ensureAttached(isolate, context, /*installCompilerHooks=*/false).has_value());
+    CHECK(runtime.ensureAttached(isolate, context, false).has_value());
 
     auto evalJs = [&](const char* code) -> v8::Local<v8::Value> {
         return v8::Script::Compile(context, v8::String::NewFromUtf8(isolate, code).ToLocalChecked())
@@ -1643,10 +1642,10 @@ void TestAuditHardeningRegressions(v8::Isolate* isolate) {
     auto fmtFn = evalJs("(function(){ function fmt(msg, n){ return msg + '#' + n; } fmt('a', 0); return fmt; })()")
                          .As<v8::Function>();
     {
-        auto hTyped = JH::Inline::CreateTyped<std::string(std::string, int)>(
+        auto hTyped = JH::Inline::Create<std::string(std::string, int)>(
                 context,
                 fmtFn,
-                [](auto orig, std::string msg, int n) -> std::string { return orig("[Typed]" + msg, n * 2); },
+                [](auto& orig, std::string msg, int n) -> std::string { return orig("[Typed]" + msg, n * 2); },
                 {.ownerName = "audit.typed"});
         CHECK(hTyped.has_value());
         v8::Local<v8::Value>  args[2] = {v8::String::NewFromUtf8Literal(isolate, "hi"), v8::Integer::New(isolate, 21)};
@@ -1680,7 +1679,6 @@ void TestAuditHardeningRegressions(v8::Isolate* isolate) {
                       .ToLocalChecked()
                       ->Int32Value(context)
                       .FromJust() == 115);
-        // Second call must run unhooked!
         CHECK(selfRmFn->Call(context, v8::Undefined(isolate), 1, &arg)
                       .ToLocalChecked()
                       ->Int32Value(context)
@@ -1785,8 +1783,8 @@ void TestAuditHardeningRegressions(v8::Isolate* isolate) {
     CHECK(ambig.error().message.find("[#1]") != std::string::npos);
     CHECK(ambig.error().message.find("[#2]") != std::string::npos);
 
-    std::cout << "[INFO] Audit Hardening Regressions (Reverse Composition + CreateTyped + Self-Removal + Async/Gen 10k "
-                 "JIT + Top-K Ambiguity) PASSED!\n";
+    std::cout << "[INFO] Audit Hardening Regressions (Reverse Composition + Typed Inline::Create + Self-Removal + "
+                 "Async/Gen 10k JIT + Top-K Ambiguity) PASSED!\n";
     runtime.detachIsolate();
 }
 
@@ -1800,7 +1798,7 @@ void TestQqntRendererQueriesAndAsyncDetours(v8::Isolate* isolate) {
     const v8::Context::Scope contextScope(context);
 
     JsHookRuntime runtime;
-    CHECK(runtime.ensureAttached(isolate, context, /*installCompilerHooks=*/false).has_value());
+    CHECK(runtime.ensureAttached(isolate, context, false).has_value());
     auto jsHookObj = CreateJsHookV8Object(isolate, context, &runtime, "CloverUtilsTest").ToLocalChecked();
     CHECK(context->Global()
                   ->Set(context, v8::String::NewFromUtf8Literal(isolate, "__cloverntNativeJsHook__"), jsHookObj)
@@ -2462,7 +2460,7 @@ void TestMultiContextIsolation(v8::Isolate* isolate) {
     const v8::Context::Scope bootScope(bootCtx);
 
     JsHookRuntime runtime;
-    CHECK(runtime.ensureAttached(isolate, bootCtx, /*installCompilerHooks=*/true).has_value());
+    CHECK(runtime.ensureAttached(isolate, bootCtx, true).has_value());
 
     const auto ctx1 = v8::Context::New(isolate);
     const auto ctx2 = v8::Context::New(isolate);
@@ -2510,7 +2508,7 @@ void TestMultiContextIsolation(v8::Isolate* isolate) {
                                                    .owner    = "ctx1.only",
                                                    .jsDetour = jsDetour1,
                                            },
-                                           /*watchFutureScripts=*/true);
+                                           true);
         CHECK(h1.has_value());
 
         auto r1 = v8::Script::Compile(ctx1, v8::String::NewFromUtf8Literal(isolate, "globalThis.__winCall(-5)"))
@@ -2548,7 +2546,7 @@ void TestMultiContextIsolation(v8::Isolate* isolate) {
                                                               .owner    = "ctx2.only",
                                                               .jsDetour = jsDetour2,
                                                       },
-                                                      /*watchFutureScripts=*/true);
+                                                      true);
             CHECK(h2.has_value());
             h2Id = *h2;
 
@@ -2605,7 +2603,7 @@ void TestMultiContextIsolation(v8::Isolate* isolate) {
                             .ToLocalChecked()
                             ->Int32Value(ctx2)
                             .FromJust();
-            CHECK(rf2 == 100); // NOT 600!
+            CHECK(rf2 == 100);
         }
         {
             v8::ScriptCompiler::Source csrc1(v8::String::NewFromUtf8Literal(isolate, kFutureChunkJs));
@@ -2652,7 +2650,6 @@ void TestMultiContextIsolation(v8::Isolate* isolate) {
                             .FromJust();
             CHECK(r2After == 47);
         }
-        // Cross-context preload->mainWorld UnboundScript::BindToCurrentContext + Script::Run(mainCtx) capture!
         {
             TargetQuery qCross{};
             qCross.label      = "multiCtx.preloadToMain";
@@ -2690,11 +2687,11 @@ void TestMultiContextIsolation(v8::Isolate* isolate) {
                 auto bound = unbound->BindToCurrentContext();
                 CHECK(!bound.IsEmpty());
                 CHECK(!bound->Run(ctx1).IsEmpty());
-                auto res = v8::Script::Compile(ctx1,
-                                               v8::String::NewFromUtf8Literal(isolate, "globalThis.__preloadBoundCall(7)"))
-                                   .ToLocalChecked()
-                                   ->Run(ctx1)
-                                   .ToLocalChecked();
+                auto                  res = v8::Script::Compile(
+                                                    ctx1, v8::String::NewFromUtf8Literal(isolate, "globalThis.__preloadBoundCall(7)"))
+                                                    .ToLocalChecked()
+                                                    ->Run(ctx1)
+                                                    .ToLocalChecked();
                 v8::String::Utf8Value sv(isolate, res);
                 CHECK(std::string_view(*sv) == "__CLOVER_PRELOAD_TO_MAIN__:7:HOOKED");
             }
@@ -2710,7 +2707,7 @@ void TestMultiContextIsolation(v8::Isolate* isolate) {
                     globalThis.__hotSpTarget(i & 7);
                 }
             )JS";
-            v8::ScriptCompiler::Source hsrc(v8::String::NewFromUtf8Literal(isolate, kHotJs));
+            v8::ScriptCompiler::Source  hsrc(v8::String::NewFromUtf8Literal(isolate, kHotJs));
             v8::ScriptCompiler::Compile(ctx1, &hsrc, v8::ScriptCompiler::kEagerCompile)
                     .ToLocalChecked()
                     ->Run(ctx1)
@@ -2726,22 +2723,23 @@ void TestMultiContextIsolation(v8::Isolate* isolate) {
             CHECK(found.has_value());
             CHECK(found->size() == 1);
 
-            auto jsHotDetour = v8::Script::Compile(
-                                       ctx1,
-                                       v8::String::NewFromUtf8Literal(
-                                               isolate, "(function(orig, x) { return orig(x + 10) + ':SP'; })"))
-                                       .ToLocalChecked()
-                                       ->Run(ctx1)
-                                       .ToLocalChecked()
-                                       .As<v8::Function>();
+            auto jsHotDetour =
+                    v8::Script::Compile(ctx1,
+                                        v8::String::NewFromUtf8Literal(
+                                                isolate, "(function(orig, x) { return orig(x + 10) + ':SP'; })"))
+                            .ToLocalChecked()
+                            ->Run(ctx1)
+                            .ToLocalChecked()
+                            .As<v8::Function>();
             auto hHot = runtime.createInlineHook(
                     ctx1, qHot, DetourSpec{.owner = "ctx1.hot", .jsDetour = jsHotDetour}, false);
             CHECK(hHot.has_value());
 
-            auto rHot = v8::Script::Compile(ctx1, v8::String::NewFromUtf8Literal(isolate, "globalThis.__hotSpTarget(2)"))
-                                .ToLocalChecked()
-                                ->Run(ctx1)
-                                .ToLocalChecked();
+            auto rHot =
+                    v8::Script::Compile(ctx1, v8::String::NewFromUtf8Literal(isolate, "globalThis.__hotSpTarget(2)"))
+                            .ToLocalChecked()
+                            ->Run(ctx1)
+                            .ToLocalChecked();
             v8::String::Utf8Value svHot(isolate, rHot);
             CHECK(std::string_view(*svHot) == "__CLOVER_HOT_SP_MARKER__:37:SP");
 
@@ -2772,14 +2770,12 @@ void TestBatchInlineHookAndSimd(v8::Isolate* isolate) {
     JsHookRuntime runtime;
     CHECK(runtime.ensureAttached(isolate, context, true).has_value());
 
-    // Seed 300 realistic scripts (~900 SFIs) to benchmark single-pass SIMD batch install.
     for (int i = 0; i < 300; ++i) {
-        const std::string src = std::format(
-                "(function mod_{0}() {{ const cfg = {{ tag: 'noise_tag_{0}', idx: {0} }}; "
-                "function helperA(x) {{ return x + cfg.idx; }} "
-                "function helperB(o) {{ return o && o.has ? o.has(cfg.tag) : false; }} "
-                "return [helperA, helperB]; }})();",
-                i);
+        const std::string src = std::format("(function mod_{0}() {{ const cfg = {{ tag: 'noise_tag_{0}', idx: {0} }}; "
+                                            "function helperA(x) {{ return x + cfg.idx; }} "
+                                            "function helperB(o) {{ return o && o.has ? o.has(cfg.tag) : false; }} "
+                                            "return [helperA, helperB]; }})();",
+                                            i);
         v8::ScriptCompiler::Source csrc(v8::String::NewFromUtf8(isolate, src.c_str()).ToLocalChecked());
         v8::ScriptCompiler::Compile(context, &csrc, v8::ScriptCompiler::kEagerCompile)
                 .ToLocalChecked()
@@ -2821,7 +2817,7 @@ void TestBatchInlineHookAndSimd(v8::Isolate* isolate) {
     (void) context->Global()->CreateDataProperty(
             context, v8::String::NewFromUtf8Literal(isolate, "__jhBatch__"), jhObj);
 
-    const auto t0 = std::chrono::steady_clock::now();
+    const auto                  t0            = std::chrono::steady_clock::now();
     static constexpr const char kRunBatchJs[] = R"JS(
         (function() {
             const handles = __jhBatch__.inlineBatch([
@@ -2892,12 +2888,11 @@ void TestBatchInlineHookAndSimd(v8::Isolate* isolate) {
             });
         })()
     )JS";
-    auto resVal = v8::Script::Compile(context, v8::String::NewFromUtf8Literal(isolate, kRunBatchJs))
-                          .ToLocalChecked()
-                          ->Run(context)
-                          .ToLocalChecked();
-    const auto elapsedMs =
-            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    auto       resVal    = v8::Script::Compile(context, v8::String::NewFromUtf8Literal(isolate, kRunBatchJs))
+                                   .ToLocalChecked()
+                                   ->Run(context)
+                                   .ToLocalChecked();
+    const auto elapsedMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 
     v8::String::Utf8Value sv(isolate, resVal);
     const std::string     out = *sv ? *sv : "";
@@ -2923,16 +2918,14 @@ void TestBatchInlineHookAndSimd(v8::Isolate* isolate) {
         CHECK(std::string_view(*fsv) == "__CLOVER_BATCH_FUTURE__:go:WATCHED");
     }
 
-    // Remove all batch handles and verify restoration.
     {
-        auto afterRm = v8::Script::Compile(
-                               context,
-                               v8::String::NewFromUtf8Literal(
-                                       isolate,
-                                       "(__batchHandles.forEach(h => h.remove()), JSON.stringify({"
-                                       "hotForce: __batch.isHotPositive('force'),"
-                                       "bp: __batch.readBoilerplateCfg('ok')"
-                                       "}))"))
+        auto afterRm = v8::Script::Compile(context,
+                                           v8::String::NewFromUtf8Literal(
+                                                   isolate,
+                                                   "(__batchHandles.forEach(h => h.remove()), JSON.stringify({"
+                                                   "hotForce: __batch.isHotPositive('force'),"
+                                                   "bp: __batch.readBoilerplateCfg('ok')"
+                                                   "}))"))
                                .ToLocalChecked()
                                ->Run(context)
                                .ToLocalChecked();
@@ -2959,7 +2952,7 @@ void TestZeroFeedbackCallJsRuntimeAndSparkplug(v8::Isolate* isolate) {
     const v8::Context::Scope contextScope(context);
 
     JsHookRuntime runtime;
-    CHECK(runtime.ensureAttached(isolate, context, /*installCompilerHooks=*/false).has_value());
+    CHECK(runtime.ensureAttached(isolate, context, false).has_value());
 
     const auto* abi = runtime.abi();
     const auto* tbl = runtime.ignitionTable();
@@ -3002,7 +2995,8 @@ void TestZeroFeedbackCallJsRuntimeAndSparkplug(v8::Isolate* isolate) {
             for (let i = 0; i < 600; ++i) bigSp(i & 1);
             return { noCallAdd, noCallArrow, NoCallCtor, nc1, nc2, bigSp };
         })()
-    )JS").As<v8::Object>();
+    )JS")
+                       .As<v8::Object>();
 
     auto getFn = [&](const char* k) {
         return bag->Get(context, v8::String::NewFromUtf8(isolate, k).ToLocalChecked())
@@ -3016,14 +3010,14 @@ void TestZeroFeedbackCallJsRuntimeAndSparkplug(v8::Isolate* isolate) {
     const auto fnNc2   = getFn("nc2");
     const auto fnBigSp = getFn("bigSp");
 
-    // Sparkplug >5KB function must inspect & hook cleanly!
     const auto spReport = runtime.inspectFunction(context, fnBigSp);
     CHECK(spReport.has_value());
     CHECK(spReport->ir.bytecodeSize > 4096);
 
     auto jsDetourAdd = evalJs("(function(orig, a, b) { return orig(a, b) + 1000; })").As<v8::Function>();
     auto jsDetourArr = evalJs("(function(orig, x) { return orig(x) * 2; })").As<v8::Function>();
-    auto jsDetourCtr = evalJs("(function(orig, v) { const o = orig(v + 5); o.hooked = true; return o; })").As<v8::Function>();
+    auto jsDetourCtr =
+            evalJs("(function(orig, v) { const o = orig(v + 5); o.hooked = true; return o; })").As<v8::Function>();
     auto jsDetourCls = evalJs("(function(orig, x) { return orig(x) + 1; })").As<v8::Function>();
     auto jsDetourSp  = evalJs("(function(orig, x) { return orig(x) + 7; })").As<v8::Function>();
 
@@ -3038,9 +3032,8 @@ void TestZeroFeedbackCallJsRuntimeAndSparkplug(v8::Isolate* isolate) {
     CHECK(hCls.has_value());
     CHECK(hSp.has_value());
 
-    // Tamper with globalThis.Array & Reflect.apply to prove CallJSRuntime uses immutable NativeContext intrinsics!
     (void) context->Global()->CreateDataProperty(context, v8::String::NewFromUtf8Literal(isolate, "__zfbBag"), bag);
-    auto verifyRes = evalJs(R"JS(
+    auto                  verifyRes = evalJs(R"JS(
         (function() {
             const origArray = globalThis.Array;
             const origReflect = globalThis.Reflect;
@@ -3086,6 +3079,325 @@ void TestZeroFeedbackCallJsRuntimeAndSparkplug(v8::Isolate* isolate) {
     runtime.detachIsolate();
 }
 
+void TestCppInlineStyleErgonomics(v8::Isolate* isolate) {
+    namespace JH = CloverNT::JsHook;
+    using CloverNT::Core::Subsystems::JsHookRuntime;
+
+    const v8::Isolate::Scope isolateScope(isolate);
+    const v8::HandleScope    handleScope(isolate);
+    const auto               context = v8::Context::New(isolate);
+    const v8::Context::Scope contextScope(context);
+
+    JsHookRuntime runtime;
+    CHECK(runtime.ensureAttached(isolate, context, true).has_value());
+
+    auto evalJs = [&](const char* code) -> v8::Local<v8::Value> {
+        v8::ScriptCompiler::Source src(v8::String::NewFromUtf8(isolate, code).ToLocalChecked());
+        return v8::ScriptCompiler::Compile(context, &src, v8::ScriptCompiler::kEagerCompile)
+                .ToLocalChecked()
+                ->Run(context)
+                .ToLocalChecked();
+    };
+
+    auto bag = evalJs(R"JS(
+        (function() {
+            function addTwo(a, b) { return a + b; }
+            function formatTag(s) { return "__ERGO_TAG__:" + s; }
+            function getLabel() { return "__ERGO_PATCH_OLD__"; }
+            const holder = {
+                bias: 100,
+                calc(x) { return this.bias + x; }
+            };
+            addTwo(1, 2);
+            formatTag("a");
+            getLabel();
+            holder.calc(1);
+            return { addTwo, formatTag, getLabel, holder };
+        })()
+    )JS")
+                       .As<v8::Object>();
+
+    auto getProp = [&](const char* k) {
+        return bag->Get(context, v8::String::NewFromUtf8(isolate, k).ToLocalChecked()).ToLocalChecked();
+    };
+    const auto fnAdd   = getProp("addTwo").As<v8::Function>();
+    const auto fnFmt   = getProp("formatTag").As<v8::Function>();
+    const auto fnLabel = getProp("getLabel").As<v8::Function>();
+    const auto holder  = getProp("holder").As<v8::Object>();
+    const auto fnCalc =
+            holder->Get(context, v8::String::NewFromUtf8Literal(isolate, "calc")).ToLocalChecked().As<v8::Function>();
+    auto altRecv = evalJs("({ bias: 500 })").As<v8::Object>();
+
+    auto hExplicit = JH::Inline::Create<int(int, int)>(fnAdd, [](auto& orig, int a, int b) { return orig(a + 10, b); });
+    CHECK(hExplicit.has_value());
+    {
+        v8::Local<v8::Value> args[2] = {v8::Integer::New(isolate, 2), v8::Integer::New(isolate, 3)};
+        CHECK(fnAdd->Call(context, v8::Undefined(isolate), 2, args).ToLocalChecked()->Int32Value(context).FromJust() ==
+              15);
+    }
+
+    auto hDeduced =
+            JH::Inline::Create(fnAdd, [](auto& orig, int a, int b) -> int { return orig(a, b * 2); }, {.priority = 10});
+    CHECK(hDeduced.has_value());
+    {
+        v8::Local<v8::Value> args[2] = {v8::Integer::New(isolate, 2), v8::Integer::New(isolate, 3)};
+        CHECK(fnAdd->Call(context, v8::Undefined(isolate), 2, args).ToLocalChecked()->Int32Value(context).FromJust() ==
+              18);
+    }
+
+    auto qFmt = JH::Target::Query("ergo.formatTag").arity(1).hasString("__ERGO_TAG__:");
+    auto hFmt = JH::Inline::Create(qFmt, [](JH::OriginalFunction<std::string(std::string)>& orig, std::string s) {
+        return orig("[" + s + "]");
+    });
+    CHECK(hFmt.has_value());
+    {
+        v8::Local<v8::Value>  arg = v8::String::NewFromUtf8Literal(isolate, "hi");
+        v8::String::Utf8Value sv(isolate, fnFmt->Call(context, v8::Undefined(isolate), 1, &arg).ToLocalChecked());
+        CHECK(std::string_view(*sv) == "__ERGO_TAG__:[hi]");
+    }
+
+    auto hThis = JH::Inline::Create<int(int)>(fnCalc, [&](auto& orig, int x) { return orig.withThis(altRecv, x + 1); });
+    CHECK(hThis.has_value());
+    {
+        v8::Local<v8::Value> arg = v8::Integer::New(isolate, 7);
+        CHECK(fnCalc->Call(context, holder, 1, &arg).ToLocalChecked()->Int32Value(context).FromJust() == 508);
+    }
+
+    auto qLabel = JH::Target::Query("ergo.getLabel").arity(0).hasString("__ERGO_PATCH_OLD__");
+    auto hits   = JH::Search(qLabel);
+    CHECK(hits.has_value() && hits->size() == 1);
+    auto rep = JH::Inspect(fnLabel);
+    CHECK(rep.has_value() && !rep->irText.empty());
+    auto repQ = JH::Inspect(qLabel);
+    CHECK(repQ.has_value() && repQ->signatureIsUnique);
+
+    {
+        const CloverNT::Plugin::ScopedOwnerPlugin ownerGuard("ErgoPlugin#core");
+        auto                                      p =
+                JH::Patch::Create(qLabel, JH::PatchBuilder().replaceString("__ERGO_PATCH_OLD__", "__ERGO_PATCH_NEW__"));
+        CHECK(p.has_value());
+        (void) p->release();
+    }
+    {
+        v8::String::Utf8Value sv(isolate, fnLabel->Call(context, v8::Undefined(isolate), 0, nullptr).ToLocalChecked());
+        CHECK(std::string_view(*sv) == "__ERGO_PATCH_NEW__");
+    }
+    runtime.clearPluginResources("ErgoPlugin#core");
+    {
+        v8::String::Utf8Value sv(isolate, fnLabel->Call(context, v8::Undefined(isolate), 0, nullptr).ToLocalChecked());
+        CHECK(std::string_view(*sv) == "__ERGO_PATCH_OLD__");
+    }
+
+    (void) hThis->remove();
+    (void) hFmt->remove();
+    (void) hDeduced->remove();
+    (void) hExplicit->remove();
+    std::cout << "[INFO] C++ Inline-Style JsHook Ergonomics (No Context / No Owner / Auto-Deduction / ScopedOwner) "
+                 "PASSED!\n";
+    runtime.detachIsolate();
+}
+
+void TestDeoptAndRuntimeReoptimization(v8::Isolate* isolate) {
+    namespace JH = CloverNT::JsHook;
+    using namespace CloverNT::Core::JsHook;
+    using CloverNT::Core::Subsystems::JsHookRuntime;
+
+    const v8::Isolate::Scope isolateScope(isolate);
+    const v8::HandleScope    handleScope(isolate);
+    const auto               context = v8::Context::New(isolate);
+    const v8::Context::Scope contextScope(context);
+
+    JsHookRuntime runtime;
+    CHECK(runtime.ensureAttached(isolate, context, true).has_value());
+    const auto* abi = runtime.abi();
+    CHECK(abi != nullptr && abi->valid);
+    CHECK(abi->feedbackCellInterruptBudgetOffset >= 0);
+    CHECK(abi->initialFeedbackCellInterruptBudget > 0);
+
+    auto evalJs = [&](const char* code) -> v8::Local<v8::Value> {
+        v8::ScriptCompiler::Source src(v8::String::NewFromUtf8(isolate, code).ToLocalChecked());
+        return v8::ScriptCompiler::Compile(context, &src, v8::ScriptCompiler::kEagerCompile)
+                .ToLocalChecked()
+                ->Run(context)
+                .ToLocalChecked();
+    };
+
+    auto bag = evalJs(R"JS(
+        (function() {
+            function helperInc(v) { return v + 1; }
+            function hotInlineTarget(x) {
+                return helperInc(x * 2) + 3;
+            }
+            function hotInlineCaller(n) {
+                let s = 0;
+                for (let i = 0; i < n; ++i) {
+                    s += hotInlineTarget(i & 7);
+                }
+                return s;
+            }
+
+            function hotPatchTarget(x) {
+                const k = 7;
+                return (x * 3) + k;
+            }
+            function hotPatchCaller(n) {
+                let s = 0;
+                for (let i = 0; i < n; ++i) {
+                    s += hotPatchTarget(i & 7);
+                }
+                return s;
+            }
+
+            function tinyInlinedCallee(x) {
+                return x + 111111;
+            }
+            function tinyInliningCaller(n) {
+                let s = 0;
+                for (let i = 0; i < n; ++i) {
+                    s += tinyInlinedCallee(i & 3);
+                }
+                return s;
+            }
+
+            for (let k = 0; k < 4000; ++k) {
+                hotInlineTarget(k & 7);
+                hotInlineCaller(50);
+                hotPatchTarget(k & 7);
+                hotPatchCaller(50);
+                tinyInliningCaller(50);
+            }
+            return { hotInlineTarget, hotInlineCaller, hotPatchTarget, hotPatchCaller, tinyInlinedCallee, tinyInliningCaller };
+        })()
+    )JS")
+                       .As<v8::Object>();
+
+    auto getFn = [&](const char* k) {
+        return bag->Get(context, v8::String::NewFromUtf8(isolate, k).ToLocalChecked())
+                .ToLocalChecked()
+                .As<v8::Function>();
+    };
+    const auto fnHotInline       = getFn("hotInlineTarget");
+    const auto fnHotInlineCaller = getFn("hotInlineCaller");
+    const auto fnHotPatch        = getFn("hotPatchTarget");
+    const auto fnHotPatchCaller  = getFn("hotPatchCaller");
+    const auto fnTinyCaller      = getFn("tinyInliningCaller");
+
+    auto callInt1 = [&](const v8::Local<v8::Function> fn, const int argVal) -> int {
+        v8::Local<v8::Value> arg = v8::Integer::New(isolate, argVal);
+        return fn->Call(context, v8::Undefined(isolate), 1, &arg).ToLocalChecked()->Int32Value(context).FromJust();
+    };
+
+    CHECK(abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotInline)));
+    CHECK(abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotInlineCaller)));
+    CHECK(abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotPatch)));
+    CHECK(abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotPatchCaller)));
+    CHECK(abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnTinyCaller)));
+
+    auto hInline = JH::Inline::Create(fnHotInline, [](auto& orig, int x) -> int { return orig(x) + 100; });
+    CHECK(hInline.has_value());
+
+    CHECK(!abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotInline)));
+    CHECK(!abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotInlineCaller)));
+    CHECK(callInt1(fnHotInline, 5) == 114);
+    CHECK(callInt1(fnHotInlineCaller, 4) == (104 + 106 + 108 + 110));
+
+    for (int k = 0; k < 8000; ++k) {
+        CHECK(callInt1(fnHotInline, k & 7) == ((k & 7) * 2 + 4 + 100));
+        if (k < 2000) {
+            CHECK(callInt1(fnHotInlineCaller, 8) == 888);
+        }
+    }
+    const auto sfiHotInlineAfter = abi->readJsFunctionSfi(V8AbiLayout::unwrapLocal(fnHotInline));
+    const bool inlineReoptTarget = abi->isSfiCompiledToBaselineOrJit(sfiHotInlineAfter) ||
+                                   abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotInline));
+    const bool inlineReoptCaller = abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotInlineCaller));
+    CHECK(inlineReoptTarget);
+    CHECK(inlineReoptCaller);
+
+    isolate->LowMemoryNotification();
+    isolate->LowMemoryNotification();
+    isolate->LowMemoryNotification();
+    const auto sfiHotInlinePostGc = abi->readJsFunctionSfi(V8AbiLayout::unwrapLocal(fnHotInline));
+    CHECK(abi->isSfiCompiledToBaselineOrJit(sfiHotInlinePostGc) ||
+          abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotInline)));
+    CHECK(callInt1(fnHotInline, 5) == 114);
+    CHECK(callInt1(fnHotInlineCaller, 8) == 888);
+
+    CHECK(hInline->remove().has_value());
+    CHECK(!abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotInline)));
+    CHECK(!abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotInlineCaller)));
+    CHECK(callInt1(fnHotInline, 5) == 14);
+    CHECK(callInt1(fnHotInlineCaller, 8) == 88);
+    for (int k = 0; k < 8000; ++k) {
+        CHECK(callInt1(fnHotInline, k & 7) == ((k & 7) * 2 + 4));
+        if (k < 2000) {
+            CHECK(callInt1(fnHotInlineCaller, 8) == 88);
+        }
+    }
+    CHECK(abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotInline)));
+    CHECK(abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotInlineCaller)));
+
+    auto hPatch = JH::Patch::Create(fnHotPatch, JH::PatchBuilder().replaceNumber(7.0, 100.0));
+    CHECK(hPatch.has_value());
+
+    CHECK(!abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotPatch)));
+    CHECK(!abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotPatchCaller)));
+    CHECK(callInt1(fnHotPatch, 4) == 112);
+    CHECK(callInt1(fnHotPatchCaller, 4) == (100 + 103 + 106 + 109));
+
+    for (int k = 0; k < 8000; ++k) {
+        CHECK(callInt1(fnHotPatch, k & 7) == ((k & 7) * 3 + 100));
+        if (k < 2000) {
+            CHECK(callInt1(fnHotPatchCaller, 4) == 418);
+        }
+    }
+    const bool patchReoptTarget = abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotPatch));
+    const bool patchReoptCaller = abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotPatchCaller));
+    CHECK(patchReoptTarget);
+    CHECK(patchReoptCaller);
+
+    isolate->LowMemoryNotification();
+    isolate->LowMemoryNotification();
+    isolate->LowMemoryNotification();
+    const auto sfiHotPatchPostGc = abi->readJsFunctionSfi(V8AbiLayout::unwrapLocal(fnHotPatch));
+    CHECK(abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotPatch)) ||
+          abi->isSfiCompiledToBaselineOrJit(sfiHotPatchPostGc));
+    CHECK(callInt1(fnHotPatch, 4) == 112);
+    CHECK(callInt1(fnHotPatchCaller, 4) == 418);
+
+    CHECK(hPatch->remove().has_value());
+    CHECK(!abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotPatch)));
+    CHECK(callInt1(fnHotPatch, 4) == 19);
+    CHECK(callInt1(fnHotPatchCaller, 4) == (7 + 10 + 13 + 16));
+    for (int k = 0; k < 8000; ++k) {
+        CHECK(callInt1(fnHotPatch, k & 7) == ((k & 7) * 3 + 7));
+        if (k < 2000) {
+            CHECK(callInt1(fnHotPatchCaller, 4) == 46);
+        }
+    }
+    CHECK(abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotPatch)));
+    CHECK(abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotPatchCaller)));
+
+    auto qTiny = JH::Target::Query("tiny.inlined").arity(1).hasNumber(111111.0).policy(JH::MatchPolicy::Unique);
+    auto hTiny = JH::Inline::Create(qTiny, [](auto& orig, int x) -> int { return orig(x) + 1000; });
+    CHECK(hTiny.has_value());
+    CHECK(!abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnTinyCaller)));
+    CHECK(callInt1(fnTinyCaller, 4) == (4 * 112111 + 6));
+    for (int k = 0; k < 3000; ++k) {
+        CHECK(callInt1(fnTinyCaller, 4) == (4 * 112111 + 6));
+    }
+    CHECK(abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnTinyCaller)));
+    CHECK(hTiny->remove().has_value());
+    CHECK(callInt1(fnTinyCaller, 4) == (4 * 111111 + 6));
+
+    std::cout << std::format(
+            "[INFO] Deopt + Runtime Re-Optimization (Inline + Patch + Inlined Query + GC Retention + Restore Re-Opt, "
+            "budgetOffset={}, initialBudget={}) PASSED!\n",
+            abi->feedbackCellInterruptBudgetOffset,
+            abi->initialFeedbackCellInterruptBudget);
+    runtime.detachIsolate();
+}
+
 } // namespace
 
 int main() {
@@ -3094,7 +3406,7 @@ int main() {
     EmbeddedV8 v8Env;
     return CloverNT::Test::RunSuite("CloverJsHookTests", [&] {
         TestV8AbiProbeAndIgnitionTable(v8Env.isolate);
-        TestSfiTrampolineAndDeopt(v8Env.isolate);
+        TestFunctionTrampolineAndDeopt(v8Env.isolate);
         TestBytecodeRewriterTierM1AndM2(v8Env.isolate);
         TestPublicApiAndPreExecWatch(v8Env.isolate);
         TestRendererV8SurfaceAndNativeBridge(v8Env.isolate, v8Env.platform.get());
@@ -3103,5 +3415,7 @@ int main() {
         TestMultiContextIsolation(v8Env.isolate);
         TestBatchInlineHookAndSimd(v8Env.isolate);
         TestZeroFeedbackCallJsRuntimeAndSparkplug(v8Env.isolate);
+        TestCppInlineStyleErgonomics(v8Env.isolate);
+        TestDeoptAndRuntimeReoptimization(v8Env.isolate);
     });
 }

@@ -70,6 +70,7 @@ struct V8AbiLayout {
     std::uint16_t instanceTypeWeakFixedArray{0};
     std::uint16_t instanceTypeFeedbackMetadata{0};
     std::uint16_t instanceTypeFeedbackVector{0};
+    std::uint16_t instanceTypeClosureFeedbackCellArray{0};
     std::uint16_t instanceTypeObjectBoilerplate{0};
     std::uint16_t instanceTypeHeapNumber{0};
     std::uint32_t sfiMapWord{0};
@@ -159,6 +160,18 @@ struct V8AbiLayout {
     std::int32_t scriptInfosOffset{-1};
 
     std::int32_t feedbackCellValueOffset{v8::internal::kApiTaggedSize};
+    std::int32_t feedbackCellInterruptBudgetOffset{-1};
+    std::int32_t initialFeedbackCellInterruptBudget{0};
+    std::int32_t feedbackVectorClosureFeedbackCellArrayOffset{-1};
+
+    template <class T>
+    [[nodiscard]] static auto readGlobalRaw(const v8::Global<T>& handle) noexcept -> v8::internal::Address {
+        if (handle.IsEmpty()) {
+            return 0;
+        }
+        const auto* slot = reinterpret_cast<const v8::internal::Address* const*>(&handle);
+        return slot != nullptr && *slot != nullptr ? **slot : 0;
+    }
 
     [[nodiscard]] static auto unwrapLocal(const v8::Local<v8::Value> value) noexcept -> v8::internal::Address {
         if (value.IsEmpty()) {
@@ -380,6 +393,9 @@ struct V8AbiLayout {
     void               writeJsFunctionContext(v8::internal::Address fn, v8::internal::Address ctx) const noexcept;
     [[nodiscard]] auto readJsFunctionFeedbackCell(v8::internal::Address fn) const noexcept -> v8::internal::Address;
     void               clearFeedbackCellValue(v8::internal::Address feedbackCell) const noexcept;
+    [[nodiscard]] auto readFeedbackCellInterruptBudget(v8::internal::Address feedbackCell) const noexcept
+            -> std::int32_t;
+    void               resetFeedbackCellInterruptBudget(v8::internal::Address feedbackCell) const noexcept;
     [[nodiscard]] auto readJsFunctionDispatchHandle(v8::internal::Address fn) const noexcept -> std::uint32_t;
 
     [[nodiscard]] auto readSfiFeedbackMetadata(v8::internal::Address sfi) const noexcept -> v8::internal::Address;
@@ -409,5 +425,7 @@ class V8AbiProbe {
 public:
     [[nodiscard]] static auto calibrate(v8::Isolate* isolate, v8::Local<v8::Context> context) -> Expected<V8AbiLayout>;
 };
+
+[[nodiscard]] bool HasAvx2Support() noexcept;
 
 } // namespace CloverNT::Core::JsHook

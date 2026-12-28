@@ -406,8 +406,8 @@ auto HttpRequest(const std::string_view url, const HttpRequestOptions& options) 
         const std::string line = std::format("{}: {}", hk, hv);
         curl_slist* const next = ::curl_slist_append(headerGuard.list, line.c_str());
         if (next == nullptr) {
-            return Unexpected(MakeError(
-                    ErrorCategory::System, CommonErrorCode::OperationFailed, "curl_slist_append failed"));
+            return Unexpected(
+                    MakeError(ErrorCategory::System, CommonErrorCode::OperationFailed, "curl_slist_append failed"));
         }
         headerGuard.list = next;
     }

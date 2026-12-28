@@ -150,7 +150,7 @@ namespace {
         return MatchPatternRecursive(ops, pat, opIdx + 1, patIdx + 1, outEndIdx);
     }
 
-    struct SmallRegCalleeMap {
+    struct RegisterCalleeMap {
         std::vector<std::pair<std::int64_t, std::string_view>> entries;
 
         [[nodiscard]] auto get(const std::int64_t reg) const noexcept -> std::string_view {
@@ -360,7 +360,7 @@ auto IgnitionIrLifter::lift(v8::Isolate*         isolate,
         return std::nullopt;
     };
 
-    SmallRegCalleeMap regCalleeName;
+    RegisterCalleeMap regCalleeName;
     std::string_view  accCalleeName;
 
     fn.ops.reserve(decoded->size());

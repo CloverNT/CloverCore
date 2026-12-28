@@ -3,7 +3,6 @@
 #include <CloverNT/Core/Bindings/Common.hpp>
 
 #include <cstdint>
-#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -83,14 +82,14 @@ public:
     [[nodiscard]] auto inlineHook(const Alka::CallInfo&           call,
                                   JsAny                           targetOrQuery,
                                   JsAny                           detourFn,
-                                  std::optional<JsHookOptionsDto> options = std::nullopt) const
-            -> std::unique_ptr<JsHookHandleApi>;
+                                  std::optional<JsHookOptionsDto> options = std::nullopt) const -> JsHookHandleApi;
+
+    [[nodiscard]] auto inlineBatch(const Alka::CallInfo& call, JsAny specsVal) const -> std::vector<JsHookHandleApi>;
 
     [[nodiscard]] auto patch(const Alka::CallInfo&           call,
                              JsAny                           targetOrQuery,
                              JsAny                           opsOrPlan,
-                             std::optional<JsHookOptionsDto> options = std::nullopt) const
-            -> std::unique_ptr<JsHookHandleApi>;
+                             std::optional<JsHookOptionsDto> options = std::nullopt) const -> JsHookHandleApi;
 
     [[nodiscard]] auto search(const Alka::CallInfo& call, JsAny queryObj) const -> std::vector<JsHookFunctionDto>;
     [[nodiscard]] auto inspect(const Alka::CallInfo& call, JsAny targetOrQuery) const -> JsHookInspectDto;
@@ -185,6 +184,7 @@ struct Alka::Bind<CloverNT::Core::Bindings::JsHookApi> : Class<CloverNT::Core::B
     static constexpr auto members = Alka::members(Alka::method<&J::status>(),
                                                   Alka::method<&J::discoverScripts>(),
                                                   Alka::method<"inline", &J::inlineHook>(),
+                                                  Alka::method<&J::inlineBatch>(),
                                                   Alka::method<&J::patch>(),
                                                   Alka::method<&J::search>(),
                                                   Alka::method<&J::inspect>(),

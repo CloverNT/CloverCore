@@ -14,7 +14,6 @@ interface TransportAdapter {
 
 export interface NativeBridgeBinding {
     isConnected: () => boolean;
-    hasForegroundTaskRunner?: () => boolean;
     call: (plugin: string, method: string, ...args: unknown[]) => Promise<unknown>;
     callSync: (plugin: string, method: string, ...args: unknown[]) => unknown;
     callWire: (plugin: string, method: string, frame: Uint8Array) => Promise<Uint8Array>;
@@ -27,12 +26,13 @@ export interface NativeBridgeBinding {
         byteLength?: number,
         create?: boolean,
     ) => CloverNativeSharedMemoryHandle;
-    _drainPending?: () => number;
 }
 
 function getActiveNativeBridge(override?: NativeBridgeBinding | null): NativeBridgeBinding | null {
     if (override !== undefined) {
-        return override && override.isConnected() ? override : null;
+        return override && override.isConnected()
+            ? override
+            : null;
     }
     if (typeof window === "undefined") {
         return null;
@@ -50,8 +50,6 @@ export function createPluginBridgeApi(
 ): CloverRendererBridgeApi {
     const activeSubscribers = new Map<number, (batch: unknown[]) => void>();
     let detachSharedEvent: (() => void) | undefined;
-    let fallbackPumpTimer: ReturnType<typeof setInterval> | undefined;
-    let fallbackPumpRefCount = 0;
 
     const ensureDemuxInstalled = (): void => {
         if (detachSharedEvent) {
@@ -73,31 +71,6 @@ export function createPluginBridgeApi(
         }
     };
 
-    const needsFallbackPump = (native: NativeBridgeBinding): boolean =>
-        !(typeof native.hasForegroundTaskRunner === "function" && native.hasForegroundTaskRunner())
-        && typeof native._drainPending === "function";
-
-    const acquireFallbackPump = (native: NativeBridgeBinding): (() => void) => {
-        fallbackPumpRefCount++;
-        if (!fallbackPumpTimer) {
-            fallbackPumpTimer = setInterval(() => {
-                native._drainPending?.();
-            }, 4);
-        }
-        let released = false;
-        return () => {
-            if (released) {
-                return;
-            }
-            released = true;
-            fallbackPumpRefCount = Math.max(0, fallbackPumpRefCount - 1);
-            if (fallbackPumpRefCount === 0 && fallbackPumpTimer) {
-                clearInterval(fallbackPumpTimer);
-                fallbackPumpTimer = undefined;
-            }
-        };
-    };
-
     const pluginCache = new Map<string, CloverRendererPluginBridge>();
 
     return Object.freeze({
@@ -114,14 +87,15 @@ export function createPluginBridgeApi(
                 pluginName,
 
                 get transport(): "native" | "ipc" {
-                    return getActiveNativeBridge(nativeOverride) ? "native" : "ipc";
+                    return getActiveNativeBridge(nativeOverride)
+                        ? "native"
+                        : "ipc";
                 },
 
                 call<R = unknown>(name: string, ...args: unknown[]): Promise<R> {
                     const native = getActiveNativeBridge(nativeOverride);
                     if (native) {
-                        const p = native.call(pluginName, name, ...args) as Promise<R>;
-                        return needsFallbackPump(native) ? p.finally(acquireFallbackPump(native)) : p;
+                        return native.call(pluginName, name, ...args) as Promise<R>;
                     }
                     return transport.invoke(Channel.BridgeInvoke, pluginName, name, args) as Promise<R>;
                 },
@@ -137,8 +111,7 @@ export function createPluginBridgeApi(
                 callWire(name: string, frame: Uint8Array): Promise<Uint8Array> {
                     const native = getActiveNativeBridge(nativeOverride);
                     if (native) {
-                        const p = native.callWire(pluginName, name, frame);
-                        return needsFallbackPump(native) ? p.finally(acquireFallbackPump(native)) : p;
+                        return native.callWire(pluginName, name, frame);
                     }
                     return transport.invoke(Channel.BridgeInvokeWire, pluginName, name, frame);
                 },
@@ -159,24 +132,9 @@ export function createPluginBridgeApi(
                 ): Promise<R> {
                     const reqFrame = encodeWireArgs(argSchemas, ...args);
                     const native = getActiveNativeBridge(nativeOverride);
-                    let respFrame: Uint8Array;
-                    if (native) {
-                        if (needsFallbackPump(native)) {
-                            const releasePump = acquireFallbackPump(native);
-                            try {
-                                respFrame = await native.callWire(pluginName, name, reqFrame);
-                            }
-                            finally {
-                                releasePump();
-                            }
-                        }
-                        else {
-                            respFrame = await native.callWire(pluginName, name, reqFrame);
-                        }
-                    }
-                    else {
-                        respFrame = await transport.invoke(Channel.BridgeInvokeWire, pluginName, name, reqFrame);
-                    }
+                    const respFrame = native
+                        ? await native.callWire(pluginName, name, reqFrame)
+                        : await transport.invoke(Channel.BridgeInvokeWire, pluginName, name, reqFrame);
                     return decodeWire(returnSchema, respFrame);
                 },
 
@@ -186,22 +144,13 @@ export function createPluginBridgeApi(
                     }
                     const native = getActiveNativeBridge(nativeOverride);
                     if (native) {
-                        const releasePump = needsFallbackPump(native) ? acquireFallbackPump(native) : null;
-                        let subId: number;
-                        try {
-                            subId = native.subscribe(pluginName, name, onBatch as (batch: unknown[]) => void);
-                        }
-                        catch (err) {
-                            releasePump?.();
-                            throw err;
-                        }
+                        const subId = native.subscribe(pluginName, name, onBatch as (batch: unknown[]) => void);
                         let disposed = false;
                         return () => {
                             if (disposed) {
                                 return;
                             }
                             disposed = true;
-                            releasePump?.();
                             try {
                                 native.unsubscribe(subId);
                             }

@@ -3,14 +3,14 @@
 #include <CloverNT/API/Expected.hpp>
 #include <CloverNT/Core/JsHook/IgnitionTable.hpp>
 #include <CloverNT/Core/JsHook/V8AbiProbe.hpp>
-#include <CloverNT/Core/JsHook/V8DeoptGate.hpp>
+#include <CloverNT/Core/JsHook/V8Deoptimizer.hpp>
 
-#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
-#include <mutex>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace CloverNT::Core::JsHook {
@@ -49,25 +49,25 @@ struct DetourSpec {
     v8::Local<v8::Context>  ownerContext;
 };
 
-class SfiTrampolineManager {
+class FunctionTrampolineManager {
 public:
-    SfiTrampolineManager();
-    ~SfiTrampolineManager();
+    FunctionTrampolineManager();
+    ~FunctionTrampolineManager();
 
-    SfiTrampolineManager(const SfiTrampolineManager&)            = delete;
-    SfiTrampolineManager& operator=(const SfiTrampolineManager&) = delete;
+    FunctionTrampolineManager(const FunctionTrampolineManager&)            = delete;
+    FunctionTrampolineManager& operator=(const FunctionTrampolineManager&) = delete;
 
     [[nodiscard]] auto initialize(v8::Isolate*           isolate,
                                   v8::Local<v8::Context> context,
                                   const V8AbiLayout*     abi,
-                                  V8DeoptGate*           deoptGate,
+                                  V8Deoptimizer*         deoptimizer,
                                   const IgnitionTable*   table      = nullptr,
                                   bool                   promoteNow = true) -> Expected<void>;
     void               shutdown() const noexcept;
 
     [[nodiscard]] bool isInitialized() const noexcept;
-    [[nodiscard]] bool needsHeapDeoptForSfi(v8::internal::Address targetSfi) const noexcept;
-    [[nodiscard]] bool reusesOrigFeedbackMetadata(v8::internal::Address targetSfi) const noexcept;
+    [[nodiscard]] bool needsHeapDeoptForFunction(v8::internal::Address targetSfi) const noexcept;
+    [[nodiscard]] bool reusesOriginalFeedbackMetadata(v8::internal::Address targetSfi) const noexcept;
 
     [[nodiscard]] auto addDetour(v8::Local<v8::Context>  context,
                                  v8::internal::Address   targetSfi,
@@ -89,14 +89,13 @@ public:
     void clearPatchedBaseBytecode(v8::internal::Address targetSfi) const;
 
     [[nodiscard]] bool hasActiveTrampoline(v8::internal::Address targetSfi) const noexcept;
-    void               copyOrigBytecodeMap(
-            std::vector<std::pair<v8::internal::Address, v8::internal::Address>>& out) const;
+    void copyOriginalBytecodeMap(std::vector<std::pair<v8::internal::Address, v8::internal::Address>>& out) const;
     [[nodiscard]] auto originalBytecodeOf(v8::internal::Address targetSfi) const noexcept -> v8::internal::Address;
     [[nodiscard]] auto originalTrustedDataRawOf(v8::internal::Address targetSfi) const noexcept -> std::uint64_t;
     [[nodiscard]] auto originalFeedbackMetadataOf(v8::internal::Address targetSfi) const noexcept
             -> v8::internal::Address;
 
-    [[nodiscard]] auto activeHookedSfiCount() const noexcept -> std::size_t;
+    [[nodiscard]] auto activeHookedFunctionCount() const noexcept -> std::size_t;
     [[nodiscard]] auto totalDetourCount() const noexcept -> std::size_t;
 
 private:

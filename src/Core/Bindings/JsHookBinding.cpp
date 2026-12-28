@@ -1,11 +1,10 @@
 #include <CloverNT/Core/Bindings/JsHookBinding.hpp>
-#include <CloverNT/Core/JsHook/JsHookV8Glue.hpp>
+#include <CloverNT/Core/JsHook/JsHookV8Binding.hpp>
 #include <CloverNT/Core/Subsystems/JsHookRuntime.hpp>
 
 #include <Alka/Alka.hpp>
 
 #include <cstdint>
-#include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -137,7 +136,7 @@ auto JsHookApi::discoverScripts(const Alka::CallInfo& call) const -> double {
 auto JsHookApi::inlineHook(const Alka::CallInfo&           call,
                            JsAny                           targetOrQuery,
                            JsAny                           detourFn,
-                           std::optional<JsHookOptionsDto> options) const -> std::unique_ptr<JsHookHandleApi> {
+                           std::optional<JsHookOptionsDto> options) const -> JsHookHandleApi {
     const auto* rt       = RequireJsHookRuntime(call);
     const auto  detourLv = detourFn.local(call.mIsolate);
     if (detourLv.IsEmpty() || !detourLv->IsFunction()) {
@@ -159,13 +158,80 @@ auto JsHookApi::inlineHook(const Alka::CallInfo&           call,
     if (!res) {
         throw Alka::JsException(res.error().message);
     }
-    return std::make_unique<JsHookHandleApi>(*res);
+    return JsHookHandleApi(*res);
+}
+
+auto JsHookApi::inlineBatch(const Alka::CallInfo& call, JsAny specsVal) const -> std::vector<JsHookHandleApi> {
+    const auto* rt  = RequireJsHookRuntime(call);
+    const auto  val = specsVal.local(call.mIsolate);
+    if (val.IsEmpty() || !val->IsArray()) {
+        throw Alka::JsException("jsHook.inlineBatch requires an array of specs");
+    }
+    const auto                                                     arr = val.As<v8::Array>();
+    const auto                                                     len = arr->Length();
+    std::vector<Subsystems::JsHookRuntime::BatchInlineHookRequest> requests;
+    requests.reserve(len);
+
+    const auto kTarget  = v8::String::NewFromUtf8Literal(call.mIsolate, "target");
+    const auto kDetour  = v8::String::NewFromUtf8Literal(call.mIsolate, "detour");
+    const auto kOptions = v8::String::NewFromUtf8Literal(call.mIsolate, "options");
+    const auto kPrio    = v8::String::NewFromUtf8Literal(call.mIsolate, "priority");
+    const auto kEnabled = v8::String::NewFromUtf8Literal(call.mIsolate, "enabled");
+    const auto kWatch   = v8::String::NewFromUtf8Literal(call.mIsolate, "watchFutureScripts");
+
+    for (std::uint32_t i = 0; i < len; ++i) {
+        v8::Local<v8::Value> item;
+        if (!arr->Get(call.mContext, i).ToLocal(&item) || !item->IsObject()) {
+            throw Alka::JsException("jsHook.inlineBatch: each spec must be an object");
+        }
+        const auto           obj = item.As<v8::Object>();
+        v8::Local<v8::Value> targetVal;
+        v8::Local<v8::Value> detourVal;
+        if (!obj->Get(call.mContext, kTarget).ToLocal(&targetVal) || targetVal.IsEmpty() || !targetVal->IsObject()) {
+            throw Alka::JsException("jsHook.inlineBatch: spec.target must be a query object");
+        }
+        if (!obj->Get(call.mContext, kDetour).ToLocal(&detourVal) || detourVal.IsEmpty() || !detourVal->IsFunction()) {
+            throw Alka::JsException("jsHook.inlineBatch: spec.detour must be a function");
+        }
+
+        Subsystems::JsHookRuntime::BatchInlineHookRequest req{};
+        req.query         = ParseQueryOrThrow(call, targetVal);
+        req.spec.owner    = mOwnerName;
+        req.spec.jsDetour = detourVal.As<v8::Function>();
+
+        v8::Local<v8::Value> optsVal;
+        if (obj->Get(call.mContext, kOptions).ToLocal(&optsVal) && !optsVal.IsEmpty() && optsVal->IsObject()) {
+            const auto           optsObj = optsVal.As<v8::Object>();
+            v8::Local<v8::Value> v;
+            if (optsObj->Get(call.mContext, kPrio).ToLocal(&v) && !v.IsEmpty() && v->IsNumber()) {
+                req.spec.priority = v->Int32Value(call.mContext).FromMaybe(0);
+            }
+            if (optsObj->Get(call.mContext, kEnabled).ToLocal(&v) && !v.IsEmpty() && v->IsBoolean()) {
+                req.spec.enabled = v->BooleanValue(call.mIsolate);
+            }
+            if (optsObj->Get(call.mContext, kWatch).ToLocal(&v) && !v.IsEmpty() && v->IsBoolean()) {
+                req.watchFutureScripts = v->BooleanValue(call.mIsolate);
+            }
+        }
+        requests.push_back(std::move(req));
+    }
+
+    auto ids = rt->createInlineHooksBatch(call.mContext, requests);
+    if (!ids) {
+        throw Alka::JsException(ids.error().message);
+    }
+    std::vector<JsHookHandleApi> handles;
+    handles.reserve(ids->size());
+    for (const auto id: *ids) {
+        handles.emplace_back(id);
+    }
+    return handles;
 }
 
 auto JsHookApi::patch(const Alka::CallInfo&           call,
                       JsAny                           targetOrQuery,
                       JsAny                           opsOrPlan,
-                      std::optional<JsHookOptionsDto> options) const -> std::unique_ptr<JsHookHandleApi> {
+                      std::optional<JsHookOptionsDto> options) const -> JsHookHandleApi {
     auto*      rt      = RequireJsHookRuntime(call);
     const bool enabled = options && options->enabled ? *options->enabled : true;
     const bool watch   = options && options->watchFutureScripts ? *options->watchFutureScripts : true;
@@ -183,7 +249,7 @@ auto JsHookApi::patch(const Alka::CallInfo&           call,
     if (!res) {
         throw Alka::JsException(res.error().message);
     }
-    return std::make_unique<JsHookHandleApi>(*res);
+    return JsHookHandleApi(*res);
 }
 
 auto JsHookApi::search(const Alka::CallInfo& call, JsAny queryObj) const -> std::vector<JsHookFunctionDto> {

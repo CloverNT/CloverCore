@@ -1,4 +1,5 @@
 #include <CloverNT/Core/Plugin/PluginRuntimeInternal.hpp>
+#include <CloverNT/Core/Subsystems/JsHookRuntime.hpp>
 
 namespace CloverNT::Core::Plugin {
 
@@ -94,6 +95,9 @@ auto PluginRuntime::loadNativeUnit(ApiPlugin::Manifest          manifest,
             }
         } else {
             AppendError(cleanupErrors, "resource runtime unavailable: " + runtime.error().message);
+        }
+        if (auto* const jsHookRt = Subsystems::JsHookRuntime::Current(); jsHookRt != nullptr) {
+            jsHookRt->clearPluginResources(ownerStr);
         }
         if (auto clearedCommands = Command::CommandRegistry::clearPlugin(ownerStr); !clearedCommands) {
             AppendError(cleanupErrors, "failed to clear plugin commands: " + clearedCommands.error().message);

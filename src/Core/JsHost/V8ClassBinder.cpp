@@ -346,7 +346,7 @@ auto GetOrBuildClassTemplate(v8::Isolate* isolate, const Reflect::ClassDescripto
 
     const auto ownerMod = Utils::System::GetModuleHandleOf(desc);
 
-    auto        ctorSite    = std::make_unique<BoundCtorSite>();
+    auto ctorSite           = std::make_unique<BoundCtorSite>();
     ctorSite->isolate       = isolate;
     ctorSite->desc          = desc;
     ctorSite->ownerModule   = ownerMod;
@@ -371,11 +371,11 @@ auto GetOrBuildClassTemplate(v8::Isolate* isolate, const Reflect::ClassDescripto
                static_cast<v8::PropertyAttribute>(v8::ReadOnly | v8::DontEnum));
 
     for (const auto& method: desc->methods) {
-        auto site         = std::make_unique<BoundMethodSite>();
-        site->isolate     = isolate;
-        site->ownerDesc   = desc;
-        site->method      = &method;
-        site->ownerModule = ownerMod;
+        auto site           = std::make_unique<BoundMethodSite>();
+        site->isolate       = isolate;
+        site->ownerDesc     = desc;
+        site->method        = &method;
+        site->ownerModule   = ownerMod;
         auto*      rawSite  = site.get();
         const auto nameStr  = InternKey(isolate, method.name);
         const auto siteData = v8::External::New(isolate, rawSite);
@@ -402,11 +402,11 @@ auto GetOrBuildClassTemplate(v8::Isolate* isolate, const Reflect::ClassDescripto
     }
 
     for (const auto& prop: desc->properties) {
-        auto site         = std::make_unique<BoundPropertySite>();
-        site->isolate     = isolate;
-        site->ownerDesc   = desc;
-        site->prop        = &prop;
-        site->ownerModule = ownerMod;
+        auto site           = std::make_unique<BoundPropertySite>();
+        site->isolate       = isolate;
+        site->ownerDesc     = desc;
+        site->prop          = &prop;
+        site->ownerModule   = ownerMod;
         auto*      rawSite  = site.get();
         const auto nameStr  = InternKey(isolate, prop.name);
         const auto siteData = v8::External::New(isolate, rawSite);

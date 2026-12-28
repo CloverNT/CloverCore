@@ -2,12 +2,12 @@
 
 #include <CloverNT/API/Expected.hpp>
 #include <CloverNT/Core/JsHook/BytecodeRewriter.hpp>
+#include <CloverNT/Core/JsHook/FunctionTrampoline.hpp>
 #include <CloverNT/Core/JsHook/IgnitionIr.hpp>
 #include <CloverNT/Core/JsHook/IgnitionTable.hpp>
 #include <CloverNT/Core/JsHook/ScriptCapture.hpp>
-#include <CloverNT/Core/JsHook/SfiTrampoline.hpp>
 #include <CloverNT/Core/JsHook/V8AbiProbe.hpp>
-#include <CloverNT/Core/JsHook/V8DeoptGate.hpp>
+#include <CloverNT/Core/JsHook/V8Deoptimizer.hpp>
 #include <CloverNT/Core/Subsystems/ISubsystem.hpp>
 
 #include <atomic>
@@ -76,7 +76,7 @@ public:
     [[nodiscard]] auto createInlineHook(v8::Local<v8::Context>     context,
                                         const JsHook::TargetQuery& query,
                                         const JsHook::DetourSpec&  spec,
-                                        bool                       watchFutureScripts = true) const -> Expected<ResourceId>;
+                                        bool watchFutureScripts = true) const -> Expected<ResourceId>;
 
     struct BatchInlineHookRequest {
         JsHook::TargetQuery query;

@@ -24,6 +24,10 @@ namespace Bridge {
 namespace Command {
     class CommandRegistry;
 } // namespace Command
+namespace JsHook {
+    struct Inline;
+    struct Patch;
+} // namespace JsHook
 } // namespace CloverNT
 
 namespace CloverNT::Plugin {
@@ -253,6 +257,33 @@ private:
     std::string mOwnerKey;
 };
 
+template <class InlineT, class PatchT>
+class ScopedJsHookFacade {
+public:
+    explicit ScopedJsHookFacade(std::string ownerKey) noexcept : mOwnerKey(std::move(ownerKey)) {}
+
+    template <class... Args>
+    [[nodiscard]] auto inlineHook(Args&&... args) const {
+        const ScopedOwnerPlugin guard(mOwnerKey);
+        return InlineT::Create(std::forward<Args>(args)...);
+    }
+
+    template <class Sig, class... Args>
+    [[nodiscard]] auto inlineHook(Args&&... args) const {
+        const ScopedOwnerPlugin guard(mOwnerKey);
+        return InlineT::template Create<Sig>(std::forward<Args>(args)...);
+    }
+
+    template <class... Args>
+    [[nodiscard]] auto patch(Args&&... args) const {
+        const ScopedOwnerPlugin guard(mOwnerKey);
+        return PatchT::Create(std::forward<Args>(args)...);
+    }
+
+private:
+    std::string mOwnerKey;
+};
+
 class CloverNT_API NativePlugin : public Plugin {
 public:
     using Callback = bool (*)(NativePlugin&);
@@ -291,6 +322,11 @@ public:
     template <class CommandRegistryT = Command::CommandRegistry>
     [[nodiscard]] auto commands() const -> ScopedCommandsFacade<CommandRegistryT> {
         return ScopedCommandsFacade<CommandRegistryT>{ownerKey()};
+    }
+
+    template <class InlineT = JsHook::Inline, class PatchT = JsHook::Patch>
+    [[nodiscard]] auto jsHook() const -> ScopedJsHookFacade<InlineT, PatchT> {
+        return ScopedJsHookFacade<InlineT, PatchT>{ownerKey()};
     }
 
     [[nodiscard]] bool hasUnloadHandler() const noexcept {

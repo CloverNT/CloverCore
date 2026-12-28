@@ -663,7 +663,8 @@ void TestStorageCollectionCacheEviction() {
     auto col1 = st.rawCollection("items");
     CHECK(col1 != nullptr);
     CHECK(col1->insertRaw(CloverNT::Reflect::BridgeValue{CloverNT::Reflect::BridgeValue::Object{
-                                  {"k", CloverNT::Reflect::BridgeValue{std::string{"v"}}}}}).has_value());
+                                  {"k", CloverNT::Reflect::BridgeValue{std::string{"v"}}}}})
+                  .has_value());
     std::weak_ptr<RawCollection> weakCol1 = col1;
     col1.reset();
     CHECK(!weakCol1.expired()); // cached while collection exists

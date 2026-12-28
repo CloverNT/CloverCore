@@ -31,7 +31,7 @@
         #define NOMINMAX
     #endif
     #include <windows.h>
-    // I hate Windows.
+
     #include <sddl.h>
     #include <tlhelp32.h>
 #else
@@ -49,11 +49,11 @@ namespace CloverNT::Core::BridgeIpc {
 
 namespace {
 
-    constexpr std::uint32_t kFrameMagic      = 0x43424E31u;
-    constexpr std::uint32_t kProtocolVersion = 1u;
-    constexpr std::uint32_t kMaxFrameBytes   = 64u * 1024u * 1024u;
-    constexpr std::size_t   kMaxCodecDepth   = 64u;
-    constexpr std::size_t   kMaxShmBytes     = 256u * 1024u * 1024u;
+    constexpr std::uint32_t kFrameMagic           = 0x43424E31u;
+    constexpr std::uint32_t kProtocolVersion      = 1u;
+    constexpr std::uint32_t kMaxFrameBytes        = 64u * 1024u * 1024u;
+    constexpr std::size_t   kMaxCodecDepth        = 64u;
+    constexpr std::size_t   kMaxSharedMemoryBytes = 256u * 1024u * 1024u;
 
     enum class MsgType : std::uint8_t {
         PingReq              = 0x01,
@@ -197,7 +197,6 @@ namespace {
                         }
                         return {};
                     } else if constexpr (std::same_as<Alt, Reflect::RemoteObject>) {
-
                         if (!alt || !alt->alive()) {
                             w.writeU8(static_cast<std::uint8_t>(ValueTag::Null));
                             return {};
@@ -590,7 +589,7 @@ NativeSharedMemory::~NativeSharedMemory() noexcept {
 
 auto NativeSharedMemory::create(const std::string_view osName, const std::size_t byteLength)
         -> Expected<std::shared_ptr<NativeSharedMemory>> {
-    if (osName.empty() || byteLength == 0 || byteLength > kMaxShmBytes) {
+    if (osName.empty() || byteLength == 0 || byteLength > kMaxSharedMemoryBytes) {
         return Unexpected(MakeIpcError("Invalid NativeSharedMemory name or size", CommonErrorCode::InvalidArgument));
     }
     auto shm     = std::make_shared<NativeSharedMemory>();
@@ -645,7 +644,7 @@ auto NativeSharedMemory::create(const std::string_view osName, const std::size_t
 
 auto NativeSharedMemory::open(const std::string_view osName, const std::size_t byteLength)
         -> Expected<std::shared_ptr<NativeSharedMemory>> {
-    if (osName.empty() || byteLength == 0 || byteLength > kMaxShmBytes) {
+    if (osName.empty() || byteLength == 0 || byteLength > kMaxSharedMemoryBytes) {
         return Unexpected(MakeIpcError("Invalid NativeSharedMemory open args", CommonErrorCode::InvalidArgument));
     }
     auto shm     = std::make_shared<NativeSharedMemory>();
@@ -1605,12 +1604,12 @@ struct NativeBridgeClient::Impl {
 
     using RawResponseHandler = std::function<void(Expected<std::vector<std::byte>>)>;
 
-    std::mutex                                            writeMutex;
-    std::mutex                                            pendingMutex;
-    std::unordered_map<std::uint64_t, RawResponseHandler> pending;
-    std::mutex                                            streamMutex;
-    std::unordered_map<std::uint64_t, StreamBatchCb>      streams;
-    std::thread                                           readerThread;
+    std::mutex                                             writeMutex;
+    std::mutex                                             pendingMutex;
+    std::unordered_map<std::uint64_t, RawResponseHandler>  pending;
+    std::mutex                                             streamMutex;
+    std::unordered_map<std::uint64_t, StreamBatchCallback> streams;
+    std::thread                                            readerThread;
 
 #if defined(_WIN32)
     HANDLE pipe{INVALID_HANDLE_VALUE};
@@ -1756,7 +1755,6 @@ struct NativeBridgeClient::Impl {
             bytesReceived.fetch_add(sizeof(hdr) + hdr.bodyBytes, std::memory_order_relaxed);
 
             if (hdr.requestId == 0) {
-
                 Reflect::WireReader r(body);
                 if (auto t = r.readU8(); !t || static_cast<MsgType>(*t) != MsgType::StreamBatchPush) {
                     continue;
@@ -1773,7 +1771,7 @@ struct NativeBridgeClient::Impl {
                         batch.push_back(std::move(*v));
                     }
                 }
-                StreamBatchCb cb;
+                StreamBatchCallback cb;
                 {
                     std::lock_guard lock(streamMutex);
                     if (const auto it = streams.find(*subId); it != streams.end()) {
@@ -2098,7 +2096,7 @@ void NativeBridgeClient::callValueAsync(const std::string_view                  
 
 auto NativeBridgeClient::subscribeStream(const std::string_view targetPlugin,
                                          const std::string_view name,
-                                         StreamBatchCb          onBatch) const -> Expected<std::uint64_t> {
+                                         StreamBatchCallback    onBatch) const -> Expected<std::uint64_t> {
     if (!onBatch) {
         return Unexpected(MakeIpcError("Stream callback cannot be null", CommonErrorCode::InvalidArgument));
     }
@@ -2132,17 +2130,17 @@ auto NativeBridgeClient::subscribeStream(const std::string_view targetPlugin,
     return *subId;
 }
 
-bool NativeBridgeClient::unsubscribeStream(const std::uint64_t remoteSubId) const {
+bool NativeBridgeClient::unsubscribeStream(const std::uint64_t subscriptionId) const {
     {
         std::lock_guard lock(mImpl->streamMutex);
-        mImpl->streams.erase(remoteSubId);
+        mImpl->streams.erase(subscriptionId);
     }
     if (!isConnected()) {
         return false;
     }
     Reflect::WireWriter w(16);
     w.writeU8(static_cast<std::uint8_t>(MsgType::UnsubscribeStreamReq));
-    w.writePod<std::uint64_t>(remoteSubId);
+    w.writePod<std::uint64_t>(subscriptionId);
     auto resp = mImpl->sendRequestSync(w.span());
     if (!resp) {
         return false;

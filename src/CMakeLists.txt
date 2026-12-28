@@ -107,11 +107,11 @@ clover_add_module(CloverJsHook
         Core/JsHook/IgnitionTable.cpp
         Core/JsHook/IgnitionIr.cpp
         Core/JsHook/ScriptCapture.cpp
-        Core/JsHook/V8DeoptGate.cpp
-        Core/JsHook/SfiTrampoline.cpp
+        Core/JsHook/V8Deoptimizer.cpp
+        Core/JsHook/FunctionTrampoline.cpp
         Core/JsHook/BytecodeRewriter.cpp
         Core/JsHook/JsHookApi.cpp
-        Core/JsHook/JsHookV8Glue.cpp
+        Core/JsHook/JsHookV8Binding.cpp
         Core/Subsystems/JsHookRuntime.cpp
         PUBLIC_DEPS
         CloverFoundation

@@ -17,9 +17,6 @@
 
 #if defined(__x86_64__) || defined(_M_X64)
     #include <immintrin.h>
-    #if defined(_MSC_VER)
-        #include <intrin.h>
-    #endif
 #endif
 
 #if defined(CloverNT_SYSTEM_WINDOWS)
@@ -65,10 +62,10 @@ namespace {
 
 #if defined(CloverNT_SYSTEM_WINDOWS)
     // MSVC x64 member-function ABI for UDT returns: RCX=this, RDX=outRet, R8..=args, returns outRet in RAX.
-    using ScriptRunSig = v8::MaybeLocal<v8::Value>*(v8::Script*,
-                                                    v8::MaybeLocal<v8::Value>*,
-                                                    v8::Local<v8::Context>,
-                                                    void*);
+    using ScriptRunSig            = v8::MaybeLocal<v8::Value>*(v8::Script*,
+                                                               v8::MaybeLocal<v8::Value>*,
+                                                               v8::Local<v8::Context>,
+                                                               void*);
     using BindToCurrentContextSig = v8::Local<v8::Script>*(v8::UnboundScript*, v8::Local<v8::Script>*);
 #else
     using ScriptRunSig            = v8::MaybeLocal<v8::Value>(v8::Script*, v8::Local<v8::Context>, void*);
@@ -107,22 +104,6 @@ namespace {
 
     thread_local std::uint32_t tSuppressDepth = 0;
 
-    [[nodiscard]] auto ReadWeakGlobalRaw(const v8::Global<v8::Value>& g) noexcept -> Addr {
-        if (g.IsEmpty()) {
-            return 0;
-        }
-        const auto* slot = reinterpret_cast<const Addr* const*>(&g);
-        return slot != nullptr && *slot != nullptr ? **slot : 0;
-    }
-
-    [[nodiscard]] auto ReadWeakContextRaw(const v8::Global<v8::Context>& g) noexcept -> Addr {
-        if (g.IsEmpty()) {
-            return 0;
-        }
-        const auto* slot = reinterpret_cast<const Addr* const*>(&g);
-        return slot != nullptr && *slot != nullptr ? **slot : 0;
-    }
-
     [[nodiscard]] auto ReadScriptIdFast(const V8AbiLayout& abi, const Addr scriptAddr) noexcept -> std::int32_t {
         if (abi.scriptIdOffset < 0) {
             return -1;
@@ -132,23 +113,6 @@ namespace {
     }
 
 #if defined(__x86_64__) || defined(_M_X64)
-    [[nodiscard]] auto HasAvx2Support() noexcept -> bool {
-        static const bool supported = []() noexcept -> bool {
-    #if defined(_MSC_VER)
-            int info[4]{};
-            __cpuid(info, 0);
-            if (info[0] < 7) {
-                return false;
-            }
-            __cpuidex(info, 7, 0);
-            return (info[1] & (1 << 5)) != 0;
-    #else
-            return __builtin_cpu_supports("avx2");
-    #endif
-        }();
-        return supported;
-    }
-
     #if defined(__clang__) || defined(__GNUC__)
     __attribute__((target("avx2")))
     #endif
@@ -166,7 +130,7 @@ namespace {
             const __m256i valid   = _mm256_andnot_si256(cleared, tags);
             auto          mask    = static_cast<std::uint32_t>(_mm256_movemask_ps(_mm256_castsi256_ps(valid)));
             while (mask != 0) {
-                const auto bit  = static_cast<std::int32_t>(std::countr_zero(mask));
+                const auto bit = static_cast<std::int32_t>(std::countr_zero(mask));
                 mask &= mask - 1;
                 const Addr elem = cageBase + static_cast<Addr>(rawElems[i + bit] & ~2u);
                 if (V8AbiLayout::readRaw<std::uint32_t>(elem, v8::internal::Internals::kHeapObjectMapOffset) ==
@@ -180,13 +144,13 @@ namespace {
 #endif
 
     struct IsolateCaptureState {
-        v8::Isolate*                                    isolate{nullptr};
-        const V8AbiLayout*                              abi{nullptr};
-        ScriptCapture::ScriptCompiledCallback           onCompiled;
-        std::mutex                                      scriptsMutex;
-        std::vector<std::unique_ptr<TrackedScriptNode>> scripts;
+        v8::Isolate*                                         isolate{nullptr};
+        const V8AbiLayout*                                   abi{nullptr};
+        ScriptCapture::ScriptCompiledCallback                onCompiled;
+        std::mutex                                           scriptsMutex;
+        std::vector<std::unique_ptr<TrackedScriptNode>>      scripts;
         std::unordered_map<std::int32_t, TrackedScriptNode*> byScriptId;
-        std::atomic<std::uint32_t>                      reentrancyDepth{0};
+        std::atomic<std::uint32_t>                           reentrancyDepth{0};
     };
 
     struct GlobalCaptureHub {
@@ -253,7 +217,7 @@ namespace {
             return;
         }
 
-        const std::int32_t scriptId = ReadScriptIdFast(*state->abi, scriptAddr);
+        const std::int32_t    scriptId = ReadScriptIdFast(*state->abi, scriptAddr);
         const v8::HandleScope scope(isolate);
         const auto            ownerCtx     = !explicitCtx.IsEmpty() ? explicitCtx : isolate->GetCurrentContext();
         const Addr            rawOwnerCtx  = ownerCtx.IsEmpty() ? 0 : V8AbiLayout::unwrapData(ownerCtx);
@@ -264,7 +228,7 @@ namespace {
             if (scriptId >= 0) {
                 if (const auto it = state->byScriptId.find(scriptId); it != state->byScriptId.end()) {
                     if (it->second != nullptr && !it->second->weakScript.IsEmpty() &&
-                        ReadWeakGlobalRaw(it->second->weakScript) == scriptAddr) {
+                        V8AbiLayout::readGlobalRaw(it->second->weakScript) == scriptAddr) {
                         existingNode = it->second;
                     } else {
                         state->byScriptId.erase(it);
@@ -278,7 +242,7 @@ namespace {
                         ++deadFound;
                         continue;
                     }
-                    if (ReadWeakGlobalRaw(n->weakScript) == scriptAddr) {
+                    if (V8AbiLayout::readGlobalRaw(n->weakScript) == scriptAddr) {
                         existingNode = n.get();
                         break;
                     }
@@ -290,14 +254,14 @@ namespace {
 
             if (existingNode != nullptr) {
                 if (rawOwnerCtx != 0) {
-                    bool hasCtx   = false;
-                    bool hasDead  = false;
+                    bool hasCtx  = false;
+                    bool hasDead = false;
                     for (const auto& g: existingNode->weakOwnerContexts) {
                         if (g.IsEmpty()) {
                             hasDead = true;
                             continue;
                         }
-                        if (ReadWeakContextRaw(g) == rawOwnerCtx) {
+                        if (V8AbiLayout::readGlobalRaw(g) == rawOwnerCtx) {
                             hasCtx = true;
                             break;
                         }
@@ -467,7 +431,7 @@ namespace {
                          v8::Script*                                   self,
                          v8::MaybeLocal<v8::Value>*                    outRet,
                          const v8::Local<v8::Context>                  context,
-                         void*                                         hostDefinedOptions) -> v8::MaybeLocal<v8::Value>* {
+                         void* hostDefinedOptions) -> v8::MaybeLocal<v8::Value>* {
         if (tSuppressDepth == 0 && self != nullptr && !context.IsEmpty()) {
             if (v8::Isolate* isolate = v8::Isolate::GetCurrent(); isolate != nullptr) {
                 if (const auto state = LookupState(isolate); state && state->abi != nullptr) {
@@ -503,7 +467,7 @@ namespace {
     auto DetourScriptRun(const Mortis::OriginalFunction<ScriptRunSig>& orig,
                          v8::Script*                                   self,
                          const v8::Local<v8::Context>                  context,
-                         void*                                         hostDefinedOptions) -> v8::MaybeLocal<v8::Value> {
+                         void* hostDefinedOptions) -> v8::MaybeLocal<v8::Value> {
         if (tSuppressDepth == 0 && self != nullptr && !context.IsEmpty()) {
             if (v8::Isolate* isolate = v8::Isolate::GetCurrent(); isolate != nullptr) {
                 if (const auto state = LookupState(isolate); state && state->abi != nullptr) {
@@ -519,8 +483,7 @@ namespace {
     }
 
     auto DetourBindToCurrentContext(const Mortis::OriginalFunction<BindToCurrentContextSig>& orig,
-                                    v8::UnboundScript*                                       self)
-            -> v8::Local<v8::Script> {
+                                    v8::UnboundScript* self) -> v8::Local<v8::Script> {
         const auto res = orig(self);
         if (tSuppressDepth == 0 && !res.IsEmpty()) {
             if (v8::Isolate* isolate = v8::Isolate::GetCurrent(); isolate != nullptr) {
@@ -647,11 +610,12 @@ auto ScriptCapture::installCompilerHooks() -> Expected<void> {
             "_ZN2v814ScriptCompiler13CompileModuleENS_5LocalINS_7ContextEEEPNS0_14StreamedSourceENS1_INS_6StringEEE"
             "RKNS_12ScriptOriginE",
             &DetourCompileModuleStreamed);
-    any |= tryHook(mImpl->scriptRunHook,
-                   "v8::Script::Run(v8::Local<v8::Context>, v8::Local<v8::Data>)",
-                   "?Run@Script@v8@@QEAA?AV?$MaybeLocal@VValue@v8@@@2@V?$Local@VContext@v8@@@2@V?$Local@VData@v8@@@2@@Z",
-                   "_ZN2v86Script3RunENS_5LocalINS_7ContextEEENS1_INS_4DataEEE",
-                   &DetourScriptRun);
+    any |= tryHook(
+            mImpl->scriptRunHook,
+            "v8::Script::Run(v8::Local<v8::Context>, v8::Local<v8::Data>)",
+            "?Run@Script@v8@@QEAA?AV?$MaybeLocal@VValue@v8@@@2@V?$Local@VContext@v8@@@2@V?$Local@VData@v8@@@2@@Z",
+            "_ZN2v86Script3RunENS_5LocalINS_7ContextEEENS1_INS_4DataEEE",
+            &DetourScriptRun);
     any |= tryHook(mImpl->bindContextHook,
                    "v8::UnboundScript::BindToCurrentContext()",
                    "?BindToCurrentContext@UnboundScript@v8@@QEAA?AV?$Local@VScript@v8@@@2@XZ",
@@ -803,7 +767,7 @@ auto ScriptCapture::snapshotLiveScripts(v8::Isolate* isolate, const v8::Local<v8
                     hasDead = true;
                     continue;
                 }
-                if (ReadWeakContextRaw(g) == rawFilterCtx) {
+                if (V8AbiLayout::readGlobalRaw(g) == rawFilterCtx) {
                     belongsToFilter = true;
                     break;
                 }
@@ -815,7 +779,7 @@ auto ScriptCapture::snapshotLiveScripts(v8::Isolate* isolate, const v8::Local<v8
                 continue;
             }
         }
-        if (const Addr addr = ReadWeakGlobalRaw(node->weakScript); V8AbiLayout::isHeapObject(addr)) {
+        if (const Addr addr = V8AbiLayout::readGlobalRaw(node->weakScript); V8AbiLayout::isHeapObject(addr)) {
             out.push_back(addr);
         }
     }
@@ -914,6 +878,23 @@ auto ScriptCapture::collectSfisFromScript(const V8AbiLayout& abi, const Addr scr
     std::vector<Addr> out;
     collectSfisFromScriptInto(abi, scriptAddr, out);
     return out;
+}
+
+auto EvalEagerScript(v8::Isolate* isolate, const v8::Local<v8::Context> context, const std::string_view sourceUtf8)
+        -> v8::MaybeLocal<v8::Value> {
+    const ScriptCapture::SuppressScope suppressScripts;
+    v8::Local<v8::String>              source;
+    if (!v8::String::NewFromUtf8(
+                 isolate, sourceUtf8.data(), v8::NewStringType::kNormal, static_cast<int>(sourceUtf8.size()))
+                 .ToLocal(&source)) {
+        return {};
+    }
+    v8::ScriptCompiler::Source compilerSource(source);
+    v8::Local<v8::Script>      script;
+    if (!v8::ScriptCompiler::Compile(context, &compilerSource, v8::ScriptCompiler::kEagerCompile).ToLocal(&script)) {
+        return {};
+    }
+    return script->Run(context);
 }
 
 } // namespace CloverNT::Core::JsHook

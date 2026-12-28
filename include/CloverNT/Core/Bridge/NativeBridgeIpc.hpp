@@ -113,9 +113,9 @@ private:
 
 class NativeBridgeClient final {
 public:
-    using WireCallback  = std::function<void(Expected<std::vector<std::uint8_t>>)>;
-    using ValueCallback = std::function<void(Expected<Reflect::BridgeValue>)>;
-    using StreamBatchCb = std::function<void(std::vector<Reflect::BridgeValue>)>;
+    using WireCallback        = std::function<void(Expected<std::vector<std::uint8_t>>)>;
+    using ValueCallback       = std::function<void(Expected<Reflect::BridgeValue>)>;
+    using StreamBatchCallback = std::function<void(std::vector<Reflect::BridgeValue>)>;
 
     NativeBridgeClient();
     ~NativeBridgeClient() noexcept;
@@ -150,11 +150,11 @@ public:
                         std::span<const Reflect::BridgeValue> args,
                         ValueCallback                         onComplete) const;
 
-    [[nodiscard]] auto subscribeStream(std::string_view targetPlugin,
-                                       std::string_view name,
-                                       StreamBatchCb    onBatch) const -> Expected<std::uint64_t>;
+    [[nodiscard]] auto subscribeStream(std::string_view    targetPlugin,
+                                       std::string_view    name,
+                                       StreamBatchCallback onBatch) const -> Expected<std::uint64_t>;
 
-    bool unsubscribeStream(std::uint64_t remoteSubId) const;
+    bool unsubscribeStream(std::uint64_t subscriptionId) const;
 
     [[nodiscard]] auto openSharedMemory(std::string_view targetPlugin,
                                         std::string_view name,

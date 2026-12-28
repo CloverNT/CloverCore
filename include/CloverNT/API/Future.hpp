@@ -103,9 +103,8 @@ namespace Detail {
 
         void releaseProducer() noexcept {
             if (mProducerCount.fetch_sub(1, std::memory_order_acq_rel) == 1 && !ready()) {
-                reject(MakeError(ErrorCategory::General,
-                                 CommonErrorCode::OperationFailed,
-                                 "promise destroyed before settling"));
+                reject(MakeError(
+                        ErrorCategory::General, CommonErrorCode::OperationFailed, "promise destroyed before settling"));
             }
         }
 

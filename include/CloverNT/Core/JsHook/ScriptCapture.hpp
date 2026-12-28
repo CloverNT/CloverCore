@@ -63,4 +63,7 @@ private:
     std::unique_ptr<Impl> mImpl;
 };
 
+[[nodiscard]] auto EvalEagerScript(v8::Isolate* isolate, v8::Local<v8::Context> context, std::string_view sourceUtf8)
+        -> v8::MaybeLocal<v8::Value>;
+
 } // namespace CloverNT::Core::JsHook

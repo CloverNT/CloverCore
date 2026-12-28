@@ -875,7 +875,9 @@ export function createMethodHandlers(hub: DebugSessionHub): Map<string, MethodHa
         if (!jh) {
             throw new RpcError(RpcErrorCode.Unavailable, "jsHook subsystem unavailable");
         }
-        return { discovered: jh.discoverScripts() };
+        return {
+            discovered: jh.discoverScripts(),
+        };
     });
 
     register("jsHook.search", params => {
@@ -884,7 +886,9 @@ export function createMethodHandlers(hub: DebugSessionHub): Map<string, MethodHa
             throw new RpcError(RpcErrorCode.Unavailable, "jsHook subsystem unavailable");
         }
         const query = (params.query ?? params) as Record<string, unknown>;
-        return { functions: jh.search(query) };
+        return {
+            functions: jh.search(query),
+        };
     });
 
     register("jsHook.inspect", params => {

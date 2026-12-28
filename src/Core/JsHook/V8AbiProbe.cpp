@@ -16,6 +16,12 @@
 #include <thread>
 #include <vector>
 
+#if defined(__x86_64__) || defined(_M_X64)
+    #if defined(_MSC_VER)
+        #include <intrin.h>
+    #endif
+#endif
+
 #if defined(CloverNT_SYSTEM_WINDOWS)
     #ifndef WIN32_LEAN_AND_MEAN
         #define WIN32_LEAN_AND_MEAN
@@ -51,6 +57,12 @@ namespace {
         if (addr < 0x10000ULL) {
             return false;
         }
+#if defined(__x86_64__) || defined(_M_X64)
+    #if defined(_MSC_VER)
+        #include <intrin.h>
+    #endif
+#endif
+
 #if defined(CloverNT_SYSTEM_WINDOWS) && (defined(CloverNT_ARCH_X64) || defined(CloverNT_ARCH_ARM64))
         if (addr >= 0x0000800000000000ULL) {
             return false;
@@ -67,9 +79,9 @@ namespace {
         return (addr & 3u) == 1u && IsPlausibleUserPointer(addr - v8::internal::kHeapObjectTag);
     }
 
-    class ProbeMem {
+    class SafeMemoryReader {
     public:
-        ProbeMem() {
+        SafeMemoryReader() {
 #if defined(CloverNT_SYSTEM_LINUX)
             refreshLinuxMaps();
 #endif
@@ -84,6 +96,12 @@ namespace {
             if (addr >= mCacheStart && end <= mCacheEnd) {
                 return true;
             }
+#if defined(__x86_64__) || defined(_M_X64)
+    #if defined(_MSC_VER)
+        #include <intrin.h>
+    #endif
+#endif
+
 #if defined(CloverNT_SYSTEM_WINDOWS)
             MEMORY_BASIC_INFORMATION mbi{};
             if (::VirtualQuery(reinterpret_cast<LPCVOID>(addr), &mbi, sizeof(mbi)) == 0 || mbi.State != MEM_COMMIT) {
@@ -378,7 +396,7 @@ namespace {
 #endif
     }
 
-    [[nodiscard]] bool SafeCheckHeapObjectStringMatches(ProbeMem&              mem,
+    [[nodiscard]] bool SafeCheckHeapObjectStringMatches(SafeMemoryReader&      mem,
                                                         v8::Isolate*           isolate,
                                                         const V8AbiLayout&     abi,
                                                         const Addr             candidate,
@@ -398,7 +416,7 @@ namespace {
         std::int32_t length{0};
     };
 
-    [[nodiscard]] auto ProbeArrayForMagicStrings(ProbeMem&              mem,
+    [[nodiscard]] auto ProbeArrayForMagicStrings(SafeMemoryReader&      mem,
                                                  v8::Isolate*           isolate,
                                                  const V8AbiLayout&     abi,
                                                  const Addr             arr,
@@ -899,18 +917,42 @@ void V8AbiLayout::clearFeedbackCellValue(const Addr feedbackCell) const noexcept
         return;
     }
     const Addr curVal = readTaggedMain(feedbackCell, feedbackCellValueOffset);
-    if (!IsPlausibleHeapObject(curVal)) {
-        return;
+    if (IsPlausibleHeapObject(curVal) &&
+        (instanceTypeFeedbackVector == 0 || readInstanceTypeFast(curVal) == instanceTypeFeedbackVector)) {
+        Addr resetVal = 0;
+        if (feedbackVectorClosureFeedbackCellArrayOffset >= 0) {
+            const Addr cfa = readTaggedMain(curVal, feedbackVectorClosureFeedbackCellArrayOffset);
+            if (IsPlausibleHeapObject(cfa) && (instanceTypeClosureFeedbackCellArray == 0 ||
+                                               readInstanceTypeFast(cfa) == instanceTypeClosureFeedbackCellArray)) {
+                resetVal = cfa;
+            }
+        }
+        if (resetVal == 0) {
+            resetVal = emptyClosureFeedbackCellArray != 0 ? emptyClosureFeedbackCellArray : undefinedValue;
+        }
+        if (resetVal != 0) {
+            writeTaggedMain(feedbackCell, feedbackCellValueOffset, resetVal);
+        }
     }
+    resetFeedbackCellInterruptBudget(feedbackCell);
+}
 
-    if (instanceTypeFeedbackVector != 0 && readInstanceTypeFast(curVal) != instanceTypeFeedbackVector) {
+auto V8AbiLayout::readFeedbackCellInterruptBudget(const Addr feedbackCell) const noexcept -> std::int32_t {
+    if (!IsPlausibleHeapObject(feedbackCell) || feedbackCellInterruptBudgetOffset < 0) {
+        return 0;
+    }
+    return readRaw<std::int32_t>(feedbackCell, feedbackCellInterruptBudgetOffset);
+}
+
+void V8AbiLayout::resetFeedbackCellInterruptBudget(const Addr feedbackCell) const noexcept {
+    if (!IsPlausibleHeapObject(feedbackCell) || feedbackCellInterruptBudgetOffset < 0 ||
+        initialFeedbackCellInterruptBudget <= 0) {
         return;
     }
-    const Addr resetVal = emptyClosureFeedbackCellArray != 0 ? emptyClosureFeedbackCellArray : undefinedValue;
-    if (resetVal == 0) {
+    if (manyClosuresCell != 0 && feedbackCell == manyClosuresCell) {
         return;
     }
-    writeTaggedMain(feedbackCell, feedbackCellValueOffset, resetVal);
+    writeRaw<std::int32_t>(feedbackCell, feedbackCellInterruptBudgetOffset, initialFeedbackCellInterruptBudget);
 }
 
 auto V8AbiLayout::readJsFunctionDispatchHandle(const Addr fn) const noexcept -> std::uint32_t {
@@ -1088,54 +1130,59 @@ bool V8AbiLayout::resetFunctionDispatchToInterpreter(const Addr fn) const noexce
 }
 
 auto V8AbiLayout::summary() const -> std::string {
-    return std::format("V8AbiLayout(valid={}, ptrCompr={}, sandbox={}, tagged={}, "
-                       "JSFn[sfi={},ctx={},fb={},fbVal={},dh={}], "
-                       "SFI[data={},indirect={},name={},fm={},script={},params={},flags={}], "
-                       "BC[len={},cp={},ht={},frame={},param={},newTgt={},bytes={}], "
-                       "Script[name={},id={},infos={}], "
-                       "OBP[type={},off={},bias={},pairs={}], "
-                       "CPT[ok={},bcOff={},ind={},selfOff={}], "
-                       "JDT[valid={},shift={},epOff={},codeOff={},paramOff={},paramWordOff={}])",
-                       valid,
-                       pointerCompression,
-                       sandboxEnabled,
-                       taggedSize,
-                       jsFunctionSharedOffset,
-                       jsFunctionContextOffset,
-                       jsFunctionFeedbackCellOffset,
-                       feedbackCellValueOffset,
-                       jsFunctionDispatchHandleOffset,
-                       sfiTrustedFunctionDataOffset,
-                       sfiTrustedFunctionDataIsIndirect,
-                       sfiNameOrScopeInfoOffset,
-                       sfiOuterScopeOrFeedbackMetadataOffset,
-                       sfiScriptOffset,
-                       sfiFormalParameterCountOffset,
-                       sfiFlagsOffset,
-                       bytecodeLengthOffset,
-                       bytecodeConstantPoolOffset,
-                       bytecodeHandlerTableOffset,
-                       bytecodeFrameSizeOffset,
-                       bytecodeParameterSizeOffset,
-                       bytecodeIncomingNewTargetOffset,
-                       bytecodeBytesOffset,
-                       scriptNameOffset,
-                       scriptIdOffset,
-                       scriptInfosOffset,
-                       instanceTypeObjectBoilerplate,
-                       objectBoilerplateElementsOffset,
-                       objectBoilerplateLengthBias,
-                       objectBoilerplateLengthIsPairs,
-                       codePointerTableBase != 0,
-                       codeBytecodeFieldOffset,
-                       codeBytecodeFieldIsIndirect,
-                       bytecodeSelfIndirectPointerOffset,
-                       jsDispatchTableValid,
-                       jsDispatchHandleShift,
-                       jsDispatchEntrypointOffset,
-                       jsDispatchCodeOffset,
-                       jsDispatchParamCountOffset,
-                       jsDispatchParamWordOffset);
+    return std::format(
+            "V8AbiLayout(valid={}, pointerCompression={}, sandbox={}, taggedSize={}, "
+            "jsFunction[sfi={},context={},feedbackCell={},feedbackValue={},interruptBudget={}/{},"
+            "dispatchHandle={}], "
+            "sharedFunctionInfo[data={},indirect={},name={},feedbackMetadata={},script={},params={},flags={}], "
+            "bytecodeArray[length={},constantPool={},handlerTable={},frame={},param={},newTarget={},bytes={}], "
+            "script[name={},id={},infos={}], "
+            "objectBoilerplate[type={},offset={},bias={},pairs={}], "
+            "codePointerTable[active={},bytecodeOffset={},indirect={},selfHandleOffset={}], "
+            "jsDispatchTable[valid={},shift={},entrypointOffset={},codeOffset={},paramOffset={},"
+            "paramWordOffset={}])",
+            valid,
+            pointerCompression,
+            sandboxEnabled,
+            taggedSize,
+            jsFunctionSharedOffset,
+            jsFunctionContextOffset,
+            jsFunctionFeedbackCellOffset,
+            feedbackCellValueOffset,
+            feedbackCellInterruptBudgetOffset,
+            initialFeedbackCellInterruptBudget,
+            jsFunctionDispatchHandleOffset,
+            sfiTrustedFunctionDataOffset,
+            sfiTrustedFunctionDataIsIndirect,
+            sfiNameOrScopeInfoOffset,
+            sfiOuterScopeOrFeedbackMetadataOffset,
+            sfiScriptOffset,
+            sfiFormalParameterCountOffset,
+            sfiFlagsOffset,
+            bytecodeLengthOffset,
+            bytecodeConstantPoolOffset,
+            bytecodeHandlerTableOffset,
+            bytecodeFrameSizeOffset,
+            bytecodeParameterSizeOffset,
+            bytecodeIncomingNewTargetOffset,
+            bytecodeBytesOffset,
+            scriptNameOffset,
+            scriptIdOffset,
+            scriptInfosOffset,
+            instanceTypeObjectBoilerplate,
+            objectBoilerplateElementsOffset,
+            objectBoilerplateLengthBias,
+            objectBoilerplateLengthIsPairs,
+            codePointerTableBase != 0,
+            codeBytecodeFieldOffset,
+            codeBytecodeFieldIsIndirect,
+            bytecodeSelfIndirectPointerOffset,
+            jsDispatchTableValid,
+            jsDispatchHandleShift,
+            jsDispatchEntrypointOffset,
+            jsDispatchCodeOffset,
+            jsDispatchParamCountOffset,
+            jsDispatchParamWordOffset);
 }
 
 auto V8AbiProbe::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context> context) -> Expected<V8AbiLayout> {
@@ -1221,7 +1268,6 @@ auto V8AbiProbe::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context> co
   const fGetter = Object.getOwnPropertyDescriptor(_methodHolder, "g").get;
   const fSetter = Object.getOwnPropertyDescriptor(_methodHolder, "s").set;
   const fObjLit = function objLitFn() { return { __cl_k1__: 1, __cl_k2__: 2 }; };
-  const fNum = function numFn() { return 1234567.875; };
   const fLocals = function localsFn(a) {
     let v0=a, v1=1, v2=2, v3=3, v4=4, v5=5, v6=6, v7=7, v8=8, v9=9;
     return v0+v1+v2+v3+v4+v5+v6+v7+v8+v9;
@@ -1229,6 +1275,7 @@ auto V8AbiProbe::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context> co
   const fNewTarget = function newTgtFn() { return new.target; };
   const fCold = function coldFbFn(a, b) { return a + b; };
   const fWarm = function warmFbFn(a, b) { return a + b; };
+  const fWarmCls = function warmClsFn(a) { const inner = () => a + 1; return inner(); };
   const fSparkplug = new Function("p0", "let s = p0 | 0; " +
     Array.from({ length: 650 }, (_, i) => "s = (s + " + ((i & 7) + 1) + ") | 0;").join("") +
     " return s ? \"__CLOVER_SP_S1__\" : \"__CLOVER_SP_S2__\";");
@@ -1239,6 +1286,8 @@ auto V8AbiProbe::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context> co
   const fClsA = _FbClass.prototype.mA;
   const fClsB = _FbClass.prototype.mB;
   const fUninvoked = (function() { return function uninvokedFn() { const o = { a: 1 }; return o.a; }; })();
+  const fBudget1 = (function() { return function budgetFn1(x) { let a = x + 1; let b = a + 2; return a + b; }; })();
+  const fBudget2 = (function() { return function budgetFn2(x) { let a = x + 1; let b = a + 2; return a + b; }; })();
 
   f1(1, 2, 3);
   f2(1, 2, 3);
@@ -1261,14 +1310,16 @@ auto V8AbiProbe::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context> co
   fGetter.call(_methodHolder);
   fSetter.call(_methodHolder, 1);
   fObjLit();
-  fNum();
   fLocals(1);
   fNewTarget();
   fCold(1, 2);
-  for (let wi = 0; wi < 64; ++wi) { fWarm(wi, 1); }
+  fBudget1(1);
+  fBudget2(1);
+  fBudget2(2);
+  for (let wi = 0; wi < 64; ++wi) { fWarm(wi, 1); fWarmCls(wi); }
   for (let si = 0; si < 600; ++si) { fSparkplug(si & 1); }
 
-  return { f1, f2, f0, fTrue, fSmi, fStrings, f5, f11, fStrict, fArrow, fAsync, fGen, fAsyncGen, fAsyncArrow, fMethod, fAsyncMethod, fGenMethod, fAsyncGenMethod, fGetter, fSetter, fObjLit, fNum, fLocals, fNewTarget, fCold, fWarm, fSparkplug, fClsA, fClsB, fUninvoked };
+  return { f1, f2, f0, fTrue, fSmi, fStrings, f5, f11, fStrict, fArrow, fAsync, fGen, fAsyncGen, fAsyncArrow, fMethod, fAsyncMethod, fGenMethod, fAsyncGenMethod, fGetter, fSetter, fObjLit, fLocals, fNewTarget, fCold, fWarm, fWarmCls, fSparkplug, fClsA, fClsB, fUninvoked, fBudget1, fBudget2 };
 })()
 )JS";
 
@@ -1304,42 +1355,44 @@ auto V8AbiProbe::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context> co
         return !v.IsEmpty() && v->IsFunction() ? V8AbiLayout::unwrapLocal(v) : 0;
     };
 
-    const Addr                  f1              = getFnAddr("f1");
-    const Addr                  f2              = getFnAddr("f2");
-    const Addr                  f0              = getFnAddr("f0");
-    const Addr                  fTrue           = getFnAddr("fTrue");
-    const Addr                  fSmi            = getFnAddr("fSmi");
-    const Addr                  fStrings        = getFnAddr("fStrings");
-    const Addr                  f5              = getFnAddr("f5");
-    const Addr                  f11             = getFnAddr("f11");
-    const Addr                  fStrict         = getFnAddr("fStrict");
-    const Addr                  fArrow          = getFnAddr("fArrow");
-    const Addr                  fAsync          = getFnAddr("fAsync");
-    const Addr                  fGen            = getFnAddr("fGen");
-    const Addr                  fAsyncGen       = getFnAddr("fAsyncGen");
-    const Addr                  fAsyncArrow     = getFnAddr("fAsyncArrow");
-    const Addr                  fMethod         = getFnAddr("fMethod");
-    const Addr                  fAsyncMethod    = getFnAddr("fAsyncMethod");
-    const Addr                  fGenMethod      = getFnAddr("fGenMethod");
-    const Addr                  fAsyncGenMethod = getFnAddr("fAsyncGenMethod");
-    const Addr                  fGetter         = getFnAddr("fGetter");
-    const Addr                  fSetter         = getFnAddr("fSetter");
-    const Addr                  fObjLit         = getFnAddr("fObjLit");
-    [[maybe_unused]] const Addr fNum            = getFnAddr("fNum");
-    const Addr                  fLocals         = getFnAddr("fLocals");
-    const Addr                  fNewTarget      = getFnAddr("fNewTarget");
-    const Addr                  fCold           = getFnAddr("fCold");
-    const Addr                  fWarm           = getFnAddr("fWarm");
-    const Addr                  fClsA           = getFnAddr("fClsA");
-    const Addr                  fClsB           = getFnAddr("fClsB");
-    const Addr                  fUninvoked      = getFnAddr("fUninvoked");
-    const Addr                  fOther          = V8AbiLayout::unwrapLocal(otherVal);
+    const Addr f1              = getFnAddr("f1");
+    const Addr f2              = getFnAddr("f2");
+    const Addr f0              = getFnAddr("f0");
+    const Addr fTrue           = getFnAddr("fTrue");
+    const Addr fSmi            = getFnAddr("fSmi");
+    const Addr fStrings        = getFnAddr("fStrings");
+    const Addr f5              = getFnAddr("f5");
+    const Addr f11             = getFnAddr("f11");
+    const Addr fStrict         = getFnAddr("fStrict");
+    const Addr fArrow          = getFnAddr("fArrow");
+    const Addr fAsync          = getFnAddr("fAsync");
+    const Addr fGen            = getFnAddr("fGen");
+    const Addr fAsyncGen       = getFnAddr("fAsyncGen");
+    const Addr fAsyncArrow     = getFnAddr("fAsyncArrow");
+    const Addr fMethod         = getFnAddr("fMethod");
+    const Addr fAsyncMethod    = getFnAddr("fAsyncMethod");
+    const Addr fGenMethod      = getFnAddr("fGenMethod");
+    const Addr fAsyncGenMethod = getFnAddr("fAsyncGenMethod");
+    const Addr fGetter         = getFnAddr("fGetter");
+    const Addr fSetter         = getFnAddr("fSetter");
+    const Addr fObjLit         = getFnAddr("fObjLit");
+    const Addr fLocals         = getFnAddr("fLocals");
+    const Addr fNewTarget      = getFnAddr("fNewTarget");
+    const Addr fCold           = getFnAddr("fCold");
+    const Addr fWarm           = getFnAddr("fWarm");
+    const Addr fWarmCls        = getFnAddr("fWarmCls");
+    const Addr fClsA           = getFnAddr("fClsA");
+    const Addr fClsB           = getFnAddr("fClsB");
+    const Addr fUninvoked      = getFnAddr("fUninvoked");
+    const Addr fBudget1        = getFnAddr("fBudget1");
+    const Addr fBudget2        = getFnAddr("fBudget2");
+    const Addr fOther          = V8AbiLayout::unwrapLocal(otherVal);
 
     if (f1 == 0 || f2 == 0 || f0 == 0 || fTrue == 0 || fSmi == 0 || f5 == 0 || f11 == 0 || fOther == 0) {
         return Unexpected(MakeJsHookError("V8AbiProbe: missing calibration function handles"));
     }
 
-    ProbeMem mem;
+    SafeMemoryReader mem;
 
     if (const Addr f0Map = mem.readMap(abi, f0); f0Map != 0) {
         if (const Addr m2 = mem.readMap(abi, f0Map); m2 != 0 && mem.readMap(abi, m2) == m2) {
@@ -1457,28 +1510,27 @@ auto V8AbiProbe::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context> co
     if (abi.pointerCompression && IsPlausibleHeapObject(sfi0)) {
         (void) mem.readObj(sfi0, I::kHeapObjectMapOffset, abi.sfiMapWord);
     }
-    const Addr                  sfiTrue           = abi.readJsFunctionSfi(fTrue);
-    const Addr                  sfiSmi            = abi.readJsFunctionSfi(fSmi);
-    const Addr                  sfiStrings        = abi.readJsFunctionSfi(fStrings);
-    [[maybe_unused]] const Addr sfi1              = abi.readJsFunctionSfi(f1);
-    const Addr                  sfi5              = abi.readJsFunctionSfi(f5);
-    const Addr                  sfi11             = abi.readJsFunctionSfi(f11);
-    const Addr                  sfiStrict         = abi.readJsFunctionSfi(fStrict);
-    const Addr                  sfiArrow          = abi.readJsFunctionSfi(fArrow);
-    const Addr                  sfiAsync          = abi.readJsFunctionSfi(fAsync);
-    const Addr                  sfiGen            = abi.readJsFunctionSfi(fGen);
-    const Addr                  sfiAsyncGen       = abi.readJsFunctionSfi(fAsyncGen);
-    const Addr                  sfiAsyncArrow     = fAsyncArrow != 0 ? abi.readJsFunctionSfi(fAsyncArrow) : 0;
-    const Addr                  sfiMethod         = fMethod != 0 ? abi.readJsFunctionSfi(fMethod) : 0;
-    const Addr                  sfiAsyncMethod    = fAsyncMethod != 0 ? abi.readJsFunctionSfi(fAsyncMethod) : 0;
-    const Addr                  sfiGenMethod      = fGenMethod != 0 ? abi.readJsFunctionSfi(fGenMethod) : 0;
-    const Addr                  sfiAsyncGenMethod = fAsyncGenMethod != 0 ? abi.readJsFunctionSfi(fAsyncGenMethod) : 0;
-    const Addr                  sfiGetter         = fGetter != 0 ? abi.readJsFunctionSfi(fGetter) : 0;
-    const Addr                  sfiSetter         = fSetter != 0 ? abi.readJsFunctionSfi(fSetter) : 0;
-    const Addr                  sfiObjLit         = abi.readJsFunctionSfi(fObjLit);
-    const Addr                  sfiLocals         = abi.readJsFunctionSfi(fLocals);
-    const Addr                  sfiNewTarget      = abi.readJsFunctionSfi(fNewTarget);
-    const Addr                  sfiOther          = abi.readJsFunctionSfi(fOther);
+    const Addr sfiTrue           = abi.readJsFunctionSfi(fTrue);
+    const Addr sfiSmi            = abi.readJsFunctionSfi(fSmi);
+    const Addr sfiStrings        = abi.readJsFunctionSfi(fStrings);
+    const Addr sfi5              = abi.readJsFunctionSfi(f5);
+    const Addr sfi11             = abi.readJsFunctionSfi(f11);
+    const Addr sfiStrict         = abi.readJsFunctionSfi(fStrict);
+    const Addr sfiArrow          = abi.readJsFunctionSfi(fArrow);
+    const Addr sfiAsync          = abi.readJsFunctionSfi(fAsync);
+    const Addr sfiGen            = abi.readJsFunctionSfi(fGen);
+    const Addr sfiAsyncGen       = abi.readJsFunctionSfi(fAsyncGen);
+    const Addr sfiAsyncArrow     = fAsyncArrow != 0 ? abi.readJsFunctionSfi(fAsyncArrow) : 0;
+    const Addr sfiMethod         = fMethod != 0 ? abi.readJsFunctionSfi(fMethod) : 0;
+    const Addr sfiAsyncMethod    = fAsyncMethod != 0 ? abi.readJsFunctionSfi(fAsyncMethod) : 0;
+    const Addr sfiGenMethod      = fGenMethod != 0 ? abi.readJsFunctionSfi(fGenMethod) : 0;
+    const Addr sfiAsyncGenMethod = fAsyncGenMethod != 0 ? abi.readJsFunctionSfi(fAsyncGenMethod) : 0;
+    const Addr sfiGetter         = fGetter != 0 ? abi.readJsFunctionSfi(fGetter) : 0;
+    const Addr sfiSetter         = fSetter != 0 ? abi.readJsFunctionSfi(fSetter) : 0;
+    const Addr sfiObjLit         = abi.readJsFunctionSfi(fObjLit);
+    const Addr sfiLocals         = abi.readJsFunctionSfi(fLocals);
+    const Addr sfiNewTarget      = abi.readJsFunctionSfi(fNewTarget);
+    const Addr sfiOther          = abi.readJsFunctionSfi(fOther);
 
     if (const auto jdtRawBase = ProbeJsDispatchTableBase(isolate); IsPlausibleUserPointer(jdtRawBase)) {
         std::vector<std::uintptr_t> candidateBases;
@@ -2064,9 +2116,34 @@ auto V8AbiProbe::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context> co
                     abi.feedbackCellValueOffset    = off;
                     abi.instanceTypeFeedbackVector = mem.readInstanceType(abi, vw);
                     if (vc != abi.undefinedValue) {
-                        abi.emptyClosureFeedbackCellArray = vc;
+                        abi.emptyClosureFeedbackCellArray        = vc;
+                        abi.instanceTypeClosureFeedbackCellArray = mem.readInstanceType(abi, vc);
                     }
                     break;
+                }
+            }
+        }
+        if (abi.emptyClosureFeedbackCellArray != 0 && fWarm != 0 && fWarmCls != 0 && abi.feedbackCellValueOffset >= 0) {
+            const Addr fcW  = abi.readJsFunctionFeedbackCell(fWarm);
+            const Addr fcWc = abi.readJsFunctionFeedbackCell(fWarmCls);
+            Addr       fvW = 0, fvWc = 0;
+            if (IsPlausibleHeapObject(fcW) && IsPlausibleHeapObject(fcWc) &&
+                mem.readTaggedMain(abi, fcW, abi.feedbackCellValueOffset, fvW) &&
+                mem.readTaggedMain(abi, fcWc, abi.feedbackCellValueOffset, fvWc) && IsPlausibleHeapObject(fvW) &&
+                IsPlausibleHeapObject(fvWc)) {
+                for (std::int32_t fvOff = tagged; fvOff <= 12 * tagged; fvOff += tagged) {
+                    Addr aW = 0, aWc = 0;
+                    if (!mem.readTaggedMain(abi, fvW, fvOff, aW) || !mem.readTaggedMain(abi, fvWc, fvOff, aWc)) {
+                        continue;
+                    }
+                    Addr lenWc = 0;
+                    if (aW == abi.emptyClosureFeedbackCellArray && IsPlausibleHeapObject(aWc) && aWc != aW &&
+                        mem.readInstanceType(abi, aWc) == abi.instanceTypeClosureFeedbackCellArray &&
+                        mem.readTaggedMain(abi, aWc, tagged, lenWc) && V8AbiLayout::isSmi(lenWc) &&
+                        V8AbiLayout::smiToInt(lenWc) == 1) {
+                        abi.feedbackVectorClosureFeedbackCellArrayOffset = fvOff;
+                        break;
+                    }
                 }
             }
         }
@@ -2083,6 +2160,31 @@ auto V8AbiProbe::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context> co
                     vu != abi.undefinedValue && mem.readTaggedMain(abi, vu, tagged, vuLen) &&
                     V8AbiLayout::isSmi(vuLen) && V8AbiLayout::smiToInt(vuLen) == 0) {
                     abi.emptyClosureFeedbackCellArray = vu;
+                }
+            }
+        }
+
+        if (fBudget1 != 0 && fBudget2 != 0) {
+            const Addr          fc1 = abi.readJsFunctionFeedbackCell(fBudget1);
+            const Addr          fc2 = abi.readJsFunctionFeedbackCell(fBudget2);
+            const std::uint32_t dh1 = abi.readJsFunctionDispatchHandle(fBudget1);
+            const std::uint32_t dh2 = abi.readJsFunctionDispatchHandle(fBudget2);
+            if (IsPlausibleHeapObject(fc1) && IsPlausibleHeapObject(fc2) && fc1 != fc2) {
+                for (const std::int32_t off:
+                     {abi.feedbackCellValueOffset + tagged, abi.feedbackCellValueOffset + tagged + 4}) {
+                    std::int32_t b1{}, b2{};
+                    if (!mem.readObj(fc1, off, b1) || !mem.readObj(fc2, off, b2)) {
+                        continue;
+                    }
+                    if ((dh1 != 0 && static_cast<std::uint32_t>(b1) == dh1) ||
+                        (dh2 != 0 && static_cast<std::uint32_t>(b2) == dh2)) {
+                        continue;
+                    }
+                    if (b1 > 0 && b2 >= 0 && b1 > b2 && (b1 - b2) >= 2 && (b1 - b2) <= 256) {
+                        abi.feedbackCellInterruptBudgetOffset  = off;
+                        abi.initialFeedbackCellInterruptBudget = b1 + (b1 - b2);
+                        break;
+                    }
                 }
             }
         }
@@ -2310,6 +2412,27 @@ auto V8AbiProbe::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context> co
         return Unexpected(MakeJsHookError("V8AbiProbe: incomplete layout calibration: " + abi.summary()));
     }
     return abi;
+}
+
+bool HasAvx2Support() noexcept {
+#if defined(__x86_64__) || defined(_M_X64)
+    static const bool supported = []() noexcept -> bool {
+    #if defined(_MSC_VER)
+        int info[4]{};
+        __cpuid(info, 0);
+        if (info[0] < 7) {
+            return false;
+        }
+        __cpuidex(info, 7, 0);
+        return (info[1] & (1 << 5)) != 0;
+    #else
+        return __builtin_cpu_supports("avx2");
+    #endif
+    }();
+    return supported;
+#else
+    return false;
+#endif
 }
 
 } // namespace CloverNT::Core::JsHook

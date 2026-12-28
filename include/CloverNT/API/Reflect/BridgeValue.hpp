@@ -491,7 +491,7 @@ public:
 
     [[nodiscard]] static auto create() -> BridgeAsync;
 
-    BridgeAsyncState()                                   = default;
+    BridgeAsyncState() = default;
     ~BridgeAsyncState() noexcept;
     BridgeAsyncState(const BridgeAsyncState&)            = delete;
     BridgeAsyncState& operator=(const BridgeAsyncState&) = delete;

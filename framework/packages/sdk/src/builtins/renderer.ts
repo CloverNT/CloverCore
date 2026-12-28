@@ -1,4 +1,21 @@
 import type {
+    JsHookFunctionInfo,
+    JsHookHandle,
+    JsHookInspectReport,
+    JsHookOptions,
+    JsHookStatus,
+} from "../clovernt.gen";
+import type {
+    CloverJsHook,
+    JsHookBatchInlineSpec,
+    JsHookIrKind,
+    JsHookIrPatternStep,
+    JsHookMatchPolicy,
+    JsHookPatchOp,
+    JsHookTarget,
+    JsHookTargetQuery,
+} from "../jshook";
+import type {
     CloverRendererContext,
     RendererPluginDefinition,
     RendererPluginHooks,
@@ -46,23 +63,6 @@ import type {
     WebpackTarget,
 } from "../shared/hooks";
 import type { CloverLogger } from "../shared/log";
-import type {
-    JsHookFunctionInfo,
-    JsHookHandle,
-    JsHookInspectReport,
-    JsHookOptions,
-    JsHookStatus,
-} from "../clovernt.gen";
-import type {
-    CloverJsHook,
-    JsHookBatchInlineSpec,
-    JsHookIrKind,
-    JsHookIrPatternStep,
-    JsHookMatchPolicy,
-    JsHookPatchOp,
-    JsHookTarget,
-    JsHookTargetQuery,
-} from "../jshook";
 import type {
     CloverFontsApi,
     CloverNativeSharedMemoryHandle,

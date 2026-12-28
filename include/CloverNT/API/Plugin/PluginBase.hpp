@@ -89,6 +89,11 @@ namespace Plugin {
             return self().commands<CommandRegistryT>();
         }
 
+        template <class InlineT = JsHook::Inline, class PatchT = JsHook::Patch>
+        [[nodiscard]] auto jsHook() const -> ScopedJsHookFacade<InlineT, PatchT> {
+            return self().jsHook<InlineT, PatchT>();
+        }
+
     private:
         NativePlugin* mSelf{};
     };

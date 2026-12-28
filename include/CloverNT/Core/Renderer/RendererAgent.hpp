@@ -3,7 +3,6 @@
 #include <CloverNT/Core/Bridge/NativeBridgeIpc.hpp>
 
 #include <memory>
-#include <string_view>
 
 #if defined(CloverNT_HEADLESS_MODE)
     #include <v8-platform.h>
@@ -18,8 +17,7 @@ namespace CloverNT::Core::Renderer {
 [[nodiscard]] auto CreateNativeBridgeV8Object(v8::Isolate*                    isolate,
                                               v8::Local<v8::Context>          context,
                                               BridgeIpc::NativeBridgeClient*  client,
-                                              std::shared_ptr<v8::TaskRunner> taskRunner = {})
-        -> v8::MaybeLocal<v8::Object>;
+                                              std::shared_ptr<v8::TaskRunner> taskRunner) -> v8::MaybeLocal<v8::Object>;
 
 class RendererAgent final {
 public:
