@@ -868,7 +868,7 @@ struct BytecodeRewriter::Impl {
                     (void) deoptimizer->deoptimizeForFunction(isolate, context, targetSfi, true);
                 }
                 if (!knownClosure.IsEmpty()) {
-                    deoptimizer->resetSingleClosure(V8AbiLayout::unwrapLocal(knownClosure), true);
+                    deoptimizer->resetSingleClosure(V8AbiLayout::unwrapLocal(knownClosure), false);
                 }
             }
             const Addr liveSfi       = V8AbiLayout::unwrapLocal(state->targetSfiStrong.Get(isolate));
@@ -1701,13 +1701,13 @@ struct BytecodeRewriter::Impl {
         if (deoptimizer != nullptr) {
             if (deoptExisting && !context.IsEmpty()) {
                 deoptimizer->drainPendingBaselineInstall(isolate, context);
-                const Addr curSfi = V8AbiLayout::unwrapLocal(state->targetSfiStrong.Get(isolate));
-                if (V8AbiLayout::isHeapObject(curSfi)) {
+                if (const Addr curSfi = V8AbiLayout::unwrapLocal(state->targetSfiStrong.Get(isolate));
+                    V8AbiLayout::isHeapObject(curSfi)) {
                     (void) deoptimizer->deoptimizeForFunction(isolate, context, curSfi, true);
                 }
             }
             if (!knownClosure.IsEmpty()) {
-                deoptimizer->resetSingleClosure(V8AbiLayout::unwrapLocal(knownClosure), true);
+                deoptimizer->resetSingleClosure(V8AbiLayout::unwrapLocal(knownClosure), false);
             }
         }
 

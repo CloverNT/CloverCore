@@ -2,6 +2,7 @@
 
 #include <CloverNT/Core/JsHook/V8AbiProbe.hpp>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
@@ -27,6 +28,10 @@ public:
                      v8::internal::Address expectedFeedbackMetadata);
     void unpinFunction(v8::internal::Address sfi);
 
+    [[nodiscard]] bool hasPinnedFunctions() const noexcept;
+    [[nodiscard]] bool verifyOrRestorePinnedSfi(v8::internal::Address sfi) noexcept;
+    [[nodiscard]] bool verifyOrRestoreAllPinned() noexcept;
+
     struct DeoptimizationStats {
         std::size_t targetClosuresFound{0};
         std::size_t targetClosuresReset{0};
@@ -36,14 +41,16 @@ public:
     [[nodiscard]] auto deoptimizeForFunction(v8::Isolate*           isolate,
                                              v8::Local<v8::Context> context,
                                              v8::internal::Address  targetSfi,
-                                             bool resetJitCallers = true) const -> DeoptimizationStats;
+                                             bool                   resetJitCallers = true,
+                                             bool clearTargetFeedbackCell = false) const -> DeoptimizationStats;
 
     [[nodiscard]] auto deoptimizeForFunctions(v8::Isolate*                           isolate,
                                               v8::Local<v8::Context>                 context,
                                               std::span<const v8::internal::Address> targetSfis,
-                                              bool resetJitCallers = true) const -> DeoptimizationStats;
+                                              bool                                   resetJitCallers = true,
+                                              bool clearTargetFeedbackCell = false) const -> DeoptimizationStats;
 
-    void resetSingleClosure(v8::internal::Address function, bool clearFeedbackCell = true) const noexcept;
+    void resetSingleClosure(v8::internal::Address function, bool clearFeedbackCell = false) const noexcept;
     void drainPendingBaselineInstall(v8::Isolate* isolate, v8::Local<v8::Context> context) const;
 
     [[nodiscard]] auto discoverLiveScripts(v8::Isolate* isolate, v8::Local<v8::Context> context) const
@@ -60,13 +67,15 @@ private:
     static void OnGcPrologue(v8::Isolate* isolate, v8::GCType type, v8::GCCallbackFlags flags, void* data);
     static void OnGcEpilogue(v8::Isolate* isolate, v8::GCType type, v8::GCCallbackFlags flags, void* data);
 
-    void onGcCallback() noexcept;
+    void               onGcCallback() noexcept;
+    [[nodiscard]] bool restoreEntryIfStale(const PinnedEntry& entry) const noexcept;
 
     v8::Isolate*             mIsolate{nullptr};
     const V8AbiLayout*       mAbi{nullptr};
     bool                     mAttached{false};
     mutable std::mutex       mMutex;
     std::vector<PinnedEntry> mPinned;
+    std::atomic<std::size_t> mPinnedCount{0};
 };
 
 } // namespace CloverNT::Core::JsHook

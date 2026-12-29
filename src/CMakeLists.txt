@@ -104,6 +104,7 @@ clover_add_module(CloverHook
 clover_add_module(CloverJsHook
         SOURCES
         Core/JsHook/V8AbiProbe.cpp
+        Core/JsHook/V8RuntimeIntercept.cpp
         Core/JsHook/IgnitionTable.cpp
         Core/JsHook/IgnitionIr.cpp
         Core/JsHook/ScriptCapture.cpp
@@ -118,6 +119,7 @@ clover_add_module(CloverJsHook
         CloverEvent
         CloverHook
         PRIVATE_DEPS
+        capstone
         libhat
         Mortis
         ${CLOVER_NODE_TARGET}

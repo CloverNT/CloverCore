@@ -1118,8 +1118,8 @@ struct FunctionTrampolineManager::Impl {
                                   const bool                                   wantTrampoline,
                                   const v8::Local<v8::Function>                knownClosure,
                                   const bool                                   deoptExisting) const {
-        const Addr targetSfi = V8AbiLayout::unwrapLocal(record->targetSfiStrong.Get(isolate));
-        if (!V8AbiLayout::isHeapObject(targetSfi)) {
+        if (const Addr targetSfi = V8AbiLayout::unwrapLocal(record->targetSfiStrong.Get(isolate));
+            !V8AbiLayout::isHeapObject(targetSfi)) {
             return;
         }
 
@@ -1133,10 +1133,10 @@ struct FunctionTrampolineManager::Impl {
                 return;
             }
             if (deoptExisting && !context.IsEmpty()) {
-                (void) deoptimizer->deoptimizeForFunction(isolate, context, currentSfi, true);
+                (void) deoptimizer->deoptimizeForFunction(isolate, context, currentSfi, true, mutateFeedbackMetadata);
             }
             if (!knownClosure.IsEmpty()) {
-                deoptimizer->resetSingleClosure(V8AbiLayout::unwrapLocal(knownClosure), true);
+                deoptimizer->resetSingleClosure(V8AbiLayout::unwrapLocal(knownClosure), mutateFeedbackMetadata);
             }
         }
 

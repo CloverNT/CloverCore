@@ -65,9 +65,14 @@ namespace {
                      .ToLocal(&src)) {
             return std::nullopt;
         }
-        v8::TryCatch          tc(isolate);
-        v8::Local<v8::Script> script;
-        if (!v8::Script::Compile(context, src).ToLocal(&script)) {
+        v8::TryCatch               tc(isolate);
+        v8::ScriptCompiler::Source compilerSource(src);
+        v8::Local<v8::Script>      script;
+        if (!v8::ScriptCompiler::Compile(context,
+                                         &compilerSource,
+                                         invoke ? v8::ScriptCompiler::kNoCompileOptions
+                                                : v8::ScriptCompiler::kEagerCompile)
+                     .ToLocal(&script)) {
             return std::nullopt;
         }
         v8::Local<v8::Value> val;

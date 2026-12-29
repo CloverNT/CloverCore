@@ -57,6 +57,8 @@ public:
     void               detachIsolate() const noexcept;
 
     [[nodiscard]] bool isReady() const noexcept;
+    [[nodiscard]] bool isLazyCompileHooked() const noexcept;
+    [[nodiscard]] bool isBaselineGuardHooked() const noexcept;
     [[nodiscard]] auto status() const -> JsHookRuntimeStatus;
 
     [[nodiscard]] auto discoverScripts(v8::Local<v8::Context> context) const -> std::size_t;

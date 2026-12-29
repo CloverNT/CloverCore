@@ -168,6 +168,7 @@ void V8Deoptimizer::detach() noexcept {
         entry.feedbackMetadataStrong.Reset();
     }
     mPinned.clear();
+    mPinnedCount.store(0, std::memory_order_release);
     mAttached = false;
     mIsolate  = nullptr;
     mAbi      = nullptr;
@@ -210,6 +211,7 @@ void V8Deoptimizer::pinFunction(const Addr          sfi,
     entry.sfiStrong.Reset(mIsolate, wrapped);
     updateEntry(entry);
     mPinned.push_back(std::move(entry));
+    mPinnedCount.store(mPinned.size(), std::memory_order_release);
 }
 
 void V8Deoptimizer::unpinFunction(const Addr sfi) {
@@ -230,6 +232,80 @@ void V8Deoptimizer::unpinFunction(const Addr sfi) {
         }
         return false;
     });
+    mPinnedCount.store(mPinned.size(), std::memory_order_release);
+}
+
+bool V8Deoptimizer::hasPinnedFunctions() const noexcept {
+    return mPinnedCount.load(std::memory_order_acquire) != 0;
+}
+
+bool V8Deoptimizer::restoreEntryIfStale(const PinnedEntry& entry) const noexcept {
+    const Addr sfi = V8AbiLayout::readGlobalRaw(entry.sfiStrong);
+    if (!V8AbiLayout::isHeapObject(sfi)) {
+        return false;
+    }
+    const Addr expectedBytecode = mAbi->sfiTrustedFunctionDataIsIndirect
+                                          ? (entry.indirectTrustedHandle != 0
+                                                     ? mAbi->resolveTrustedPointerHandle(
+                                                               static_cast<std::uint32_t>(entry.indirectTrustedHandle))
+                                                     : 0)
+                                          : V8AbiLayout::readGlobalRaw(entry.bytecodeStrong);
+    const Addr expectedFeedback = V8AbiLayout::readGlobalRaw(entry.feedbackMetadataStrong);
+
+    bool restored = false;
+    if (const Addr currentBytecode = mAbi->readSfiBytecodeArray(sfi);
+        !V8AbiLayout::isHeapObject(expectedBytecode) || currentBytecode != expectedBytecode) {
+        if (mAbi->sfiTrustedFunctionDataIsIndirect) {
+            if (entry.indirectTrustedHandle != 0 && mAbi->readSfiTrustedDataRaw(sfi) != entry.indirectTrustedHandle) {
+                mAbi->writeSfiTrustedDataRaw(sfi, entry.indirectTrustedHandle);
+                restored = true;
+            }
+        } else if (V8AbiLayout::isHeapObject(expectedBytecode)) {
+            const std::uint64_t expectedRaw = mAbi->pointerCompression ? static_cast<std::uint32_t>(expectedBytecode)
+                                                                       : static_cast<std::uint64_t>(expectedBytecode);
+            if (mAbi->readSfiTrustedDataRaw(sfi) != expectedRaw) {
+                mAbi->writeSfiTrustedDataRaw(sfi, expectedRaw);
+                restored = true;
+            }
+        }
+    }
+    if (V8AbiLayout::isHeapObject(expectedFeedback) && mAbi->sfiOuterScopeOrFeedbackMetadataOffset >= 0 &&
+        mAbi->readSfiFeedbackMetadata(sfi) != expectedFeedback) {
+        mAbi->writeSfiFeedbackMetadata(sfi, expectedFeedback);
+    }
+    return restored;
+}
+
+bool V8Deoptimizer::verifyOrRestorePinnedSfi(const Addr sfi) noexcept {
+    if (mPinnedCount.load(std::memory_order_acquire) == 0 || mAbi == nullptr || !mAbi->valid ||
+        !V8AbiLayout::isHeapObject(sfi)) {
+        return false;
+    }
+    const std::unique_lock lock(mMutex, std::try_to_lock);
+    if (!lock.owns_lock()) {
+        return false;
+    }
+    for (const auto& entry: mPinned) {
+        if (V8AbiLayout::readGlobalRaw(entry.sfiStrong) == sfi) {
+            return restoreEntryIfStale(entry);
+        }
+    }
+    return false;
+}
+
+bool V8Deoptimizer::verifyOrRestoreAllPinned() noexcept {
+    if (mPinnedCount.load(std::memory_order_acquire) == 0 || mAbi == nullptr || !mAbi->valid) {
+        return false;
+    }
+    const std::unique_lock lock(mMutex, std::try_to_lock);
+    if (!lock.owns_lock()) {
+        return false;
+    }
+    bool any = false;
+    for (const auto& entry: mPinned) {
+        any |= restoreEntryIfStale(entry);
+    }
+    return any;
 }
 
 void V8Deoptimizer::OnGcPrologue(v8::Isolate*, const v8::GCType type, v8::GCCallbackFlags, void* data) {
@@ -251,48 +327,7 @@ void V8Deoptimizer::OnGcEpilogue(v8::Isolate*, const v8::GCType type, v8::GCCall
 }
 
 void V8Deoptimizer::onGcCallback() noexcept {
-    if (mIsolate == nullptr || mAbi == nullptr || !mAbi->valid) {
-        return;
-    }
-    const std::unique_lock lock(mMutex, std::try_to_lock);
-    if (!lock.owns_lock() || mPinned.empty()) {
-        return;
-    }
-
-    for (const auto& [sfiStrong, bytecodeStrong, feedbackMetadataStrong, indirectTrustedHandle]: mPinned) {
-        const Addr sfi = V8AbiLayout::readGlobalRaw(sfiStrong);
-        if (!V8AbiLayout::isHeapObject(sfi)) {
-            continue;
-        }
-        const Addr expectedBytecode =
-                mAbi->sfiTrustedFunctionDataIsIndirect
-                        ? (indirectTrustedHandle != 0 ? mAbi->resolveTrustedPointerHandle(
-                                                                static_cast<std::uint32_t>(indirectTrustedHandle))
-                                                      : 0)
-                        : V8AbiLayout::readGlobalRaw(bytecodeStrong);
-        const Addr expectedFeedback = V8AbiLayout::readGlobalRaw(feedbackMetadataStrong);
-
-        // Preserve Sparkplug baseline Code while its underlying BytecodeArray matches; restore only if flushed.
-        if (const Addr currentBytecode = mAbi->readSfiBytecodeArray(sfi);
-            !V8AbiLayout::isHeapObject(expectedBytecode) || currentBytecode != expectedBytecode) {
-            if (mAbi->sfiTrustedFunctionDataIsIndirect) {
-                if (indirectTrustedHandle != 0 && mAbi->readSfiTrustedDataRaw(sfi) != indirectTrustedHandle) {
-                    mAbi->writeSfiTrustedDataRaw(sfi, indirectTrustedHandle);
-                }
-            } else if (V8AbiLayout::isHeapObject(expectedBytecode)) {
-                const std::uint64_t expectedRaw = mAbi->pointerCompression
-                                                          ? static_cast<std::uint32_t>(expectedBytecode)
-                                                          : static_cast<std::uint64_t>(expectedBytecode);
-                if (mAbi->readSfiTrustedDataRaw(sfi) != expectedRaw) {
-                    mAbi->writeSfiTrustedDataRaw(sfi, expectedRaw);
-                }
-            }
-        }
-        if (V8AbiLayout::isHeapObject(expectedFeedback) && mAbi->sfiOuterScopeOrFeedbackMetadataOffset >= 0 &&
-            mAbi->readSfiFeedbackMetadata(sfi) != expectedFeedback) {
-            mAbi->writeSfiFeedbackMetadata(sfi, expectedFeedback);
-        }
-    }
+    (void) verifyOrRestoreAllPinned();
 }
 
 void V8Deoptimizer::resetSingleClosure(const Addr function, const bool clearFeedbackCell) const noexcept {
@@ -300,9 +335,11 @@ void V8Deoptimizer::resetSingleClosure(const Addr function, const bool clearFeed
         return;
     }
     (void) mAbi->resetFunctionDispatchToInterpreter(function);
-    if (clearFeedbackCell) {
-        if (const Addr feedbackCell = mAbi->readJsFunctionFeedbackCell(function); feedbackCell != 0) {
+    if (const Addr feedbackCell = mAbi->readJsFunctionFeedbackCell(function); feedbackCell != 0) {
+        if (clearFeedbackCell) {
             mAbi->clearFeedbackCellValue(feedbackCell);
+        } else {
+            mAbi->resetFeedbackCellInterruptBudget(feedbackCell);
         }
     }
 }
@@ -325,18 +362,20 @@ void V8Deoptimizer::drainPendingBaselineInstall(v8::Isolate* isolate, const v8::
 auto V8Deoptimizer::deoptimizeForFunction(v8::Isolate*                 isolate,
                                           const v8::Local<v8::Context> context,
                                           const Addr                   targetSfi,
-                                          const bool                   resetJitCallers) const -> DeoptimizationStats {
+                                          const bool                   resetJitCallers,
+                                          const bool clearTargetFeedbackCell) const -> DeoptimizationStats {
     if (!V8AbiLayout::isHeapObject(targetSfi)) {
         return {};
     }
     const Addr single[1] = {targetSfi};
-    return deoptimizeForFunctions(isolate, context, single, resetJitCallers);
+    return deoptimizeForFunctions(isolate, context, single, resetJitCallers, clearTargetFeedbackCell);
 }
 
 auto V8Deoptimizer::deoptimizeForFunctions(v8::Isolate*                 isolate,
                                            const v8::Local<v8::Context> context,
                                            const std::span<const Addr>  targetSfis,
-                                           const bool                   resetJitCallers) const -> DeoptimizationStats {
+                                           const bool                   resetJitCallers,
+                                           const bool clearTargetFeedbackCell) const -> DeoptimizationStats {
     DeoptimizationStats stats{};
     if (isolate == nullptr || context.IsEmpty() || mAbi == nullptr || !mAbi->valid || targetSfis.empty()) {
         return stats;
@@ -388,7 +427,7 @@ auto V8Deoptimizer::deoptimizeForFunctions(v8::Isolate*                 isolate,
         const auto entrypoint    = ReadDispatchEntrypoint(*mAbi, handle);
         const bool isCompileLazy = mAbi->compileLazyEntrypoint != 0 && entrypoint == mAbi->compileLazyEntrypoint;
         if (!isCompileLazy) {
-            resetSingleClosure(functionAddr, true);
+            resetSingleClosure(functionAddr, clearTargetFeedbackCell);
             ++stats.targetClosuresReset;
         }
     }
@@ -405,7 +444,7 @@ auto V8Deoptimizer::deoptimizeForFunctions(v8::Isolate*                 isolate,
             continue;
         }
         if (mAbi->isJsFunctionJitCompiled(functionAddr)) {
-            resetSingleClosure(functionAddr, true);
+            resetSingleClosure(functionAddr, false);
             ++stats.jitCallersReset;
         }
     }

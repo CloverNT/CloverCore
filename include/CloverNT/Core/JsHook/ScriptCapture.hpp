@@ -39,8 +39,10 @@ public:
     void attachIsolate(v8::Isolate* isolate, const V8AbiLayout* abi, ScriptCompiledCallback onCompiled);
 
     static void detachIsolate(v8::Isolate* isolate) noexcept;
-    static void
-    trackScript(v8::Isolate* isolate, v8::internal::Address scriptAddr, v8::Local<v8::Context> ownerContext = {});
+    static void trackScript(v8::Isolate*           isolate,
+                            v8::internal::Address  scriptAddr,
+                            v8::Local<v8::Context> ownerContext = {},
+                            bool                   notify       = true);
     static void
     trackFunction(v8::Isolate* isolate, v8::Local<v8::Function> fn, v8::Local<v8::Context> ownerContext = {});
     static void trackUnboundScript(v8::Isolate*                 isolate,

@@ -156,8 +156,14 @@ struct V8AbiLayout {
     std::int32_t handlerTableDataOffset{v8::internal::Internals::kFixedArrayHeaderSize};
 
     std::int32_t scriptNameOffset{-1};
+    std::int32_t scriptSourceOffset{-1};
     std::int32_t scriptIdOffset{-1};
     std::int32_t scriptInfosOffset{-1};
+    std::int32_t uncompiledDataStartPosOffset{-1};
+    std::int32_t uncompiledDataEndPosOffset{-1};
+    std::int32_t stringLengthOffset{-1};
+    std::int32_t seqOneByteCharsOffset{-1};
+    std::int32_t seqTwoByteCharsOffset{-1};
 
     std::int32_t feedbackCellValueOffset{v8::internal::kApiTaggedSize};
     std::int32_t feedbackCellInterruptBudgetOffset{-1};
@@ -407,7 +413,18 @@ struct V8AbiLayout {
     void               writeSfiFlags(v8::internal::Address sfi, std::uint32_t flags) const noexcept;
     [[nodiscard]] auto readSfiScript(v8::internal::Address sfi) const noexcept -> v8::internal::Address;
     [[nodiscard]] auto readScriptInfos(v8::internal::Address script) const noexcept -> v8::internal::Address;
+    [[nodiscard]] auto readScriptSource(v8::internal::Address script) const noexcept -> v8::internal::Address;
     [[nodiscard]] auto readScriptName(v8::Isolate* isolate, v8::internal::Address script) const -> std::string;
+    [[nodiscard]] bool
+    readUncompiledSourceRange(v8::internal::Address sfi, std::int32_t& outStart, std::int32_t& outEnd) const noexcept;
+
+    struct StringViewSpan {
+        const std::uint8_t*  oneByte{nullptr};
+        const std::uint16_t* twoByte{nullptr};
+        std::size_t          length{0};
+    };
+    [[nodiscard]] bool
+    tryViewFlatString(v8::Isolate* isolate, v8::internal::Address strObj, StringViewSpan& out) const noexcept;
 
     bool resetDispatchHandleToInterpreter(std::uint32_t handle) const noexcept;
 

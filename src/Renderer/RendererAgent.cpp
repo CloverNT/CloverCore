@@ -990,7 +990,6 @@ struct RendererAgent::Impl {
     std::array<v8::Global<v8::Context>, kContextCacheLen> seenContexts;
     std::size_t                                           seenContextsCursor{0};
 
-    using SetFlagsFnSig             = void(const char*);
     using InitPlatformFnSig         = void(v8::Platform*);
     using CompileScriptFnSig        = v8::MaybeLocal<v8::Script>(v8::Local<v8::Context>,
                                                                  v8::ScriptCompiler::Source*,
@@ -1005,7 +1004,6 @@ struct RendererAgent::Impl {
     std::optional<Mortis::InlineHookHandle<LoadLibraryExWSig>> loadLibraryExWHook;
 #endif
 
-    std::atomic<SetFlagsFnSig*>                                        setFlagsFn{nullptr};
     std::optional<Mortis::InlineHookHandle<InitPlatformFnSig>>         initPlatformHook;
     std::optional<Mortis::InlineHookHandle<CompileScriptFnSig>>        compileScriptHook;
     std::optional<Mortis::InlineHookHandle<CompileUnboundScriptFnSig>> compileUnboundScriptHook;
@@ -1057,13 +1055,8 @@ struct RendererAgent::Impl {
     }
 
     static void DetourInitPlatform(Mortis::OriginalFunction<InitPlatformFnSig>& orig, v8::Platform* platform) {
-        if (auto* self = sSelf.load(std::memory_order_acquire); self != nullptr) {
-            if (auto* setFlags = self->setFlagsFn.load(std::memory_order_acquire); setFlags != nullptr) {
-                setFlags("--no-lazy --no-concurrent-sparkplug");
-            }
-            if (platform != nullptr) {
-                self->v8Platform.store(platform, std::memory_order_release);
-            }
+        if (auto* self = sSelf.load(std::memory_order_acquire); self != nullptr && platform != nullptr) {
+            self->v8Platform.store(platform, std::memory_order_release);
         }
         orig(platform);
     }
@@ -1188,12 +1181,6 @@ struct RendererAgent::Impl {
 
     template <class Resolver>
     void installV8HooksWith(Resolver&& resolve) {
-        if (!setFlagsFn.load(std::memory_order_acquire)) {
-            if (void* p = resolve("?SetFlagsFromString@V8@v8@@SAXPEBD@Z", "v8::V8::SetFlagsFromString(char const*)");
-                p != nullptr) {
-                setFlagsFn.store(reinterpret_cast<SetFlagsFnSig*>(p), std::memory_order_release);
-            }
-        }
         if (!initPlatformHook.has_value()) {
             if (void* p = resolve("?InitializePlatform@V8@v8@@SAXPEAVPlatform@2@@Z",
                                   "v8::V8::InitializePlatform(v8::Platform*)");

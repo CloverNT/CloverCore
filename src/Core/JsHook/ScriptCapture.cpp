@@ -203,8 +203,10 @@ namespace {
         });
     }
 
-    void
-    RecordAndNotifyScript(v8::Isolate* isolate, const Addr scriptAddr, const v8::Local<v8::Context> explicitCtx = {}) {
+    void RecordAndNotifyScript(v8::Isolate*                 isolate,
+                               const Addr                   scriptAddr,
+                               const v8::Local<v8::Context> explicitCtx = {},
+                               const bool                   notify      = true) {
         if (tSuppressDepth > 0 || isolate == nullptr || !V8AbiLayout::isHeapObject(scriptAddr)) {
             return;
         }
@@ -302,7 +304,7 @@ namespace {
             }
         }
 
-        if (shouldNotify && state->onCompiled) {
+        if (notify && shouldNotify && state->onCompiled) {
             state->reentrancyDepth.fetch_add(1, std::memory_order_acq_rel);
             struct DepthGuard {
                 std::atomic<std::uint32_t>* d;
@@ -712,8 +714,9 @@ void ScriptCapture::detachIsolate(v8::Isolate* isolate) noexcept {
 
 void ScriptCapture::trackScript(v8::Isolate*                 isolate,
                                 const Addr                   scriptAddr,
-                                const v8::Local<v8::Context> ownerContext) {
-    RecordAndNotifyScript(isolate, scriptAddr, ownerContext);
+                                const v8::Local<v8::Context> ownerContext,
+                                const bool                   notify) {
+    RecordAndNotifyScript(isolate, scriptAddr, ownerContext, notify);
 }
 
 void ScriptCapture::trackFunction(v8::Isolate*                  isolate,

@@ -1366,6 +1366,25 @@ void TestRendererV8SurfaceAndNativeBridge(v8::Isolate* isolate, v8::Platform* pl
     auto bridgeRt = mgr.getSubsystem<BridgeRuntime>();
     CHECK(bridgeRt != nullptr);
 
+    struct SubsystemGuard {
+        SubsystemManager*              mgr;
+        std::shared_ptr<BridgeRuntime> bridgeRt;
+        NativeBridgeClient*            client{nullptr};
+        bool                           active{true};
+        ~SubsystemGuard() {
+            if (!active) {
+                return;
+            }
+            if (client != nullptr) {
+                client->disconnect();
+            }
+            if (bridgeRt) {
+                bridgeRt->stopNativeIpcServer();
+            }
+            (void) mgr->destroy();
+        }
+    } cleanupGuard{&mgr, bridgeRt};
+
     {
         const CloverNT::Reflect::ScopedOwnerPlugin owner{"RendererTargetPlugin"};
         auto                                       hMul = CloverNT::Bridge::Bridge::handle(
@@ -1387,6 +1406,7 @@ void TestRendererV8SurfaceAndNativeBridge(v8::Isolate* isolate, v8::Platform* pl
             .store(1337, std::memory_order_release);
 
     NativeBridgeClient client;
+    cleanupGuard.client = &client;
     CHECK(client.connect(ep, 2000).has_value());
 
     {
@@ -1460,7 +1480,7 @@ void TestRendererV8SurfaceAndNativeBridge(v8::Isolate* isolate, v8::Platform* pl
 
         int asyncVal = 0;
         for (int i = 0; i < 200; ++i) {
-            v8::platform::PumpMessageLoop(platform, isolate, v8::platform::MessageLoopBehavior::kDoNotWait);
+            while (v8::platform::PumpMessageLoop(platform, isolate, v8::platform::MessageLoopBehavior::kDoNotWait)) {}
             isolate->PerformMicrotaskCheckpoint();
             v8::Local<v8::Value> av;
             if (global->Get(context, v8::String::NewFromUtf8Literal(isolate, "__asyncResult")).ToLocal(&av) &&
@@ -1546,6 +1566,7 @@ void TestRendererV8SurfaceAndNativeBridge(v8::Isolate* isolate, v8::Platform* pl
         jsHookRt.detachIsolate();
     }
 
+    cleanupGuard.active = false;
     client.disconnect();
     bridgeRt->stopNativeIpcServer();
     CHECK(mgr.destroy().has_value());
@@ -3197,7 +3218,7 @@ void TestCppInlineStyleErgonomics(v8::Isolate* isolate) {
     runtime.detachIsolate();
 }
 
-void TestDeoptAndRuntimeReoptimization(v8::Isolate* isolate) {
+void TestDeoptAndRuntimeReoptimization(v8::Isolate* isolate, v8::Platform* platform) {
     namespace JH = CloverNT::JsHook;
     using namespace CloverNT::Core::JsHook;
     using CloverNT::Core::Subsystems::JsHookRuntime;
@@ -3283,15 +3304,56 @@ void TestDeoptAndRuntimeReoptimization(v8::Isolate* isolate) {
     const auto fnTinyCaller      = getFn("tinyInliningCaller");
 
     auto callInt1 = [&](const v8::Local<v8::Function> fn, const int argVal) -> int {
-        v8::Local<v8::Value> arg = v8::Integer::New(isolate, argVal);
+        const v8::HandleScope hs(isolate);
+        v8::Local<v8::Value>  arg = v8::Integer::New(isolate, argVal);
         return fn->Call(context, v8::Undefined(isolate), 1, &arg).ToLocalChecked()->Int32Value(context).FromJust();
     };
 
-    CHECK(abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotInline)));
-    CHECK(abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotInlineCaller)));
-    CHECK(abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotPatch)));
-    CHECK(abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotPatchCaller)));
-    CHECK(abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnTinyCaller)));
+    auto isBaselineOrJit = [&](const v8::Local<v8::Function> fn) -> bool {
+        const auto fnAddr = V8AbiLayout::unwrapLocal(fn);
+        return abi->isJsFunctionJitCompiled(fnAddr) ||
+               abi->isSfiCompiledToBaselineOrJit(abi->readJsFunctionSfi(fnAddr));
+    };
+
+    auto waitForTierUp = [&](auto&& step, auto&& ready) -> bool {
+        while (v8::platform::PumpMessageLoop(platform, isolate, v8::platform::MessageLoopBehavior::kDoNotWait)) {}
+        if (ready()) {
+            return true;
+        }
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        for (int round = 0; round < 500; ++round) {
+            step();
+            while (v8::platform::PumpMessageLoop(platform, isolate, v8::platform::MessageLoopBehavior::kDoNotWait)) {}
+            if (ready()) {
+                return true;
+            }
+            if (std::chrono::steady_clock::now() >= deadline) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return ready();
+    };
+
+    CHECK(waitForTierUp(
+            [&] {
+                for (int k = 0; k < 256; ++k) {
+                    (void) callInt1(fnHotInline, k & 7);
+                    (void) callInt1(fnHotPatch, k & 7);
+                    if (k < 64) {
+                        (void) callInt1(fnHotInlineCaller, 16);
+                        (void) callInt1(fnHotPatchCaller, 16);
+                        (void) callInt1(fnTinyCaller, 16);
+                    }
+                }
+            },
+            [&] {
+                return abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotInline)) &&
+                       abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotInlineCaller)) &&
+                       abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotPatch)) &&
+                       abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotPatchCaller)) &&
+                       abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnTinyCaller));
+            }));
 
     auto hInline = JH::Inline::Create(fnHotInline, [](auto& orig, int x) -> int { return orig(x) + 100; });
     CHECK(hInline.has_value());
@@ -3301,25 +3363,24 @@ void TestDeoptAndRuntimeReoptimization(v8::Isolate* isolate) {
     CHECK(callInt1(fnHotInline, 5) == 114);
     CHECK(callInt1(fnHotInlineCaller, 4) == (104 + 106 + 108 + 110));
 
-    for (int k = 0; k < 8000; ++k) {
-        CHECK(callInt1(fnHotInline, k & 7) == ((k & 7) * 2 + 4 + 100));
-        if (k < 2000) {
-            CHECK(callInt1(fnHotInlineCaller, 8) == 888);
-        }
-    }
-    const auto sfiHotInlineAfter = abi->readJsFunctionSfi(V8AbiLayout::unwrapLocal(fnHotInline));
-    const bool inlineReoptTarget = abi->isSfiCompiledToBaselineOrJit(sfiHotInlineAfter) ||
-                                   abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotInline));
-    const bool inlineReoptCaller = abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotInlineCaller));
-    CHECK(inlineReoptTarget);
-    CHECK(inlineReoptCaller);
+    CHECK(waitForTierUp(
+            [&] {
+                for (int k = 0; k < 512; ++k) {
+                    CHECK(callInt1(fnHotInline, k & 7) == ((k & 7) * 2 + 4 + 100));
+                    if (k < 128) {
+                        CHECK(callInt1(fnHotInlineCaller, 8) == 888);
+                    }
+                }
+            },
+            [&] {
+                return isBaselineOrJit(fnHotInline) &&
+                       abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotInlineCaller));
+            }));
 
     isolate->LowMemoryNotification();
     isolate->LowMemoryNotification();
     isolate->LowMemoryNotification();
-    const auto sfiHotInlinePostGc = abi->readJsFunctionSfi(V8AbiLayout::unwrapLocal(fnHotInline));
-    CHECK(abi->isSfiCompiledToBaselineOrJit(sfiHotInlinePostGc) ||
-          abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotInline)));
+    CHECK(isBaselineOrJit(fnHotInline));
     CHECK(callInt1(fnHotInline, 5) == 114);
     CHECK(callInt1(fnHotInlineCaller, 8) == 888);
 
@@ -3328,14 +3389,19 @@ void TestDeoptAndRuntimeReoptimization(v8::Isolate* isolate) {
     CHECK(!abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotInlineCaller)));
     CHECK(callInt1(fnHotInline, 5) == 14);
     CHECK(callInt1(fnHotInlineCaller, 8) == 88);
-    for (int k = 0; k < 8000; ++k) {
-        CHECK(callInt1(fnHotInline, k & 7) == ((k & 7) * 2 + 4));
-        if (k < 2000) {
-            CHECK(callInt1(fnHotInlineCaller, 8) == 88);
-        }
-    }
-    CHECK(abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotInline)));
-    CHECK(abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotInlineCaller)));
+    CHECK(waitForTierUp(
+            [&] {
+                for (int k = 0; k < 512; ++k) {
+                    CHECK(callInt1(fnHotInline, k & 7) == ((k & 7) * 2 + 4));
+                    if (k < 128) {
+                        CHECK(callInt1(fnHotInlineCaller, 8) == 88);
+                    }
+                }
+            },
+            [&] {
+                return abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotInline)) &&
+                       abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotInlineCaller));
+            }));
 
     auto hPatch = JH::Patch::Create(fnHotPatch, JH::PatchBuilder().replaceNumber(7.0, 100.0));
     CHECK(hPatch.has_value());
@@ -3345,23 +3411,24 @@ void TestDeoptAndRuntimeReoptimization(v8::Isolate* isolate) {
     CHECK(callInt1(fnHotPatch, 4) == 112);
     CHECK(callInt1(fnHotPatchCaller, 4) == (100 + 103 + 106 + 109));
 
-    for (int k = 0; k < 8000; ++k) {
-        CHECK(callInt1(fnHotPatch, k & 7) == ((k & 7) * 3 + 100));
-        if (k < 2000) {
-            CHECK(callInt1(fnHotPatchCaller, 4) == 418);
-        }
-    }
-    const bool patchReoptTarget = abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotPatch));
-    const bool patchReoptCaller = abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotPatchCaller));
-    CHECK(patchReoptTarget);
-    CHECK(patchReoptCaller);
+    CHECK(waitForTierUp(
+            [&] {
+                for (int k = 0; k < 512; ++k) {
+                    CHECK(callInt1(fnHotPatch, k & 7) == ((k & 7) * 3 + 100));
+                    if (k < 128) {
+                        CHECK(callInt1(fnHotPatchCaller, 4) == 418);
+                    }
+                }
+            },
+            [&] {
+                return abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotPatch)) &&
+                       abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotPatchCaller));
+            }));
 
     isolate->LowMemoryNotification();
     isolate->LowMemoryNotification();
     isolate->LowMemoryNotification();
-    const auto sfiHotPatchPostGc = abi->readJsFunctionSfi(V8AbiLayout::unwrapLocal(fnHotPatch));
-    CHECK(abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotPatch)) ||
-          abi->isSfiCompiledToBaselineOrJit(sfiHotPatchPostGc));
+    CHECK(isBaselineOrJit(fnHotPatch));
     CHECK(callInt1(fnHotPatch, 4) == 112);
     CHECK(callInt1(fnHotPatchCaller, 4) == 418);
 
@@ -3369,24 +3436,32 @@ void TestDeoptAndRuntimeReoptimization(v8::Isolate* isolate) {
     CHECK(!abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotPatch)));
     CHECK(callInt1(fnHotPatch, 4) == 19);
     CHECK(callInt1(fnHotPatchCaller, 4) == (7 + 10 + 13 + 16));
-    for (int k = 0; k < 8000; ++k) {
-        CHECK(callInt1(fnHotPatch, k & 7) == ((k & 7) * 3 + 7));
-        if (k < 2000) {
-            CHECK(callInt1(fnHotPatchCaller, 4) == 46);
-        }
-    }
-    CHECK(abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotPatch)));
-    CHECK(abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotPatchCaller)));
+    CHECK(waitForTierUp(
+            [&] {
+                for (int k = 0; k < 512; ++k) {
+                    CHECK(callInt1(fnHotPatch, k & 7) == ((k & 7) * 3 + 7));
+                    if (k < 128) {
+                        CHECK(callInt1(fnHotPatchCaller, 4) == 46);
+                    }
+                }
+            },
+            [&] {
+                return abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotPatch)) &&
+                       abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotPatchCaller));
+            }));
 
     auto qTiny = JH::Target::Query("tiny.inlined").arity(1).hasNumber(111111.0).policy(JH::MatchPolicy::Unique);
     auto hTiny = JH::Inline::Create(qTiny, [](auto& orig, int x) -> int { return orig(x) + 1000; });
     CHECK(hTiny.has_value());
     CHECK(!abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnTinyCaller)));
     CHECK(callInt1(fnTinyCaller, 4) == (4 * 112111 + 6));
-    for (int k = 0; k < 3000; ++k) {
-        CHECK(callInt1(fnTinyCaller, 4) == (4 * 112111 + 6));
-    }
-    CHECK(abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnTinyCaller)));
+    CHECK(waitForTierUp(
+            [&] {
+                for (int k = 0; k < 256; ++k) {
+                    CHECK(callInt1(fnTinyCaller, 4) == (4 * 112111 + 6));
+                }
+            },
+            [&] { return abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnTinyCaller)); }));
     CHECK(hTiny->remove().has_value());
     CHECK(callInt1(fnTinyCaller, 4) == (4 * 111111 + 6));
 
@@ -3395,6 +3470,515 @@ void TestDeoptAndRuntimeReoptimization(v8::Isolate* isolate) {
             "budgetOffset={}, initialBudget={}) PASSED!\n",
             abi->feedbackCellInterruptBudgetOffset,
             abi->initialFeedbackCellInterruptBudget);
+    runtime.detachIsolate();
+}
+
+void TestZeroFlagLazyAndConcurrentSparkplug(v8::Isolate* isolate, v8::Platform* platform) {
+    namespace JH = CloverNT::JsHook;
+    using namespace CloverNT::Core::JsHook;
+    using CloverNT::Core::Subsystems::JsHookRuntime;
+
+    const v8::Isolate::Scope isolateScope(isolate);
+    const v8::HandleScope    handleScope(isolate);
+    const auto               context = v8::Context::New(isolate);
+    const v8::Context::Scope contextScope(context);
+
+    JsHookRuntime runtime;
+    CHECK(runtime.ensureAttached(isolate, context, true).has_value());
+    const auto* abi = runtime.abi();
+    CHECK(abi != nullptr && abi->valid);
+    CHECK(abi->scriptSourceOffset >= 0);
+    CHECK(abi->uncompiledDataStartPosOffset >= 0);
+    CHECK(abi->uncompiledDataEndPosOffset == abi->uncompiledDataStartPosOffset + 4);
+    CHECK(abi->stringLengthOffset >= 0);
+    CHECK(abi->seqOneByteCharsOffset >= 0);
+    CHECK(abi->seqTwoByteCharsOffset >= 0);
+    CHECK(runtime.isLazyCompileHooked());
+    CHECK(runtime.isBaselineGuardHooked());
+
+    auto evalLazy = [&](const std::string_view code, const std::string_view name) -> v8::Local<v8::Value> {
+        v8::Local<v8::String> src =
+                v8::String::NewFromUtf8(isolate, code.data(), v8::NewStringType::kNormal, static_cast<int>(code.size()))
+                        .ToLocalChecked();
+        v8::Local<v8::String> resName =
+                v8::String::NewFromUtf8(isolate, name.data(), v8::NewStringType::kNormal, static_cast<int>(name.size()))
+                        .ToLocalChecked();
+        v8::ScriptOrigin           origin(resName);
+        v8::ScriptCompiler::Source compilerSrc(src, origin);
+        return v8::ScriptCompiler::Compile(context, &compilerSrc, v8::ScriptCompiler::kNoCompileOptions)
+                .ToLocalChecked()
+                ->Run(context)
+                .ToLocalChecked();
+    };
+
+    auto isFnLazy = [&](const v8::Local<v8::Function> fn) -> bool {
+        const auto sfi = abi->readJsFunctionSfi(V8AbiLayout::unwrapLocal(fn));
+        return abi->readSfiBytecodeArrayFast(sfi) == 0;
+    };
+
+    std::vector<v8::Global<v8::Function>> decoyFns;
+    for (int d = 0; d < 25; ++d) {
+        const auto code = std::format(
+                "(function(){{ return function decoyFn_{}(v){{ return '__DECOY_STR_{}__' + v; }}; }})()", d, d);
+        const auto fn = evalLazy(code, std::format("decoy_{}.js", d)).As<v8::Function>();
+        CHECK(isFnLazy(fn));
+        decoyFns.emplace_back(isolate, fn);
+    }
+
+    {
+        auto bag = evalLazy(R"JS(
+            (function() {
+                globalThis.__lazySideEffectCount = 0;
+                function lazyInspectFn(x) {
+                    globalThis.__lazySideEffectCount += 1;
+                    return "__LAZY_DIRECT_INSPECT__" + x;
+                }
+                function lazyInlineFn(x) {
+                    return x * 10 + 3;
+                }
+                function lazyPatchFn(x) {
+                    return "__LAZY_PATCH_BEFORE__" + x;
+                }
+                return { lazyInspectFn, lazyInlineFn, lazyPatchFn };
+            })()
+        )JS",
+                            "direct_lazy.js")
+                           .As<v8::Object>();
+
+        auto getFn = [&](const char* k) {
+            return bag->Get(context, v8::String::NewFromUtf8(isolate, k).ToLocalChecked())
+                    .ToLocalChecked()
+                    .As<v8::Function>();
+        };
+        const auto fnInspect = getFn("lazyInspectFn");
+        const auto fnInline  = getFn("lazyInlineFn");
+        const auto fnPatch   = getFn("lazyPatchFn");
+
+        CHECK(isFnLazy(fnInspect));
+        CHECK(isFnLazy(fnInline));
+        CHECK(isFnLazy(fnPatch));
+
+        auto rep = runtime.inspectFunction(context, fnInspect);
+        CHECK(rep.has_value());
+        CHECK(!isFnLazy(fnInspect));
+        const auto seVal = context->Global()
+                                   ->Get(context, v8::String::NewFromUtf8Literal(isolate, "__lazySideEffectCount"))
+                                   .ToLocalChecked()
+                                   ->Int32Value(context)
+                                   .FromJust();
+        CHECK(seVal == 0);
+
+        auto hInline = JH::Inline::Create(fnInline, [](auto& orig, int x) -> int { return orig(x) + 1000; });
+        CHECK(hInline.has_value());
+        {
+            v8::Local<v8::Value> arg = v8::Integer::New(isolate, 7);
+            const auto           ret = fnInline->Call(context, v8::Undefined(isolate), 1, &arg)
+                                               .ToLocalChecked()
+                                               ->Int32Value(context)
+                                               .FromJust();
+            CHECK(ret == 1073);
+        }
+
+        auto hPatch = JH::Patch::Create(
+                fnPatch, JH::PatchBuilder().replaceString("__LAZY_PATCH_BEFORE__", "__LAZY_PATCH_AFTER__"));
+        CHECK(hPatch.has_value());
+        {
+            v8::Local<v8::Value>  arg = v8::Integer::New(isolate, 9);
+            v8::String::Utf8Value sv(isolate, fnPatch->Call(context, v8::Undefined(isolate), 1, &arg).ToLocalChecked());
+            CHECK(std::string_view(*sv) == "__LAZY_PATCH_AFTER__9");
+        }
+
+        CHECK(hInline->remove().has_value());
+        CHECK(hPatch->remove().has_value());
+    }
+
+    {
+        auto qFutureInline = JH::Target::Query("lazy.future.inline")
+                                     .arity(1)
+                                     .hasString("__LAZY_FUTURE_INLINE_TAG__:")
+                                     .callsMethod("formatPayload")
+                                     .policy(JH::MatchPolicy::All);
+        auto hFutureInline = JH::Inline::Create(
+                qFutureInline,
+                [](auto& orig, std::string s) -> std::string { return "HOOKED:" + orig(s); },
+                JH::Options{.watchFutureScripts = true});
+        CHECK(hFutureInline.has_value());
+
+        auto qFuturePatch = JH::Target::Query("lazy.future.patch")
+                                    .arity(1)
+                                    .hasString("__LAZY_FUTURE_PATCH_OLD__:")
+                                    .policy(JH::MatchPolicy::All);
+        auto hFuturePatch = JH::Patch::Create(
+                qFuturePatch,
+                JH::PatchBuilder().replaceString("__LAZY_FUTURE_PATCH_OLD__:", "__LAZY_FUTURE_PATCH_NEW__:"),
+                JH::Options{.watchFutureScripts = true});
+        CHECK(hFuturePatch.has_value());
+
+        auto modLoader = evalLazy(R"JS(
+            (function() {
+                const modules = {
+                    101(exports) {
+                        exports.makeWorker = function makeWorker(fmt) {
+                            return function dispatchFuture(input) {
+                                return fmt.formatPayload("__LAZY_FUTURE_INLINE_TAG__:" + input);
+                            };
+                        };
+                        exports.patchTarget = function patchTarget(v) {
+                            return "__LAZY_FUTURE_PATCH_OLD__:" + v;
+                        };
+                    }
+                };
+                return function requireMod(id) {
+                    const ex = {};
+                    modules[id](ex);
+                    return ex;
+                };
+            })()
+        )JS",
+                                  "webpack_future_lazy.js")
+                                 .As<v8::Function>();
+
+        v8::Local<v8::Value> idArg = v8::Integer::New(isolate, 101);
+        const auto           exObj =
+                modLoader->Call(context, v8::Undefined(isolate), 1, &idArg).ToLocalChecked().As<v8::Object>();
+        const auto makeWorker  = exObj->Get(context, v8::String::NewFromUtf8Literal(isolate, "makeWorker"))
+                                         .ToLocalChecked()
+                                         .As<v8::Function>();
+        const auto patchTarget = exObj->Get(context, v8::String::NewFromUtf8Literal(isolate, "patchTarget"))
+                                         .ToLocalChecked()
+                                         .As<v8::Function>();
+        CHECK(isFnLazy(patchTarget));
+
+        const auto           fmtObj = evalLazy("({ formatPayload(s) { return '[' + s + ']'; } })", "fmt_helper.js");
+        v8::Local<v8::Value> fmtArg = fmtObj;
+        const auto           w1 =
+                makeWorker->Call(context, v8::Undefined(isolate), 1, &fmtArg).ToLocalChecked().As<v8::Function>();
+        const auto w2 =
+                makeWorker->Call(context, v8::Undefined(isolate), 1, &fmtArg).ToLocalChecked().As<v8::Function>();
+        CHECK(isFnLazy(w1));
+        CHECK(isFnLazy(w2));
+
+        // Call #1 on w1 and w2 must both hit the inline hook immediately!
+        v8::Local<v8::Value> in1 = v8::String::NewFromUtf8Literal(isolate, "alpha");
+        v8::Local<v8::Value> in2 = v8::String::NewFromUtf8Literal(isolate, "beta");
+        {
+            v8::String::Utf8Value sv1(isolate, w1->Call(context, v8::Undefined(isolate), 1, &in1).ToLocalChecked());
+            v8::String::Utf8Value sv2(isolate, w2->Call(context, v8::Undefined(isolate), 1, &in2).ToLocalChecked());
+            CHECK(std::string_view(*sv1) == "HOOKED:[__LAZY_FUTURE_INLINE_TAG__:alpha]");
+            CHECK(std::string_view(*sv2) == "HOOKED:[__LAZY_FUTURE_INLINE_TAG__:beta]");
+        }
+        {
+            v8::String::Utf8Value svp(isolate,
+                                      patchTarget->Call(context, v8::Undefined(isolate), 1, &in1).ToLocalChecked());
+            CHECK(std::string_view(*svp) == "__LAZY_FUTURE_PATCH_NEW__:alpha");
+        }
+
+        CHECK(hFutureInline->remove().has_value());
+        CHECK(hFuturePatch->remove().has_value());
+    }
+
+    {
+        auto qRelSibling =
+                JH::Target::Query("lazy.rel.isPositive")
+                        .arity(1)
+                        .callsMethod("has")
+                        .enclosing(
+                                JH::Target::Query("lazy.rel.service")
+                                        .hasChild(JH::Target::Query("lazy.rel.cfg")
+                                                          .hasString("lazy-default-emojis/config.json"))
+                                        .hasChild(
+                                                JH::Target::Query("lazy.rel.scene").hasString("[lazy/QQFaceService]")))
+                        .policy(JH::MatchPolicy::All);
+
+        auto qRelChild = JH::Target::Query("lazy.rel.positiveFaces")
+                                 .arity(0)
+                                 .readsProp("lazyFaceList")
+                                 .callsMethod("filter")
+                                 .hasChild(JH::Target::Query("lazy.rel.filterCb")
+                                                   .readsProp("lazyAnimType")
+                                                   .callsMethod("isPositiveSticker"))
+                                 .policy(JH::MatchPolicy::All);
+
+        auto svcBag = evalLazy(R"JS(
+            (function() {
+                globalThis.__relSideEffects = 0;
+                const svc = {
+                    s1: new Set(["1"]),
+                    s2: new Set(["2"]),
+                    isPositiveSticker(id) {
+                        return this.s1.has(id) || this.s2.has(id);
+                    },
+                    loadCfg() {
+                        globalThis.__relSideEffects += 10;
+                        return "lazy-default-emojis/config.json";
+                    },
+                    updateScene() {
+                        globalThis.__relSideEffects += 100;
+                        return "[lazy/QQFaceService]";
+                    },
+                    lazyFaceList: [{ id: "1", lazyAnimType: 1 }, { id: "99", lazyAnimType: 2 }],
+                    positiveFaces() {
+                        return this.lazyFaceList.filter(item => item.lazyAnimType > 0 && this.isPositiveSticker(item.id));
+                    }
+                };
+                return svc;
+            })()
+        )JS",
+                               "lazy_relational_chunk.js")
+                              .As<v8::Object>();
+
+        const auto fnIsPos    = svcBag->Get(context, v8::String::NewFromUtf8Literal(isolate, "isPositiveSticker"))
+                                        .ToLocalChecked()
+                                        .As<v8::Function>();
+        const auto fnLoadCfg  = svcBag->Get(context, v8::String::NewFromUtf8Literal(isolate, "loadCfg"))
+                                        .ToLocalChecked()
+                                        .As<v8::Function>();
+        const auto fnPosFaces = svcBag->Get(context, v8::String::NewFromUtf8Literal(isolate, "positiveFaces"))
+                                        .ToLocalChecked()
+                                        .As<v8::Function>();
+        CHECK(isFnLazy(fnIsPos));
+        CHECK(isFnLazy(fnLoadCfg));
+        CHECK(isFnLazy(fnPosFaces));
+
+        auto hRel1 = JH::Inline::Create(
+                qRelSibling,
+                [](auto& /*orig*/, std::string /*id*/) -> bool { return true; },
+                JH::Options{.watchFutureScripts = true});
+        auto hRel2 = JH::Inline::Create(
+                qRelChild,
+                [](const JH::CallContext& call) -> v8::MaybeLocal<v8::Value> {
+                    v8::Local<v8::Value> res;
+                    if (!call.callOriginal().ToLocal(&res) || !res->IsArray()) {
+                        return res;
+                    }
+                    return v8::Integer::New(call.isolate, static_cast<int>(res.As<v8::Array>()->Length()) + 100);
+                },
+                JH::Options{.watchFutureScripts = true});
+        CHECK(hRel1.has_value());
+        CHECK(hRel2.has_value());
+
+        v8::Local<v8::Value> id99 = v8::String::NewFromUtf8Literal(isolate, "99");
+        CHECK(fnIsPos->Call(context, svcBag, 1, &id99).ToLocalChecked()->BooleanValue(isolate));
+        const auto posRes = fnPosFaces->Call(context, svcBag, 0, nullptr).ToLocalChecked();
+        CHECK(posRes->Int32Value(context).FromJust() == 102);
+
+        const auto relSe = context->Global()
+                                   ->Get(context, v8::String::NewFromUtf8Literal(isolate, "__relSideEffects"))
+                                   .ToLocalChecked()
+                                   ->Int32Value(context)
+                                   .FromJust();
+        CHECK(relSe == 0);
+
+        CHECK(hRel1->remove().has_value());
+        CHECK(hRel2->remove().has_value());
+    }
+
+    {
+        auto modGetter = evalLazy(R"JS(
+            (function() {
+                globalThis.__topDownSideEffects = 0;
+                const chunk = {
+                    404() {
+                        globalThis.__topDownSideEffects += 1;
+                        return {
+                            computeSecret(x) {
+                                return "__TOPDOWN_LAZY_UNIQUE_ANCHOR__:" + (x + 5);
+                            }
+                        };
+                    }
+                };
+                return function load404() { return chunk[404](); };
+            })()
+        )JS",
+                                  "topdown_lazy_chunk.js")
+                                 .As<v8::Function>();
+
+        auto qTopDown = JH::Target::Query("lazy.topdown.secret")
+                                .arity(1)
+                                .hasString("__TOPDOWN_LAZY_UNIQUE_ANCHOR__:")
+                                .policy(JH::MatchPolicy::Unique);
+        auto found    = runtime.search(context, qTopDown);
+        CHECK(found.has_value());
+        CHECK(found->size() == 1);
+        auto inspected = runtime.inspectQuery(context, qTopDown);
+        CHECK(inspected.has_value());
+
+        CHECK(context->Global()
+                      ->Get(context, v8::String::NewFromUtf8Literal(isolate, "__topDownSideEffects"))
+                      .ToLocalChecked()
+                      ->Int32Value(context)
+                      .FromJust() == 0);
+
+        auto hTopDown = JH::Inline::Create(
+                qTopDown,
+                [](auto& orig, int x) -> std::string { return "TD|" + orig(x); },
+                JH::Options{.watchFutureScripts = false});
+        CHECK(hTopDown.has_value());
+
+        const auto obj404 =
+                modGetter->Call(context, v8::Undefined(isolate), 0, nullptr).ToLocalChecked().As<v8::Object>();
+        const auto           fnSecret = obj404->Get(context, v8::String::NewFromUtf8Literal(isolate, "computeSecret"))
+                                                .ToLocalChecked()
+                                                .As<v8::Function>();
+        v8::Local<v8::Value> arg10    = v8::Integer::New(isolate, 10);
+        {
+            v8::String::Utf8Value sv(isolate, fnSecret->Call(context, obj404, 1, &arg10).ToLocalChecked());
+            CHECK(std::string_view(*sv) == "TD|__TOPDOWN_LAZY_UNIQUE_ANCHOR__:15");
+        }
+        CHECK(hTopDown->remove().has_value());
+    }
+
+    {
+        auto qEval = JH::Target::Query("lazy.eval.target")
+                             .arity(1)
+                             .hasString("__EVAL_LAZY_HOOK_TAG__:")
+                             .policy(JH::MatchPolicy::All);
+        auto hEval = JH::Inline::Create(
+                qEval,
+                [](auto& orig, int x) -> std::string { return "EVAL_HOOKED|" + orig(x); },
+                JH::Options{.watchFutureScripts = true});
+        CHECK(hEval.has_value());
+
+        const auto evalFn =
+                evalLazy("eval('(() => function evalTarget(x){ return \"__EVAL_LAZY_HOOK_TAG__:\" + x; })()')",
+                         "eval_host.js")
+                        .As<v8::Function>();
+        CHECK(isFnLazy(evalFn));
+        v8::Local<v8::Value> arg7 = v8::Integer::New(isolate, 7);
+        {
+            v8::String::Utf8Value sv(isolate, evalFn->Call(context, v8::Undefined(isolate), 1, &arg7).ToLocalChecked());
+            CHECK(std::string_view(*sv) == "EVAL_HOOKED|__EVAL_LAZY_HOOK_TAG__:7");
+        }
+        CHECK(hEval->remove().has_value());
+    }
+
+    for (auto& gDecoy: decoyFns) {
+        const auto fn = gDecoy.Get(isolate);
+        CHECK(isFnLazy(fn));
+        gDecoy.Reset();
+    }
+
+    {
+        std::string spBody = "(function(){ return function spRaceTarget(x){ let s = x | 0; ";
+        for (int k = 0; k < 220; ++k) {
+            spBody += "s = (s + 1) | 0; ";
+        }
+        spBody += "return s; }; })()";
+        const auto fnRace = evalLazy(spBody, "sparkplug_race.js").As<v8::Function>();
+        const auto call1  = [&](const int x) -> int {
+            const v8::HandleScope hs(isolate);
+            v8::Local<v8::Value>  arg = v8::Integer::New(isolate, x);
+            return fnRace->Call(context, v8::Undefined(isolate), 1, &arg)
+                    .ToLocalChecked()
+                    ->Int32Value(context)
+                    .FromJust();
+        };
+
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (!abi->isSfiCompiledToBaselineOrJit(abi->readJsFunctionSfi(V8AbiLayout::unwrapLocal(fnRace))) &&
+               std::chrono::steady_clock::now() < deadline) {
+            for (int k = 0; k < 64; ++k) {
+                (void) call1(k & 7);
+            }
+            while (v8::platform::PumpMessageLoop(platform, isolate, v8::platform::MessageLoopBehavior::kDoNotWait)) {}
+        }
+        const auto sfiBefore = abi->readJsFunctionSfi(V8AbiLayout::unwrapLocal(fnRace));
+        CHECK(abi->isSfiCompiledToBaselineOrJit(sfiBefore));
+        const auto staleOrigBaselineRaw = abi->readSfiTrustedDataRaw(sfiBefore);
+
+        auto hRace = JH::Inline::Create(fnRace, [](auto& orig, int x) -> int { return orig(x) + 10000; });
+        CHECK(hRace.has_value());
+        CHECK(call1(5) == 10225);
+
+        const auto liveFn  = V8AbiLayout::unwrapLocal(fnRace);
+        const auto liveSfi = abi->readJsFunctionSfi(liveFn);
+        (void) abi->resetFunctionDispatchToInterpreter(liveFn);
+        abi->writeSfiTrustedDataRaw(liveSfi, staleOrigBaselineRaw);
+
+        CHECK(call1(5) == 10225);
+
+        for (int k = 0; k < 4000; ++k) {
+            CHECK(call1(k & 7) == (10220 + (k & 7)));
+            if ((k & 255) == 0) {
+                while (v8::platform::PumpMessageLoop(
+                        platform, isolate, v8::platform::MessageLoopBehavior::kDoNotWait)) {}
+            }
+        }
+        CHECK(hRace->remove().has_value());
+        CHECK(call1(5) == 225);
+    }
+
+    {
+        auto emitFn = evalLazy(R"JS(
+            (function() {
+                return function emitLike(listeners, x) {
+                    let acc = 0;
+                    for (let i = 0; i < listeners.length; ++i) {
+                        acc += listeners[i].apply(null, [x]);
+                    }
+                    return acc;
+                };
+            })()
+        )JS",
+                               "emit_live_stack.js")
+                              .As<v8::Function>();
+
+        auto targetFn =
+                evalLazy("(function(){ return function onStackTarget(v){ return v + 1; }; })()", "emit_target.js")
+                        .As<v8::Function>();
+
+        auto warmPair = evalLazy("([function w0(v){ return v + 1; }, function w1(v){ return v + 2; }])", "emit_warm.js")
+                                .As<v8::Array>();
+        v8::Local<v8::Value> warmArgs[2] = {warmPair, v8::Integer::New(isolate, 3)};
+        for (int i = 0; i < 30000; ++i) {
+            (void) emitFn->Call(context, v8::Undefined(isolate), 2, warmArgs);
+            if ((i & 4095) == 0) {
+                while (v8::platform::PumpMessageLoop(
+                        platform, isolate, v8::platform::MessageLoopBehavior::kDoNotWait)) {}
+            }
+        }
+        CHECK(abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(emitFn)));
+
+        auto hLive = JH::Inline::Create(targetFn, [](auto& orig, int v) -> int { return orig(v) + 50; });
+        CHECK(hLive.has_value());
+
+        struct RemoveCtx {
+            decltype(&*hLive) handle{nullptr};
+            bool              removed{false};
+        } rctx{&*hLive, false};
+
+        auto removeCb = v8::Function::New(
+                                context,
+                                [](const v8::FunctionCallbackInfo<v8::Value>& info) {
+                                    auto* st = static_cast<RemoveCtx*>(info.Data().As<v8::External>()->Value());
+                                    if (st->handle != nullptr) {
+                                        st->removed = st->handle->remove().has_value();
+                                    }
+                                    info.GetReturnValue().Set(10);
+                                },
+                                v8::External::New(isolate, &rctx))
+                                .ToLocalChecked();
+
+        auto listener1 =
+                evalLazy("(function(){ const f = function l1(v){ return v * 2; }; f.customTag = 9; return f; })()",
+                         "emit_l1.js")
+                        .As<v8::Function>();
+
+        auto liveListeners = v8::Array::New(isolate, 2);
+        CHECK(liveListeners->Set(context, 0, removeCb).FromJust());
+        CHECK(liveListeners->Set(context, 1, listener1).FromJust());
+
+        v8::Local<v8::Value> liveArgs[2] = {liveListeners, v8::Integer::New(isolate, 7)};
+        const auto           sum         = emitFn->Call(context, v8::Undefined(isolate), 2, liveArgs)
+                                                   .ToLocalChecked()
+                                                   ->Int32Value(context)
+                                                   .FromJust();
+        CHECK(rctx.removed);
+        CHECK(sum == 24);
+    }
+
+    std::cout << "[INFO] Zero-Flag Lazy Compilation (Direct + Future + Preloaded + Relational + TopDown + Eval + "
+                 "Decoy-Untouched) & Stale Concurrent Sparkplug Barrier PASSED!\n";
     runtime.detachIsolate();
 }
 
@@ -3416,6 +4000,7 @@ int main() {
         TestBatchInlineHookAndSimd(v8Env.isolate);
         TestZeroFeedbackCallJsRuntimeAndSparkplug(v8Env.isolate);
         TestCppInlineStyleErgonomics(v8Env.isolate);
-        TestDeoptAndRuntimeReoptimization(v8Env.isolate);
+        TestDeoptAndRuntimeReoptimization(v8Env.isolate, v8Env.platform.get());
+        TestZeroFlagLazyAndConcurrentSparkplug(v8Env.isolate, v8Env.platform.get());
     });
 }
