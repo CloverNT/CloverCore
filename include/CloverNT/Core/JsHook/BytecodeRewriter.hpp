@@ -73,7 +73,6 @@ struct PatchPlan {
 struct VerificationResult {
     bool        valid{false};
     std::string error;
-    std::size_t instructionCount{0};
 };
 
 class BytecodeVerifier {
@@ -101,7 +100,7 @@ public:
                                   const IgnitionTable*       table,
                                   V8Deoptimizer*             deoptimizer,
                                   FunctionTrampolineManager* trampolineManager,
-                                  bool                       promoteNow = true) -> Expected<void>;
+                                  bool                       promoteNow = false) -> Expected<void>;
     void               shutdown() noexcept;
 
     [[nodiscard]] bool isInitialized() const noexcept;
@@ -115,7 +114,6 @@ public:
     [[nodiscard]] auto enablePatch(v8::Local<v8::Context> context, std::uint64_t patchId) -> Expected<void>;
     [[nodiscard]] auto disablePatch(v8::Local<v8::Context> context, std::uint64_t patchId) -> Expected<void>;
     [[nodiscard]] auto removePatch(v8::Local<v8::Context> context, std::uint64_t patchId) -> Expected<void>;
-    [[nodiscard]] bool isPatchEnabled(std::uint64_t patchId) const noexcept;
 
     void removeAllForOwner(v8::Local<v8::Context> context, std::string_view owner);
 

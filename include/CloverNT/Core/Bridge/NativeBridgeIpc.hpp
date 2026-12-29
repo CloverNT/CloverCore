@@ -155,6 +155,7 @@ public:
                                        StreamBatchCallback onBatch) const -> Expected<std::uint64_t>;
 
     bool unsubscribeStream(std::uint64_t subscriptionId) const;
+    void unsubscribeStreamAsync(std::uint64_t subscriptionId) const;
 
     [[nodiscard]] auto openSharedMemory(std::string_view targetPlugin,
                                         std::string_view name,

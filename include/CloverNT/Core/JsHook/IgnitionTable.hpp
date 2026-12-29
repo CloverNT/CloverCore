@@ -178,7 +178,6 @@ enum class SemanticOpcode : std::uint16_t {
     MulSmi,
     DivSmi,
     ModSmi,
-    ExpSmi,
     BitwiseOrSmi,
     BitwiseXorSmi,
     BitwiseAndSmi,
@@ -240,16 +239,7 @@ struct DecodedInstruction {
     std::array<OperandKind, 5>  operandKinds{};
     std::array<std::int64_t, 5> operands{};
 
-    [[nodiscard]] bool isPrefix() const noexcept {
-        return semantic == SemanticOpcode::Wide || semantic == SemanticOpcode::ExtraWide;
-    }
-
-    [[nodiscard]] bool isJump() const noexcept;
-    [[nodiscard]] bool isConditionalJump() const noexcept;
     [[nodiscard]] bool isConstantJump() const noexcept;
-    [[nodiscard]] bool isCall() const noexcept;
-    [[nodiscard]] bool isPropertyLoad() const noexcept;
-    [[nodiscard]] bool isPropertyStore() const noexcept;
     [[nodiscard]] bool isTerminator() const noexcept;
 };
 
@@ -272,7 +262,6 @@ public:
 
     [[nodiscard]] auto opcodeByte(SemanticOpcode sem) const noexcept -> std::optional<std::uint8_t>;
     [[nodiscard]] auto describe(std::uint8_t rawOpcode) const noexcept -> const OpcodeDescriptor&;
-    [[nodiscard]] auto semanticOf(std::uint8_t rawOpcode) const noexcept -> SemanticOpcode;
     [[nodiscard]] auto invertBranch(SemanticOpcode sem) const noexcept -> std::optional<SemanticOpcode>;
 
     [[nodiscard]] static auto semanticName(SemanticOpcode sem) noexcept -> std::string_view;
@@ -290,7 +279,7 @@ public:
         return mFirstLocalReg;
     }
 
-    [[nodiscard]] auto localRegister(std::int32_t localIndex) const noexcept -> std::int32_t {
+    [[nodiscard]] auto localRegister(const std::int32_t localIndex) const noexcept -> std::int32_t {
         return mFirstLocalReg - localIndex;
     }
 

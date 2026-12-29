@@ -45,46 +45,12 @@ namespace {
     struct ProbeBytecode {
         std::vector<std::uint8_t> bytes;
         Addr                      fnAddr{0};
-        Addr                      bytecodeAddr{0};
-        Addr                      sfiAddr{0};
-        Addr                      constPoolAddr{0};
+        std::vector<std::int64_t> cpSmis;
     };
 
-    [[nodiscard]] auto CompileProbeFunction(v8::Isolate*                 isolate,
-                                            const v8::Local<v8::Context> context,
-                                            const V8AbiLayout&           abi,
-                                            const std::string_view       fnExpr,
-                                            const bool invoke = true) -> std::optional<ProbeBytecode> {
-        std::string wrapped = "(";
-        wrapped += fnExpr;
-        wrapped += ")";
-
-        v8::Local<v8::String> src;
-        if (!v8::String::NewFromUtf8(
-                     isolate, wrapped.data(), v8::NewStringType::kNormal, static_cast<int>(wrapped.size()))
-                     .ToLocal(&src)) {
-            return std::nullopt;
-        }
-        v8::TryCatch               tc(isolate);
-        v8::ScriptCompiler::Source compilerSource(src);
-        v8::Local<v8::Script>      script;
-        if (!v8::ScriptCompiler::Compile(context,
-                                         &compilerSource,
-                                         invoke ? v8::ScriptCompiler::kNoCompileOptions
-                                                : v8::ScriptCompiler::kEagerCompile)
-                     .ToLocal(&script)) {
-            return std::nullopt;
-        }
-        v8::Local<v8::Value> val;
-        if (!script->Run(context).ToLocal(&val) || !val->IsFunction()) {
-            return std::nullopt;
-        }
-        const auto fn = val.As<v8::Function>();
-        if (invoke) {
-
-            v8::TryCatch callTc(isolate);
-            (void) fn->Call(context, v8::Undefined(isolate), 0, nullptr);
-        }
+    [[nodiscard]] auto ExtractProbeBytecode(const V8AbiLayout&            abi,
+                                            const v8::Local<v8::Function> fn,
+                                            const bool captureCpSmis = false) -> std::optional<ProbeBytecode> {
         const Addr fnAddr = V8AbiLayout::unwrapLocal(fn);
         const Addr sfi    = abi.readJsFunctionSfi(fnAddr);
         const Addr bc     = abi.readSfiBytecodeArray(sfi);
@@ -97,12 +63,80 @@ namespace {
             return std::nullopt;
         }
         ProbeBytecode out{};
-        out.fnAddr        = fnAddr;
-        out.bytecodeAddr  = bc;
-        out.sfiAddr       = sfi;
-        out.constPoolAddr = abi.readBytecodeConstantPool(bc);
+        out.fnAddr = fnAddr;
         out.bytes.assign(ptr, ptr + len);
+        if (captureCpSmis) {
+            if (const Addr cp = abi.readBytecodeConstantPool(bc); cp != 0) {
+                const std::int32_t cpLen = abi.readConstantPoolLength(cp);
+                if (cpLen > 0 && cpLen <= 4096) {
+                    out.cpSmis.resize(static_cast<std::size_t>(cpLen), INT64_MIN);
+                    for (std::int32_t i = 0; i < cpLen; ++i) {
+                        const Addr elem = abi.readConstantPoolElement(cp, i);
+                        if (V8AbiLayout::isSmi(elem)) {
+                            out.cpSmis[static_cast<std::size_t>(i)] = V8AbiLayout::smiToInt(elem);
+                        }
+                    }
+                }
+            }
+        }
         return out;
+    }
+
+    [[nodiscard]] auto CompileBatchProbes(v8::Isolate*                            isolate,
+                                          const v8::Local<v8::Context>            context,
+                                          const V8AbiLayout&                      abi,
+                                          const std::span<const std::string_view> exprs,
+                                          const bool                              captureCpSmis = false)
+            -> std::vector<std::optional<ProbeBytecode>> {
+        std::vector<std::optional<ProbeBytecode>> results(exprs.size());
+        if (exprs.empty()) {
+            return results;
+        }
+        std::string batch = "[\n";
+        for (std::size_t i = 0; i < exprs.size(); ++i) {
+            if (i > 0) {
+                batch += ",\n";
+            }
+            batch += '(';
+            batch += exprs[i];
+            batch += ')';
+        }
+        batch += "\n]";
+
+        v8::Local<v8::String> src;
+        if (!v8::String::NewFromUtf8(isolate, batch.data(), v8::NewStringType::kNormal, static_cast<int>(batch.size()))
+                     .ToLocal(&src)) {
+            return results;
+        }
+        v8::TryCatch               tc(isolate);
+        v8::ScriptCompiler::Source compilerSource(src);
+        v8::Local<v8::Script>      script;
+        if (!v8::ScriptCompiler::Compile(context, &compilerSource, v8::ScriptCompiler::kEagerCompile)
+                     .ToLocal(&script)) {
+            return results;
+        }
+        v8::Local<v8::Value> arrVal;
+        if (!script->Run(context).ToLocal(&arrVal) || !arrVal->IsArray()) {
+            return results;
+        }
+        const auto arr = arrVal.As<v8::Array>();
+        for (std::size_t i = 0; i < exprs.size(); ++i) {
+            v8::Local<v8::Value> elem;
+            if (arr->Get(context, static_cast<std::uint32_t>(i)).ToLocal(&elem) && elem->IsFunction()) {
+                results[i] = ExtractProbeBytecode(abi, elem.As<v8::Function>(), captureCpSmis);
+            }
+        }
+        return results;
+    }
+
+    [[nodiscard]] auto CompileProbeFunction(v8::Isolate*                 isolate,
+                                            const v8::Local<v8::Context> context,
+                                            const V8AbiLayout&           abi,
+                                            const std::string_view       fnExpr,
+                                            const bool captureCpSmis = false) -> std::optional<ProbeBytecode> {
+        const std::string_view single[1] = {fnExpr};
+        auto                   batch     = CompileBatchProbes(isolate, context, abi, single, captureCpSmis);
+        return batch.empty() ? std::nullopt : std::move(batch[0]);
     }
 
     struct ReadOnlySection {
@@ -169,9 +203,6 @@ namespace {
         }
 #elif defined(CloverNT_SYSTEM_LINUX)
         if (anchor == nullptr) {
-            anchor = ::dlsym(RTLD_DEFAULT, "_ZN2v87Isolate10GetCurrentEv");
-        }
-        if (anchor == nullptr) {
             anchor = reinterpret_cast<const void*>(&v8::Isolate::GetCurrent);
         }
         Dl_info info{};
@@ -191,9 +222,6 @@ namespace {
         }
 #elif defined(CloverNT_SYSTEM_MACOS)
         if (anchor == nullptr) {
-            anchor = ::dlsym(RTLD_DEFAULT, "_ZN2v87Isolate10GetCurrentEv");
-        }
-        if (anchor == nullptr) {
             anchor = reinterpret_cast<const void*>(&v8::Isolate::GetCurrent);
         }
         Dl_info info{};
@@ -204,7 +232,7 @@ namespace {
             for (uint32_t i = 0; i < mh->ncmds; ++i) {
                 if (cmd->cmd == LC_SEGMENT_64) {
                     const auto* seg = reinterpret_cast<const segment_command_64*>(cmd);
-                    if (std::strcmp(seg->segname, "__TEXT") == 0) {
+                    if (std::strncmp(seg->segname, "__TEXT", 16) == 0) {
                         textVmAddr = seg->vmaddr;
                         break;
                     }
@@ -219,7 +247,7 @@ namespace {
                     const auto* seg = reinterpret_cast<const segment_command_64*>(cmd);
                     const auto* sec = reinterpret_cast<const section_64*>(seg + 1);
                     for (uint32_t s = 0; s < seg->nsects; ++s) {
-                        if (std::strcmp(sec[s].sectname, "__const") == 0 && sec[s].size > 0) {
+                        if (std::strncmp(sec[s].sectname, "__const", 16) == 0 && sec[s].size > 0) {
                             sections.push_back(ReadOnlySection{
                                     .data = reinterpret_cast<const std::uint8_t*>(
                                             static_cast<std::uintptr_t>(sec[s].addr + aslrSlide)),
@@ -263,43 +291,6 @@ namespace {
 
 } // namespace
 
-bool DecodedInstruction::isJump() const noexcept {
-    switch (semantic) {
-    case SemanticOpcode::Jump:
-    case SemanticOpcode::JumpConstant:
-    case SemanticOpcode::JumpLoop:
-    case SemanticOpcode::JumpIfTrue:
-    case SemanticOpcode::JumpIfTrueConstant:
-    case SemanticOpcode::JumpIfFalse:
-    case SemanticOpcode::JumpIfFalseConstant:
-    case SemanticOpcode::JumpIfToBooleanTrue:
-    case SemanticOpcode::JumpIfToBooleanTrueConstant:
-    case SemanticOpcode::JumpIfToBooleanFalse:
-    case SemanticOpcode::JumpIfToBooleanFalseConstant:
-    case SemanticOpcode::JumpIfNull:
-    case SemanticOpcode::JumpIfNullConstant:
-    case SemanticOpcode::JumpIfNotNull:
-    case SemanticOpcode::JumpIfNotNullConstant:
-    case SemanticOpcode::JumpIfUndefined:
-    case SemanticOpcode::JumpIfUndefinedConstant:
-    case SemanticOpcode::JumpIfNotUndefined:
-    case SemanticOpcode::JumpIfNotUndefinedConstant:
-    case SemanticOpcode::JumpIfUndefinedOrNull:
-    case SemanticOpcode::JumpIfUndefinedOrNullConstant:
-    case SemanticOpcode::JumpIfJSReceiver:
-    case SemanticOpcode::JumpIfJSReceiverConstant:
-    case SemanticOpcode::JumpIfForInDone:
-        return true;
-    default:
-        return false;
-    }
-}
-
-bool DecodedInstruction::isConditionalJump() const noexcept {
-    return isJump() && semantic != SemanticOpcode::Jump && semantic != SemanticOpcode::JumpConstant &&
-           semantic != SemanticOpcode::JumpLoop;
-}
-
 bool DecodedInstruction::isConstantJump() const noexcept {
     switch (semantic) {
     case SemanticOpcode::JumpConstant:
@@ -317,38 +308,6 @@ bool DecodedInstruction::isConstantJump() const noexcept {
     default:
         return false;
     }
-}
-
-bool DecodedInstruction::isCall() const noexcept {
-    switch (semantic) {
-    case SemanticOpcode::CallAnyReceiver:
-    case SemanticOpcode::CallProperty:
-    case SemanticOpcode::CallProperty0:
-    case SemanticOpcode::CallProperty1:
-    case SemanticOpcode::CallProperty2:
-    case SemanticOpcode::CallUndefinedReceiver:
-    case SemanticOpcode::CallUndefinedReceiver0:
-    case SemanticOpcode::CallUndefinedReceiver1:
-    case SemanticOpcode::CallUndefinedReceiver2:
-    case SemanticOpcode::CallWithSpread:
-    case SemanticOpcode::CallJSRuntime:
-    case SemanticOpcode::Construct:
-    case SemanticOpcode::ConstructWithSpread:
-        return true;
-    default:
-        return false;
-    }
-}
-
-bool DecodedInstruction::isPropertyLoad() const noexcept {
-    return semantic == SemanticOpcode::GetNamedProperty || semantic == SemanticOpcode::GetNamedPropertyFromSuper ||
-           semantic == SemanticOpcode::GetKeyedProperty;
-}
-
-bool DecodedInstruction::isPropertyStore() const noexcept {
-    return semantic == SemanticOpcode::SetNamedProperty || semantic == SemanticOpcode::DefineNamedOwnProperty ||
-           semantic == SemanticOpcode::SetKeyedProperty || semantic == SemanticOpcode::DefineKeyedOwnProperty ||
-           semantic == SemanticOpcode::DefineKeyedOwnPropertyInLiteral;
 }
 
 bool DecodedInstruction::isTerminator() const noexcept {
@@ -653,8 +612,6 @@ auto IgnitionTable::semanticName(const SemanticOpcode sem) noexcept -> std::stri
         return "DivSmi";
     case SemanticOpcode::ModSmi:
         return "ModSmi";
-    case SemanticOpcode::ExpSmi:
-        return "ExpSmi";
     case SemanticOpcode::BitwiseOrSmi:
         return "BitwiseOrSmi";
     case SemanticOpcode::BitwiseXorSmi:
@@ -744,10 +701,6 @@ auto IgnitionTable::opcodeByte(const SemanticOpcode sem) const noexcept -> std::
 
 auto IgnitionTable::describe(const std::uint8_t rawOpcode) const noexcept -> const OpcodeDescriptor& {
     return mByRaw[rawOpcode];
-}
-
-auto IgnitionTable::semanticOf(const std::uint8_t rawOpcode) const noexcept -> SemanticOpcode {
-    return mByRaw[rawOpcode].semantic;
 }
 
 auto IgnitionTable::invertBranch(const SemanticOpcode sem) const noexcept -> std::optional<SemanticOpcode> {
@@ -881,6 +834,7 @@ auto IgnitionTable::decodeAll(const std::uint8_t* bytes, const std::uint32_t tot
     if (bytes == nullptr || totalLen == 0) {
         return out;
     }
+    out.reserve(totalLen / 2);
     std::uint32_t off = 0;
     while (off < totalLen) {
         auto insn = decodeOne(bytes, totalLen, off);
@@ -1017,17 +971,220 @@ auto IgnitionTable::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context>
         tbl.mBySemantic[static_cast<std::size_t>(sem)] = static_cast<std::int16_t>(raw);
     };
 
-    auto probe = [&](const std::string_view expr, const bool invoke = true) -> std::optional<ProbeBytecode> {
-        return CompileProbeFunction(isolate, context, abi, expr, invoke);
+    std::string starsSrc = "function(c){ ";
+    for (int i = 0; i < 18; ++i) {
+        starsSrc += std::format("let v{}={};", i, i % 2 == 0 ? "true" : "false");
+    }
+    starsSrc += "return c ? v17 : v0; }";
+
+    enum ProbeIdx : std::size_t {
+        P_Undef,
+        P_Zero,
+        P_True,
+        P_False,
+        P_Null,
+        P_Smi,
+        P_Const,
+        P_This,
+        P_Self,
+        P_Loc,
+        P_Stars,
+        P_ExtraWide,
+        P_WideSmi,
+        P_GetNamed,
+        P_LdaGlobal,
+        P_LdaGlobalTypeof,
+        P_SetNamed,
+        P_DefOwn,
+        P_GetKeyed,
+        P_SetKeyed,
+        P_StaGlobal,
+        P_ArgsUnmapped,
+        P_ArgsMapped,
+        P_Rest,
+        P_EmptyObj,
+        P_EmptyArr,
+        P_ObjLit,
+        P_ArrLit,
+        P_RegExp,
+        P_Closure,
+        P_CallUndef0,
+        P_CallUndef1,
+        P_CallUndef2,
+        P_CallUndefN,
+        P_CallProp0,
+        P_CallProp1,
+        P_CallProp2,
+        P_CallPropN,
+        P_Construct,
+        P_CallSpread,
+        P_Add,
+        P_Sub,
+        P_Mul,
+        P_Div,
+        P_Mod,
+        P_Exp,
+        P_BitOr,
+        P_BitXor,
+        P_BitAnd,
+        P_Shl,
+        P_Sar,
+        P_Shr,
+        P_Eq,
+        P_EqStrict,
+        P_Lt,
+        P_Gt,
+        P_Le,
+        P_Ge,
+        P_InstanceOf,
+        P_In,
+        P_AddSmi,
+        P_SubSmi,
+        P_MulSmi,
+        P_DivSmi,
+        P_ModSmi,
+        P_BitOrSmi,
+        P_BitXorSmi,
+        P_BitAndSmi,
+        P_ShlSmi,
+        P_SarSmi,
+        P_ShrSmi,
+        P_Negate,
+        P_BitNot,
+        P_Not,
+        P_TestNull,
+        P_TestUndef,
+        P_Throw,
+        P_JmpToBoolF,
+        P_JmpToBoolT,
+        P_JmpF,
+        P_JmpT,
+        P_JmpNotNull,
+        P_JmpNull,
+        P_JmpNotUndef,
+        P_JmpUndef,
+        P_Jump,
+        P_JumpLoop,
+        P_Switch,
+        P_Debugger,
+        P_Inc,
+        P_Dec,
+        P_CtxRead,
+        P_CtxReadConst,
+        P_CtxWrite,
+        P_CallJSRuntime,
+        P_Async,
+        P_Count,
     };
 
-    const auto pUndef = probe("function(){}");
-    const auto pZero  = probe("function(){ return 0; }");
-    const auto pTrue  = probe("function(){ return true; }");
-    const auto pFalse = probe("function(){ return false; }");
-    const auto pNull  = probe("function(){ return null; }");
-    const auto pSmi   = probe("function(){ return 42; }");
-    const auto pConst = probe("function(){ return '__cl_c__'; }");
+    const std::array<std::string_view, P_Count> probeExprs = {{
+            "function(){}",
+            "function(){ return 0; }",
+            "function(){ return true; }",
+            "function(){ return false; }",
+            "function(){ return null; }",
+            "function(){ return 42; }",
+            "function(){ return '__cl_c__'; }",
+            "function(){ 'use strict'; return this; }",
+            "function __s__(){ return __s__; }",
+            "function(c){ let x = true; if (c) return x; return false; }",
+            starsSrc,
+            "function(){ return 100000; }",
+            "function(){ return 1000; }",
+            "function(a){ return a.foo; }",
+            "function(){ return __cl_glob__; }",
+            "function(){ return typeof __cl_glob__; }",
+            "function(a,b){ 'use strict'; a.foo = b; }",
+            "function(a){ return { k: a }; }",
+            "function(a,b){ return a[b]; }",
+            "function(a,b,c){ 'use strict'; a[b] = c; }",
+            "function(a){ 'use strict'; __cl_g__ = a; }",
+            "function(){ 'use strict'; return arguments; }",
+            "function(){ return arguments; }",
+            "function(...r){ return r; }",
+            "function(){ return {}; }",
+            "function(){ return []; }",
+            "function(){ return { a: 1, b: 2 }; }",
+            "function(){ return [1, 2, 3]; }",
+            "function(){ return /abc/g; }",
+            "function(){ return () => 1; }",
+            "function(f){ return f(); }",
+            "function(f,a){ return f(a); }",
+            "function(f,a,b){ return f(a,b); }",
+            "function(f,a,b,c){ return f(a,b,c); }",
+            "function(o){ return o.m(); }",
+            "function(o,a){ return o.m(a); }",
+            "function(o,a,b){ return o.m(a,b); }",
+            "function(o,a,b,c){ return o.m(a,b,c); }",
+            "function(C,a){ return new C(a); }",
+            "function(f,a){ return f(...a); }",
+            "function(a,b){ return a + b; }",
+            "function(a,b){ return a - b; }",
+            "function(a,b){ return a * b; }",
+            "function(a,b){ return a / b; }",
+            "function(a,b){ return a % b; }",
+            "function(a,b){ return a ** b; }",
+            "function(a,b){ return a | b; }",
+            "function(a,b){ return a ^ b; }",
+            "function(a,b){ return a & b; }",
+            "function(a,b){ return a << b; }",
+            "function(a,b){ return a >> b; }",
+            "function(a,b){ return a >>> b; }",
+            "function(a,b){ return a == b; }",
+            "function(a,b){ return a === b; }",
+            "function(a,b){ return a < b; }",
+            "function(a,b){ return a > b; }",
+            "function(a,b){ return a <= b; }",
+            "function(a,b){ return a >= b; }",
+            "function(a,b){ return a instanceof b; }",
+            "function(a,b){ return a in b; }",
+            "function(a){ return a + 3; }",
+            "function(a){ return a - 3; }",
+            "function(a){ return a * 3; }",
+            "function(a){ return a / 3; }",
+            "function(a){ return a % 3; }",
+            "function(a){ return a | 3; }",
+            "function(a){ return a ^ 3; }",
+            "function(a){ return a & 3; }",
+            "function(a){ return a << 3; }",
+            "function(a){ return a >> 3; }",
+            "function(a){ return a >>> 3; }",
+            "function(a){ return -a; }",
+            "function(a){ return ~a; }",
+            "function(a){ return !a; }",
+            "function(a){ return a === null; }",
+            "function(a){ return a === undefined; }",
+            "function(a){ throw a; }",
+            "function(a){ if (a) return 1; return 2; }",
+            "function(a){ if (!a) return 1; return 2; }",
+            "function(a,b){ if (a === b) return 1; return 2; }",
+            "function(a,b){ if (!(a === b)) return 1; return 2; }",
+            "function(a){ if (a === null) return 1; return 2; }",
+            "function(a){ if (a !== null) return 1; return 2; }",
+            "function(a){ if (a === undefined) return 1; return 2; }",
+            "function(a){ if (a !== undefined) return 1; return 2; }",
+            "function(a){ let r = 0; if (a) { r = 1; } else { r = 2; } return r; }",
+            "function(a){ while (a) { a = a - 1; } return a; }",
+            "function(a){ switch(a){ case 0: return 1; case 1: return 2; case 2: return 3; } }",
+            "function(){ debugger; }",
+            "function(a){ a++; return a; }",
+            "function(a){ a--; return a; }",
+            "(function(){ let x = 1; return function(){ return x; }; })()",
+            "(function(){ const x = 1; return function(){ return x; }; })()",
+            "(function(){ let x = 1; return function(v){ x = v; return x; }; })()",
+            "function(f, a){ return f(...a, 0); }",
+            "async function(x){ return await x; }",
+    }};
+
+    const auto probes = CompileBatchProbes(isolate, context, abi, probeExprs, false);
+
+    const auto& pUndef = probes[P_Undef];
+    const auto& pZero  = probes[P_Zero];
+    const auto& pTrue  = probes[P_True];
+    const auto& pFalse = probes[P_False];
+    const auto& pNull  = probes[P_Null];
+    const auto& pSmi   = probes[P_Smi];
+    const auto& pConst = probes[P_Const];
 
     if (!pUndef || pUndef->bytes.size() != 2 || !pZero || pZero->bytes.size() != 2 || !pTrue ||
         pTrue->bytes.size() != 2 || !pFalse || pFalse->bytes.size() != 2 || !pNull || pNull->bytes.size() != 2 ||
@@ -1045,18 +1202,23 @@ auto IgnitionTable::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context>
     registerOp(pSmi->bytes[0], SemanticOpcode::LdaSmi, {OperandKind::Imm});
     registerOp(pConst->bytes[0], SemanticOpcode::LdaConstant, {OperandKind::Idx});
 
-    if (const auto pThis = probe("function(){ 'use strict'; return this; }"); pThis && pThis->bytes.size() == 3) {
+    if (const auto& pThis = probes[P_This]; pThis && pThis->bytes.size() == 3) {
         registerOp(pThis->bytes[0], SemanticOpcode::Ldar, {OperandKind::Reg});
         tbl.mReceiverReg = static_cast<std::int8_t>(pThis->bytes[1]);
     }
-    if (const auto pSelf = probe("function __s__(){ return __s__; }"); pSelf && pSelf->bytes.size() == 3) {
+    const auto ldarOpt = tbl.opcodeByte(SemanticOpcode::Ldar);
+    if (!ldarOpt) {
+        return Unexpected(MakeIgnitionError("IgnitionTable: failed to calibrate Ldar opcode"));
+    }
+    const std::uint8_t opLdar = *ldarOpt;
+
+    if (const auto& pSelf = probes[P_Self]; pSelf && pSelf->bytes.size() == 3) {
         tbl.mClosureReg = static_cast<std::int8_t>(pSelf->bytes[1]);
     }
 
-    if (const auto pLoc = probe("function(c){ let x = true; if (c) return x; return false; }", true)) {
-        const std::uint8_t ldar = *tbl.opcodeByte(SemanticOpcode::Ldar);
+    if (const auto& pLoc = probes[P_Loc]; pLoc) {
         for (std::size_t i = 0; i + 2 < pLoc->bytes.size(); ++i) {
-            if (pLoc->bytes[i] == ldar && pLoc->bytes[i + 2] == opReturn) {
+            if (pLoc->bytes[i] == opLdar && pLoc->bytes[i + 2] == opReturn) {
                 if (const auto reg = static_cast<std::int8_t>(pLoc->bytes[i + 1]); reg < 0) {
                     tbl.mFirstLocalReg = reg;
                     break;
@@ -1065,119 +1227,73 @@ auto IgnitionTable::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context>
         }
     }
 
-    {
-        std::string body = "function(c){ ";
-        for (int i = 0; i < 18; ++i) {
-            body += std::format("let v{}={};", i, i % 2 == 0 ? "true" : "false");
-        }
-        body += "return c ? v17 : v0; }";
-        if (const auto pStars = probe(body, true)) {
-            const auto&        b        = pStars->bytes;
-            const std::uint8_t ldaTrue  = *tbl.opcodeByte(SemanticOpcode::LdaTrue);
-            const std::uint8_t ldaFalse = *tbl.opcodeByte(SemanticOpcode::LdaFalse);
-            std::size_t        pos      = 0;
-            int                sIdx     = 0;
-            while (pos + 2 < b.size() && sIdx < 18) {
-                const std::uint8_t expectedLda = (sIdx % 2 == 0) ? ldaTrue : ldaFalse;
-                const std::uint8_t nextLda     = (sIdx % 2 == 0) ? ldaFalse : ldaTrue;
-                if (b[pos] == expectedLda) {
-                    pos += 1;
-                    if (pos >= b.size()) {
-                        break;
-                    }
-                    if (sIdx < 16 && pos + 1 < b.size() && b[pos + 1] == nextLda) {
-                        const auto sem =
-                                static_cast<SemanticOpcode>(static_cast<std::uint16_t>(SemanticOpcode::Star0) + sIdx);
-                        registerOp(b[pos], sem, {});
-                        pos += 1;
-                    } else if (sIdx >= 16 && pos + 2 < b.size()) {
-                        registerOp(b[pos], SemanticOpcode::Star, {OperandKind::RegOut});
-                        pos += 2;
-                    } else {
-                        break;
-                    }
-                    ++sIdx;
-                } else {
-                    ++pos;
+    if (const auto& pStars = probes[P_Stars]; pStars) {
+        const auto&        b        = pStars->bytes;
+        const std::uint8_t ldaTrue  = *tbl.opcodeByte(SemanticOpcode::LdaTrue);
+        const std::uint8_t ldaFalse = *tbl.opcodeByte(SemanticOpcode::LdaFalse);
+        std::size_t        pos      = 0;
+        int                sIdx     = 0;
+        while (pos + 2 < b.size() && sIdx < 18) {
+            const std::uint8_t expectedLda = (sIdx % 2 == 0) ? ldaTrue : ldaFalse;
+            const std::uint8_t nextLda     = (sIdx % 2 == 0) ? ldaFalse : ldaTrue;
+            if (b[pos] == expectedLda) {
+                pos += 1;
+                if (pos >= b.size()) {
+                    break;
                 }
+                if (sIdx < 16 && pos + 1 < b.size() && b[pos + 1] == nextLda) {
+                    const auto sem =
+                            static_cast<SemanticOpcode>(static_cast<std::uint16_t>(SemanticOpcode::Star0) + sIdx);
+                    registerOp(b[pos], sem, {});
+                    pos += 1;
+                } else if (sIdx >= 16 && pos + 2 < b.size()) {
+                    registerOp(b[pos], SemanticOpcode::Star, {OperandKind::RegOut});
+                    pos += 2;
+                } else {
+                    break;
+                }
+                ++sIdx;
+            } else {
+                ++pos;
             }
         }
     }
 
     {
-        std::string src = "function(i){ const a = [";
-        for (int i = 0; i < 270; ++i) {
-            if (i > 0)
-                src += ',';
-            src += std::format("'s{}'", i);
+        const std::uint8_t ldaSmi = *tbl.opcodeByte(SemanticOpcode::LdaSmi);
+        if (const auto& pEW = probes[P_ExtraWide];
+            pEW && pEW->bytes.size() == 7 && pEW->bytes[1] == ldaSmi && pEW->bytes[6] == opReturn) {
+            tbl.mExtraWidePrefix = pEW->bytes[0];
+            registerOp(tbl.mExtraWidePrefix, SemanticOpcode::ExtraWide, {});
         }
-        src += "]; return '__after_270__'; }";
-        if (const auto pW = probe(src)) {
-            const auto& b = pW->bytes;
-            if (const std::uint8_t ldaCst = *tbl.opcodeByte(SemanticOpcode::LdaConstant);
-                b.size() >= 5 && b[b.size() - 1] == opReturn && b[b.size() - 4] == ldaCst) {
-                tbl.mWidePrefix = b[b.size() - 5];
-                registerOp(tbl.mWidePrefix, SemanticOpcode::Wide, {});
-            }
-        }
-
-        if (const auto pEW = probe("function(){ return 100000; }"); pEW && pEW->bytes.size() == 7) {
-            if (const std::uint8_t ldaSmi = *tbl.opcodeByte(SemanticOpcode::LdaSmi);
-                pEW->bytes[1] == ldaSmi && pEW->bytes[6] == opReturn) {
-                tbl.mExtraWidePrefix = pEW->bytes[0];
-                registerOp(tbl.mExtraWidePrefix, SemanticOpcode::ExtraWide, {});
-            }
-        }
-
-        if (const auto pWSmi = probe("function(){ return 1000; }"); pWSmi && pWSmi->bytes.size() == 5) {
-            if (const std::uint8_t ldaSmi = *tbl.opcodeByte(SemanticOpcode::LdaSmi);
-                pWSmi->bytes[1] == ldaSmi && pWSmi->bytes[4] == opReturn) {
-                tbl.mWidePrefix = pWSmi->bytes[0];
-                registerOp(tbl.mWidePrefix, SemanticOpcode::Wide, {});
-            }
+        if (const auto& pWSmi = probes[P_WideSmi];
+            pWSmi && pWSmi->bytes.size() == 5 && pWSmi->bytes[1] == ldaSmi && pWSmi->bytes[4] == opReturn) {
+            tbl.mWidePrefix = pWSmi->bytes[0];
+            registerOp(tbl.mWidePrefix, SemanticOpcode::Wide, {});
         }
     }
 
-    auto probeFirstOp = [&](std::string_view                   expr,
-                            SemanticOpcode                     sem,
-                            std::initializer_list<OperandKind> ops,
-                            std::size_t                        expectedTotalLen,
-                            bool                               invoke = true) {
-        if (const auto p = probe(expr, invoke);
-            p && p->bytes.size() == expectedTotalLen && p->bytes.back() == opReturn) {
+    auto regFirstOp = [&](const ProbeIdx                     idx,
+                          SemanticOpcode                     sem,
+                          std::initializer_list<OperandKind> ops,
+                          std::size_t                        expectedTotalLen) {
+        if (const auto& p = probes[idx]; p && p->bytes.size() == expectedTotalLen && p->bytes.back() == opReturn) {
             registerOp(p->bytes[0], sem, ops);
         }
     };
 
-    probeFirstOp("function(a){ return a.foo; }",
-                 SemanticOpcode::GetNamedProperty,
-                 {OperandKind::Reg, OperandKind::Idx, OperandKind::Idx},
-                 5,
-                 false);
-    probeFirstOp("function(){ return __cl_glob__; }",
-                 SemanticOpcode::LdaGlobal,
-                 {OperandKind::Idx, OperandKind::Idx},
-                 4,
-                 false);
-    probeFirstOp("function(){ return typeof __cl_glob__; }",
-                 SemanticOpcode::LdaGlobalInsideTypeof,
-                 {OperandKind::Idx, OperandKind::Idx},
-                 5,
-                 false);
-    if (const auto p = probe("function(){ return typeof __cl_glob__; }", false);
-        p && p->bytes.size() == 5 && p->bytes[4] == opReturn) {
+    regFirstOp(P_GetNamed, SemanticOpcode::GetNamedProperty, {OperandKind::Reg, OperandKind::Idx, OperandKind::Idx}, 5);
+    regFirstOp(P_LdaGlobal, SemanticOpcode::LdaGlobal, {OperandKind::Idx, OperandKind::Idx}, 4);
+    if (const auto& p = probes[P_LdaGlobalTypeof]; p && p->bytes.size() == 5 && p->bytes[4] == opReturn) {
+        registerOp(p->bytes[0], SemanticOpcode::LdaGlobalInsideTypeof, {OperandKind::Idx, OperandKind::Idx});
         registerOp(p->bytes[3], SemanticOpcode::TypeOf, {});
     }
-
-    if (const auto p = probe("function(a,b){ 'use strict'; a.foo = b; }", false); p && p->bytes.size() == 8) {
+    if (const auto& p = probes[P_SetNamed]; p && p->bytes.size() == 8) {
         registerOp(
                 p->bytes[2], SemanticOpcode::SetNamedProperty, {OperandKind::Reg, OperandKind::Idx, OperandKind::Idx});
     }
-
-    if (const auto p = probe("function(a){ return { k: a }; }", true); p && p->bytes.size() >= 9) {
-        const std::uint8_t ldar = *tbl.opcodeByte(SemanticOpcode::Ldar);
-
-        if (const std::size_t n = p->bytes.size(); p->bytes[n - 1] == opReturn && p->bytes[n - 3] == ldar &&
+    if (const auto& p = probes[P_DefOwn]; p && p->bytes.size() >= 9) {
+        if (const std::size_t n = p->bytes.size(); p->bytes[n - 1] == opReturn && p->bytes[n - 3] == opLdar &&
                                                    static_cast<std::int8_t>(p->bytes[n - 2]) == tbl.mFirstLocalReg &&
                                                    static_cast<std::int8_t>(p->bytes[n - 6]) == tbl.mFirstLocalReg) {
             registerOp(p->bytes[n - 7],
@@ -1185,98 +1301,92 @@ auto IgnitionTable::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context>
                        {OperandKind::Reg, OperandKind::Idx, OperandKind::Idx});
         }
     }
-
-    if (const auto p = probe("function(a,b){ return a[b]; }", false); p && p->bytes.size() == 6) {
+    if (const auto& p = probes[P_GetKeyed]; p && p->bytes.size() == 6) {
         registerOp(p->bytes[2], SemanticOpcode::GetKeyedProperty, {OperandKind::Reg, OperandKind::Idx});
     }
-
-    if (const auto p = probe("function(a,b,c){ 'use strict'; a[b] = c; }", false); p && p->bytes.size() == 8) {
+    if (const auto& p = probes[P_SetKeyed]; p && p->bytes.size() == 8) {
         registerOp(
                 p->bytes[2], SemanticOpcode::SetKeyedProperty, {OperandKind::Reg, OperandKind::Reg, OperandKind::Idx});
     }
-
-    if (const auto p = probe("function(a){ 'use strict'; __cl_g__ = a; }", false); p && p->bytes.size() == 7) {
+    if (const auto& p = probes[P_StaGlobal]; p && p->bytes.size() == 7) {
         registerOp(p->bytes[2], SemanticOpcode::StaGlobal, {OperandKind::Idx, OperandKind::Idx});
     }
 
-    probeFirstOp("function(){ 'use strict'; return arguments; }", SemanticOpcode::CreateUnmappedArguments, {}, 2);
-    probeFirstOp("function(){ return arguments; }", SemanticOpcode::CreateMappedArguments, {}, 2);
-    probeFirstOp("function(...r){ return r; }", SemanticOpcode::CreateRestParameter, {}, 2);
+    regFirstOp(P_ArgsUnmapped, SemanticOpcode::CreateUnmappedArguments, {}, 2);
+    regFirstOp(P_ArgsMapped, SemanticOpcode::CreateMappedArguments, {}, 2);
+    regFirstOp(P_Rest, SemanticOpcode::CreateRestParameter, {}, 2);
+    regFirstOp(P_EmptyObj, SemanticOpcode::CreateEmptyObjectLiteral, {}, 2);
+    regFirstOp(P_EmptyArr, SemanticOpcode::CreateEmptyArrayLiteral, {}, 2);
+    regFirstOp(
+            P_ObjLit, SemanticOpcode::CreateObjectLiteral, {OperandKind::Idx, OperandKind::Idx, OperandKind::Flag8}, 5);
+    regFirstOp(
+            P_ArrLit, SemanticOpcode::CreateArrayLiteral, {OperandKind::Idx, OperandKind::Idx, OperandKind::Flag8}, 5);
+    regFirstOp(P_RegExp,
+               SemanticOpcode::CreateRegExpLiteral,
+               {OperandKind::Idx, OperandKind::Idx, OperandKind::Flag16},
+               6);
+    regFirstOp(P_Closure, SemanticOpcode::CreateClosure, {OperandKind::Idx, OperandKind::Idx, OperandKind::Flag8}, 5);
 
-    probeFirstOp("function(){ return {}; }", SemanticOpcode::CreateEmptyObjectLiteral, {}, 2);
-    probeFirstOp("function(){ return []; }", SemanticOpcode::CreateEmptyArrayLiteral, {}, 2);
-    probeFirstOp("function(){ return { a: 1, b: 2 }; }",
-                 SemanticOpcode::CreateObjectLiteral,
-                 {OperandKind::Idx, OperandKind::Idx, OperandKind::Flag8},
-                 5);
-    probeFirstOp("function(){ return [1, 2, 3]; }",
-                 SemanticOpcode::CreateArrayLiteral,
-                 {OperandKind::Idx, OperandKind::Idx, OperandKind::Flag8},
-                 5);
-    probeFirstOp("function(){ return /abc/g; }",
-                 SemanticOpcode::CreateRegExpLiteral,
-                 {OperandKind::Idx, OperandKind::Idx, OperandKind::Flag16},
-                 6);
-    probeFirstOp("function(){ return () => 1; }",
-                 SemanticOpcode::CreateClosure,
-                 {OperandKind::Idx, OperandKind::Idx, OperandKind::Flag8},
-                 5);
-
-    probeFirstOp("function(f){ return f(); }",
-                 SemanticOpcode::CallUndefinedReceiver0,
-                 {OperandKind::Reg, OperandKind::Idx},
-                 4,
-                 false);
-    probeFirstOp("function(f,a){ return f(a); }",
-                 SemanticOpcode::CallUndefinedReceiver1,
-                 {OperandKind::Reg, OperandKind::Reg, OperandKind::Idx},
-                 5,
-                 false);
-    probeFirstOp("function(f,a,b){ return f(a,b); }",
-                 SemanticOpcode::CallUndefinedReceiver2,
-                 {OperandKind::Reg, OperandKind::Reg, OperandKind::Reg, OperandKind::Idx},
-                 6,
-                 false);
-    if (const auto p = probe("function(f,a,b,c){ return f(a,b,c); }", false); p && p->bytes.size() >= 6) {
-
+    regFirstOp(P_CallUndef0, SemanticOpcode::CallUndefinedReceiver0, {OperandKind::Reg, OperandKind::Idx}, 4);
+    regFirstOp(P_CallUndef1,
+               SemanticOpcode::CallUndefinedReceiver1,
+               {OperandKind::Reg, OperandKind::Reg, OperandKind::Idx},
+               5);
+    regFirstOp(P_CallUndef2,
+               SemanticOpcode::CallUndefinedReceiver2,
+               {OperandKind::Reg, OperandKind::Reg, OperandKind::Reg, OperandKind::Idx},
+               6);
+    if (const auto& p = probes[P_CallUndefN]; p && p->bytes.size() >= 6) {
         registerOp(p->bytes[p->bytes.size() - 6],
                    SemanticOpcode::CallUndefinedReceiver,
                    {OperandKind::Reg, OperandKind::RegList, OperandKind::RegCount, OperandKind::Idx});
+        if (p->bytes.size() >= 12) {
+            const auto regA0 = static_cast<std::int8_t>(tbl.paramRegister(1));
+            const auto regA1 = static_cast<std::int8_t>(tbl.paramRegister(2));
+            const auto regA2 = static_cast<std::int8_t>(tbl.paramRegister(3));
+            for (std::size_t i = 0; i + 8 < p->bytes.size(); ++i) {
+                if (static_cast<std::int8_t>(p->bytes[i + 1]) == regA0 && p->bytes[i + 3] == p->bytes[i] &&
+                    static_cast<std::int8_t>(p->bytes[i + 4]) == regA1 && p->bytes[i + 6] == p->bytes[i] &&
+                    static_cast<std::int8_t>(p->bytes[i + 7]) == regA2) {
+                    registerOp(p->bytes[i], SemanticOpcode::Mov, {OperandKind::Reg, OperandKind::RegOut});
+                    break;
+                }
+            }
+        }
     }
-    if (const auto p = probe("function(o){ return o.m(); }", false); p && p->bytes.size() >= 8) {
-
+    if (const auto& p = probes[P_CallProp0]; p && p->bytes.size() >= 8) {
         registerOp(p->bytes[p->bytes.size() - 5],
                    SemanticOpcode::CallProperty0,
                    {OperandKind::Reg, OperandKind::Reg, OperandKind::Idx});
     }
-    if (const auto p = probe("function(o,a){ return o.m(a); }", false); p && p->bytes.size() >= 9) {
+    if (const auto& p = probes[P_CallProp1]; p && p->bytes.size() >= 9) {
         registerOp(p->bytes[p->bytes.size() - 6],
                    SemanticOpcode::CallProperty1,
                    {OperandKind::Reg, OperandKind::Reg, OperandKind::Reg, OperandKind::Idx});
     }
-    if (const auto p = probe("function(o,a,b){ return o.m(a,b); }", false); p && p->bytes.size() >= 10) {
+    if (const auto& p = probes[P_CallProp2]; p && p->bytes.size() >= 10) {
         registerOp(p->bytes[p->bytes.size() - 7],
                    SemanticOpcode::CallProperty2,
                    {OperandKind::Reg, OperandKind::Reg, OperandKind::Reg, OperandKind::Reg, OperandKind::Idx});
     }
-    if (const auto p = probe("function(o,a,b,c){ return o.m(a,b,c); }", false); p && p->bytes.size() >= 10) {
+    if (const auto& p = probes[P_CallPropN]; p && p->bytes.size() >= 10) {
         registerOp(p->bytes[p->bytes.size() - 6],
                    SemanticOpcode::CallProperty,
                    {OperandKind::Reg, OperandKind::RegList, OperandKind::RegCount, OperandKind::Idx});
     }
-    if (const auto p = probe("function(C,a){ return new C(a); }", false); p && p->bytes.size() >= 6) {
+    if (const auto& p = probes[P_Construct]; p && p->bytes.size() >= 6) {
         registerOp(p->bytes[p->bytes.size() - 6],
                    SemanticOpcode::Construct,
                    {OperandKind::Reg, OperandKind::RegList, OperandKind::RegCount, OperandKind::Idx});
     }
-    if (const auto p = probe("function(f,a){ return f(...a); }", false); p && p->bytes.size() >= 6) {
+    if (const auto& p = probes[P_CallSpread]; p && p->bytes.size() >= 6) {
         registerOp(p->bytes[p->bytes.size() - 6],
                    SemanticOpcode::CallWithSpread,
                    {OperandKind::Reg, OperandKind::RegList, OperandKind::RegCount, OperandKind::Idx});
     }
 
-    auto probeBinOp = [&](std::string_view expr, SemanticOpcode sem) {
-        if (const auto p = probe(expr, false); p && p->bytes.back() == opReturn) {
+    auto regBinOp = [&](const ProbeIdx idx, SemanticOpcode sem) {
+        if (const auto& p = probes[idx]; p && p->bytes.back() == opReturn) {
             if (p->bytes.size() == 6) {
                 registerOp(p->bytes[2], sem, {OperandKind::Reg, OperandKind::Idx});
             } else if (p->bytes.size() == 7) {
@@ -1284,171 +1394,134 @@ auto IgnitionTable::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context>
             }
         }
     };
-    probeBinOp("function(a,b){ return a + b; }", SemanticOpcode::Add);
-    probeBinOp("function(a,b){ return a - b; }", SemanticOpcode::Sub);
-    probeBinOp("function(a,b){ return a * b; }", SemanticOpcode::Mul);
-    probeBinOp("function(a,b){ return a / b; }", SemanticOpcode::Div);
-    probeBinOp("function(a,b){ return a % b; }", SemanticOpcode::Mod);
-    probeBinOp("function(a,b){ return a ** b; }", SemanticOpcode::Exp);
-    probeBinOp("function(a,b){ return a | b; }", SemanticOpcode::BitwiseOr);
-    probeBinOp("function(a,b){ return a ^ b; }", SemanticOpcode::BitwiseXor);
-    probeBinOp("function(a,b){ return a & b; }", SemanticOpcode::BitwiseAnd);
-    probeBinOp("function(a,b){ return a << b; }", SemanticOpcode::ShiftLeft);
-    probeBinOp("function(a,b){ return a >> b; }", SemanticOpcode::ShiftRight);
-    probeBinOp("function(a,b){ return a >>> b; }", SemanticOpcode::ShiftRightLogical);
-    probeBinOp("function(a,b){ return a == b; }", SemanticOpcode::TestEqual);
-    probeBinOp("function(a,b){ return a === b; }", SemanticOpcode::TestEqualStrict);
-    probeBinOp("function(a,b){ return a < b; }", SemanticOpcode::TestLessThan);
-    probeBinOp("function(a,b){ return a > b; }", SemanticOpcode::TestGreaterThan);
-    probeBinOp("function(a,b){ return a <= b; }", SemanticOpcode::TestLessThanOrEqual);
-    probeBinOp("function(a,b){ return a >= b; }", SemanticOpcode::TestGreaterThanOrEqual);
-    probeBinOp("function(a,b){ return a instanceof b; }", SemanticOpcode::TestInstanceOf);
-    probeBinOp("function(a,b){ return a in b; }", SemanticOpcode::TestIn);
+    regBinOp(P_Add, SemanticOpcode::Add);
+    regBinOp(P_Sub, SemanticOpcode::Sub);
+    regBinOp(P_Mul, SemanticOpcode::Mul);
+    regBinOp(P_Div, SemanticOpcode::Div);
+    regBinOp(P_Mod, SemanticOpcode::Mod);
+    regBinOp(P_Exp, SemanticOpcode::Exp);
+    regBinOp(P_BitOr, SemanticOpcode::BitwiseOr);
+    regBinOp(P_BitXor, SemanticOpcode::BitwiseXor);
+    regBinOp(P_BitAnd, SemanticOpcode::BitwiseAnd);
+    regBinOp(P_Shl, SemanticOpcode::ShiftLeft);
+    regBinOp(P_Sar, SemanticOpcode::ShiftRight);
+    regBinOp(P_Shr, SemanticOpcode::ShiftRightLogical);
+    regBinOp(P_Eq, SemanticOpcode::TestEqual);
+    regBinOp(P_EqStrict, SemanticOpcode::TestEqualStrict);
+    regBinOp(P_Lt, SemanticOpcode::TestLessThan);
+    regBinOp(P_Gt, SemanticOpcode::TestGreaterThan);
+    regBinOp(P_Le, SemanticOpcode::TestLessThanOrEqual);
+    regBinOp(P_Ge, SemanticOpcode::TestGreaterThanOrEqual);
+    regBinOp(P_InstanceOf, SemanticOpcode::TestInstanceOf);
+    regBinOp(P_In, SemanticOpcode::TestIn);
 
-    auto probeSmiOp = [&](std::string_view expr, SemanticOpcode sem) {
-        if (const auto p = probe(expr, false);
-            p && p->bytes.size() == 6 && p->bytes[3] == 3 && p->bytes[5] == opReturn) {
+    auto regSmiOp = [&](const ProbeIdx idx, SemanticOpcode sem) {
+        if (const auto& p = probes[idx]; p && p->bytes.size() == 6 && p->bytes[3] == 3 && p->bytes[5] == opReturn) {
             registerOp(p->bytes[2], sem, {OperandKind::Imm, OperandKind::Idx});
         }
     };
-    probeSmiOp("function(a){ return a + 3; }", SemanticOpcode::AddSmi);
-    probeSmiOp("function(a){ return a - 3; }", SemanticOpcode::SubSmi);
-    probeSmiOp("function(a){ return a * 3; }", SemanticOpcode::MulSmi);
-    probeSmiOp("function(a){ return a / 3; }", SemanticOpcode::DivSmi);
-    probeSmiOp("function(a){ return a % 3; }", SemanticOpcode::ModSmi);
-    probeSmiOp("function(a){ return a | 3; }", SemanticOpcode::BitwiseOrSmi);
-    probeSmiOp("function(a){ return a ^ 3; }", SemanticOpcode::BitwiseXorSmi);
-    probeSmiOp("function(a){ return a & 3; }", SemanticOpcode::BitwiseAndSmi);
-    probeSmiOp("function(a){ return a << 3; }", SemanticOpcode::ShiftLeftSmi);
-    probeSmiOp("function(a){ return a >> 3; }", SemanticOpcode::ShiftRightSmi);
-    probeSmiOp("function(a){ return a >>> 3; }", SemanticOpcode::ShiftRightLogicalSmi);
+    regSmiOp(P_AddSmi, SemanticOpcode::AddSmi);
+    regSmiOp(P_SubSmi, SemanticOpcode::SubSmi);
+    regSmiOp(P_MulSmi, SemanticOpcode::MulSmi);
+    regSmiOp(P_DivSmi, SemanticOpcode::DivSmi);
+    regSmiOp(P_ModSmi, SemanticOpcode::ModSmi);
+    regSmiOp(P_BitOrSmi, SemanticOpcode::BitwiseOrSmi);
+    regSmiOp(P_BitXorSmi, SemanticOpcode::BitwiseXorSmi);
+    regSmiOp(P_BitAndSmi, SemanticOpcode::BitwiseAndSmi);
+    regSmiOp(P_ShlSmi, SemanticOpcode::ShiftLeftSmi);
+    regSmiOp(P_SarSmi, SemanticOpcode::ShiftRightSmi);
+    regSmiOp(P_ShrSmi, SemanticOpcode::ShiftRightLogicalSmi);
 
-    if (const auto p = probe("function(a){ return -a; }", false); p && p->bytes.size() == 5) {
+    if (const auto& p = probes[P_Negate]; p && p->bytes.size() == 5) {
         registerOp(p->bytes[2], SemanticOpcode::Negate, {OperandKind::Idx});
     }
-    if (const auto p = probe("function(a){ return ~a; }", false); p && p->bytes.size() == 5) {
+    if (const auto& p = probes[P_BitNot]; p && p->bytes.size() == 5) {
         registerOp(p->bytes[2], SemanticOpcode::BitwiseNot, {OperandKind::Idx});
     }
-    if (const auto p = probe("function(a){ return !a; }", false); p && p->bytes.size() == 4) {
+    if (const auto& p = probes[P_Not]; p && p->bytes.size() == 4) {
         registerOp(p->bytes[2], SemanticOpcode::ToBooleanLogicalNot, {});
     }
-    if (const auto p = probe("function(a){ return a === null; }", false); p && p->bytes.size() == 4) {
+    if (const auto& p = probes[P_TestNull]; p && p->bytes.size() == 4) {
         registerOp(p->bytes[2], SemanticOpcode::TestNull, {});
     }
-    if (const auto p = probe("function(a){ return a === undefined; }", false); p && p->bytes.size() == 4) {
+    if (const auto& p = probes[P_TestUndef]; p && p->bytes.size() == 4) {
         registerOp(p->bytes[2], SemanticOpcode::TestUndefined, {});
     }
-    if (const auto p = probe("function(a){ throw a; }", false); p && p->bytes.size() >= 3) {
+    if (const auto& p = probes[P_Throw]; p && p->bytes.size() >= 3) {
         registerOp(p->bytes[2], SemanticOpcode::Throw, {});
     }
 
-    if (const auto p = probe("function(a){ if (a) return 1; return 2; }"); p && p->bytes.size() == 10) {
+    if (const auto& p = probes[P_JmpToBoolF]; p && p->bytes.size() == 10) {
         registerOp(p->bytes[2], SemanticOpcode::JumpIfToBooleanFalse, {OperandKind::UImm});
     }
-    if (const auto p = probe("function(a){ if (!a) return 1; return 2; }"); p && p->bytes.size() == 10) {
+    if (const auto& p = probes[P_JmpToBoolT]; p && p->bytes.size() == 10) {
         registerOp(p->bytes[2], SemanticOpcode::JumpIfToBooleanTrue, {OperandKind::UImm});
     }
-    if (const auto p = probe("function(a,b){ if (a === b) return 1; return 2; }"); p && p->bytes.size() >= 11) {
-
+    if (const auto& p = probes[P_JmpF]; p && p->bytes.size() >= 11) {
         const auto pos = p->bytes.size() - 8;
         if (p->bytes[pos + 1] == 4 || p->bytes[pos + 1] == 5) {
             registerOp(p->bytes[pos], SemanticOpcode::JumpIfFalse, {OperandKind::UImm});
         }
     }
-    if (const auto p = probe("function(a,b){ if (!(a === b)) return 1; return 2; }"); p && p->bytes.size() >= 11) {
+    if (const auto& p = probes[P_JmpT]; p && p->bytes.size() >= 11) {
         const auto pos = p->bytes.size() - 8;
         if (p->bytes[pos + 1] == 4 || p->bytes[pos + 1] == 5) {
             registerOp(p->bytes[pos], SemanticOpcode::JumpIfTrue, {OperandKind::UImm});
         }
     }
-    if (const auto p = probe("function(a){ if (a === null) return 1; return 2; }"); p && p->bytes.size() == 10) {
+    if (const auto& p = probes[P_JmpNotNull]; p && p->bytes.size() == 10) {
         registerOp(p->bytes[2], SemanticOpcode::JumpIfNotNull, {OperandKind::UImm});
     }
-    if (const auto p = probe("function(a){ if (a !== null) return 1; return 2; }"); p && p->bytes.size() == 10) {
+    if (const auto& p = probes[P_JmpNull]; p && p->bytes.size() == 10) {
         registerOp(p->bytes[2], SemanticOpcode::JumpIfNull, {OperandKind::UImm});
     }
-    if (const auto p = probe("function(a){ if (a === undefined) return 1; return 2; }"); p && p->bytes.size() == 10) {
+    if (const auto& p = probes[P_JmpNotUndef]; p && p->bytes.size() == 10) {
         registerOp(p->bytes[2], SemanticOpcode::JumpIfNotUndefined, {OperandKind::UImm});
     }
-    if (const auto p = probe("function(a){ if (a !== undefined) return 1; return 2; }"); p && p->bytes.size() == 10) {
+    if (const auto& p = probes[P_JmpUndef]; p && p->bytes.size() == 10) {
         registerOp(p->bytes[2], SemanticOpcode::JumpIfUndefined, {OperandKind::UImm});
     }
-
-    if (const auto p = probe("function(a){ let r = 0; if (a) { r = 1; } else { r = 2; } return r; }", true);
-        p && p->bytes.size() >= 10) {
+    if (const auto& p = probes[P_Jump]; p && p->bytes.size() >= 10) {
         const auto&        b      = p->bytes;
         const std::size_t  n      = b.size();
         const std::uint8_t ldaSmi = *tbl.opcodeByte(SemanticOpcode::LdaSmi);
-        const std::uint8_t ldar   = *tbl.opcodeByte(SemanticOpcode::Ldar);
-
         if (const auto star0 = tbl.opcodeByte(SemanticOpcode::Star0);
-            star0 && b[n - 1] == opReturn && b[n - 3] == ldar && b[n - 4] == *star0 && b[n - 5] == 2 &&
+            star0 && b[n - 1] == opReturn && b[n - 3] == opLdar && b[n - 4] == *star0 && b[n - 5] == 2 &&
             b[n - 6] == ldaSmi && b[n - 7] == 5) {
             registerOp(b[n - 8], SemanticOpcode::Jump, {OperandKind::UImm});
         }
     }
-
-    if (const auto p = probe("function(a){ while (a) { a = a - 1; } return a; }"); p && p->bytes.size() >= 14) {
-
+    if (const auto& p = probes[P_JumpLoop]; p && p->bytes.size() >= 14) {
         const auto jlPos = p->bytes.size() - 7;
         if (p->bytes[jlPos + 1] > 4 && p->bytes[jlPos + 1] <= jlPos) {
             registerOp(
                     p->bytes[jlPos], SemanticOpcode::JumpLoop, {OperandKind::UImm, OperandKind::Imm, OperandKind::Idx});
         }
     }
-
-    if (const auto p = probe("function(a){ switch(a){ case 0: return 1; case 1: return 2; case 2: return 3; } }");
-        p && p->bytes.size() >= 8) {
-
-        if (p->bytes[4] == 3 && p->bytes[5] == 0) {
-            registerOp(p->bytes[2],
-                       SemanticOpcode::SwitchOnSmiNoFeedback,
-                       {OperandKind::Idx, OperandKind::UImm, OperandKind::Imm});
-        }
+    if (const auto& p = probes[P_Switch]; p && p->bytes.size() >= 8 && p->bytes[4] == 3 && p->bytes[5] == 0) {
+        registerOp(p->bytes[2],
+                   SemanticOpcode::SwitchOnSmiNoFeedback,
+                   {OperandKind::Idx, OperandKind::UImm, OperandKind::Imm});
     }
-
-    if (const auto p = probe("function(){ debugger; }", false); p && p->bytes.size() == 3 && p->bytes[2] == opReturn) {
+    if (const auto& p = probes[P_Debugger]; p && p->bytes.size() == 3 && p->bytes[2] == opReturn) {
         registerOp(p->bytes[0], SemanticOpcode::Debugger, {});
     }
-
-    if (const auto p = probe("function(f,a,b,c){ return f(a,b,c); }", false); p && p->bytes.size() >= 12) {
-        const std::int8_t regA0 = static_cast<std::int8_t>(tbl.paramRegister(1));
-        const std::int8_t regA1 = static_cast<std::int8_t>(tbl.paramRegister(2));
-        const std::int8_t regA2 = static_cast<std::int8_t>(tbl.paramRegister(3));
-        for (std::size_t i = 0; i + 8 < p->bytes.size(); ++i) {
-            if (static_cast<std::int8_t>(p->bytes[i + 1]) == regA0 && p->bytes[i + 3] == p->bytes[i] &&
-                static_cast<std::int8_t>(p->bytes[i + 4]) == regA1 && p->bytes[i + 6] == p->bytes[i] &&
-                static_cast<std::int8_t>(p->bytes[i + 7]) == regA2) {
-                registerOp(p->bytes[i], SemanticOpcode::Mov, {OperandKind::Reg, OperandKind::RegOut});
-                break;
-            }
-        }
+    if (const auto& p = probes[P_Inc]; p && p->bytes.size() == 7 && p->bytes[0] == opLdar) {
+        registerOp(p->bytes[2], SemanticOpcode::Inc, {OperandKind::Idx});
     }
-
-    if (const auto p = probe("function(a){ a++; return a; }", false); p && p->bytes.size() >= 7) {
-
-        if (p->bytes[0] == *tbl.opcodeByte(SemanticOpcode::Ldar) && p->bytes.size() == 7) {
-            registerOp(p->bytes[2], SemanticOpcode::Inc, {OperandKind::Idx});
-        }
+    if (const auto& p = probes[P_Dec]; p && p->bytes.size() == 7 && p->bytes[0] == opLdar) {
+        registerOp(p->bytes[2], SemanticOpcode::Dec, {OperandKind::Idx});
     }
-    if (const auto p = probe("function(a){ a--; return a; }", false); p && p->bytes.size() == 7) {
-        if (p->bytes[0] == *tbl.opcodeByte(SemanticOpcode::Ldar)) {
-            registerOp(p->bytes[2], SemanticOpcode::Dec, {OperandKind::Idx});
-        }
-    }
-
-    if (const auto pInner = probe("(function(){ let x = 1; return function(){ return x; }; })()");
-        pInner && pInner->bytes.size() == 3 && pInner->bytes[2] == opReturn) {
+    if (const auto& pInner = probes[P_CtxRead]; pInner && pInner->bytes.size() == 3 && pInner->bytes[2] == opReturn) {
         registerOp(pInner->bytes[0], SemanticOpcode::LdaCurrentContextSlot, {OperandKind::Idx});
     }
-    if (const auto pInnerConst = probe("(function(){ const x = 1; return function(){ return x; }; })()");
+    if (const auto& pInnerConst = probes[P_CtxReadConst];
         pInnerConst && pInnerConst->bytes.size() == 3 && pInnerConst->bytes[2] == opReturn &&
         pInnerConst->bytes[0] != tbl.opcodeByte(SemanticOpcode::LdaCurrentContextSlot).value_or(0xFF)) {
         registerOp(pInnerConst->bytes[0], SemanticOpcode::LdaImmutableCurrentContextSlot, {OperandKind::Idx});
     }
-    if (const auto pInnerSet = probe("(function(){ let x = 1; return function(v){ x = v; return x; }; })()", false);
-        pInnerSet && pInnerSet->bytes.size() == 5 && pInnerSet->bytes[4] == opReturn &&
-        pInnerSet->bytes[0] == *tbl.opcodeByte(SemanticOpcode::Ldar)) {
+    if (const auto& pInnerSet = probes[P_CtxWrite];
+        pInnerSet && pInnerSet->bytes.size() == 5 && pInnerSet->bytes[4] == opReturn && pInnerSet->bytes[0] == opLdar) {
         registerOp(pInnerSet->bytes[2], SemanticOpcode::StaCurrentContextSlot, {OperandKind::Idx});
     }
 
@@ -1463,7 +1536,7 @@ auto IgnitionTable::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context>
             reflectApplyVal->IsFunction() &&
             global->Get(context, v8::String::NewFromUtf8Literal(isolate, "Array")).ToLocal(&arrayVal) &&
             arrayVal->IsFunction()) {
-            if (const auto p = probe("function(f, a){ return f(...a, 0); }", false); p && p->bytes.size() >= 5) {
+            if (const auto& p = probes[P_CallJSRuntime]; p && p->bytes.size() >= 5) {
                 const auto&  b       = p->bytes;
                 const auto   n       = b.size();
                 std::uint8_t candOp  = 0;
@@ -1480,26 +1553,19 @@ auto IgnitionTable::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context>
                 const Addr         arrayFnAddr      = V8AbiLayout::unwrapLocal(arrayVal);
                 const Addr         nativeCtx        = abi.readJsFunctionContext(p->fnAddr);
                 const auto         tagged           = static_cast<std::int32_t>(abi.taggedSize);
+                const std::int32_t baseOff          = 2 * tagged;
                 const std::int32_t rawLen =
                         V8AbiLayout::isHeapObject(nativeCtx) ? abi.readFixedArrayLength(nativeCtx) : 0;
-                if (candIdx > 0 && rawLen > candIdx && rawLen <= 4096) {
-                    std::int32_t verifiedBaseOff = -1;
-                    for (const std::int32_t baseOff: {2 * tagged, tagged, 0}) {
-                        if (abi.readTaggedMain(nativeCtx, baseOff + candIdx * tagged) == reflectApplyAddr) {
-                            verifiedBaseOff = baseOff;
+                if (candIdx > 0 && rawLen > candIdx && rawLen <= 4096 &&
+                    abi.readTaggedMain(nativeCtx, baseOff + candIdx * tagged) == reflectApplyAddr) {
+                    registerOp(candOp,
+                               SemanticOpcode::CallJSRuntime,
+                               {OperandKind::NativeContextIndex, OperandKind::RegList, OperandKind::RegCount});
+                    tbl.mReflectApplyContextIndex = candIdx;
+                    for (std::int32_t idx = 0; idx < rawLen; ++idx) {
+                        if (abi.readTaggedMain(nativeCtx, baseOff + idx * tagged) == arrayFnAddr) {
+                            tbl.mArrayFunctionContextIndex = idx;
                             break;
-                        }
-                    }
-                    if (verifiedBaseOff >= 0) {
-                        registerOp(candOp,
-                                   SemanticOpcode::CallJSRuntime,
-                                   {OperandKind::NativeContextIndex, OperandKind::RegList, OperandKind::RegCount});
-                        tbl.mReflectApplyContextIndex = candIdx;
-                        for (std::int32_t idx = 0; idx < rawLen; ++idx) {
-                            if (abi.readTaggedMain(nativeCtx, verifiedBaseOff + idx * tagged) == arrayFnAddr) {
-                                tbl.mArrayFunctionContextIndex = idx;
-                                break;
-                            }
                         }
                     }
                 }
@@ -1507,7 +1573,7 @@ auto IgnitionTable::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context>
         }
     }
 
-    if (const auto p = probe("async function(x){ return await x; }", false); p && p->bytes.size() >= 6) {
+    if (const auto& p = probes[P_Async]; p && p->bytes.size() >= 6) {
         registerOp(p->bytes[0], SemanticOpcode::AsyncFunctionEnter, {OperandKind::Reg, OperandKind::Reg});
     }
 
@@ -1527,6 +1593,9 @@ auto IgnitionTable::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context>
         }
     };
     for (const auto sem: {
+                 SemanticOpcode::CallProperty2,
+                 SemanticOpcode::GetNamedProperty,
+                 SemanticOpcode::SetNamedProperty,
                  SemanticOpcode::Return,
                  SemanticOpcode::LdaUndefined,
                  SemanticOpcode::LdaZero,
@@ -1553,8 +1622,6 @@ auto IgnitionTable::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context>
                  SemanticOpcode::Star14,
                  SemanticOpcode::Star15,
                  SemanticOpcode::Star,
-                 SemanticOpcode::GetNamedProperty,
-                 SemanticOpcode::SetNamedProperty,
                  SemanticOpcode::GetKeyedProperty,
                  SemanticOpcode::SetKeyedProperty,
                  SemanticOpcode::LdaGlobal,
@@ -1598,10 +1665,12 @@ auto IgnitionTable::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context>
                 operandKinds[idx++] = OperandKind::Flag8;
             } else if (fixedBytes == 2 && idx < 5) {
                 operandKinds[idx++] = OperandKind::Flag16;
+            } else if (fixedBytes == 3 && idx + 1 < 5) {
+                operandKinds[idx++] = OperandKind::Flag16;
+                operandKinds[idx++] = OperandKind::Flag8;
             }
             operandCount = idx;
         } else {
-
             sizeByScale[0] = s1;
             sizeByScale[1] = s2;
             sizeByScale[2] = s4;
@@ -1629,7 +1698,7 @@ auto IgnitionTable::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context>
                 if (!singleMatch) {
                     continue;
                 }
-                for (std::size_t stride = static_cast<std::size_t>(maxKnownOp) + 1; stride <= 255; ++stride) {
+                for (std::size_t stride = static_cast<std::size_t>(maxKnownOp) + 1; stride <= 256; ++stride) {
                     if (off + 3 * stride > size) {
                         break;
                     }
@@ -1667,40 +1736,199 @@ auto IgnitionTable::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context>
             if (tbl.mHasCompleteSizeTable) {
                 break;
             }
+        }
+    }
 
-            for (std::size_t off = 0; off + 3 * (static_cast<std::size_t>(maxKnownOp) + 1) <= size; ++off) {
-                if (const std::size_t base0 = off + static_cast<std::size_t>(first.op) * 3;
-                    data[base0] != first.s1 || data[base0 + 1] != first.s2 || data[base0 + 2] != first.s4) {
-                    continue;
-                }
-                bool allMatch = true;
-                for (std::size_t ci = 1; ci < constraints.size(); ++ci) {
-                    const std::size_t p = off + static_cast<std::size_t>(constraints[ci].op) * 3;
-                    if (data[p] != constraints[ci].s1 || data[p + 1] != constraints[ci].s2 ||
-                        data[p + 2] != constraints[ci].s4) {
-                        allMatch = false;
+    if (tbl.mHasCompleteSizeTable) {
+        std::string pad;
+        pad.reserve(60 * 10);
+        for (int k = 0; k < 60; ++k) {
+            pad += "p=(p+1)|0;";
+        }
+        std::string commaPad;
+        commaPad.reserve(60 * 10);
+        for (int k = 0; k < 60; ++k) {
+            if (k > 0) {
+                commaPad += ',';
+            }
+            commaPad += "p=(p+1)|0";
+        }
+
+        const std::string sJmpConst = "function(a){ let p=0; if (a) { p=1; } else { " + pad + " } return p; }";
+        const std::string sJmpTBF   = "function(a){ let p=0; if (a) { " + pad + " } return p; }";
+        const std::string sJmpTBT   = "function(a){ let p=0; if (!a) { " + pad + " } return p; }";
+        const std::string sJmpF     = "function(a,b){ let p=0; if (a === b) { " + pad + " } return p; }";
+        const std::string sJmpT     = "function(a,b){ let p=0; if (!(a === b)) { " + pad + " } return p; }";
+        const std::string sJmpNN    = "function(a){ let p=0; if (a === null) { " + pad + " } return p; }";
+        const std::string sJmpN     = "function(a){ let p=0; if (a !== null) { " + pad + " } return p; }";
+        const std::string sJmpNU    = "function(a){ let p=0; if (a === undefined) { " + pad + " } return p; }";
+        const std::string sJmpU     = "function(a){ let p=0; if (a !== undefined) { " + pad + " } return p; }";
+        const std::string sJmpUON   = "function(a){ let p=0; return a?.[" + commaPad + "]; }";
+
+        enum ExtProbeIdx : std::size_t {
+            E_ReThrow,
+            E_JmpUONShort,
+            E_JmpJSRecv,
+            E_GenSwitch,
+            E_JmpConst,
+            E_JmpTBFConst,
+            E_JmpTBTConst,
+            E_JmpFConst,
+            E_JmpTConst,
+            E_JmpNNConst,
+            E_JmpNConst,
+            E_JmpNUConst,
+            E_JmpUConst,
+            E_JmpUONConst,
+            E_Count,
+        };
+        const std::array<std::string_view, E_Count> extExprs = {{
+                "function(a,b){ try { a(); } finally { b(); } }",
+                "function(a){ return a?.foo; }",
+                "(() => { class B {} return class D extends B { constructor(x) { super(); return x; } }; })()",
+                "function*(a){ yield a; yield 1; }",
+                sJmpConst,
+                sJmpTBF,
+                sJmpTBT,
+                sJmpF,
+                sJmpT,
+                sJmpNN,
+                sJmpN,
+                sJmpNU,
+                sJmpU,
+                sJmpUON,
+        }};
+        const auto extProbes = CompileBatchProbes(isolate, context, abi, extExprs, true);
+
+        if (const auto& p = extProbes[E_ReThrow]; p) {
+            if (auto dec = tbl.decodeAll(p->bytes.data(), static_cast<std::uint32_t>(p->bytes.size()))) {
+                const auto opThrow = tbl.opcodeByte(SemanticOpcode::Throw).value_or(0xFF);
+                for (std::size_t i = dec->size(); i-- > 1;) {
+                    const auto& insn = (*dec)[i];
+                    if (insn.semantic == SemanticOpcode::Unknown && insn.rawOpcode != opThrow &&
+                        tbl.mByRaw[insn.rawOpcode].sizeByScale[0] == 1 &&
+                        (*dec)[i - 1].semantic == SemanticOpcode::Ldar) {
+                        registerOp(insn.rawOpcode, SemanticOpcode::ReThrow, {});
                         break;
                     }
                 }
-                if (!allMatch) {
-                    continue;
-                }
-                std::size_t count = static_cast<std::size_t>(maxKnownOp) + 1;
-                while (count < 255 && off + (count + 1) * 3 <= size &&
-                       IsValidIgnitionSizeTriplet(
-                               data[off + count * 3], data[off + count * 3 + 1], data[off + count * 3 + 2])) {
-                    ++count;
-                }
-                for (std::size_t op = 0; op < count; ++op) {
-                    applyDiscoveredSize(op, data[off + op * 3], data[off + op * 3 + 1], data[off + op * 3 + 2]);
-                }
-                tbl.mHasCompleteSizeTable = true;
-                break;
-            }
-            if (tbl.mHasCompleteSizeTable) {
-                break;
             }
         }
+
+        if (const auto& p = extProbes[E_JmpUONShort]; p) {
+            if (auto dec = tbl.decodeAll(p->bytes.data(), static_cast<std::uint32_t>(p->bytes.size()))) {
+                for (std::size_t i = 1; i < dec->size(); ++i) {
+                    const auto& insn = (*dec)[i];
+                    if (insn.semantic == SemanticOpcode::Unknown && insn.operandCount == 1 &&
+                        tbl.mByRaw[insn.rawOpcode].sizeByScale[0] == 2 &&
+                        (*dec)[i - 1].semantic == SemanticOpcode::Ldar) {
+                        const auto targetOff = insn.offset + static_cast<std::uint32_t>(insn.operands[0]);
+                        for (const auto& t: *dec) {
+                            if (t.offset == targetOff && t.semantic == SemanticOpcode::LdaUndefined) {
+                                registerOp(insn.rawOpcode, SemanticOpcode::JumpIfUndefinedOrNull, {OperandKind::UImm});
+                                break;
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (const auto& p = extProbes[E_JmpJSRecv]; p) {
+            if (auto dec = tbl.decodeAll(p->bytes.data(), static_cast<std::uint32_t>(p->bytes.size()))) {
+                for (std::size_t i = 1; i < dec->size(); ++i) {
+                    if (const auto& insn = (*dec)[i]; insn.semantic == SemanticOpcode::Unknown &&
+                                                      insn.operandCount == 1 &&
+                                                      tbl.mByRaw[insn.rawOpcode].sizeByScale[0] == 2 &&
+                                                      (*dec)[i - 1].semantic == SemanticOpcode::Ldar) {
+                        const auto targetOff = insn.offset + static_cast<std::uint32_t>(insn.operands[0]);
+                        for (const auto& t: *dec) {
+                            if (t.offset == targetOff && t.semantic == SemanticOpcode::Return) {
+                                registerOp(insn.rawOpcode, SemanticOpcode::JumpIfJSReceiver, {OperandKind::UImm});
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (const auto& p = extProbes[E_GenSwitch]; p) {
+            if (auto dec = tbl.decodeAll(p->bytes.data(), static_cast<std::uint32_t>(p->bytes.size()))) {
+                for (const auto& insn: *dec) {
+                    if (insn.semantic == SemanticOpcode::Unknown && insn.operandCount == 3 &&
+                        tbl.mByRaw[insn.rawOpcode].sizeByScale[0] == 4 &&
+                        tbl.mByRaw[insn.rawOpcode].sizeByScale[1] == 7) {
+                        const auto cpIdx = static_cast<std::size_t>(insn.operands[0]);
+                        const auto tSize = static_cast<std::size_t>(insn.operands[1]);
+                        if (tSize >= 2 && tSize <= 8 && cpIdx + tSize <= p->cpSmis.size()) {
+                            bool allJumpOffsets = true;
+                            for (std::size_t k = 0; k < tSize; ++k) {
+                                const std::int64_t delta = p->cpSmis[cpIdx + k];
+                                if (delta <= 0 || insn.offset + static_cast<std::uint32_t>(delta) >= p->bytes.size()) {
+                                    allJumpOffsets = false;
+                                    break;
+                                }
+                            }
+                            if (allJumpOffsets) {
+                                registerOp(insn.rawOpcode,
+                                           SemanticOpcode::SwitchOnGeneratorState,
+                                           {OperandKind::Idx, OperandKind::UImm, OperandKind::Reg});
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        auto calibrateJumpConst = [&](const ExtProbeIdx idx, const SemanticOpcode sem, const SemanticOpcode prevSem) {
+            const auto& p = extProbes[idx];
+            if (!p) {
+                return;
+            }
+            auto dec = tbl.decodeAll(p->bytes.data(), static_cast<std::uint32_t>(p->bytes.size()));
+            if (!dec) {
+                return;
+            }
+            for (std::size_t i = 1; i < dec->size(); ++i) {
+                const auto& insn = (*dec)[i];
+                if (insn.semantic != SemanticOpcode::Unknown || insn.operandCount != 1 ||
+                    tbl.mByRaw[insn.rawOpcode].sizeByScale[0] != 2) {
+                    continue;
+                }
+                if (prevSem != SemanticOpcode::Unknown && (*dec)[i - 1].semantic != prevSem) {
+                    continue;
+                }
+                const auto cpIdx = static_cast<std::size_t>(insn.operands[0]);
+                if (cpIdx >= p->cpSmis.size()) {
+                    continue;
+                }
+                const std::int64_t delta = p->cpSmis[cpIdx];
+                if (delta <= 127 || insn.offset + static_cast<std::uint32_t>(delta) >= p->bytes.size()) {
+                    continue;
+                }
+                const auto targetOff = insn.offset + static_cast<std::uint32_t>(delta);
+                for (const auto& t: *dec) {
+                    if (t.offset == targetOff) {
+                        registerOp(insn.rawOpcode, sem, {OperandKind::Idx});
+                        return;
+                    }
+                }
+            }
+        };
+
+        calibrateJumpConst(E_JmpConst, SemanticOpcode::JumpConstant, SemanticOpcode::Star0);
+        calibrateJumpConst(E_JmpTBFConst, SemanticOpcode::JumpIfToBooleanFalseConstant, SemanticOpcode::Ldar);
+        calibrateJumpConst(E_JmpTBTConst, SemanticOpcode::JumpIfToBooleanTrueConstant, SemanticOpcode::Ldar);
+        calibrateJumpConst(E_JmpFConst, SemanticOpcode::JumpIfFalseConstant, SemanticOpcode::TestEqualStrict);
+        calibrateJumpConst(E_JmpTConst, SemanticOpcode::JumpIfTrueConstant, SemanticOpcode::TestEqualStrict);
+        calibrateJumpConst(E_JmpNNConst, SemanticOpcode::JumpIfNotNullConstant, SemanticOpcode::Ldar);
+        calibrateJumpConst(E_JmpNConst, SemanticOpcode::JumpIfNullConstant, SemanticOpcode::Ldar);
+        calibrateJumpConst(E_JmpNUConst, SemanticOpcode::JumpIfNotUndefinedConstant, SemanticOpcode::Ldar);
+        calibrateJumpConst(E_JmpUConst, SemanticOpcode::JumpIfUndefinedConstant, SemanticOpcode::Ldar);
+        calibrateJumpConst(E_JmpUONConst, SemanticOpcode::JumpIfUndefinedOrNullConstant, SemanticOpcode::Ldar);
     }
 
     std::size_t semCount = 0;
@@ -1729,7 +1957,7 @@ function verifyTarget(a, b, c) {
     }
 }
 )JS";
-    const auto                 pVerify     = probe(kVerifyExpr, true);
+    const auto                 pVerify     = CompileProbeFunction(isolate, context, abi, kVerifyExpr);
     if (!pVerify) {
         return Unexpected(MakeIgnitionError("IgnitionTable: failed to compile verification probe"));
     }

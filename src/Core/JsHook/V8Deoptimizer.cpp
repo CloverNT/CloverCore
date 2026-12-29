@@ -17,18 +17,6 @@ namespace {
 
     using Addr = v8::internal::Address;
 
-    [[nodiscard]] auto ReadDispatchEntrypoint(const V8AbiLayout& abi, const std::uint32_t handle) noexcept
-            -> std::uintptr_t {
-        if (!abi.jsDispatchTableValid || abi.jsDispatchTableBase == 0 || abi.jsDispatchEntrypointOffset < 0 ||
-            handle == 0) {
-            return 0;
-        }
-        const auto index     = handle >> abi.jsDispatchHandleShift;
-        const auto entryAddr = abi.jsDispatchTableBase + static_cast<std::uintptr_t>(index) * abi.jsDispatchEntrySize;
-        return std::atomic_ref(*reinterpret_cast<std::uintptr_t*>(entryAddr + abi.jsDispatchEntrypointOffset))
-                .load(std::memory_order_acquire);
-    }
-
     [[nodiscard]] bool HasLiveFeedbackVector(const V8AbiLayout& abi, const Addr functionAddr) noexcept {
         if (abi.instanceTypeFeedbackVector == 0 || abi.feedbackCellValueOffset < 0) {
             return true;
@@ -59,17 +47,13 @@ namespace {
         return true;
     }
 
-    // Always returns false so QueryObjects never allocates result vectors across module boundaries.
     class DeoptimizationQueryPredicate final : public v8::QueryObjectPredicate {
     public:
         DeoptimizationQueryPredicate(v8::Isolate*                      isolate,
                                      const V8AbiLayout*                abi,
-                                     std::vector<v8::Local<v8::Value>> rootedTargetSfis,
+                                     const v8::LocalVector<v8::Value>& rootedTargetSfis,
                                      const bool                        resetJitCallers)
-            : mIsolate(isolate),
-              mAbi(abi),
-              mRootedTargetSfis(std::move(rootedTargetSfis)),
-              mResetJitCallers(resetJitCallers) {}
+            : mIsolate(isolate), mAbi(abi), mRootedTargetSfis(rootedTargetSfis), mResetJitCallers(resetJitCallers) {}
 
         bool Filter(const v8::Local<v8::Object> object) override {
             if (mIsolate == nullptr || mAbi == nullptr) {
@@ -99,7 +83,7 @@ namespace {
     private:
         v8::Isolate*                      mIsolate{nullptr};
         const V8AbiLayout*                mAbi{nullptr};
-        std::vector<v8::Local<v8::Value>> mRootedTargetSfis;
+        const v8::LocalVector<v8::Value>& mRootedTargetSfis;
         bool                              mResetJitCallers{false};
     };
 
@@ -152,6 +136,10 @@ void V8Deoptimizer::attach(v8::Isolate* isolate, const V8AbiLayout* abi) {
     mIsolate  = isolate;
     mAbi      = abi;
     mAttached = true;
+    {
+        const v8::HandleScope hs(isolate);
+        mDrainKey.Reset(isolate, v8::Private::New(isolate));
+    }
     isolate->AddGCPrologueCallback(&V8Deoptimizer::OnGcPrologue, this);
     isolate->AddGCEpilogueCallback(&V8Deoptimizer::OnGcEpilogue, this);
 }
@@ -169,6 +157,7 @@ void V8Deoptimizer::detach() noexcept {
     }
     mPinned.clear();
     mPinnedCount.store(0, std::memory_order_release);
+    mDrainKey.Reset();
     mAttached = false;
     mIsolate  = nullptr;
     mAbi      = nullptr;
@@ -198,7 +187,7 @@ void V8Deoptimizer::pinFunction(const Addr          sfi,
         }
     };
     for (auto& entry: mPinned) {
-        if (!entry.sfiStrong.IsEmpty() && V8AbiLayout::unwrapLocal(entry.sfiStrong.Get(mIsolate)) == sfi) {
+        if (V8AbiLayout::readGlobalRaw(entry.sfiStrong) == sfi) {
             updateEntry(entry);
             return;
         }
@@ -219,12 +208,8 @@ void V8Deoptimizer::unpinFunction(const Addr sfi) {
     if (mIsolate == nullptr) {
         return;
     }
-    const v8::HandleScope scope(mIsolate);
     std::erase_if(mPinned, [&](PinnedEntry& entry) {
-        if (entry.sfiStrong.IsEmpty()) {
-            return true;
-        }
-        if (V8AbiLayout::unwrapLocal(entry.sfiStrong.Get(mIsolate)) == sfi) {
+        if (entry.sfiStrong.IsEmpty() || V8AbiLayout::readGlobalRaw(entry.sfiStrong) == sfi) {
             entry.sfiStrong.Reset();
             entry.bytecodeStrong.Reset();
             entry.feedbackMetadataStrong.Reset();
@@ -250,17 +235,20 @@ bool V8Deoptimizer::restoreEntryIfStale(const PinnedEntry& entry) const noexcept
                                                                static_cast<std::uint32_t>(entry.indirectTrustedHandle))
                                                      : 0)
                                           : V8AbiLayout::readGlobalRaw(entry.bytecodeStrong);
+    if (!V8AbiLayout::isHeapObject(expectedBytecode) ||
+        mAbi->readInstanceTypeFast(expectedBytecode) != mAbi->instanceTypeBytecodeArray) {
+        return false;
+    }
     const Addr expectedFeedback = V8AbiLayout::readGlobalRaw(entry.feedbackMetadataStrong);
 
     bool restored = false;
-    if (const Addr currentBytecode = mAbi->readSfiBytecodeArray(sfi);
-        !V8AbiLayout::isHeapObject(expectedBytecode) || currentBytecode != expectedBytecode) {
+    if (mAbi->readSfiBytecodeArray(sfi) != expectedBytecode) {
         if (mAbi->sfiTrustedFunctionDataIsIndirect) {
             if (entry.indirectTrustedHandle != 0 && mAbi->readSfiTrustedDataRaw(sfi) != entry.indirectTrustedHandle) {
                 mAbi->writeSfiTrustedDataRaw(sfi, entry.indirectTrustedHandle);
                 restored = true;
             }
-        } else if (V8AbiLayout::isHeapObject(expectedBytecode)) {
+        } else {
             const std::uint64_t expectedRaw = mAbi->pointerCompression ? static_cast<std::uint32_t>(expectedBytecode)
                                                                        : static_cast<std::uint64_t>(expectedBytecode);
             if (mAbi->readSfiTrustedDataRaw(sfi) != expectedRaw) {
@@ -272,6 +260,7 @@ bool V8Deoptimizer::restoreEntryIfStale(const PinnedEntry& entry) const noexcept
     if (V8AbiLayout::isHeapObject(expectedFeedback) && mAbi->sfiOuterScopeOrFeedbackMetadataOffset >= 0 &&
         mAbi->readSfiFeedbackMetadata(sfi) != expectedFeedback) {
         mAbi->writeSfiFeedbackMetadata(sfi, expectedFeedback);
+        restored = true;
     }
     return restored;
 }
@@ -334,6 +323,14 @@ void V8Deoptimizer::resetSingleClosure(const Addr function, const bool clearFeed
     if (mAbi == nullptr || !mAbi->valid || !V8AbiLayout::isHeapObject(function)) {
         return;
     }
+    const Addr sfi = mAbi->readJsFunctionSfi(function);
+    if (!V8AbiLayout::isHeapObject(sfi) || mAbi->readSfiBytecodeArray(sfi) == 0) {
+        return;
+    }
+    if (mAbi->compileLazyEntrypoint != 0 &&
+        mAbi->readDispatchEntrypoint(mAbi->readJsFunctionDispatchHandle(function)) == mAbi->compileLazyEntrypoint) {
+        return;
+    }
     (void) mAbi->resetFunctionDispatchToInterpreter(function);
     if (const Addr feedbackCell = mAbi->readJsFunctionFeedbackCell(function); feedbackCell != 0) {
         if (clearFeedbackCell) {
@@ -351,11 +348,28 @@ void V8Deoptimizer::drainPendingBaselineInstall(v8::Isolate* isolate, const v8::
     const ScriptCapture::SuppressScope suppress;
     const v8::HandleScope              handleScope(isolate);
     const v8::Context::Scope           contextScope(context);
-    v8::Local<v8::Script>              drainScript;
-    if (v8::Script::Compile(context,
-                            v8::String::NewFromUtf8Literal(isolate, "(function(){ for (let i = 0; i < 1; ++i) {} })()"))
-                .ToLocal(&drainScript)) {
-        (void) drainScript->Run(context);
+    const v8::TryCatch                 tryCatch(isolate);
+
+    v8::Local<v8::Function> drainFn;
+    v8::Local<v8::Value>    cached;
+    if (!mDrainKey.IsEmpty() && context->Global()->GetPrivate(context, mDrainKey.Get(isolate)).ToLocal(&cached) &&
+        cached->IsFunction()) {
+        drainFn = cached.As<v8::Function>();
+    } else {
+        v8::Local<v8::Script> script;
+        v8::Local<v8::Value>  fnVal;
+        if (v8::Script::Compile(
+                    context, v8::String::NewFromUtf8Literal(isolate, "(function(){ for (let i = 0; i < 1; ++i) {} })"))
+                    .ToLocal(&script) &&
+            script->Run(context).ToLocal(&fnVal) && fnVal->IsFunction()) {
+            drainFn = fnVal.As<v8::Function>();
+            if (!mDrainKey.IsEmpty()) {
+                (void) context->Global()->SetPrivate(context, mDrainKey.Get(isolate), drainFn);
+            }
+        }
+    }
+    if (!drainFn.IsEmpty()) {
+        (void) drainFn->Call(context, v8::Undefined(isolate), 0, nullptr);
     }
 }
 
@@ -387,8 +401,8 @@ auto V8Deoptimizer::deoptimizeForFunctions(v8::Isolate*                 isolate,
 
     isolate->ClearCachesForTesting();
 
-    const v8::HandleScope             scope(isolate);
-    std::vector<v8::Local<v8::Value>> rootedTargets;
+    const v8::HandleScope      scope(isolate);
+    v8::LocalVector<v8::Value> rootedTargets(isolate);
     rootedTargets.reserve(targetSfis.size());
     for (const Addr sfi: targetSfis) {
         if (V8AbiLayout::isHeapObject(sfi)) {
@@ -404,27 +418,17 @@ auto V8Deoptimizer::deoptimizeForFunctions(v8::Isolate*                 isolate,
     DeoptimizationQueryPredicate        predicate{isolate, mAbi, rootedTargets, resetJitCallers};
     std::vector<v8::Global<v8::Object>> unusedOutput;
     profiler->QueryObjects(context, &predicate, &unusedOutput);
-    drainPendingBaselineInstall(isolate, context);
-
-    std::unordered_set<Addr> liveTargetSet;
-    liveTargetSet.reserve(rootedTargets.size());
-    for (const auto& rootedTarget: rootedTargets) {
-        if (const Addr addr = V8AbiLayout::unwrapLocal(rootedTarget); V8AbiLayout::isHeapObject(addr)) {
-            liveTargetSet.insert(addr);
-        }
-    }
 
     for (auto& globalObj: predicate.collectedTargetFunctions) {
-        const auto localObj = globalObj.Get(isolate);
+        const Addr functionAddr = V8AbiLayout::readGlobalRaw(globalObj);
         globalObj.Reset();
-        Addr functionAddr = 0;
-        Addr sfi          = 0;
-        if (!ExtractFunctionAndSfi(*mAbi, localObj, functionAddr, sfi) || !liveTargetSet.contains(sfi)) {
+        if (!V8AbiLayout::isHeapObject(functionAddr) ||
+            mAbi->readInstanceTypeFast(functionAddr) != mAbi->instanceTypeJsFunction) {
             continue;
         }
         ++stats.targetClosuresFound;
         const auto handle        = mAbi->readJsFunctionDispatchHandle(functionAddr);
-        const auto entrypoint    = ReadDispatchEntrypoint(*mAbi, handle);
+        const auto entrypoint    = mAbi->readDispatchEntrypoint(handle);
         const bool isCompileLazy = mAbi->compileLazyEntrypoint != 0 && entrypoint == mAbi->compileLazyEntrypoint;
         if (!isCompileLazy) {
             resetSingleClosure(functionAddr, clearTargetFeedbackCell);
@@ -433,14 +437,14 @@ auto V8Deoptimizer::deoptimizeForFunctions(v8::Isolate*                 isolate,
     }
 
     for (auto& globalObj: predicate.collectedJitCallers) {
-        const auto localObj = globalObj.Get(isolate);
+        const Addr functionAddr = V8AbiLayout::readGlobalRaw(globalObj);
         globalObj.Reset();
-        if (!resetJitCallers) {
+        if (!V8AbiLayout::isHeapObject(functionAddr) ||
+            mAbi->readInstanceTypeFast(functionAddr) != mAbi->instanceTypeJsFunction) {
             continue;
         }
-        Addr functionAddr = 0;
-        Addr sfi          = 0;
-        if (!ExtractFunctionAndSfi(*mAbi, localObj, functionAddr, sfi) || mAbi->readSfiBytecodeArray(sfi) == 0) {
+        const Addr sfi = mAbi->readJsFunctionSfi(functionAddr);
+        if (!V8AbiLayout::isHeapObject(sfi) || mAbi->readSfiBytecodeArray(sfi) == 0) {
             continue;
         }
         if (mAbi->isJsFunctionJitCompiled(functionAddr)) {
@@ -453,30 +457,20 @@ auto V8Deoptimizer::deoptimizeForFunctions(v8::Isolate*                 isolate,
 }
 
 auto V8Deoptimizer::discoverLiveScripts(v8::Isolate* isolate, const v8::Local<v8::Context> context) const
-        -> std::vector<Addr> {
-    std::vector<Addr> out;
+        -> std::vector<v8::Global<v8::Value>> {
     if (isolate == nullptr || context.IsEmpty() || mAbi == nullptr || !mAbi->valid) {
-        return out;
+        return {};
     }
     auto* profiler = isolate->GetHeapProfiler();
     if (profiler == nullptr) {
-        return out;
+        return {};
     }
 
     const v8::HandleScope               scope(isolate);
     ScriptDiscoveryPredicate            predicate{isolate, mAbi};
     std::vector<v8::Global<v8::Object>> unusedOutput;
     profiler->QueryObjects(context, &predicate, &unusedOutput);
-
-    out.reserve(predicate.collectedScripts.size());
-    for (auto& globalScript: predicate.collectedScripts) {
-        const Addr script = V8AbiLayout::unwrapLocal(globalScript.Get(isolate));
-        globalScript.Reset();
-        if (V8AbiLayout::isHeapObject(script)) {
-            out.push_back(script);
-        }
-    }
-    return out;
+    return std::move(predicate.collectedScripts);
 }
 
 } // namespace CloverNT::Core::JsHook

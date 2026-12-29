@@ -5,6 +5,7 @@
 #include <CloverNT/API/Plugin/PluginActivity.hpp>
 #include <CloverNT/API/Plugin/PluginManager.hpp>
 #include <CloverNT/Core/Bridge/NativeBridgeIpc.hpp>
+#include <CloverNT/Core/Bridge/NativeBridgeV8Binding.hpp>
 #include <CloverNT/Core/JsHook/BytecodeRewriter.hpp>
 #include <CloverNT/Core/JsHook/FunctionTrampoline.hpp>
 #include <CloverNT/Core/JsHook/IgnitionIr.hpp>
@@ -13,7 +14,6 @@
 #include <CloverNT/Core/JsHook/ScriptCapture.hpp>
 #include <CloverNT/Core/JsHook/V8AbiProbe.hpp>
 #include <CloverNT/Core/JsHook/V8Deoptimizer.hpp>
-#include <CloverNT/Core/Renderer/RendererAgent.hpp>
 #include <CloverNT/Core/Subsystems/BridgeRuntime.hpp>
 #include <CloverNT/Core/Subsystems/EventRuntime.hpp>
 #include <CloverNT/Core/Subsystems/JsHookRuntime.hpp>
@@ -1420,7 +1420,7 @@ void TestRendererV8SurfaceAndNativeBridge(v8::Isolate* isolate, v8::Platform* pl
 
         auto jhObj = CloverNT::Core::JsHook::CreateJsHookV8Object(isolate, context, &jsHookRt, "renderer.plugin")
                              .ToLocalChecked();
-        auto brObj = CloverNT::Core::Renderer::CreateNativeBridgeV8Object(
+        auto brObj = CloverNT::Core::BridgeIpc::CreateNativeBridgeV8Object(
                              isolate, context, &client, platform->GetForegroundTaskRunner(isolate))
                              .ToLocalChecked();
 
@@ -3982,6 +3982,357 @@ void TestZeroFlagLazyAndConcurrentSparkplug(v8::Isolate* isolate, v8::Platform* 
     runtime.detachIsolate();
 }
 
+void TestDeepAuditSweepRegressions(v8::Isolate* isolate, v8::Platform* platform) {
+    namespace JH        = CloverNT::JsHook;
+    namespace BridgeIpc = CloverNT::Core::BridgeIpc;
+    using namespace CloverNT::Core::JsHook;
+    using CloverNT::Core::Subsystems::JsHookRuntime;
+
+    const v8::Isolate::Scope isolateScope(isolate);
+    const v8::HandleScope    hs(isolate);
+    const auto               context = v8::Context::New(isolate);
+    const v8::Context::Scope cs(context);
+
+    JsHookRuntime runtime;
+    JsHookRuntime::SetCurrent(&runtime);
+    auto attachRes = runtime.ensureAttached(isolate, context, true);
+    CHECK(attachRes.has_value());
+
+    auto evalVal = [&](const std::string_view src, const std::string_view name) -> v8::Local<v8::Value> {
+        v8::ScriptOrigin origin(
+                v8::String::NewFromUtf8(isolate, name.data(), v8::NewStringType::kNormal, static_cast<int>(name.size()))
+                        .ToLocalChecked());
+        v8::ScriptCompiler::Source source(
+                v8::String::NewFromUtf8(isolate, src.data(), v8::NewStringType::kNormal, static_cast<int>(src.size()))
+                        .ToLocalChecked(),
+                origin);
+        auto script = v8::ScriptCompiler::Compile(context, &source).ToLocalChecked();
+        return script->Run(context).ToLocalChecked();
+    };
+
+    {
+        auto fn = evalVal(R"JS(
+            (function() {
+                return function tryFinallyTarget(shouldThrow, log) {
+                    try {
+                        if (shouldThrow) throw new Error("boom");
+                        return "OLD_VAL";
+                    } finally {
+                        log.push("fin");
+                    }
+                };
+            })()
+        )JS",
+                          "reg_try_finally.js")
+                          .As<v8::Function>();
+
+        auto h = JH::Patch::Create(context, fn, JH::PatchBuilder().replaceString("OLD_VAL", "NEW_VAL"));
+        CHECK(h.has_value());
+
+        auto                 checkRes = evalVal(R"JS(
+            (function(f) {
+                const log1 = [];
+                const r1 = f(false, log1);
+                const log2 = [];
+                let caught = "";
+                try { f(true, log2); } catch (e) { caught = e.message; }
+                return r1 === "NEW_VAL" && log1.join(",") === "fin" && caught === "boom" && log2.join(",") === "fin";
+            })
+        )JS",
+                                                "reg_try_finally_check.js")
+                                                .As<v8::Function>();
+        v8::Local<v8::Value> arg      = fn;
+        CHECK(checkRes->Call(context, v8::Undefined(isolate), 1, &arg).ToLocalChecked()->BooleanValue(isolate));
+        CHECK(h->remove().has_value());
+    }
+
+    {
+        std::string bigSrc = "(function(){ return function jumpConstTarget(cond, helper, x) { let acc = x; ";
+        bigSrc += "if (cond) { ";
+        for (int i = 0; i < 45; ++i) {
+            bigSrc += "acc = (acc + " + std::to_string(i + 1) + ") | 0; ";
+        }
+        bigSrc += "acc = helper.step(acc); return \"BIG_TRUE:\" + acc; } ";
+        bigSrc += "return \"BIG_FALSE:\" + acc; }; })()";
+        auto fn = evalVal(bigSrc, "reg_jump_const.js").As<v8::Function>();
+
+        auto h = JH::Patch::Create(
+                context,
+                fn,
+                JH::PatchBuilder()
+                        .replaceString("BIG_TRUE:", "PATCHED_TRUE:")
+                        .atCall("step", [](const JH::CallSiteContext& cs) -> v8::MaybeLocal<v8::Value> {
+                            v8::Local<v8::Value> origOut;
+                            if (!cs.callOriginal().ToLocal(&origOut)) {
+                                return {};
+                            }
+                            return v8::Integer::New(cs.isolate, origOut->Int32Value(cs.context).FromMaybe(0) + 1000);
+                        }));
+        CHECK(h.has_value());
+
+        auto                 verifyFn = evalVal(R"JS(
+            (function(f) {
+                const helper = { step(v) { return v * 2; } };
+                const t = f(true, helper, 1);
+                const fl = f(false, helper, 7);
+                return t === "PATCHED_TRUE:" + ((1 + 1035) * 2 + 1000) && fl === "BIG_FALSE:7";
+            })
+        )JS",
+                                                "reg_jump_const_verify.js")
+                                                .As<v8::Function>();
+        v8::Local<v8::Value> arg      = fn;
+        CHECK(verifyFn->Call(context, v8::Undefined(isolate), 1, &arg).ToLocalChecked()->BooleanValue(isolate));
+        CHECK(h->remove().has_value());
+    }
+
+    {
+        auto fn = evalVal(R"JS(
+            (function() {
+                return function sharedPropAndLiteral(o, sep) {
+                    return o.secret + sep + "secret";
+                };
+            })()
+        )JS",
+                          "reg_shared_str.js")
+                          .As<v8::Function>();
+
+        auto h = JH::Patch::Create(context, fn, JH::PatchBuilder().replaceString("secret", "masked"));
+        CHECK(h.has_value());
+
+        auto                  verifyFn = evalVal(R"JS(
+            (function(f) { return f({ secret: "REAL" }, ":"); })
+        )JS",
+                                                 "reg_shared_str_verify.js")
+                                                 .As<v8::Function>();
+        v8::Local<v8::Value>  arg      = fn;
+        v8::String::Utf8Value sv(isolate, verifyFn->Call(context, v8::Undefined(isolate), 1, &arg).ToLocalChecked());
+        CHECK(std::string_view(*sv) == "REAL:masked");
+        CHECK(h->remove().has_value());
+
+        auto fnPropOnly =
+                evalVal("(function() { return function propOnly(o) { return o.secret; }; })()", "reg_prop_only.js")
+                        .As<v8::Function>();
+        CHECK(!JH::Patch::Create(context, fnPropOnly, JH::PatchBuilder().replaceString("secret", "masked"))
+                       .has_value());
+    }
+
+    {
+        auto fn = evalVal(R"JS(
+            (function() {
+                return function errorCheckTarget(cond) {
+                    const flag = true;
+                    if (cond) return "ALPHA";
+                    return flag ? 42 : 0;
+                };
+            })()
+        )JS",
+                          "reg_err_check.js")
+                          .As<v8::Function>();
+
+        const std::vector<JH::IrPatternStep> bogusPat{{.kind = JH::IrKind::LoadConstString, .strArg = "__NEVER__"}};
+        CHECK(!JH::Patch::Create(context, fn, JH::PatchBuilder().forceBranch(true, bogusPat)).has_value());
+        CHECK(!JH::Patch::Create(context, fn, JH::PatchBuilder().invertBranch(bogusPat)).has_value());
+        CHECK(!JH::Patch::Create(context, fn, JH::PatchBuilder().flipBoolean(bogusPat)).has_value());
+        CHECK(!JH::Patch::Create(context, fn, JH::PatchBuilder().replaceString("__NO_SUCH__", "x")).has_value());
+        CHECK(!JH::Patch::Create(context, fn, JH::PatchBuilder().replaceNumber(987654.25, 1.0)).has_value());
+        CHECK(!JH::Patch::Create(context,
+                                 fn,
+                                 JH::PatchBuilder().atCall(
+                                         "__noCallee__", [](const JH::CallSiteContext& c) { return c.callOriginal(); }))
+                       .has_value());
+
+        PatchPlan oobPlan{};
+        oobPlan.ops.push_back(PatchOp{.kind = PatchOpKind::InvertBranch, .opIndex = 9999});
+        CHECK(!runtime.createBytecodePatch(context, fn, oobPlan).has_value());
+
+        v8::Local<v8::Value>  argT = v8::Boolean::New(isolate, true);
+        v8::String::Utf8Value sv(isolate, fn->Call(context, v8::Undefined(isolate), 1, &argT).ToLocalChecked());
+        CHECK(std::string_view(*sv) == "ALPHA");
+    }
+
+    {
+        auto boundFn =
+                evalVal("(function base(a, b) { return a + b; }).bind(null, 10)", "reg_bound.js").As<v8::Function>();
+        auto proxyFn = evalVal("new Proxy(function base2(x) { return x * 2; }, {})", "reg_proxy.js").As<v8::Function>();
+
+        CHECK(!runtime.inspectFunction(context, boundFn).has_value());
+        CHECK(!runtime.inspectFunction(context, proxyFn).has_value());
+        CHECK(!JH::Inline::Create(context, boundFn, [](const JH::CallContext& c) {
+                   return c.callOriginal();
+               }).has_value());
+        CHECK(!JH::Inline::Create(context, proxyFn, [](const JH::CallContext& c) {
+                   return c.callOriginal();
+               }).has_value());
+        CHECK(!JH::Patch::Create(context, boundFn, JH::PatchBuilder().replaceNumber(1, 2)).has_value());
+        CHECK(!JH::Patch::Create(context, proxyFn, JH::PatchBuilder().replaceNumber(2, 3)).has_value());
+    }
+
+    {
+        auto fn    = evalVal(R"JS(
+            (function() {
+                "use strict";
+                return function strictRecvFn(x) {
+                    if (this === undefined) return "undef:" + x;
+                    if (this === globalThis) return "glob:" + x;
+                    return "obj:" + this.tag + ":" + x;
+                };
+            })()
+        )JS",
+                             "reg_strict_this.js")
+                             .As<v8::Function>();
+        auto jhObj = CreateJsHookV8Object(isolate, context, &runtime, "reg").ToLocalChecked();
+        CHECK(context->Global()->Set(context, v8::String::NewFromUtf8Literal(isolate, "__regJh"), jhObj).FromJust());
+        CHECK(context->Global()->Set(context, v8::String::NewFromUtf8Literal(isolate, "__regRecvFn"), fn).FromJust());
+
+        auto ok = evalVal(R"JS(
+            (function() {
+                "use strict";
+                const h = __regJh.inline(__regRecvFn, function(orig, x) {
+                    return orig.call(this, x + 1);
+                });
+                const rUndef = __regRecvFn(1);
+                const rGlob  = __regRecvFn.call(globalThis, 2);
+                const rObj   = __regRecvFn.call({ tag: "ok" }, 3);
+                h.remove();
+                return rUndef === "undef:2" && rGlob === "glob:3" && rObj === "obj:ok:4";
+            })()
+        )JS",
+                          "reg_strict_this_check.js");
+        CHECK(ok->BooleanValue(isolate));
+    }
+
+    {
+        auto arrVal = evalVal("([1, 2, 3])", "reg_arr.js");
+        CHECK(!ParseTargetQueryFromV8(isolate, context, arrVal).has_value());
+
+        auto badPolicy = evalVal("({ policy: 'bogus' })", "reg_bad_pol.js");
+        CHECK(!ParseTargetQueryFromV8(isolate, context, badPolicy).has_value());
+
+        auto badArity = evalVal("({ arity: -1 })", "reg_bad_arity.js");
+        CHECK(!ParseTargetQueryFromV8(isolate, context, badArity).has_value());
+
+        auto badKind = evalVal("({ irPattern: [{ kind: 'NotARealIrKind' }] })", "reg_bad_kind.js");
+        CHECK(!ParseTargetQueryFromV8(isolate, context, badKind).has_value());
+
+        auto goodKinds  = evalVal("({ irPattern: [{ kind: 'Other' }, { kind: 'GetProperty', str: 'a' }, { kind: "
+                                  "'SetProperty', str: 'b' }] })",
+                                  "reg_good_kind.js");
+        auto parsedGood = ParseTargetQueryFromV8(isolate, context, goodKinds);
+        CHECK(parsedGood.has_value());
+        CHECK(parsedGood->irPattern.size() == 3);
+        CHECK(parsedGood->irPattern[0].kind == IrKind::Other);
+        CHECK(parsedGood->irPattern[1].kind == IrKind::GetProperty);
+        CHECK(parsedGood->irPattern[2].kind == IrKind::SetProperty);
+
+        auto badRepl = evalVal("([{ kind: 'replaceString', from: 123, to: 'x' }])", "reg_bad_repl.js");
+        CHECK(!ParsePatchPlanFromV8(isolate, context, badRepl, "reg", true).has_value());
+
+        TargetQuery full{};
+        full.label           = "roundtrip";
+        full.scriptPattern   = "*app*.js";
+        full.minArity        = 1;
+        full.maxArity        = 4;
+        full.isArrow         = true;
+        full.isStrict        = true;
+        full.hasNumbers      = {3.5, 42.0};
+        full.hasObjectShapes = {{"k1", "k2"}};
+        full.enclosing       = std::make_shared<TargetQuery>(TargetQuery{.label = "parent", .arity = 2});
+        full.hasChildren     = {TargetQuery{.label = "child", .arity = 0}};
+        full.policy          = MatchPolicy::All;
+
+        auto v8Obj    = TargetQueryToV8(isolate, context, full);
+        auto roundRes = ParseTargetQueryFromV8(isolate, context, v8Obj);
+        CHECK(roundRes.has_value());
+        CHECK(roundRes->label == "roundtrip");
+        CHECK(roundRes->minArity == 1);
+        CHECK(roundRes->maxArity == 4);
+        CHECK(roundRes->isArrow == true);
+        CHECK(roundRes->isStrict == true);
+        CHECK(roundRes->hasNumbers.size() == 2);
+        CHECK(roundRes->hasObjectShapes.size() == 1);
+        CHECK(roundRes->enclosing != nullptr && roundRes->enclosing->label == "parent");
+        CHECK(roundRes->hasChildren.size() == 1 && roundRes->hasChildren[0].label == "child");
+        CHECK(roundRes->policy == MatchPolicy::All);
+    }
+
+    {
+        CloverNT::Core::Subsystems::BridgeRuntime bridgeRuntime;
+        auto       server = std::make_unique<BridgeIpc::NativeBridgeServer>(&bridgeRuntime);
+        const auto ep     = BridgeIpc::DefaultEndpointForPid(BridgeIpc::CurrentProcessId()) + "_reg_shm";
+        CHECK(server->start(ep).has_value());
+
+        BridgeIpc::NativeBridgeClient client;
+        CHECK(client.connect(ep, 2000).has_value());
+        auto taskRunner = platform->GetForegroundTaskRunner(isolate);
+        auto brObj      = CloverNT::Core::BridgeIpc::CreateNativeBridgeV8Object(isolate, context, &client, taskRunner)
+                                  .ToLocalChecked();
+        CHECK(context->Global()
+                      ->Set(context, v8::String::NewFromUtf8Literal(isolate, "__regBridge"), brObj)
+                      .FromJust());
+
+        auto shmOk = evalVal(R"JS(
+            (function() {
+                const shm = __regBridge.openSharedMemory("reg", "oob_test", 64, true);
+                const mustThrow = (fn) => { try { fn(); return false; } catch (_) { return true; } };
+                const checks = [
+                    mustThrow(() => shm.readInt32(-4)),
+                    mustThrow(() => shm.writeInt32(-4, 1)),
+                    mustThrow(() => shm.readInt32(Number.MAX_SAFE_INTEGER)),
+                    mustThrow(() => shm.writeInt32(Number.MAX_SAFE_INTEGER, 1)),
+                    mustThrow(() => shm.readInt32(64)),
+                    mustThrow(() => shm.writeInt32(64, 1)),
+                    mustThrow(() => shm.readInt32(2)),
+                    mustThrow(() => shm.read(-1)),
+                    mustThrow(() => shm.read(0, -1)),
+                    mustThrow(() => shm.read(65)),
+                    mustThrow(() => shm.write(new Uint8Array(4), -1)),
+                    mustThrow(() => shm.write(new Uint8Array(8), 60)),
+                    mustThrow(() => shm.write(new Uint8Array(4), NaN)),
+                ];
+                const written = shm.write(new Uint8Array([10, 20, 30, 40]), 8);
+                const readBack = shm.read(8, 4);
+                shm.writeInt32(0, 0x12345678);
+                const i32 = shm.readInt32(0);
+                shm.close();
+                return checks.every(Boolean) && written === 4 &&
+                       readBack[0] === 10 && readBack[1] === 20 && readBack[2] === 30 && readBack[3] === 40 &&
+                       i32 === 0x12345678;
+            })()
+        )JS",
+                             "reg_shm_oob.js");
+        CHECK(shmOk->BooleanValue(isolate));
+        client.disconnect();
+        server->stop();
+    }
+
+    {
+        auto fn = evalVal("(function(){ return function ptdTarget() { return '__PTD_BASE__'; }; })()", "reg_ptd.js")
+                          .As<v8::Function>();
+        auto hp = JH::Patch::Create(context, fn, JH::PatchBuilder().replaceString("__PTD_BASE__", "__PTD_PATCHED__"));
+        CHECK(hp.has_value());
+        auto hd = JH::Inline::Create(context, fn, [](auto& orig) -> std::string { return "DETOUR:" + orig(); });
+        CHECK(hd.has_value());
+        {
+            v8::String::Utf8Value sv(isolate, fn->Call(context, v8::Undefined(isolate), 0, nullptr).ToLocalChecked());
+            CHECK(std::string_view(*sv) == "DETOUR:__PTD_PATCHED__");
+        }
+        CHECK(hd->remove().has_value());
+        {
+            v8::String::Utf8Value sv(isolate, fn->Call(context, v8::Undefined(isolate), 0, nullptr).ToLocalChecked());
+            CHECK(std::string_view(*sv) == "__PTD_PATCHED__");
+        }
+        CHECK(hp->remove().has_value());
+        {
+            v8::String::Utf8Value sv(isolate, fn->Call(context, v8::Undefined(isolate), 0, nullptr).ToLocalChecked());
+            CHECK(std::string_view(*sv) == "__PTD_BASE__");
+        }
+    }
+
+    std::cout << "[INFO] Deep Audit Sweep Regressions (try/finally ReThrow + JumpConstant + SharedPropStr + "
+                 "StrictErrors + Bound/Proxy + StrictThis + BindingValidation + ShmOOB + PatchThenDetour) PASSED!\n";
+    runtime.detachIsolate();
+}
+
 } // namespace
 
 int main() {
@@ -4002,5 +4353,6 @@ int main() {
         TestCppInlineStyleErgonomics(v8Env.isolate);
         TestDeoptAndRuntimeReoptimization(v8Env.isolate, v8Env.platform.get());
         TestZeroFlagLazyAndConcurrentSparkplug(v8Env.isolate, v8Env.platform.get());
+        TestDeepAuditSweepRegressions(v8Env.isolate, v8Env.platform.get());
     });
 }

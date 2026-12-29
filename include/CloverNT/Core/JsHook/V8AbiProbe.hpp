@@ -10,7 +10,6 @@
     #include <v8-internal.h>
 #endif
 
-#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -18,7 +17,6 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <vector>
 
 namespace CloverNT::Core::JsHook {
 
@@ -56,9 +54,6 @@ struct V8AbiLayout {
     std::uint16_t         instanceTypeMap{kInvalidInstanceType};
     std::uint16_t         stringNotInternalizedBit{0};
     v8::internal::Address undefinedValue{0};
-    v8::internal::Address nullValue{0};
-    v8::internal::Address trueValue{0};
-    v8::internal::Address falseValue{0};
     v8::internal::Address emptyClosureFeedbackCellArray{0};
     v8::internal::Address manyClosuresCell{0};
 
@@ -68,11 +63,12 @@ struct V8AbiLayout {
     std::uint16_t instanceTypeCode{0};
     std::uint16_t instanceTypeScript{0};
     std::uint16_t instanceTypeWeakFixedArray{0};
-    std::uint16_t instanceTypeFeedbackMetadata{0};
     std::uint16_t instanceTypeFeedbackVector{0};
     std::uint16_t instanceTypeClosureFeedbackCellArray{0};
     std::uint16_t instanceTypeObjectBoilerplate{0};
     std::uint16_t instanceTypeHeapNumber{0};
+    std::uint16_t instanceTypeUncompiledWithoutPreparse{0};
+    std::uint16_t instanceTypeUncompiledWithPreparse{0};
     std::uint32_t sfiMapWord{0};
     std::uint32_t bytecodeArrayMapWord{0};
     std::uint32_t objectBoilerplateMapWord{0};
@@ -175,8 +171,9 @@ struct V8AbiLayout {
         if (handle.IsEmpty()) {
             return 0;
         }
-        const auto* slot = reinterpret_cast<const v8::internal::Address* const*>(&handle);
-        return slot != nullptr && *slot != nullptr ? **slot : 0;
+        const v8::internal::Address* slot = nullptr;
+        std::memcpy(&slot, &handle, sizeof(slot));
+        return slot != nullptr ? *slot : 0;
     }
 
     [[nodiscard]] static auto unwrapLocal(const v8::Local<v8::Value> value) noexcept -> v8::internal::Address {
@@ -284,6 +281,9 @@ struct V8AbiLayout {
     [[nodiscard]] auto readSfiBytecodeArray(v8::internal::Address sfi) const noexcept -> v8::internal::Address;
     [[nodiscard]] auto readSfiBytecodeArrayFast(const v8::internal::Address sfi) const noexcept
             -> v8::internal::Address {
+        if (!isHeapObject(sfi) || sfiTrustedFunctionDataOffset < 0) {
+            return 0;
+        }
         if (sfiTrustedFunctionDataIsIndirect && pointerCompression && bytecodeArrayMapWord != 0 &&
             trustedPointerTableBase != nullptr && trustedCageBase != 0) {
             const auto handle = readRaw<std::uint32_t>(sfi, sfiTrustedFunctionDataOffset);
@@ -295,7 +295,8 @@ struct V8AbiLayout {
                 const auto raw   = std::atomic_ref(*(reinterpret_cast<std::uint64_t*>(trustedPointerTableBase) + index))
                                            .load(std::memory_order_acquire);
                 const auto low32 = static_cast<std::uint32_t>(raw);
-                if ((low32 & 3u) != 1u || low32 < 0x1000u) {
+                if ((low32 & 3u) != 1u || low32 < 0x1000u ||
+                    ((raw >> 32) & 0xFFFFu) != ((trustedCageBase >> 32) & 0xFFFFu)) {
                     return 0;
                 }
                 const auto obj = trustedCageBase + static_cast<v8::internal::Address>(low32);
@@ -312,6 +313,7 @@ struct V8AbiLayout {
     [[nodiscard]] auto readSfiBytecodeTrustedDataRaw(v8::internal::Address sfi) const noexcept -> std::uint64_t;
     void               writeSfiTrustedDataRaw(v8::internal::Address sfi, std::uint64_t raw) const noexcept;
     [[nodiscard]] bool isSfiCompiledToBaselineOrJit(v8::internal::Address sfi) const noexcept;
+    [[nodiscard]] auto readDispatchEntrypoint(std::uint32_t handle) const noexcept -> std::uintptr_t;
     [[nodiscard]] bool isJsFunctionJitCompiled(v8::internal::Address fn) const noexcept;
 
     [[nodiscard]] auto readInstanceTypeFast(const v8::internal::Address heapObj) const noexcept -> std::uint16_t {
@@ -399,8 +401,6 @@ struct V8AbiLayout {
     void               writeJsFunctionContext(v8::internal::Address fn, v8::internal::Address ctx) const noexcept;
     [[nodiscard]] auto readJsFunctionFeedbackCell(v8::internal::Address fn) const noexcept -> v8::internal::Address;
     void               clearFeedbackCellValue(v8::internal::Address feedbackCell) const noexcept;
-    [[nodiscard]] auto readFeedbackCellInterruptBudget(v8::internal::Address feedbackCell) const noexcept
-            -> std::int32_t;
     void               resetFeedbackCellInterruptBudget(v8::internal::Address feedbackCell) const noexcept;
     [[nodiscard]] auto readJsFunctionDispatchHandle(v8::internal::Address fn) const noexcept -> std::uint32_t;
 
@@ -412,6 +412,7 @@ struct V8AbiLayout {
     [[nodiscard]] auto readSfiFlags(v8::internal::Address sfi) const noexcept -> std::uint32_t;
     void               writeSfiFlags(v8::internal::Address sfi, std::uint32_t flags) const noexcept;
     [[nodiscard]] auto readSfiScript(v8::internal::Address sfi) const noexcept -> v8::internal::Address;
+    [[nodiscard]] auto readScriptIdFast(v8::internal::Address script) const noexcept -> std::int32_t;
     [[nodiscard]] auto readScriptInfos(v8::internal::Address script) const noexcept -> v8::internal::Address;
     [[nodiscard]] auto readScriptSource(v8::internal::Address script) const noexcept -> v8::internal::Address;
     [[nodiscard]] auto readScriptName(v8::Isolate* isolate, v8::internal::Address script) const -> std::string;
@@ -444,5 +445,7 @@ public:
 };
 
 [[nodiscard]] bool HasAvx2Support() noexcept;
+[[nodiscard]] bool IsExecutableAddress(std::uintptr_t addr) noexcept;
+[[nodiscard]] bool ReadMemoryChecked(std::uintptr_t addr, void* out, std::size_t bytes) noexcept;
 
 } // namespace CloverNT::Core::JsHook

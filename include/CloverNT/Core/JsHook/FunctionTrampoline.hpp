@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -57,13 +58,23 @@ public:
     FunctionTrampolineManager(const FunctionTrampolineManager&)            = delete;
     FunctionTrampolineManager& operator=(const FunctionTrampolineManager&) = delete;
 
+    struct PatchedBaseSnapshot {
+        v8::internal::Address origBytecode{0};
+        std::uint64_t         origTrustedDataRaw{0};
+        v8::internal::Address origFeedbackMetadata{0};
+        v8::internal::Address patchedBytecode{0};
+        std::uint64_t         patchedTrustedDataRaw{0};
+    };
+    using PatchedBaseResolver = std::function<std::optional<PatchedBaseSnapshot>(v8::internal::Address)>;
+
     [[nodiscard]] auto initialize(v8::Isolate*           isolate,
                                   v8::Local<v8::Context> context,
                                   const V8AbiLayout*     abi,
                                   V8Deoptimizer*         deoptimizer,
                                   const IgnitionTable*   table      = nullptr,
-                                  bool                   promoteNow = true) -> Expected<void>;
+                                  bool                   promoteNow = false) -> Expected<void>;
     void               shutdown() const noexcept;
+    void               setPatchedBaseResolver(PatchedBaseResolver resolver) const;
 
     [[nodiscard]] bool isInitialized() const noexcept;
     [[nodiscard]] bool needsHeapDeoptForFunction(v8::internal::Address targetSfi) const noexcept;
@@ -78,7 +89,6 @@ public:
     [[nodiscard]] auto enableDetour(v8::Local<v8::Context> context, std::uint64_t detourId) const -> Expected<void>;
     [[nodiscard]] auto disableDetour(v8::Local<v8::Context> context, std::uint64_t detourId) const -> Expected<void>;
     [[nodiscard]] auto removeDetour(v8::Local<v8::Context> context, std::uint64_t detourId) -> Expected<void>;
-    [[nodiscard]] bool isDetourEnabled(std::uint64_t detourId) const noexcept;
 
     void removeAllForOwner(v8::Local<v8::Context> context, std::string_view owner);
 

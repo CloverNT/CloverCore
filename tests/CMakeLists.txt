@@ -62,7 +62,7 @@ endif ()
 if (CLOVER_RUNTIME_MODE STREQUAL "headless")
     clover_add_test(CloverJsHookTests
             SOURCES JsHookTests.cpp
-            MODULES ${_base_test_modules} CloverBridge CloverHook CloverJsHook CloverRendererAgent
+            MODULES ${_base_test_modules} CloverBridge CloverBridgeV8 CloverHook CloverJsHook
             DEPS ${_base_test_deps} libhat Mortis ${CLOVER_NODE_TARGET} $<$<PLATFORM_ID:Windows>:delayimp>
     )
     if (WIN32)

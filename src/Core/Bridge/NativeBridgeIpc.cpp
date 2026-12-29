@@ -2,6 +2,7 @@
 
 #include <CloverNT/API/Reflect/Wire.hpp>
 #include <CloverNT/Core/Subsystems/BridgeRuntime.hpp>
+#include <CloverNT/Core/Utils/System.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -1437,6 +1438,9 @@ NativeBridgeServer::NativeBridgeServer(Subsystems::BridgeRuntime* runtime) : mIm
 
 NativeBridgeServer::~NativeBridgeServer() noexcept {
     stop();
+    if (Utils::System::IsProcessShuttingDown()) {
+        (void) mImpl.release();
+    }
 }
 
 auto NativeBridgeServer::start(const std::string_view endpointOverride) -> Expected<void> {
@@ -1510,6 +1514,27 @@ void NativeBridgeServer::stop() noexcept {
         (void) ::write(mImpl->stopPipe[1], &b, 1);
     }
 #endif
+    if (Utils::System::IsProcessShuttingDown()) {
+        if (mImpl->acceptThread.joinable()) {
+            mImpl->acceptThread.detach();
+        }
+        if (std::unique_lock lock(mImpl->sessionsMutex, std::try_to_lock); lock.owns_lock()) {
+            for (const auto& s: mImpl->sessions) {
+                if (s) {
+                    s->signalStop();
+                    if (s->readerThread.joinable()) {
+                        s->readerThread.detach();
+                    }
+                }
+            }
+        }
+#if !defined(_WIN32)
+        if (!mImpl->endpoint.empty()) {
+            ::unlink(mImpl->endpoint.c_str());
+        }
+#endif
+        return;
+    }
     if (mImpl->acceptThread.joinable()) {
         mImpl->acceptThread.join();
     }
@@ -1805,6 +1830,9 @@ NativeBridgeClient::NativeBridgeClient() : mImpl(std::make_unique<Impl>()) {}
 
 NativeBridgeClient::~NativeBridgeClient() noexcept {
     disconnect();
+    if (Utils::System::IsProcessShuttingDown()) {
+        (void) mImpl.release();
+    }
 }
 
 auto NativeBridgeClient::connect(const std::string_view endpointOverride, const std::uint32_t timeoutMs)
@@ -1929,6 +1957,12 @@ void NativeBridgeClient::disconnect() noexcept {
         (void) ::write(mImpl->stopPipe[1], &b, 1);
     }
 #endif
+    if (Utils::System::IsProcessShuttingDown()) {
+        if (mImpl->readerThread.joinable()) {
+            mImpl->readerThread.detach();
+        }
+        return;
+    }
     if (mImpl->readerThread.joinable()) {
         mImpl->readerThread.join();
     }
@@ -2149,6 +2183,20 @@ bool NativeBridgeClient::unsubscribeStream(const std::uint64_t subscriptionId) c
     auto                t  = r.readU8();
     auto                ok = r.readU8();
     return t && static_cast<MsgType>(*t) == MsgType::UnsubscribeStreamResp && ok && *ok != 0u;
+}
+
+void NativeBridgeClient::unsubscribeStreamAsync(const std::uint64_t subscriptionId) const {
+    {
+        std::lock_guard lock(mImpl->streamMutex);
+        mImpl->streams.erase(subscriptionId);
+    }
+    if (!isConnected()) {
+        return;
+    }
+    Reflect::WireWriter w(16);
+    w.writeU8(static_cast<std::uint8_t>(MsgType::UnsubscribeStreamReq));
+    w.writePod<std::uint64_t>(subscriptionId);
+    (void) mImpl->sendRequest(w.span(), nullptr);
 }
 
 auto NativeBridgeClient::openSharedMemory(const std::string_view targetPlugin,

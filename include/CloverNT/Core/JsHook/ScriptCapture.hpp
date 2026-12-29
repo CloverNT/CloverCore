@@ -1,13 +1,11 @@
 #pragma once
 
 #include <CloverNT/API/Expected.hpp>
-#include <CloverNT/API/Memory/Hook.hpp>
 #include <CloverNT/Core/JsHook/V8AbiProbe.hpp>
 
 #include <cstdint>
 #include <functional>
 #include <memory>
-#include <mutex>
 #include <vector>
 
 namespace CloverNT::Core::JsHook {
@@ -58,7 +56,7 @@ public:
             -> std::vector<v8::internal::Address>;
     static void collectSfisFromScriptInto(const V8AbiLayout&                  abi,
                                           v8::internal::Address               scriptAddr,
-                                          std::vector<v8::internal::Address>& out) noexcept;
+                                          std::vector<v8::internal::Address>& out);
 
 private:
     struct Impl;

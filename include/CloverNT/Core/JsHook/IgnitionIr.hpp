@@ -54,18 +54,18 @@ enum class IrKind : std::uint8_t {
 };
 
 struct IrOp {
-    std::uint32_t            bcOffset{0};
-    std::uint32_t            bcLength{0};
-    SemanticOpcode           rawSemantic{SemanticOpcode::Unknown};
-    std::uint8_t             rawOpcode{0};
-    IrKind                   kind{IrKind::Other};
-    std::string              strArg;
-    std::optional<double>    numArg;
-    std::int32_t             arity{-1};
-    std::uint32_t            targetOffset{0};
-    std::vector<std::string> objectKeys;
-    v8::internal::Address    childSfi{0};
-    std::int32_t             constPoolIndex{-1};
+    std::uint32_t                bcOffset{0};
+    std::uint32_t                bcLength{0};
+    SemanticOpcode               rawSemantic{SemanticOpcode::Unknown};
+    std::uint8_t                 rawOpcode{0};
+    IrKind                       kind{IrKind::Other};
+    std::string                  strArg;
+    std::optional<double>        numArg;
+    std::int32_t                 arity{-1};
+    std::optional<std::uint32_t> targetOffset;
+    std::vector<std::string>     objectKeys;
+    v8::internal::Address        childSfi{0};
+    std::int32_t                 constPoolIndex{-1};
 };
 
 struct FunctionIr {
@@ -138,10 +138,8 @@ struct TargetQuery {
 };
 
 struct PatternMatchSpan {
-    std::size_t   firstOpIndex{0};
-    std::size_t   lastOpIndex{0};
-    std::uint32_t firstBcOffset{0};
-    std::uint32_t lastBcEndOffset{0};
+    std::size_t firstOpIndex{0};
+    std::size_t lastOpIndex{0};
 };
 
 struct InspectReport {
@@ -169,8 +167,9 @@ public:
     [[nodiscard]] static bool
     matchesQuery(const FunctionIr&                                                           fn,
                  const TargetQuery&                                                          query,
-                 const std::vector<FunctionIr>&                                              corpus    = {},
-                 const std::vector<std::pair<v8::internal::Address, v8::internal::Address>>& parentMap = {});
+                 const std::vector<FunctionIr>&                                              corpus         = {},
+                 const std::vector<std::pair<v8::internal::Address, v8::internal::Address>>& parentMap      = {},
+                 bool                                                                        checkRelations = true);
 
     [[nodiscard]] static auto findPatternSpans(const FunctionIr& fn, const std::vector<IrPatternStep>& pattern)
             -> std::vector<PatternMatchSpan>;

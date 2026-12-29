@@ -1,5 +1,7 @@
+#include <CloverNT/API/LibraryEntrypoint.hpp>
 #include <CloverNT/API/Plugin/PluginManager.hpp>
 #include <CloverNT/Core/Renderer/RendererAgent.hpp>
+#include <CloverNT/Core/Utils/System.hpp>
 
 namespace CloverNT::Plugin {
 auto PluginManager::currentPlugin() -> std::shared_ptr<Plugin> {
@@ -7,38 +9,22 @@ auto PluginManager::currentPlugin() -> std::shared_ptr<Plugin> {
 }
 } // namespace CloverNT::Plugin
 
-#if defined(_WIN32)
-    #ifndef WIN32_LEAN_AND_MEAN
-        #define WIN32_LEAN_AND_MEAN
-    #endif
-    #ifndef NOMINMAX
-        #define NOMINMAX
-    #endif
-    #include <windows.h>
+namespace CloverNT::Core::Renderer {
 
-extern "C" BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
-    if (fdwReason == DLL_PROCESS_ATTACH) {
-        DisableThreadLibraryCalls(hinstDLL);
-        if (CloverNT::Core::Renderer::RendererAgent::IsRendererProcess()) {
-            CloverNT::Core::Renderer::RendererAgent::Instance().start();
-        }
-    } else if (fdwReason == DLL_PROCESS_DETACH) {
-        if (lpvReserved == nullptr) {
-            CloverNT::Core::Renderer::RendererAgent::Instance().stop();
-        }
-    }
-    return TRUE;
-}
-#else
-namespace {
-__attribute__((constructor)) void OnCloverRendererLoad() {
-    if (CloverNT::Core::Renderer::RendererAgent::IsRendererProcess()) {
-        CloverNT::Core::Renderer::RendererAgent::Instance().start();
+void Load(const ModuleHandle) {
+    Utils::System::InitializeProcessShutdownProbe();
+    if (RendererAgent::ShouldActivateInCurrentProcess()) {
+        RendererAgent::Instance().start();
     }
 }
 
-__attribute__((destructor)) void OnCloverRendererUnload() {
-    CloverNT::Core::Renderer::RendererAgent::Instance().stop();
+void Unload(const ModuleHandle, const UnloadReason reason) {
+    if (reason == UnloadReason::ProcessTerminating || reason == UnloadReason::ProcessExit) {
+        Utils::System::MarkProcessTerminating();
+    }
+    RendererAgent::StopIfStarted(reason);
 }
-} // namespace
-#endif
+
+} // namespace CloverNT::Core::Renderer
+
+CloverNT_LIBRARY_ENTRYPOINT(CloverNT::Core::Renderer, Load, Unload);

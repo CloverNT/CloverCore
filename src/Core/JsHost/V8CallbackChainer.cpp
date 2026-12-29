@@ -11,34 +11,37 @@
 #include <optional>
 #include <string_view>
 
-#if defined(CloverNT_SYSTEM_WINDOWS)
-    #include <Windows.h>
-#else
-    #include <dlfcn.h>
-#endif
-
 namespace CloverNT::Core::JsHost {
 namespace {
 
-    [[nodiscard]] auto ResolveExportedSetterAddress(const std::string_view demangledSig,
-                                                    const char*            winMangled,
-                                                    const char*            nixMangled) noexcept -> const std::uint8_t* {
+#if defined(CloverNT_HEADLESS_MODE)
+    template <class R, class C, class... Args>
+    [[nodiscard]] auto MemberFnAddress(R (C::*pmf)(Args...)) noexcept -> const std::uint8_t* {
+    #if defined(CloverNT_SYSTEM_WINDOWS)
+        static_assert(sizeof(pmf) == sizeof(void*));
+        const std::uint8_t* addr = nullptr;
+        std::memcpy(&addr, &pmf, sizeof(addr));
+        return addr;
+    #else
+        struct ItaniumPmf {
+            std::uintptr_t ptr;
+            std::ptrdiff_t adj;
+        };
+        static_assert(sizeof(pmf) == sizeof(ItaniumPmf));
+        ItaniumPmf raw{};
+        std::memcpy(&raw, &pmf, sizeof(raw));
+        return (raw.ptr & 1u) == 0 ? reinterpret_cast<const std::uint8_t*>(raw.ptr) : nullptr;
+    #endif
+    }
+#endif
+
+    [[nodiscard]] auto ResolveExportedSetterAddress([[maybe_unused]] const std::string_view demangledSig,
+                                                    [[maybe_unused]] const std::uint8_t*    directAddr) noexcept
+            -> const std::uint8_t* {
 #if !defined(CloverNT_HEADLESS_MODE)
-        (void) winMangled;
-        (void) nixMangled;
         return static_cast<const std::uint8_t*>(Shim::Resolve(demangledSig));
 #else
-        (void) demangledSig;
-    #if defined(CloverNT_SYSTEM_WINDOWS)
-        (void) nixMangled;
-        if (HMODULE mod = ::GetModuleHandleW(L"libnode.dll"); mod != nullptr) {
-            return reinterpret_cast<const std::uint8_t*>(::GetProcAddress(mod, winMangled));
-        }
-        return nullptr;
-    #else
-        (void) winMangled;
-        return static_cast<const std::uint8_t*>(::dlsym(RTLD_DEFAULT, nixMangled));
-    #endif
+        return directAddr;
 #endif
     }
 
@@ -145,15 +148,14 @@ namespace {
     template <typename CallbackFn, typename SetterInvoker>
     auto InstallAndVerifyIsolateCallback(v8::Isolate*           isolate,
                                          const std::string_view demangledSig,
-                                         const char*            winMangled,
-                                         const char*            nixMangled,
+                                         const std::uint8_t*    directAddr,
                                          CallbackFn             newCb,
                                          SetterInvoker&&        invokeSetter) noexcept -> CallbackFn {
         CallbackFn                 savedOrig = nullptr;
         std::optional<std::size_t> probedOffset;
         try {
             (void) GuardHardwareFault([&]() -> Expected<void> {
-                const auto* code = ResolveExportedSetterAddress(demangledSig, winMangled, nixMangled);
+                const auto* code = ResolveExportedSetterAddress(demangledSig, directAddr);
                 probedOffset     = DecodeIsolateCallbackSetterOffset(code);
                 if (probedOffset.has_value()) {
                     const auto* slot = reinterpret_cast<const CallbackFn*>(
@@ -199,15 +201,15 @@ auto ChainHostImportModuleDynamically(v8::Isolate*                              
             "v8::Isolate::SetHostImportModuleDynamicallyCallback("
             "v8::MaybeLocal<v8::Promise> (*)(v8::Local<v8::Context>, v8::Local<v8::Data>, "
             "v8::Local<v8::Value>, v8::Local<v8::String>, v8::Local<v8::FixedArray>))";
-    static constexpr auto kWin =
-            "?SetHostImportModuleDynamicallyCallback@Isolate@v8@@QEAAXP6A?AV?$MaybeLocal@VPromise@v8@@@2@"
-            "V?$Local@VContext@v8@@@2@V?$Local@VData@v8@@@2@V?$Local@VValue@v8@@@2@"
-            "V?$Local@VString@v8@@@2@V?$Local@VFixedArray@v8@@@2@@Z@Z";
-    static constexpr auto kNix =
-            "_ZN2v87Isolate38SetHostImportModuleDynamicallyCallbackEPFNS_10MaybeLocalINS_7PromiseEEE"
-            "NS_5LocalINS_7ContextEEENS4_INS_4DataEEENS4_INS_5ValueEEENS4_INS_6StringEEENS4_INS_10FixedArrayEEEE";
+#if defined(CloverNT_HEADLESS_MODE)
+    const auto* const direct =
+            MemberFnAddress(static_cast<void (v8::Isolate::*)(v8::HostImportModuleDynamicallyCallback)>(
+                    &v8::Isolate::SetHostImportModuleDynamicallyCallback));
+#else
+    constexpr const std::uint8_t* direct = nullptr;
+#endif
     return InstallAndVerifyIsolateCallback(
-            isolate, kSig, kWin, kNix, newCallback, [isolate](v8::HostImportModuleDynamicallyCallback cb) {
+            isolate, kSig, direct, newCallback, [isolate](v8::HostImportModuleDynamicallyCallback cb) {
                 isolate->SetHostImportModuleDynamicallyCallback(cb);
             });
 }
@@ -219,16 +221,15 @@ auto ChainHostImportModuleWithPhaseDynamically(
             "v8::Isolate::SetHostImportModuleWithPhaseDynamicallyCallback("
             "v8::MaybeLocal<v8::Promise> (*)(v8::Local<v8::Context>, v8::Local<v8::Data>, "
             "v8::Local<v8::Value>, v8::Local<v8::String>, v8::ModuleImportPhase, v8::Local<v8::FixedArray>))";
-    static constexpr auto kWin =
-            "?SetHostImportModuleWithPhaseDynamicallyCallback@Isolate@v8@@QEAAXP6A?AV?$MaybeLocal@VPromise@v8@@@2@"
-            "V?$Local@VContext@v8@@@2@V?$Local@VData@v8@@@2@V?$Local@VValue@v8@@@2@"
-            "V?$Local@VString@v8@@@2@W4ModuleImportPhase@2@V?$Local@VFixedArray@v8@@@2@@Z@Z";
-    static constexpr auto kNix =
-            "_ZN2v87Isolate47SetHostImportModuleWithPhaseDynamicallyCallbackEPFNS_10MaybeLocalINS_7PromiseEEE"
-            "NS_5LocalINS_7ContextEEENS4_INS_4DataEEENS4_INS_5ValueEEENS4_INS_6StringEEENS_17ModuleImportPhaseE"
-            "NS4_INS_10FixedArrayEEEE";
+#if defined(CloverNT_HEADLESS_MODE)
+    const auto* const direct =
+            MemberFnAddress(static_cast<void (v8::Isolate::*)(v8::HostImportModuleWithPhaseDynamicallyCallback)>(
+                    &v8::Isolate::SetHostImportModuleWithPhaseDynamicallyCallback));
+#else
+    constexpr const std::uint8_t* direct = nullptr;
+#endif
     return InstallAndVerifyIsolateCallback(
-            isolate, kSig, kWin, kNix, newCallback, [isolate](v8::HostImportModuleWithPhaseDynamicallyCallback cb) {
+            isolate, kSig, direct, newCallback, [isolate](v8::HostImportModuleWithPhaseDynamicallyCallback cb) {
                 isolate->SetHostImportModuleWithPhaseDynamicallyCallback(cb);
             });
 }
@@ -239,13 +240,15 @@ auto ChainHostInitializeImportMetaObject(v8::Isolate*                           
     static constexpr std::string_view kSig =
             "v8::Isolate::SetHostInitializeImportMetaObjectCallback("
             "void (*)(v8::Local<v8::Context>, v8::Local<v8::Module>, v8::Local<v8::Object>))";
-    static constexpr auto kWin =
-            "?SetHostInitializeImportMetaObjectCallback@Isolate@v8@@QEAAXP6AXV?$Local@VContext@v8@@@2@"
-            "V?$Local@VModule@v8@@@2@V?$Local@VObject@v8@@@2@@Z@Z";
-    static constexpr auto kNix = "_ZN2v87Isolate41SetHostInitializeImportMetaObjectCallbackEPFvNS_5LocalINS_7ContextEEE"
-                                 "NS1_INS_6ModuleEEENS1_INS_6ObjectEEEE";
+#if defined(CloverNT_HEADLESS_MODE)
+    const auto* const direct =
+            MemberFnAddress(static_cast<void (v8::Isolate::*)(v8::HostInitializeImportMetaObjectCallback)>(
+                    &v8::Isolate::SetHostInitializeImportMetaObjectCallback));
+#else
+    constexpr const std::uint8_t* direct = nullptr;
+#endif
     return InstallAndVerifyIsolateCallback(
-            isolate, kSig, kWin, kNix, newCallback, [isolate](v8::HostInitializeImportMetaObjectCallback cb) {
+            isolate, kSig, direct, newCallback, [isolate](v8::HostInitializeImportMetaObjectCallback cb) {
                 isolate->SetHostInitializeImportMetaObjectCallback(cb);
             });
 }

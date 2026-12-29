@@ -4,7 +4,6 @@
 #include <cstdint>
 #include <string_view>
 
-#include <dlfcn.h>
 #include <mach-o/dyld.h>
 
 namespace CloverNT::Core::Platform {
@@ -18,9 +17,6 @@ bool MatchesHostModuleBaseName(const std::string_view baseName) noexcept {
 }
 
 bool IsHostRuntimeLoaded() noexcept {
-    if (::dlsym(RTLD_DEFAULT, "_ZN2v87Isolate10GetCurrentEv") != nullptr) {
-        return true;
-    }
     const std::uint32_t count = ::_dyld_image_count();
     for (std::uint32_t i = 0; i < count; ++i) {
         const char* const rawPath = ::_dyld_get_image_name(i);

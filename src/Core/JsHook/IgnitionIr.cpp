@@ -9,6 +9,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -56,6 +57,24 @@ namespace {
         }
     }
 
+    [[nodiscard]] auto FastReadString(v8::Isolate* isolate, const V8AbiLayout& abi, const Addr elem)
+            -> std::optional<std::string> {
+        V8AbiLayout::StringViewSpan span{};
+        if (abi.tryViewFlatString(isolate, elem, span) && span.oneByte != nullptr) {
+            bool asciiOnly = true;
+            for (std::size_t i = 0; i < span.length; ++i) {
+                if (span.oneByte[i] >= 0x80u) {
+                    asciiOnly = false;
+                    break;
+                }
+            }
+            if (asciiOnly) {
+                return std::string(reinterpret_cast<const char*>(span.oneByte), span.length);
+            }
+        }
+        return abi.tryReadString(isolate, elem);
+    }
+
     void ExtractBoilerplateStrings(v8::Isolate*              isolate,
                                    const V8AbiLayout&        abi,
                                    const Addr                boilerplateObj,
@@ -76,13 +95,13 @@ namespace {
         const auto tagged = static_cast<std::int32_t>(abi.taggedSize);
         for (std::int32_t idx = 0; idx + 1 < elemCount; idx += 2) {
             const Addr kElem = abi.readTaggedMain(boilerplateObj, abi.objectBoilerplateElementsOffset + idx * tagged);
-            if (const auto ks = abi.tryReadString(isolate, kElem)) {
+            if (const auto ks = FastReadString(isolate, abi, kElem)) {
                 AppendUniqueString(outKeys, *ks);
                 AppendUniqueString(outAllStrings, *ks);
             }
             const Addr vElem =
                     abi.readTaggedMain(boilerplateObj, abi.objectBoilerplateElementsOffset + (idx + 1) * tagged);
-            if (const auto vs = abi.tryReadString(isolate, vElem)) {
+            if (const auto vs = FastReadString(isolate, abi, vElem)) {
                 AppendUniqueString(outAllStrings, *vs);
             } else if (const auto vn = abi.tryReadNumber(isolate, vElem)) {
                 AppendUniqueNumber(outNumbers, *vn);
@@ -117,20 +136,26 @@ namespace {
         return true;
     }
 
-    bool MatchPatternRecursive(const std::vector<IrOp>&          ops,
-                               const std::vector<IrPatternStep>& pat,
-                               const std::size_t                 opIdx,
-                               const std::size_t                 patIdx,
-                               std::size_t&                      outEndIdx) {
+    bool MatchPatternMemo(const std::vector<IrOp>&          ops,
+                          const std::vector<IrPatternStep>& pat,
+                          const std::size_t                 opIdx,
+                          const std::size_t                 patIdx,
+                          std::vector<std::uint8_t>&        failedMemo,
+                          std::size_t&                      outEndIdx) {
         if (patIdx == pat.size()) {
             outEndIdx = opIdx > 0 ? opIdx - 1 : 0;
             return true;
+        }
+        const std::size_t memoKey = opIdx * pat.size() + patIdx;
+        if (failedMemo[memoKey] != 0) {
+            return false;
         }
         const auto& step = pat[patIdx];
         if (step.isWildcardGap) {
             std::uint32_t semanticSkipped = 0;
             for (std::size_t cur = opIdx; cur <= ops.size(); ++cur) {
-                if (semanticSkipped >= step.minSkip && MatchPatternRecursive(ops, pat, cur, patIdx + 1, outEndIdx)) {
+                if (semanticSkipped >= step.minSkip &&
+                    MatchPatternMemo(ops, pat, cur, patIdx + 1, failedMemo, outEndIdx)) {
                     return true;
                 }
                 if (cur == ops.size()) {
@@ -142,12 +167,35 @@ namespace {
                     }
                 }
             }
+            failedMemo[memoKey] = 1;
             return false;
         }
         if (opIdx >= ops.size() || !OpMatchesStep(ops[opIdx], step)) {
+            failedMemo[memoKey] = 1;
             return false;
         }
-        return MatchPatternRecursive(ops, pat, opIdx + 1, patIdx + 1, outEndIdx);
+        if (MatchPatternMemo(ops, pat, opIdx + 1, patIdx + 1, failedMemo, outEndIdx)) {
+            return true;
+        }
+        failedMemo[memoKey] = 1;
+        return false;
+    }
+
+    [[nodiscard]] bool HasPatternMatch(const FunctionIr& fn, const std::vector<IrPatternStep>& pattern) {
+        if (pattern.empty()) {
+            return true;
+        }
+        if (fn.ops.empty()) {
+            return false;
+        }
+        std::vector<std::uint8_t> failedMemo((fn.ops.size() + 1) * pattern.size(), 0);
+        for (std::size_t i = 0; i < fn.ops.size(); ++i) {
+            if (std::size_t endIdx = 0;
+                MatchPatternMemo(fn.ops, pattern, i, 0, failedMemo, endIdx) && endIdx < fn.ops.size()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     struct RegisterCalleeMap {
@@ -320,11 +368,12 @@ auto IgnitionIrLifter::lift(v8::Isolate*         isolate,
     std::vector<Addr>                       cpRaw(cpCnt);
     std::vector<std::optional<std::string>> cpStr(cpCnt);
     std::vector<std::optional<double>>      cpNum(cpCnt);
+    std::vector<std::vector<std::string>>   cpBoilerplateKeys(cpCnt);
     for (std::int32_t i = 0; i < cpLen; ++i) {
         const auto idx  = static_cast<std::size_t>(i);
         const Addr elem = abi.readConstantPoolElement(cp, i);
         cpRaw[idx]      = elem;
-        if (auto s = abi.tryReadString(isolate, elem)) {
+        if (auto s = FastReadString(isolate, abi, elem)) {
             AppendUniqueString(fn.strings, *s);
             cpStr[idx] = std::move(*s);
         } else if (const auto n = abi.tryReadNumber(isolate, elem)) {
@@ -335,11 +384,7 @@ auto IgnitionIrLifter::lift(v8::Isolate*         isolate,
                 abi.instanceTypeSfi != 0 && itype == abi.instanceTypeSfi) {
                 AppendUniqueAddr(fn.childSfis, elem);
             } else if (abi.instanceTypeObjectBoilerplate != 0 && itype == abi.instanceTypeObjectBoilerplate) {
-                std::vector<std::string> keys;
-                ExtractBoilerplateStrings(isolate, abi, elem, keys, fn.strings, fn.numbers);
-                if (!keys.empty()) {
-                    fn.objectShapes.push_back(std::move(keys));
-                }
+                ExtractBoilerplateStrings(isolate, abi, elem, cpBoilerplateKeys[idx], fn.strings, fn.numbers);
             }
         }
     }
@@ -356,6 +401,16 @@ auto IgnitionIrLifter::lift(v8::Isolate*         isolate,
     auto cpNumAt = [&](const std::int64_t idx) noexcept -> std::optional<double> {
         if (idx >= 0 && static_cast<std::size_t>(idx) < cpNum.size()) {
             return cpNum[static_cast<std::size_t>(idx)];
+        }
+        return std::nullopt;
+    };
+    auto cpTargetAt = [&](const std::uint32_t insnOff,
+                          const std::int64_t  idx) noexcept -> std::optional<std::uint32_t> {
+        if (const auto delta = cpNumAt(idx); delta.has_value()) {
+            const auto target = static_cast<std::int64_t>(insnOff) + static_cast<std::int64_t>(*delta);
+            if (target >= 0 && target <= static_cast<std::int64_t>(bcLen)) {
+                return static_cast<std::uint32_t>(target);
+            }
         }
         return std::nullopt;
     };
@@ -507,6 +562,18 @@ auto IgnitionIrLifter::lift(v8::Isolate*         isolate,
             break;
         }
 
+        case SemanticOpcode::LdaCurrentContextSlot:
+        case SemanticOpcode::LdaImmutableCurrentContextSlot:
+        case SemanticOpcode::LdaContextSlot:
+        case SemanticOpcode::LdaImmutableContextSlot:
+            op.kind       = IrKind::GetContext;
+            accCalleeName = {};
+            break;
+        case SemanticOpcode::StaCurrentContextSlot:
+        case SemanticOpcode::StaContextSlot:
+            op.kind = IrKind::SetContext;
+            break;
+
         case SemanticOpcode::CreateClosure:
             op.kind           = IrKind::CreateClosure;
             op.constPoolIndex = static_cast<std::int32_t>(insn.operands[0]);
@@ -516,14 +583,15 @@ auto IgnitionIrLifter::lift(v8::Isolate*         isolate,
         case SemanticOpcode::CreateObjectLiteral:
             op.kind           = IrKind::CreateObject;
             op.constPoolIndex = static_cast<std::int32_t>(insn.operands[0]);
-            ExtractBoilerplateStrings(isolate, abi, cpElemAt(insn.operands[0]), op.objectKeys, fn.strings, fn.numbers);
-            if (!op.objectKeys.empty()) {
-                fn.objectShapes.push_back(op.objectKeys);
+            if (insn.operands[0] >= 0 && static_cast<std::size_t>(insn.operands[0]) < cpBoilerplateKeys.size()) {
+                op.objectKeys = cpBoilerplateKeys[static_cast<std::size_t>(insn.operands[0])];
             }
+            fn.objectShapes.push_back(op.objectKeys);
             accCalleeName = {};
             break;
         case SemanticOpcode::CreateEmptyObjectLiteral:
-            op.kind       = IrKind::CreateObject;
+            op.kind = IrKind::CreateObject;
+            fn.objectShapes.emplace_back();
             accCalleeName = {};
             break;
         case SemanticOpcode::CreateArrayLiteral:
@@ -571,6 +639,8 @@ auto IgnitionIrLifter::lift(v8::Isolate*         isolate,
                 op.arity = 1;
             else if (insn.semantic == SemanticOpcode::CallUndefinedReceiver2)
                 op.arity = 2;
+            else if (insn.semantic == SemanticOpcode::CallAnyReceiver)
+                op.arity = std::max<std::int32_t>(0, static_cast<std::int32_t>(insn.operands[2]) - 1);
             else
                 op.arity = static_cast<std::int32_t>(insn.operands[2]);
             if (const auto name = regCalleeName.get(insn.operands[0]); !name.empty()) {
@@ -602,31 +672,64 @@ auto IgnitionIrLifter::lift(v8::Isolate*         isolate,
             op.kind         = IrKind::Branch;
             op.targetOffset = static_cast<std::uint32_t>(insn.offset + insn.operands[0]);
             break;
+        case SemanticOpcode::JumpConstant:
+            op.kind           = IrKind::Branch;
+            op.constPoolIndex = static_cast<std::int32_t>(insn.operands[0]);
+            op.targetOffset   = cpTargetAt(insn.offset, insn.operands[0]);
+            break;
         case SemanticOpcode::JumpLoop:
             op.kind         = IrKind::JumpLoop;
             op.targetOffset = insn.offset >= static_cast<std::uint32_t>(insn.operands[0])
                                       ? insn.offset - static_cast<std::uint32_t>(insn.operands[0])
-                                      : 0;
+                                      : 0u;
             break;
         case SemanticOpcode::JumpIfTrue:
         case SemanticOpcode::JumpIfToBooleanTrue:
+        case SemanticOpcode::JumpIfJSReceiver:
             op.kind         = IrKind::BranchIfTrue;
             op.targetOffset = static_cast<std::uint32_t>(insn.offset + insn.operands[0]);
+            break;
+        case SemanticOpcode::JumpIfTrueConstant:
+        case SemanticOpcode::JumpIfToBooleanTrueConstant:
+        case SemanticOpcode::JumpIfJSReceiverConstant:
+            op.kind           = IrKind::BranchIfTrue;
+            op.constPoolIndex = static_cast<std::int32_t>(insn.operands[0]);
+            op.targetOffset   = cpTargetAt(insn.offset, insn.operands[0]);
             break;
         case SemanticOpcode::JumpIfFalse:
         case SemanticOpcode::JumpIfToBooleanFalse:
             op.kind         = IrKind::BranchIfFalse;
             op.targetOffset = static_cast<std::uint32_t>(insn.offset + insn.operands[0]);
             break;
+        case SemanticOpcode::JumpIfFalseConstant:
+        case SemanticOpcode::JumpIfToBooleanFalseConstant:
+            op.kind           = IrKind::BranchIfFalse;
+            op.constPoolIndex = static_cast<std::int32_t>(insn.operands[0]);
+            op.targetOffset   = cpTargetAt(insn.offset, insn.operands[0]);
+            break;
         case SemanticOpcode::JumpIfNull:
         case SemanticOpcode::JumpIfNotNull:
             op.kind         = IrKind::BranchIfNull;
             op.targetOffset = static_cast<std::uint32_t>(insn.offset + insn.operands[0]);
             break;
+        case SemanticOpcode::JumpIfNullConstant:
+        case SemanticOpcode::JumpIfNotNullConstant:
+            op.kind           = IrKind::BranchIfNull;
+            op.constPoolIndex = static_cast<std::int32_t>(insn.operands[0]);
+            op.targetOffset   = cpTargetAt(insn.offset, insn.operands[0]);
+            break;
         case SemanticOpcode::JumpIfUndefined:
         case SemanticOpcode::JumpIfNotUndefined:
+        case SemanticOpcode::JumpIfUndefinedOrNull:
             op.kind         = IrKind::BranchIfUndefined;
             op.targetOffset = static_cast<std::uint32_t>(insn.offset + insn.operands[0]);
+            break;
+        case SemanticOpcode::JumpIfUndefinedConstant:
+        case SemanticOpcode::JumpIfNotUndefinedConstant:
+        case SemanticOpcode::JumpIfUndefinedOrNullConstant:
+            op.kind           = IrKind::BranchIfUndefined;
+            op.constPoolIndex = static_cast<std::int32_t>(insn.operands[0]);
+            op.targetOffset   = cpTargetAt(insn.offset, insn.operands[0]);
             break;
         case SemanticOpcode::SwitchOnSmiNoFeedback:
             op.kind = IrKind::Switch;
@@ -715,12 +818,15 @@ auto IgnitionIrLifter::lift(v8::Isolate*         isolate,
             fn.isGenerator = true;
             break;
         default:
-            op.kind = IrKind::Other;
+            op.kind       = IrKind::Other;
+            accCalleeName = {};
             break;
         }
 
         fn.ops.push_back(std::move(op));
     }
+
+    std::erase_if(fn.objectShapes, [](const std::vector<std::string>& shape) { return shape.empty(); });
 
     return fn;
 }
@@ -748,8 +854,8 @@ auto IgnitionIrLifter::formatText(const FunctionIr& ir) -> std::string {
             oss << " #" << *op.numArg;
         if (op.arity >= 0)
             oss << " argc=" << op.arity;
-        if (op.targetOffset != 0)
-            oss << std::format(" -> {:04x}", op.targetOffset);
+        if (op.targetOffset.has_value())
+            oss << std::format(" -> {:04x}", *op.targetOffset);
         if (!op.objectKeys.empty()) {
             oss << " keys={";
             for (std::size_t i = 0; i < op.objectKeys.size(); ++i) {
@@ -801,117 +907,144 @@ auto SemanticMatcher::findPatternSpans(const FunctionIr& fn, const std::vector<I
     if (pattern.empty() || fn.ops.empty()) {
         return spans;
     }
+    std::vector<std::uint8_t> failedMemo((fn.ops.size() + 1) * pattern.size(), 0);
     for (std::size_t i = 0; i < fn.ops.size(); ++i) {
-        if (std::size_t endIdx = 0; MatchPatternRecursive(fn.ops, pattern, i, 0, endIdx) && endIdx < fn.ops.size()) {
+        if (std::size_t endIdx = 0;
+            MatchPatternMemo(fn.ops, pattern, i, 0, failedMemo, endIdx) && endIdx < fn.ops.size()) {
             spans.push_back(PatternMatchSpan{
-                    .firstOpIndex    = i,
-                    .lastOpIndex     = endIdx,
-                    .firstBcOffset   = fn.ops[i].bcOffset,
-                    .lastBcEndOffset = fn.ops[endIdx].bcOffset + fn.ops[endIdx].bcLength,
+                    .firstOpIndex = i,
+                    .lastOpIndex  = endIdx,
             });
         }
     }
     return spans;
 }
 
-bool SemanticMatcher::matchesQuery(const FunctionIr&                         fn,
-                                   const TargetQuery&                        query,
-                                   const std::vector<FunctionIr>&            corpus,
-                                   const std::vector<std::pair<Addr, Addr>>& parentMap) {
-    if (!query.scriptPattern.empty() && !matchesGlob(fn.scriptName, query.scriptPattern))
-        return false;
-    if (query.arity.has_value() && fn.arity != *query.arity)
-        return false;
-    if (query.minArity.has_value() && fn.arity < *query.minArity)
-        return false;
-    if (query.maxArity.has_value() && fn.arity > *query.maxArity)
-        return false;
-    if (query.isAsync.has_value() && fn.isAsync != *query.isAsync)
-        return false;
-    if (query.isGenerator.has_value() && fn.isGenerator != *query.isGenerator)
-        return false;
-    if (query.isArrow.has_value() && fn.isArrow != *query.isArrow)
-        return false;
-    if (query.isStrict.has_value() && fn.isStrict != *query.isStrict)
-        return false;
+namespace {
 
-    for (const auto& s: query.hasStrings) {
-        if (std::ranges::find(fn.strings, s) == fn.strings.end())
+    bool MatchesQueryImpl(const FunctionIr&                                  fn,
+                          const TargetQuery&                                 query,
+                          const std::unordered_map<Addr, const FunctionIr*>* corpusIndex,
+                          const std::vector<std::pair<Addr, Addr>>&          parentMap,
+                          const bool                                         checkRelations) {
+        if (!query.scriptPattern.empty() && !SemanticMatcher::matchesGlob(fn.scriptName, query.scriptPattern))
             return false;
-    }
-    for (const auto& p: query.readsProps) {
-        if (std::ranges::find(fn.propReads, p) == fn.propReads.end())
+        if (query.arity.has_value() && fn.arity != *query.arity)
             return false;
-    }
-    for (const auto& p: query.writesProps) {
-        if (std::ranges::find(fn.propWrites, p) == fn.propWrites.end())
+        if (query.minArity.has_value() && fn.arity < *query.minArity)
             return false;
-    }
-    for (const auto& c: query.callsMethods) {
-        if (std::ranges::find(fn.calls, c) == fn.calls.end())
+        if (query.maxArity.has_value() && fn.arity > *query.maxArity)
             return false;
-    }
-    for (const double num: query.hasNumbers) {
-        if (!ContainsNumber(fn.numbers, num))
+        if (query.isAsync.has_value() && fn.isAsync != *query.isAsync)
             return false;
-    }
-    for (const auto& reqShape: query.hasObjectShapes) {
-        bool anyShape = false;
-        for (const auto& actualShape: fn.objectShapes) {
-            bool allKeys = true;
-            for (const auto& k: reqShape) {
-                if (std::ranges::find(actualShape, k) == actualShape.end()) {
-                    allKeys = false;
+        if (query.isGenerator.has_value() && fn.isGenerator != *query.isGenerator)
+            return false;
+        if (query.isArrow.has_value() && fn.isArrow != *query.isArrow)
+            return false;
+        if (query.isStrict.has_value() && fn.isStrict != *query.isStrict)
+            return false;
+
+        for (const auto& s: query.hasStrings) {
+            if (std::ranges::find(fn.strings, s) == fn.strings.end())
+                return false;
+        }
+        for (const auto& p: query.readsProps) {
+            if (std::ranges::find(fn.propReads, p) == fn.propReads.end())
+                return false;
+        }
+        for (const auto& p: query.writesProps) {
+            if (std::ranges::find(fn.propWrites, p) == fn.propWrites.end())
+                return false;
+        }
+        for (const auto& c: query.callsMethods) {
+            if (std::ranges::find(fn.calls, c) == fn.calls.end())
+                return false;
+        }
+        for (const double num: query.hasNumbers) {
+            if (!ContainsNumber(fn.numbers, num))
+                return false;
+        }
+        for (const auto& reqShape: query.hasObjectShapes) {
+            bool anyShape = false;
+            for (const auto& actualShape: fn.objectShapes) {
+                bool allKeys = true;
+                for (const auto& k: reqShape) {
+                    if (std::ranges::find(actualShape, k) == actualShape.end()) {
+                        allKeys = false;
+                        break;
+                    }
+                }
+                if (allKeys) {
+                    anyShape = true;
                     break;
                 }
             }
-            if (allKeys) {
-                anyShape = true;
-                break;
-            }
+            if (!anyShape)
+                return false;
         }
-        if (!anyShape)
+        if (!query.irPattern.empty() && !HasPatternMatch(fn, query.irPattern)) {
             return false;
-    }
-    if (!query.irPattern.empty() && findPatternSpans(fn, query.irPattern).empty()) {
-        return false;
-    }
+        }
 
-    if (query.enclosing) {
-        bool parentOk = false;
-        for (const auto& [childSfi, parentSfi]: parentMap) {
-            if (childSfi != fn.sfi)
-                continue;
-            for (const auto& cand: corpus) {
-                if (cand.sfi == parentSfi && matchesQuery(cand, *query.enclosing, corpus, parentMap)) {
+        if (!checkRelations) {
+            return true;
+        }
+
+        if (query.enclosing) {
+            if (corpusIndex == nullptr) {
+                return false;
+            }
+            bool parentOk = false;
+            for (const auto& [childSfi, parentSfi]: parentMap) {
+                if (childSfi != fn.sfi)
+                    continue;
+                if (const auto it = corpusIndex->find(parentSfi);
+                    it != corpusIndex->end() &&
+                    MatchesQueryImpl(*it->second, *query.enclosing, corpusIndex, parentMap, true)) {
                     parentOk = true;
                     break;
                 }
             }
-            if (parentOk)
-                break;
+            if (!parentOk)
+                return false;
         }
-        if (!parentOk)
-            return false;
-    }
 
-    for (const auto& childQuery: query.hasChildren) {
-        bool childOk = false;
-        for (const Addr childSfi: fn.childSfis) {
-            for (const auto& cand: corpus) {
-                if (cand.sfi == childSfi && matchesQuery(cand, childQuery, corpus, parentMap)) {
+        for (const auto& childQuery: query.hasChildren) {
+            if (corpusIndex == nullptr) {
+                return false;
+            }
+            bool childOk = false;
+            for (const Addr childSfi: fn.childSfis) {
+                if (const auto it = corpusIndex->find(childSfi);
+                    it != corpusIndex->end() &&
+                    MatchesQueryImpl(*it->second, childQuery, corpusIndex, parentMap, true)) {
                     childOk = true;
                     break;
                 }
             }
-            if (childOk)
-                break;
+            if (!childOk)
+                return false;
         }
-        if (!childOk)
-            return false;
+
+        return true;
     }
 
-    return true;
+} // namespace
+
+bool SemanticMatcher::matchesQuery(const FunctionIr&                         fn,
+                                   const TargetQuery&                        query,
+                                   const std::vector<FunctionIr>&            corpus,
+                                   const std::vector<std::pair<Addr, Addr>>& parentMap,
+                                   const bool                                checkRelations) {
+    if (!checkRelations || (!query.enclosing && query.hasChildren.empty())) {
+        return MatchesQueryImpl(fn, query, nullptr, parentMap, checkRelations);
+    }
+    std::unordered_map<Addr, const FunctionIr*> corpusIndex;
+    corpusIndex.reserve(corpus.size());
+    for (const auto& cand: corpus) {
+        corpusIndex.emplace(cand.sfi, &cand);
+    }
+    return MatchesQueryImpl(fn, query, &corpusIndex, parentMap, true);
 }
 
 auto SemanticMatcher::suggestUniqueSignature(const FunctionIr& target, const std::vector<FunctionIr>& corpus)

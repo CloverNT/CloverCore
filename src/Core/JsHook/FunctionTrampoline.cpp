@@ -10,6 +10,7 @@
 #include <format>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -341,12 +342,36 @@ namespace {
         return out;
     }
 
+    [[nodiscard]] auto CreateSandboxOriginalAnchor(v8::Isolate*           isolate,
+                                                   v8::Local<v8::Context> context,
+                                                   const V8AbiLayout&     abi,
+                                                   const std::uint16_t    arity,
+                                                   const std::uint64_t    originalTrustedDataRaw)
+            -> Expected<v8::Global<v8::Function>> {
+        static std::atomic<std::uint64_t> sAnchorSeq{1};
+        const auto                        seq = sAnchorSeq.fetch_add(1, std::memory_order_relaxed);
+        const std::string    src = std::format("(function __cl_ta_{}({}){{}})", seq, BuildParameterList(arity));
+        v8::Local<v8::Value> val;
+        if (!EvalEagerScript(isolate, context, src).ToLocal(&val) || !val->IsFunction()) {
+            return Unexpected(MakeTrampolineError("FunctionTrampoline: failed to create sandbox original anchor"));
+        }
+        const auto fn  = val.As<v8::Function>();
+        const Addr sfi = abi.readJsFunctionSfi(V8AbiLayout::unwrapLocal(fn));
+        if (!V8AbiLayout::isHeapObject(sfi)) {
+            return Unexpected(MakeTrampolineError("FunctionTrampoline: sandbox original anchor has invalid SFI"));
+        }
+        abi.writeSfiTrustedDataRaw(sfi, originalTrustedDataRaw);
+        return v8::Global<v8::Function>(isolate, fn);
+    }
+
     [[nodiscard]] auto CompileOriginalClosureFactory(v8::Isolate*               isolate,
                                                      v8::Local<v8::Context>     context,
                                                      const V8AbiLayout&         abi,
                                                      const v8::Local<v8::Value> targetSfiHandle,
                                                      const std::uint16_t        arity,
-                                                     const FunctionKindInfo&    kindInfo)
+                                                     const FunctionKindInfo&    kindInfo,
+                                                     const std::uint64_t        overrideTrustedDataRaw = 0,
+                                                     const Addr                 overrideFeedbackMeta   = 0)
             -> Expected<std::pair<v8::Global<v8::Function>, v8::Global<v8::Value>>> {
         static std::atomic<std::uint64_t> sSequence{1};
         const auto                        seq    = sSequence.fetch_add(1, std::memory_order_relaxed);
@@ -392,9 +417,13 @@ namespace {
             return Unexpected(MakeTrampolineError("FunctionTrampoline: failed to read shadow or target SFI"));
         }
 
-        abi.writeSfiTrustedDataRaw(shadowSfi, abi.readSfiBytecodeTrustedDataRaw(targetSfi));
+        abi.writeSfiTrustedDataRaw(shadowSfi,
+                                   overrideTrustedDataRaw != 0 ? overrideTrustedDataRaw
+                                                               : abi.readSfiBytecodeTrustedDataRaw(targetSfi));
         if (abi.sfiOuterScopeOrFeedbackMetadataOffset >= 0) {
-            abi.writeSfiFeedbackMetadata(shadowSfi, abi.readSfiFeedbackMetadata(targetSfi));
+            abi.writeSfiFeedbackMetadata(shadowSfi,
+                                         overrideFeedbackMeta != 0 ? overrideFeedbackMeta
+                                                                   : abi.readSfiFeedbackMetadata(targetSfi));
         }
         if (abi.sfiNameOrScopeInfoOffset >= 0) {
             abi.writeSfiNameOrScopeInfo(shadowSfi, abi.readSfiNameOrScopeInfo(targetSfi));
@@ -441,6 +470,7 @@ namespace {
         v8::Global<v8::Value>    targetSfiStrong;
         v8::Global<v8::Value>    shadowSfiStrong;
         v8::Global<v8::Value>    originalBytecodeStrong;
+        v8::Global<v8::Function> originalAnchorFn;
         v8::Global<v8::Value>    originalFeedbackMetadataStrong;
         v8::Global<v8::Value>    patchedBytecodeStrong;
         v8::Global<v8::Value>    patchedFeedbackMetadataStrong;
@@ -457,50 +487,55 @@ namespace {
         std::mutex                                                       detoursMutex;
         std::vector<std::shared_ptr<DetourEntry>>                        detours;
         std::shared_ptr<const std::vector<std::shared_ptr<DetourEntry>>> activeChainSnapshot;
-        std::atomic<std::uint32_t>                                       inFlight{0};
 
         [[nodiscard]] auto currentOriginalBytecode(v8::Isolate* isolate, const V8AbiLayout& abi) const noexcept
                 -> Addr {
             if (abi.sfiTrustedFunctionDataIsIndirect) {
+                if (!originalAnchorFn.IsEmpty()) {
+                    const Addr fnAddr = V8AbiLayout::readGlobalRaw(originalAnchorFn);
+                    if (V8AbiLayout::isHeapObject(fnAddr)) {
+                        if (const Addr bc = abi.readSfiBytecodeArray(abi.readJsFunctionSfi(fnAddr)); bc != 0) {
+                            return bc;
+                        }
+                    }
+                }
                 return abi.resolveTrustedPointerHandle(static_cast<std::uint32_t>(originalTrustedDataRaw));
             }
-            return originalBytecodeStrong.IsEmpty() ? 0 : V8AbiLayout::unwrapLocal(originalBytecodeStrong.Get(isolate));
+            return V8AbiLayout::readGlobalRaw(originalBytecodeStrong);
         }
 
         [[nodiscard]] auto currentPatchedBytecode(v8::Isolate* isolate, const V8AbiLayout& abi) const noexcept -> Addr {
+            (void) isolate;
             if (abi.sfiTrustedFunctionDataIsIndirect) {
                 return patchedTrustedDataRaw != 0
                                ? abi.resolveTrustedPointerHandle(static_cast<std::uint32_t>(patchedTrustedDataRaw))
                                : 0;
             }
-            return patchedBytecodeStrong.IsEmpty() ? 0 : V8AbiLayout::unwrapLocal(patchedBytecodeStrong.Get(isolate));
+            return V8AbiLayout::readGlobalRaw(patchedBytecodeStrong);
         }
 
         [[nodiscard]] auto currentTrampolineBytecode(v8::Isolate* isolate, const V8AbiLayout& abi) const noexcept
                 -> Addr {
+            (void) isolate;
             if (abi.sfiTrustedFunctionDataIsIndirect) {
                 return abi.resolveTrustedPointerHandle(static_cast<std::uint32_t>(trampolineTrustedDataRaw));
             }
-            return trampolineBytecodeStrong.IsEmpty() ? 0
-                                                      : V8AbiLayout::unwrapLocal(trampolineBytecodeStrong.Get(isolate));
+            return V8AbiLayout::readGlobalRaw(trampolineBytecodeStrong);
         }
 
         [[nodiscard]] auto currentOriginalFeedbackMetadata(v8::Isolate* isolate) const noexcept -> Addr {
-            return originalFeedbackMetadataStrong.IsEmpty()
-                           ? 0
-                           : V8AbiLayout::unwrapLocal(originalFeedbackMetadataStrong.Get(isolate));
+            (void) isolate;
+            return V8AbiLayout::readGlobalRaw(originalFeedbackMetadataStrong);
         }
 
         [[nodiscard]] auto currentTrampolineFeedbackMetadata(v8::Isolate* isolate) const noexcept -> Addr {
-            return trampolineFeedbackMetadataStrong.IsEmpty()
-                           ? 0
-                           : V8AbiLayout::unwrapLocal(trampolineFeedbackMetadataStrong.Get(isolate));
+            (void) isolate;
+            return V8AbiLayout::readGlobalRaw(trampolineFeedbackMetadataStrong);
         }
 
         [[nodiscard]] auto currentPatchedFeedbackMetadata(v8::Isolate* isolate) const noexcept -> Addr {
-            return patchedFeedbackMetadataStrong.IsEmpty()
-                           ? 0
-                           : V8AbiLayout::unwrapLocal(patchedFeedbackMetadataStrong.Get(isolate));
+            (void) isolate;
+            return V8AbiLayout::readGlobalRaw(patchedFeedbackMetadataStrong);
         }
 
         [[nodiscard]] auto activeBaseBytecode(v8::Isolate* isolate, const V8AbiLayout& abi) const noexcept -> Addr {
@@ -517,7 +552,7 @@ namespace {
                 return abi.pointerCompression ? static_cast<std::uint32_t>(bytecode)
                                               : static_cast<std::uint64_t>(bytecode);
             }
-            return patchedTrustedDataRaw != 0 ? patchedTrustedDataRaw : originalTrustedDataRaw;
+            return 0;
         }
 
         [[nodiscard]] auto activeTrampolineTrustedDataRaw(v8::Isolate* isolate, const V8AbiLayout& abi) const noexcept
@@ -529,7 +564,7 @@ namespace {
                 return abi.pointerCompression ? static_cast<std::uint32_t>(bytecode)
                                               : static_cast<std::uint64_t>(bytecode);
             }
-            return trampolineTrustedDataRaw;
+            return 0;
         }
 
         [[nodiscard]] auto activeBaseFeedbackMetadata(v8::Isolate* isolate) const noexcept -> Addr {
@@ -569,18 +604,31 @@ struct FunctionTrampolineManager::Impl {
         v8::Global<v8::External>                  weakExternal;
     };
 
+    struct CallbackBox {
+        Impl*                              self{nullptr};
+        std::shared_ptr<std::atomic<bool>> alive;
+        v8::Global<v8::External>           weakExt;
+    };
+
+    struct ContextProtoCache {
+        v8::Global<v8::Context> weakContext;
+        v8::Global<v8::Value>   protos[4];
+    };
+
     v8::Isolate*                       isolate{nullptr};
     const V8AbiLayout*                 abi{nullptr};
     V8Deoptimizer*                     deoptimizer{nullptr};
     const IgnitionTable*               table{nullptr};
     bool                               initialized{false};
+    mutable bool                       dispatchTenured{false};
     std::shared_ptr<std::atomic<bool>> aliveFlag{std::make_shared<std::atomic<bool>>(false)};
+    v8::Global<v8::Context>            initContext;
+    PatchedBaseResolver                patchedBaseResolver;
 
-    v8::Global<v8::Function> dispatchFn;
-    v8::Global<v8::Function> createOriginalFn;
     v8::Global<v8::Function> originalCallBridgeFn;
     v8::Global<v8::Function> fastDispatchFn;
     v8::Global<v8::Function> setSlotFn;
+    v8::Global<v8::Function> clearAllSlotsFn;
     v8::Global<v8::Function> makeOriginalWrapperFn;
     v8::Global<v8::Function> reflectConstructFn;
     v8::Global<v8::Function> weakMapCtor;
@@ -589,11 +637,27 @@ struct FunctionTrampolineManager::Impl {
     v8::Global<v8::String>   lengthKey;
 
     mutable std::mutex                                              mutex;
+    mutable std::vector<ContextProtoCache>                          protoCache;
     std::atomic<std::int32_t>                                       nextHookId{1};
     std::atomic<std::uint64_t>                                      nextDetourId{1};
     std::atomic<std::size_t>                                        recordCount{0};
     std::vector<std::shared_ptr<HookedFunctionRecord>>              recordsByHookId;
     std::unordered_map<std::uint64_t, std::shared_ptr<DetourEntry>> detoursById;
+
+    [[nodiscard]] auto resolveContext(const v8::Local<v8::Context> explicitCtx) const -> v8::Local<v8::Context> {
+        if (!explicitCtx.IsEmpty()) {
+            return explicitCtx;
+        }
+        if (isolate != nullptr) {
+            if (const auto cur = isolate->GetCurrentContext(); !cur.IsEmpty()) {
+                return cur;
+            }
+            if (!initContext.IsEmpty()) {
+                return initContext.Get(isolate);
+            }
+        }
+        return {};
+    }
 
     [[nodiscard]] auto findRecordById(const std::int32_t hookId) const -> std::shared_ptr<HookedFunctionRecord> {
         if (hookId <= 0) {
@@ -609,10 +673,22 @@ struct FunctionTrampolineManager::Impl {
         if (isolate == nullptr || ownerContext.IsEmpty()) {
             return {};
         }
+        const int  slot   = kindInfo.isAsyncGenerator ? 3 : (kindInfo.isGenerator ? 2 : (kindInfo.isAsync ? 1 : 0));
+        const Addr rawCtx = V8AbiLayout::unwrapData(ownerContext);
+        std::erase_if(protoCache, [](const ContextProtoCache& c) { return c.weakContext.IsEmpty(); });
+        for (auto& entry: protoCache) {
+            if (V8AbiLayout::readGlobalRaw(entry.weakContext) == rawCtx) {
+                if (!entry.protos[slot].IsEmpty()) {
+                    return entry.protos[slot].Get(isolate);
+                }
+                break;
+            }
+        }
+
         const v8::Context::Scope scope(ownerContext);
-        if (!kindInfo.isAsync && !kindInfo.isGenerator && !kindInfo.isAsyncGenerator) {
+        v8::Local<v8::Value>     proto;
+        if (slot == 0) {
             v8::Local<v8::Value> fnCtor;
-            v8::Local<v8::Value> proto;
             if (ownerContext->Global()
                         ->Get(ownerContext, v8::String::NewFromUtf8Literal(isolate, "Function"))
                         .ToLocal(&fnCtor) &&
@@ -620,19 +696,36 @@ struct FunctionTrampolineManager::Impl {
                 fnCtor.As<v8::Object>()
                         ->Get(ownerContext, v8::String::NewFromUtf8Literal(isolate, "prototype"))
                         .ToLocal(&proto) &&
-                proto->IsObject()) {
-                return proto;
+                !proto->IsObject()) {
+                proto.Clear();
             }
-            return {};
+        } else {
+            const std::string_view sampleSource = slot == 3   ? "(Object.getPrototypeOf(async function*(){}))"
+                                                  : slot == 2 ? "(Object.getPrototypeOf(function*(){}))"
+                                                              : "(Object.getPrototypeOf(async function(){}))";
+            if (!EvalEagerScript(isolate, ownerContext, sampleSource).ToLocal(&proto) || !proto->IsObject()) {
+                proto.Clear();
+            }
         }
-        const std::string_view sampleSource = kindInfo.isAsyncGenerator ? "(Object.getPrototypeOf(async function*(){}))"
-                                              : kindInfo.isGenerator    ? "(Object.getPrototypeOf(function*(){}))"
-                                                                        : "(Object.getPrototypeOf(async function(){}))";
-        v8::Local<v8::Value>   proto;
-        if (EvalEagerScript(isolate, ownerContext, sampleSource).ToLocal(&proto) && proto->IsObject()) {
-            return proto;
+
+        if (!proto.IsEmpty()) {
+            ContextProtoCache* target = nullptr;
+            for (auto& entry: protoCache) {
+                if (V8AbiLayout::readGlobalRaw(entry.weakContext) == rawCtx) {
+                    target = &entry;
+                    break;
+                }
+            }
+            if (target == nullptr) {
+                auto& added = protoCache.emplace_back();
+                added.weakContext.Reset(isolate, ownerContext);
+                added.weakContext.SetWeak();
+                target = &added;
+            }
+            target->protos[slot].Reset(isolate, proto);
+            target->protos[slot].SetWeak();
         }
-        return {};
+        return proto;
     }
 
     void syncRecordDispatchState(v8::Local<v8::Context>                       context,
@@ -698,9 +791,7 @@ struct FunctionTrampolineManager::Impl {
             record->activeChainSnapshot = snapshot;
         }
 
-        if (context.IsEmpty() && isolate != nullptr) {
-            context = isolate->GetCurrentContext();
-        }
+        context                        = resolveContext(context);
         v8::Local<v8::Value> ctxProto  = v8::Null(isolate);
         v8::Local<v8::Value> protoList = v8::Null(isolate);
         if (canUseFastJs && singleHasOwnerCtx) {
@@ -711,9 +802,9 @@ struct FunctionTrampolineManager::Impl {
                 canUseFastJs = false;
             }
         } else if (canUseMultiProto && !context.IsEmpty()) {
-            const auto        array = v8::Array::New(isolate, static_cast<int>(multiEntries.size() * 2));
-            bool              ok    = true;
-            std::vector<Addr> seenProtos;
+            const auto                 array = v8::Array::New(isolate, static_cast<int>(multiEntries.size() * 2));
+            bool                       ok    = true;
+            v8::LocalVector<v8::Value> seenProtos(isolate);
             seenProtos.reserve(multiEntries.size());
             for (std::size_t i = 0; i < multiEntries.size(); ++i) {
                 const auto proto = resolveContextFunctionPrototype(multiEntries[i].first, record->kindInfo);
@@ -721,12 +812,18 @@ struct FunctionTrampolineManager::Impl {
                     ok = false;
                     break;
                 }
-                const Addr protoAddr = V8AbiLayout::unwrapLocal(proto);
-                if (std::ranges::find(seenProtos, protoAddr) != seenProtos.end()) {
+                bool dup = false;
+                for (const auto& prev: seenProtos) {
+                    if (prev->StrictEquals(proto)) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (dup) {
                     ok = false;
                     break;
                 }
-                seenProtos.push_back(protoAddr);
+                seenProtos.push_back(proto);
                 (void) array->Set(context, static_cast<std::uint32_t>(i * 2), proto);
                 (void) array->Set(context, static_cast<std::uint32_t>(i * 2 + 1), multiEntries[i].second);
             }
@@ -769,6 +866,13 @@ struct FunctionTrampolineManager::Impl {
             V8AbiLayout::isHeapObject(calleeContext)) {
             abi->writeJsFunctionContext(createdAddr, calleeContext);
         }
+        if (record->kindInfo.isConstructible) {
+            const auto calleeProto  = calleeFn->GetPrototypeV2();
+            const auto createdProto = createdFn->GetPrototypeV2();
+            if (!calleeProto.IsEmpty() && !calleeProto->StrictEquals(createdProto)) {
+                (void) createdFn->SetPrototypeV2(context, calleeProto);
+            }
+        }
         return createdFn;
     }
 
@@ -777,11 +881,13 @@ struct FunctionTrampolineManager::Impl {
         if (info.Data().IsEmpty() || !info.Data()->IsExternal() || info.Length() < 2 || !info[1]->IsFunction()) {
             return;
         }
-        const auto* self = static_cast<Impl*>(info.Data().As<v8::External>()->Value());
-        if (self == nullptr || !self->initialized) {
+        const auto* box = static_cast<CallbackBox*>(info.Data().As<v8::External>()->Value());
+        if (box == nullptr || !box->alive || !box->alive->load(std::memory_order_acquire) || box->self == nullptr ||
+            !box->self->initialized) {
             return;
         }
-        const auto context = iso->GetCurrentContext();
+        const auto* self    = box->self;
+        const auto  context = iso->GetCurrentContext();
         if (context.IsEmpty()) {
             return;
         }
@@ -834,7 +940,7 @@ struct FunctionTrampolineManager::Impl {
                                               const v8::Local<v8::Function>                calleeFn,
                                               const v8::Local<v8::Value>                   receiver,
                                               const v8::Local<v8::Value>                   newTarget,
-                                              const std::vector<v8::Local<v8::Value>>&     args) const
+                                              const std::span<const v8::Local<v8::Value>>  args) const
             -> v8::MaybeLocal<v8::Value> {
         v8::Local<v8::Function> originalFn;
         if (!getOrCreateOriginalClosure(context, record, calleeFn).ToLocal(&originalFn)) {
@@ -853,13 +959,13 @@ struct FunctionTrampolineManager::Impl {
         if (args.empty()) {
             return originalFn->Call(context, receiver, 0, nullptr);
         }
-        std::vector<v8::Local<v8::Value>> mutableArgs = args;
-        return originalFn->Call(context, receiver, static_cast<int>(mutableArgs.size()), mutableArgs.data());
+        return originalFn->Call(
+                context, receiver, static_cast<int>(args.size()), const_cast<v8::Local<v8::Value>*>(args.data()));
     }
 
     static void InvokeOriginalCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
         auto* isolate = info.GetIsolate();
-        if (info.Length() < 2 || info[0].IsEmpty() || !info[0]->IsExternal()) {
+        if (info.Length() < 3 || info[0].IsEmpty() || !info[0]->IsExternal()) {
             return;
         }
         const auto* state = static_cast<OriginalCallState*>(info[0].As<v8::External>()->Value());
@@ -876,39 +982,45 @@ struct FunctionTrampolineManager::Impl {
             return;
         }
 
-        std::vector<v8::Local<v8::Value>> callArgs;
-        if (info[1]->IsObject()) {
-            const auto           argsObj = info[1].As<v8::Object>();
+        constexpr std::uint32_t               kStackCap = 16;
+        v8::Local<v8::Value>                  stackArgs[kStackCap];
+        std::vector<v8::Local<v8::Value>>     heapArgs;
+        std::span<const v8::Local<v8::Value>> callArgs;
+        if (info[2]->IsObject()) {
+            const auto           argsObj = info[2].As<v8::Object>();
             v8::Local<v8::Value> lenVal;
             if (argsObj->Get(context, state->self->lengthKey.Get(isolate)).ToLocal(&lenVal) && lenVal->IsUint32()) {
                 const auto len = lenVal.As<v8::Uint32>()->Value();
-                callArgs.reserve(len);
-                for (std::uint32_t i = 0; i < len; ++i) {
-                    v8::Local<v8::Value> item;
-                    callArgs.push_back(argsObj->Get(context, i).ToLocal(&item)
+                if (len <= kStackCap) {
+                    for (std::uint32_t i = 0; i < len; ++i) {
+                        v8::Local<v8::Value> item;
+                        stackArgs[i] = argsObj->Get(context, i).ToLocal(&item)
                                                ? item
-                                               : v8::Local<v8::Value>(v8::Undefined(isolate)));
+                                               : v8::Local<v8::Value>(v8::Undefined(isolate));
+                    }
+                    callArgs = std::span<const v8::Local<v8::Value>>(stackArgs, len);
+                } else {
+                    heapArgs.reserve(len);
+                    for (std::uint32_t i = 0; i < len; ++i) {
+                        v8::Local<v8::Value> item;
+                        heapArgs.push_back(argsObj->Get(context, i).ToLocal(&item)
+                                                   ? item
+                                                   : v8::Local<v8::Value>(v8::Undefined(isolate)));
+                    }
+                    callArgs = heapArgs;
                 }
             }
         }
 
         v8::Local<v8::Value> receiver = state->defaultReceiver.IsEmpty() ? v8::Local<v8::Value>(v8::Undefined(isolate))
                                                                          : state->defaultReceiver.Get(isolate);
-        if (!info.This().IsEmpty() && !info.This()->IsUndefined() && !info.This()->StrictEquals(context->Global())) {
-            receiver = info.This();
+        if (!info[1].IsEmpty() && !info[1]->IsUndefined()) {
+            receiver = info[1];
         }
 
         const auto calleeFn  = state->calleeFn.Get(isolate);
         const auto newTarget = state->newTarget.IsEmpty() ? v8::Local<v8::Value>(v8::Undefined(isolate))
                                                           : state->newTarget.Get(isolate);
-
-        state->record->inFlight.fetch_add(1, std::memory_order_acq_rel);
-        struct InFlightGuard {
-            std::atomic<std::uint32_t>* count;
-            ~InFlightGuard() {
-                count->fetch_sub(1, std::memory_order_release);
-            }
-        } guard{&state->record->inFlight};
 
         v8::Local<v8::Value> ret;
         if (state->self
@@ -932,7 +1044,7 @@ struct FunctionTrampolineManager::Impl {
                                        const v8::Local<v8::Function>                    calleeFn,
                                        const v8::Local<v8::Value>                       receiver,
                                        const v8::Local<v8::Value>                       newTarget,
-                                       const std::vector<v8::Local<v8::Value>>& args) -> v8::MaybeLocal<v8::Value> {
+                                       const std::span<const v8::Local<v8::Value>> args) -> v8::MaybeLocal<v8::Value> {
         v8::Local<v8::Context> calleeContext;
         bool                   checkedCalleeContext = false;
         std::size_t            cursor               = index;
@@ -964,24 +1076,21 @@ struct FunctionTrampolineManager::Impl {
         }
 
         const auto& entry = chain[cursor];
-        entry->inFlight.fetch_add(1, std::memory_order_acq_rel);
+        entry->inFlight.fetch_add(1, std::memory_order_seq_cst);
         struct EntryGuard {
             std::atomic<std::uint32_t>* count;
             ~EntryGuard() {
-                count->fetch_sub(1, std::memory_order_release);
+                count->fetch_sub(1, std::memory_order_seq_cst);
             }
         } entryGuard{&entry->inFlight};
         ActiveDetourScope activeScope(entry->id);
 
         NativeDetourFn          nativeCopy;
         v8::Local<v8::Function> jsCopy;
-        {
-            std::lock_guard detoursLock(record->detoursMutex);
-            if (!entry->removed.load(std::memory_order_acquire)) {
-                nativeCopy = entry->nativeDetour;
-                if (!entry->jsDetour.IsEmpty()) {
-                    jsCopy = entry->jsDetour.Get(isolate);
-                }
+        if (!entry->removed.load(std::memory_order_seq_cst)) {
+            nativeCopy = entry->nativeDetour;
+            if (!entry->jsDetour.IsEmpty()) {
+                jsCopy = entry->jsDetour.Get(isolate);
             }
         }
 
@@ -992,12 +1101,12 @@ struct FunctionTrampolineManager::Impl {
                 return invokeChainStep(context, record, chain, nextIdx, calleeFn, nextReceiver, newTarget, nextArgs);
             };
             NativeCallContext callContext{};
-            callContext.isolate      = isolate;
-            callContext.context      = context;
-            callContext.callee       = calleeFn;
-            callContext.receiver     = receiver;
-            callContext.newTarget    = newTarget;
-            callContext.args         = args;
+            callContext.isolate   = isolate;
+            callContext.context   = context;
+            callContext.callee    = calleeFn;
+            callContext.receiver  = receiver;
+            callContext.newTarget = newTarget;
+            callContext.args.assign(args.begin(), args.end());
             callContext.invokeNextFn = std::move(nextFn);
             return nativeCopy(callContext);
         }
@@ -1033,7 +1142,16 @@ struct FunctionTrampolineManager::Impl {
                 !wrapperVal->IsFunction()) {
                 return {};
             }
-            const auto                        wrapperFn = wrapperVal.As<v8::Function>();
+            const auto            wrapperFn     = wrapperVal.As<v8::Function>();
+            constexpr std::size_t kStackCallCap = 17;
+            if (args.size() + 1 <= kStackCallCap) {
+                v8::Local<v8::Value> stackCall[kStackCallCap];
+                stackCall[0] = wrapperFn;
+                for (std::size_t i = 0; i < args.size(); ++i) {
+                    stackCall[i + 1] = args[i];
+                }
+                return jsCopy->Call(context, receiver, static_cast<int>(args.size() + 1), stackCall);
+            }
             std::vector<v8::Local<v8::Value>> jsCallArgs;
             jsCallArgs.reserve(args.size() + 1);
             jsCallArgs.push_back(wrapperFn);
@@ -1051,10 +1169,12 @@ struct FunctionTrampolineManager::Impl {
         if (info.Data().IsEmpty() || !info.Data()->IsExternal() || info.Length() < 5) {
             return;
         }
-        auto* self = static_cast<Impl*>(info.Data().As<v8::External>()->Value());
-        if (self == nullptr || !self->initialized) {
+        const auto* box = static_cast<CallbackBox*>(info.Data().As<v8::External>()->Value());
+        if (box == nullptr || !box->alive || !box->alive->load(std::memory_order_acquire) || box->self == nullptr ||
+            !box->self->initialized) {
             return;
         }
+        auto* self = box->self;
 
         const auto context = isolate->GetCurrentContext();
         if (context.IsEmpty()) {
@@ -1075,26 +1195,32 @@ struct FunctionTrampolineManager::Impl {
             return;
         }
 
-        record->inFlight.fetch_add(1, std::memory_order_acq_rel);
-        struct InFlightGuard {
-            std::atomic<std::uint32_t>* count;
-            ~InFlightGuard() {
-                count->fetch_sub(1, std::memory_order_release);
-            }
-        } guard{&record->inFlight};
-
-        std::vector<v8::Local<v8::Value>> args;
+        constexpr std::uint32_t               kStackCap = 16;
+        v8::Local<v8::Value>                  stackArgs[kStackCap];
+        std::vector<v8::Local<v8::Value>>     heapArgs;
+        std::span<const v8::Local<v8::Value>> args;
         if (argsVal->IsObject()) {
             const auto           argsObj = argsVal.As<v8::Object>();
             v8::Local<v8::Value> lenVal;
             if (argsObj->Get(context, self->lengthKey.Get(isolate)).ToLocal(&lenVal) && lenVal->IsUint32()) {
                 const auto len = lenVal.As<v8::Uint32>()->Value();
-                args.reserve(len);
-                for (std::uint32_t i = 0; i < len; ++i) {
-                    v8::Local<v8::Value> item;
-                    args.push_back(argsObj->Get(context, i).ToLocal(&item)
-                                           ? item
-                                           : v8::Local<v8::Value>(v8::Undefined(isolate)));
+                if (len <= kStackCap) {
+                    for (std::uint32_t i = 0; i < len; ++i) {
+                        v8::Local<v8::Value> item;
+                        stackArgs[i] = argsObj->Get(context, i).ToLocal(&item)
+                                               ? item
+                                               : v8::Local<v8::Value>(v8::Undefined(isolate));
+                    }
+                    args = std::span<const v8::Local<v8::Value>>(stackArgs, len);
+                } else {
+                    heapArgs.reserve(len);
+                    for (std::uint32_t i = 0; i < len; ++i) {
+                        v8::Local<v8::Value> item;
+                        heapArgs.push_back(argsObj->Get(context, i).ToLocal(&item)
+                                                   ? item
+                                                   : v8::Local<v8::Value>(v8::Undefined(isolate)));
+                    }
+                    args = heapArgs;
                 }
             }
         }
@@ -1221,8 +1347,22 @@ auto FunctionTrampolineManager::initialize(v8::Isolate*                 isolate,
     mImpl->abi         = abi;
     mImpl->deoptimizer = deoptimizer;
     mImpl->table       = table;
+    mImpl->aliveFlag   = std::make_shared<std::atomic<bool>>(false);
+    mImpl->initContext.Reset(isolate, context);
+    mImpl->initContext.SetWeak();
 
-    const auto              ext = v8::External::New(isolate, mImpl.get());
+    auto*      box = new Impl::CallbackBox{mImpl.get(), mImpl->aliveFlag, {}};
+    const auto ext = v8::External::New(isolate, box);
+    box->weakExt.Reset(isolate, ext);
+    box->weakExt.SetWeak(
+            box,
+            [](const v8::WeakCallbackInfo<Impl::CallbackBox>& wi) {
+                auto* b = wi.GetParameter();
+                b->weakExt.Reset();
+                delete b;
+            },
+            v8::WeakCallbackType::kParameter);
+
     v8::Local<v8::Function> dispatchFn;
     v8::Local<v8::Function> createOrigFn;
     v8::Local<v8::Function> origBridgeFn;
@@ -1230,7 +1370,7 @@ auto FunctionTrampolineManager::initialize(v8::Isolate*                 isolate,
                  .ToLocal(&dispatchFn) ||
         !v8::Function::New(context, &Impl::CreateOriginalClosureCallback, ext, 2, v8::ConstructorBehavior::kThrow)
                  .ToLocal(&createOrigFn) ||
-        !v8::Function::New(context, &Impl::InvokeOriginalCallback, ext, 2, v8::ConstructorBehavior::kThrow)
+        !v8::Function::New(context, &Impl::InvokeOriginalCallback, ext, 3, v8::ConstructorBehavior::kThrow)
                  .ToLocal(&origBridgeFn)) {
         return Unexpected(MakeTrampolineError("FunctionTrampolineManager: failed to create dispatch callbacks"));
     }
@@ -1240,7 +1380,6 @@ auto FunctionTrampolineManager::initialize(v8::Isolate*                 isolate,
     "use strict";
     const slots = [];
     const getProto = Object.getPrototypeOf;
-    const gThis = globalThis;
     function resolveOriginal(wm, id, callee) {
         let orig = wm.get(callee);
         if (orig === undefined) {
@@ -1273,7 +1412,7 @@ auto FunctionTrampolineManager::initialize(v8::Isolate*                 isolate,
                 const origArg = function() {
                     const orig = resolveOriginal(wm, id, callee);
                     if (orig === undefined) return undefined;
-                    const t = (this === undefined || this === gThis) ? recv : this;
+                    const t = this === undefined ? recv : this;
                     return orig.apply(t, arguments);
                 };
                 const n = args.length;
@@ -1310,14 +1449,18 @@ auto FunctionTrampolineManager::initialize(v8::Isolate*                 isolate,
         }
         if (wm !== undefined && wm !== null) s.wm = wm;
     }
+    function clearAllSlots() {
+        slots.length = 0;
+    }
     function makeOriginalWrapper(bridgeFn, ext) {
         return function() {
-            return bridgeFn.call(this, ext, arguments);
+            return bridgeFn(ext, this, arguments);
         };
     }
     return {
         fastDispatch,
         setSlot,
+        clearAllSlots,
         makeOriginalWrapper,
         rc: Reflect.construct,
         wmCtor: WeakMap,
@@ -1350,21 +1493,21 @@ auto FunctionTrampolineManager::initialize(v8::Isolate*                 isolate,
 
     const auto fastDisp    = getHelper("fastDispatch");
     const auto setSlot     = getHelper("setSlot");
+    const auto clearSlots  = getHelper("clearAllSlots");
     const auto makeWrapper = getHelper("makeOriginalWrapper");
     const auto rc          = getHelper("rc");
     const auto wmCtor      = getHelper("wmCtor");
     const auto wmGet       = getHelper("wmGet");
     const auto wmSet       = getHelper("wmSet");
-    if (fastDisp.IsEmpty() || setSlot.IsEmpty() || makeWrapper.IsEmpty() || rc.IsEmpty() || wmCtor.IsEmpty() ||
-        wmGet.IsEmpty() || wmSet.IsEmpty()) {
+    if (fastDisp.IsEmpty() || setSlot.IsEmpty() || clearSlots.IsEmpty() || makeWrapper.IsEmpty() || rc.IsEmpty() ||
+        wmCtor.IsEmpty() || wmGet.IsEmpty() || wmSet.IsEmpty()) {
         return Unexpected(MakeTrampolineError("FunctionTrampolineManager: missing JS runtime helpers"));
     }
 
-    mImpl->dispatchFn.Reset(isolate, dispatchFn);
-    mImpl->createOriginalFn.Reset(isolate, createOrigFn);
     mImpl->originalCallBridgeFn.Reset(isolate, origBridgeFn);
     mImpl->fastDispatchFn.Reset(isolate, fastDisp);
     mImpl->setSlotFn.Reset(isolate, setSlot);
+    mImpl->clearAllSlotsFn.Reset(isolate, clearSlots);
     mImpl->makeOriginalWrapperFn.Reset(isolate, makeWrapper);
     mImpl->reflectConstructFn.Reset(isolate, rc);
     mImpl->weakMapCtor.Reset(isolate, wmCtor);
@@ -1375,11 +1518,22 @@ auto FunctionTrampolineManager::initialize(v8::Isolate*                 isolate,
 
     if (promoteNow) {
         isolate->LowMemoryNotification();
+        mImpl->dispatchTenured = true;
+    } else {
+        mImpl->dispatchTenured = false;
     }
 
     mImpl->aliveFlag->store(true, std::memory_order_release);
     mImpl->initialized = true;
     return {};
+}
+
+void FunctionTrampolineManager::setPatchedBaseResolver(PatchedBaseResolver resolver) const {
+    if (!mImpl) {
+        return;
+    }
+    std::lock_guard lock(mImpl->mutex);
+    mImpl->patchedBaseResolver = std::move(resolver);
 }
 
 void FunctionTrampolineManager::shutdown() const noexcept {
@@ -1392,17 +1546,27 @@ void FunctionTrampolineManager::shutdown() const noexcept {
         std::lock_guard lock(mImpl->mutex);
         records.swap(mImpl->recordsByHookId);
         mImpl->detoursById.clear();
+        mImpl->protoCache.clear();
+        mImpl->patchedBaseResolver = nullptr;
         mImpl->recordCount.store(0, std::memory_order_release);
     }
 
     if (mImpl->isolate != nullptr) {
         const v8::HandleScope scope(mImpl->isolate);
+        const auto            ctx = mImpl->resolveContext({});
+        if (!ctx.IsEmpty() && !mImpl->clearAllSlotsFn.IsEmpty()) {
+            const v8::Context::Scope ctxScope(ctx);
+            const v8::TryCatch       tc(mImpl->isolate);
+            (void) mImpl->clearAllSlotsFn.Get(mImpl->isolate)->Call(ctx, v8::Undefined(mImpl->isolate), 0, nullptr);
+        }
+        std::vector<Addr> restoredSfis;
+        restoredSfis.reserve(records.size());
         for (const auto& record: records) {
             if (!record) {
                 continue;
             }
             if (!record->targetSfiStrong.IsEmpty() && mImpl->abi != nullptr && mImpl->abi->valid) {
-                if (const Addr sfi = V8AbiLayout::unwrapLocal(record->targetSfiStrong.Get(mImpl->isolate));
+                if (const Addr sfi = V8AbiLayout::readGlobalRaw(record->targetSfiStrong);
                     V8AbiLayout::isHeapObject(sfi)) {
                     const Addr originalBytecode = record->currentOriginalBytecode(mImpl->isolate, *mImpl->abi);
                     const auto originalData =
@@ -1419,13 +1583,16 @@ void FunctionTrampolineManager::shutdown() const noexcept {
                     if (mImpl->deoptimizer != nullptr) {
                         mImpl->deoptimizer->unpinFunction(sfi);
                     }
+                    if (record->trampolineInstalled) {
+                        restoredSfis.push_back(sfi);
+                    }
                 }
             }
             {
                 std::lock_guard detoursLock(record->detoursMutex);
                 for (auto& entry: record->detours) {
                     if (entry) {
-                        entry->removed.store(true, std::memory_order_release);
+                        entry->removed.store(true, std::memory_order_seq_cst);
                         entry->jsDetour.Reset();
                         entry->weakOwnerContext.Reset();
                     }
@@ -1435,6 +1602,7 @@ void FunctionTrampolineManager::shutdown() const noexcept {
             record->targetSfiStrong.Reset();
             record->shadowSfiStrong.Reset();
             record->originalBytecodeStrong.Reset();
+            record->originalAnchorFn.Reset();
             record->originalFeedbackMetadataStrong.Reset();
             record->patchedBytecodeStrong.Reset();
             record->patchedFeedbackMetadataStrong.Reset();
@@ -1444,20 +1612,25 @@ void FunctionTrampolineManager::shutdown() const noexcept {
             record->originalFactoryFnStrong.Reset();
             record->originalClosureWeakMap.Reset();
         }
+        if (mImpl->deoptimizer != nullptr && !restoredSfis.empty() && !ctx.IsEmpty()) {
+            const v8::Context::Scope ctxScope(ctx);
+            (void) mImpl->deoptimizer->deoptimizeForFunctions(mImpl->isolate, ctx, restoredSfis, true, false);
+        }
     }
 
-    mImpl->dispatchFn.Reset();
-    mImpl->createOriginalFn.Reset();
+    mImpl->initContext.Reset();
     mImpl->originalCallBridgeFn.Reset();
     mImpl->fastDispatchFn.Reset();
     mImpl->setSlotFn.Reset();
+    mImpl->clearAllSlotsFn.Reset();
     mImpl->makeOriginalWrapperFn.Reset();
     mImpl->reflectConstructFn.Reset();
     mImpl->weakMapCtor.Reset();
     mImpl->weakMapGet.Reset();
     mImpl->weakMapSet.Reset();
     mImpl->lengthKey.Reset();
-    mImpl->initialized = false;
+    mImpl->dispatchTenured = false;
+    mImpl->initialized     = false;
 }
 
 bool FunctionTrampolineManager::isInitialized() const noexcept {
@@ -1519,11 +1692,42 @@ auto FunctionTrampolineManager::addDetour(const v8::Local<v8::Context>  context,
     }
 
     if (!record) {
-        const Addr currentSfi       = V8AbiLayout::unwrapLocal(targetSfiHandle);
-        const Addr originalBytecode = mImpl->abi->readSfiBytecodeArray(currentSfi);
+        if (!mImpl->dispatchTenured) {
+            mImpl->isolate->LowMemoryNotification();
+            mImpl->dispatchTenured = true;
+        }
+        const Addr          currentSfi = V8AbiLayout::unwrapLocal(targetSfiHandle);
+        PatchedBaseResolver resolverCopy;
+        {
+            std::lock_guard lock(mImpl->mutex);
+            resolverCopy = mImpl->patchedBaseResolver;
+        }
+        std::optional<PatchedBaseSnapshot> prePatched       = resolverCopy ? resolverCopy(currentSfi) : std::nullopt;
+        const Addr                         originalBytecode = prePatched && prePatched->origBytecode != 0
+                                                                      ? prePatched->origBytecode
+                                                                      : mImpl->abi->readSfiBytecodeArray(currentSfi);
         if (originalBytecode == 0) {
             return Unexpected(MakeTrampolineError(
                     "FunctionTrampolineManager::addDetour: target SFI has no compiled BytecodeArray"));
+        }
+        v8::Global<v8::Value> preOrigBcRoot;
+        v8::Global<v8::Value> prePatchedBcRoot;
+        v8::Global<v8::Value> preOrigFmRoot;
+        if (prePatched) {
+            if (!mImpl->abi->sfiTrustedFunctionDataIsIndirect) {
+                if (V8AbiLayout::isHeapObject(prePatched->origBytecode)) {
+                    preOrigBcRoot.Reset(mImpl->isolate,
+                                        V8AbiLayout::wrapAddress(mImpl->isolate, prePatched->origBytecode));
+                }
+                if (V8AbiLayout::isHeapObject(prePatched->patchedBytecode)) {
+                    prePatchedBcRoot.Reset(mImpl->isolate,
+                                           V8AbiLayout::wrapAddress(mImpl->isolate, prePatched->patchedBytecode));
+                }
+            }
+            if (V8AbiLayout::isHeapObject(prePatched->origFeedbackMetadata)) {
+                preOrigFmRoot.Reset(mImpl->isolate,
+                                    V8AbiLayout::wrapAddress(mImpl->isolate, prePatched->origFeedbackMetadata));
+            }
         }
 
         const std::int32_t hookId = mImpl->nextHookId.fetch_add(1, std::memory_order_acq_rel);
@@ -1534,8 +1738,15 @@ auto FunctionTrampolineManager::addDetour(const v8::Local<v8::Context>  context,
         const FunctionKindInfo kindInfo = InspectFunctionKind(*mImpl->abi, currentSfi);
         const auto reusableCallSlot     = FindReusableCallFeedbackSlot(mImpl->table, *mImpl->abi, originalBytecode);
 
-        auto factoryRes =
-                CompileOriginalClosureFactory(mImpl->isolate, context, *mImpl->abi, targetSfiHandle, arity, kindInfo);
+        auto factoryRes = CompileOriginalClosureFactory(
+                mImpl->isolate,
+                context,
+                *mImpl->abi,
+                targetSfiHandle,
+                arity,
+                kindInfo,
+                prePatched && prePatched->patchedTrustedDataRaw != 0 ? prePatched->patchedTrustedDataRaw : 0,
+                V8AbiLayout::readGlobalRaw(preOrigFmRoot));
         if (!factoryRes) {
             return Unexpected(factoryRes.error());
         }
@@ -1558,45 +1769,78 @@ auto FunctionTrampolineManager::addDetour(const v8::Local<v8::Context>  context,
             return Unexpected(MakeTrampolineError("FunctionTrampolineManager: failed to create WeakMap"));
         }
 
-        const Addr liveSfi          = V8AbiLayout::unwrapLocal(targetSfiHandle);
-        const Addr liveOrigBytecode = mImpl->abi->readSfiBytecodeArray(liveSfi);
-        const Addr liveOrigFeedback = mImpl->abi->readSfiFeedbackMetadata(liveSfi);
+        const Addr          liveSfi          = V8AbiLayout::unwrapLocal(targetSfiHandle);
+        const Addr          liveOrigBytecode = !preOrigBcRoot.IsEmpty() ? V8AbiLayout::readGlobalRaw(preOrigBcRoot)
+                                                                        : mImpl->abi->readSfiBytecodeArray(liveSfi);
+        const Addr          liveOrigFeedback = !preOrigFmRoot.IsEmpty() ? V8AbiLayout::readGlobalRaw(preOrigFmRoot)
+                                                                        : mImpl->abi->readSfiFeedbackMetadata(liveSfi);
+        const std::uint64_t liveOrigTrustedRaw = prePatched && prePatched->origTrustedDataRaw != 0
+                                                         ? prePatched->origTrustedDataRaw
+                                                         : mImpl->abi->readSfiBytecodeTrustedDataRaw(liveSfi);
 
-        record                         = std::make_shared<HookedFunctionRecord>();
-        record->hookId                 = hookId;
-        record->arity                  = arity;
-        record->kindInfo               = kindInfo;
-        record->reusesOriginalFeedback = trampolineRes->reusesOriginalFeedbackMetadata;
+        v8::Global<v8::Function> origAnchorFn;
+        if (mImpl->abi->sfiTrustedFunctionDataIsIndirect && liveOrigTrustedRaw != 0) {
+            if (auto anchorRes =
+                        CreateSandboxOriginalAnchor(mImpl->isolate, context, *mImpl->abi, arity, liveOrigTrustedRaw)) {
+                origAnchorFn = std::move(*anchorRes);
+            }
+        }
 
-        record->originalTrustedDataRaw   = mImpl->abi->readSfiBytecodeTrustedDataRaw(liveSfi);
-        record->trampolineTrustedDataRaw = trampolineRes->trustedDataRaw;
-
-        record->targetSfiStrong.Reset(mImpl->isolate, targetSfiHandle);
-        record->shadowSfiStrong         = std::move(factoryRes->second);
-        record->originalFactoryFnStrong = std::move(factoryRes->first);
+        auto createdRecord                      = std::make_shared<HookedFunctionRecord>();
+        createdRecord->hookId                   = hookId;
+        createdRecord->arity                    = arity;
+        createdRecord->kindInfo                 = kindInfo;
+        createdRecord->reusesOriginalFeedback   = trampolineRes->reusesOriginalFeedbackMetadata;
+        createdRecord->originalTrustedDataRaw   = liveOrigTrustedRaw;
+        createdRecord->trampolineTrustedDataRaw = trampolineRes->trustedDataRaw;
+        createdRecord->targetSfiStrong.Reset(mImpl->isolate, targetSfiHandle);
+        createdRecord->shadowSfiStrong         = std::move(factoryRes->second);
+        createdRecord->originalFactoryFnStrong = std::move(factoryRes->first);
+        createdRecord->originalAnchorFn        = std::move(origAnchorFn);
         if (!mImpl->abi->sfiTrustedFunctionDataIsIndirect) {
-            record->originalBytecodeStrong.Reset(mImpl->isolate,
-                                                 V8AbiLayout::wrapAddress(mImpl->isolate, liveOrigBytecode));
+            const Addr finalOrigBc =
+                    !preOrigBcRoot.IsEmpty()
+                            ? V8AbiLayout::readGlobalRaw(preOrigBcRoot)
+                            : mImpl->abi->readSfiBytecodeArray(V8AbiLayout::unwrapLocal(targetSfiHandle));
+            if (V8AbiLayout::isHeapObject(finalOrigBc)) {
+                createdRecord->originalBytecodeStrong.Reset(mImpl->isolate,
+                                                            V8AbiLayout::wrapAddress(mImpl->isolate, finalOrigBc));
+            } else if (V8AbiLayout::isHeapObject(liveOrigBytecode)) {
+                createdRecord->originalBytecodeStrong.Reset(mImpl->isolate,
+                                                            V8AbiLayout::wrapAddress(mImpl->isolate, liveOrigBytecode));
+            }
+        }
+        if (prePatched) {
+            createdRecord->patchedTrustedDataRaw = prePatched->patchedTrustedDataRaw;
+            if (!mImpl->abi->sfiTrustedFunctionDataIsIndirect && !prePatchedBcRoot.IsEmpty()) {
+                createdRecord->patchedBytecodeStrong = std::move(prePatchedBcRoot);
+            }
         }
         if (liveOrigFeedback != 0) {
-            record->originalFeedbackMetadataStrong.Reset(mImpl->isolate,
-                                                         V8AbiLayout::wrapAddress(mImpl->isolate, liveOrigFeedback));
+            createdRecord->originalFeedbackMetadataStrong.Reset(
+                    mImpl->isolate, V8AbiLayout::wrapAddress(mImpl->isolate, liveOrigFeedback));
         }
-        record->trampolineFnStrong               = std::move(trampolineRes->trampolineFunction);
-        record->trampolineBytecodeStrong         = std::move(trampolineRes->bytecodeStrong);
-        record->trampolineFeedbackMetadataStrong = std::move(trampolineRes->feedbackMetadataStrong);
-        record->originalClosureWeakMap.Reset(mImpl->isolate, weakMapObj);
+        createdRecord->trampolineFnStrong               = std::move(trampolineRes->trampolineFunction);
+        createdRecord->trampolineBytecodeStrong         = std::move(trampolineRes->bytecodeStrong);
+        createdRecord->trampolineFeedbackMetadataStrong = std::move(trampolineRes->feedbackMetadataStrong);
+        createdRecord->originalClosureWeakMap.Reset(mImpl->isolate, weakMapObj);
 
         std::lock_guard lock(mImpl->mutex);
-        if (hookId > 0) {
-            const auto index = static_cast<std::size_t>(hookId);
-            if (mImpl->recordsByHookId.size() <= index) {
-                mImpl->recordsByHookId.resize(index + 1);
+        if (auto existing = mImpl->findRecordBySfiLocked(V8AbiLayout::unwrapLocal(targetSfiHandle))) {
+            record       = std::move(existing);
+            newlyCreated = false;
+        } else {
+            record = std::move(createdRecord);
+            if (hookId > 0) {
+                const auto index = static_cast<std::size_t>(hookId);
+                if (mImpl->recordsByHookId.size() <= index) {
+                    mImpl->recordsByHookId.resize(index + 1);
+                }
+                mImpl->recordsByHookId[index] = record;
+                mImpl->recordCount.fetch_add(1, std::memory_order_release);
             }
-            mImpl->recordsByHookId[index] = record;
-            mImpl->recordCount.fetch_add(1, std::memory_order_release);
+            newlyCreated = true;
         }
-        newlyCreated = true;
     }
 
     auto entry      = std::make_shared<DetourEntry>();
@@ -1656,16 +1900,14 @@ auto FunctionTrampolineManager::enableDetour(const v8::Local<v8::Context> contex
         return Unexpected(MakeTrampolineError("Detour handle is invalid or removed", CommonErrorCode::InvalidArgument));
     }
     entry->enabled.store(true, std::memory_order_release);
-    {
-        const v8::HandleScope scope(mImpl->isolate);
-        if (const auto ctx = !context.IsEmpty() ? context : mImpl->isolate->GetCurrentContext(); !ctx.IsEmpty()) {
-            const v8::Context::Scope ctxScope(ctx);
-            mImpl->syncRecordDispatchState(ctx, record);
-        }
+    const v8::HandleScope scope(mImpl->isolate);
+    const auto            ctx = mImpl->resolveContext(context);
+    if (!ctx.IsEmpty()) {
+        const v8::Context::Scope ctxScope(ctx);
+        mImpl->syncRecordDispatchState(ctx, record);
     }
     if (!record->trampolineInstalled) {
-        const v8::HandleScope scope(mImpl->isolate);
-        mImpl->applyRecordStateToTarget(context, record, true, {}, true);
+        mImpl->applyRecordStateToTarget(ctx, record, true, {}, true);
     }
     return {};
 }
@@ -1693,7 +1935,7 @@ auto FunctionTrampolineManager::disableDetour(const v8::Local<v8::Context> conte
     entry->enabled.store(false, std::memory_order_release);
     {
         const v8::HandleScope scope(mImpl->isolate);
-        if (const auto ctx = !context.IsEmpty() ? context : mImpl->isolate->GetCurrentContext(); !ctx.IsEmpty()) {
+        if (const auto ctx = mImpl->resolveContext(context); !ctx.IsEmpty()) {
             const v8::Context::Scope ctxScope(ctx);
             mImpl->syncRecordDispatchState(ctx, record);
             if (record->trampolineInstalled && !Impl::hasAnyEnabledDetour(record)) {
@@ -1727,8 +1969,8 @@ auto FunctionTrampolineManager::removeDetour(const v8::Local<v8::Context> contex
     if (!entry) {
         return {};
     }
-    entry->enabled.store(false, std::memory_order_release);
-    entry->removed.store(true, std::memory_order_release);
+    entry->enabled.store(false, std::memory_order_seq_cst);
+    entry->removed.store(true, std::memory_order_seq_cst);
 
     if (record) {
         {
@@ -1737,7 +1979,7 @@ auto FunctionTrampolineManager::removeDetour(const v8::Local<v8::Context> contex
         }
         {
             const v8::HandleScope scope(mImpl->isolate);
-            if (const auto ctx = !context.IsEmpty() ? context : mImpl->isolate->GetCurrentContext(); !ctx.IsEmpty()) {
+            if (const auto ctx = mImpl->resolveContext(context); !ctx.IsEmpty()) {
                 const v8::Context::Scope ctxScope(ctx);
                 mImpl->syncRecordDispatchState(ctx, record);
                 if (record->trampolineInstalled && !Impl::hasAnyEnabledDetour(record)) {
@@ -1761,18 +2003,6 @@ auto FunctionTrampolineManager::removeDetour(const v8::Local<v8::Context> contex
         clearEntry();
     }
     return {};
-}
-
-bool FunctionTrampolineManager::isDetourEnabled(const std::uint64_t detourId) const noexcept {
-    if (!mImpl || !mImpl->initialized) {
-        return false;
-    }
-    std::lock_guard lock(mImpl->mutex);
-    if (const auto it = mImpl->detoursById.find(detourId); it != mImpl->detoursById.end() && it->second) {
-        return !it->second->removed.load(std::memory_order_acquire) &&
-               it->second->enabled.load(std::memory_order_acquire);
-    }
-    return false;
 }
 
 void FunctionTrampolineManager::removeAllForOwner(const v8::Local<v8::Context> context, const std::string_view owner) {
@@ -1808,6 +2038,7 @@ void FunctionTrampolineManager::setPatchedBaseBytecode(const Addr               
     if (!record) {
         return;
     }
+    const v8::HandleScope scope(mImpl->isolate);
     record->patchedTrustedDataRaw = patchedTrustedDataRaw;
     if (!mImpl->abi->sfiTrustedFunctionDataIsIndirect && !bytecodeStrongRef.IsEmpty()) {
         record->patchedBytecodeStrong.Reset(mImpl->isolate, bytecodeStrongRef);
@@ -1815,43 +2046,58 @@ void FunctionTrampolineManager::setPatchedBaseBytecode(const Addr               
         record->patchedBytecodeStrong.Reset();
     }
     if (V8AbiLayout::isHeapObject(patchedFeedbackMetadata)) {
-        const v8::HandleScope scope(mImpl->isolate);
         record->patchedFeedbackMetadataStrong.Reset(mImpl->isolate,
                                                     V8AbiLayout::wrapAddress(mImpl->isolate, patchedFeedbackMetadata));
     } else {
         record->patchedFeedbackMetadataStrong.Reset();
     }
 
-    const v8::HandleScope scope(mImpl->isolate);
-    const auto            baseData     = record->activeBaseTrustedDataRaw(mImpl->isolate, *mImpl->abi);
-    const Addr            baseBytecode = record->activeBaseBytecode(mImpl->isolate, *mImpl->abi);
-    const Addr            baseFeedback = record->activeBaseFeedbackMetadata(mImpl->isolate);
-    if (!record->shadowSfiStrong.IsEmpty()) {
-        if (const Addr shadowSfi = V8AbiLayout::unwrapLocal(record->shadowSfiStrong.Get(mImpl->isolate));
-            V8AbiLayout::isHeapObject(shadowSfi)) {
-            mImpl->abi->writeSfiTrustedDataRaw(shadowSfi, baseData);
-            if (baseFeedback != 0 && mImpl->abi->sfiOuterScopeOrFeedbackMetadataOffset >= 0) {
-                mImpl->abi->writeSfiFeedbackMetadata(shadowSfi, baseFeedback);
-            }
-        }
-    }
-
-    if (const auto ctx = mImpl->isolate->GetCurrentContext(); !ctx.IsEmpty() && !mImpl->weakMapCtor.IsEmpty()) {
+    const auto ctx = mImpl->resolveContext({});
+    if (!ctx.IsEmpty() && !mImpl->weakMapCtor.IsEmpty()) {
         const v8::Context::Scope ctxScope(ctx);
         v8::Local<v8::Object>    freshWeakMap;
         if (mImpl->weakMapCtor.Get(mImpl->isolate)->NewInstance(ctx, 0, nullptr).ToLocal(&freshWeakMap)) {
             record->originalClosureWeakMap.Reset(mImpl->isolate, freshWeakMap);
             mImpl->syncRecordDispatchState(ctx, record);
         }
+        if (mImpl->deoptimizer != nullptr && !record->shadowSfiStrong.IsEmpty()) {
+            mImpl->deoptimizer->drainPendingBaselineInstall(mImpl->isolate, ctx);
+            if (const Addr shadowSfi = V8AbiLayout::readGlobalRaw(record->shadowSfiStrong);
+                V8AbiLayout::isHeapObject(shadowSfi)) {
+                (void) mImpl->deoptimizer->deoptimizeForFunction(mImpl->isolate, ctx, shadowSfi, false, false);
+            }
+        }
+    }
+
+    const auto baseData     = record->activeBaseTrustedDataRaw(mImpl->isolate, *mImpl->abi);
+    const Addr baseBytecode = record->activeBaseBytecode(mImpl->isolate, *mImpl->abi);
+    const Addr baseFeedback = record->activeBaseFeedbackMetadata(mImpl->isolate);
+    if (!record->shadowSfiStrong.IsEmpty()) {
+        if (const Addr shadowSfi = V8AbiLayout::readGlobalRaw(record->shadowSfiStrong);
+            V8AbiLayout::isHeapObject(shadowSfi)) {
+            if (baseData != 0) {
+                mImpl->abi->writeSfiTrustedDataRaw(shadowSfi, baseData);
+            }
+            if (baseFeedback != 0 && mImpl->abi->sfiOuterScopeOrFeedbackMetadataOffset >= 0) {
+                mImpl->abi->writeSfiFeedbackMetadata(shadowSfi, baseFeedback);
+            }
+        }
     }
 
     if (!record->trampolineInstalled && !record->targetSfiStrong.IsEmpty()) {
-        if (const Addr sfi = V8AbiLayout::unwrapLocal(record->targetSfiStrong.Get(mImpl->isolate));
-            V8AbiLayout::isHeapObject(sfi)) {
-            mImpl->abi->writeSfiTrustedDataRaw(sfi, baseData);
+        if (const Addr sfi = V8AbiLayout::readGlobalRaw(record->targetSfiStrong); V8AbiLayout::isHeapObject(sfi)) {
+            if (baseData != 0) {
+                mImpl->abi->writeSfiTrustedDataRaw(sfi, baseData);
+            }
             if (mImpl->deoptimizer != nullptr) {
-                mImpl->deoptimizer->pinFunction(
-                        sfi, mImpl->abi->sfiTrustedFunctionDataIsIndirect ? baseData : 0, baseBytecode, baseFeedback);
+                if (patchedTrustedDataRaw != 0) {
+                    mImpl->deoptimizer->pinFunction(sfi,
+                                                    mImpl->abi->sfiTrustedFunctionDataIsIndirect ? baseData : 0,
+                                                    baseBytecode,
+                                                    baseFeedback);
+                } else {
+                    mImpl->deoptimizer->unpinFunction(sfi);
+                }
             }
         }
     }
@@ -1929,7 +2175,7 @@ auto FunctionTrampolineManager::originalTrustedDataRawOf(const Addr targetSfi) c
             return record->originalTrustedDataRaw;
         }
     }
-    return mImpl->abi->readSfiTrustedDataRaw(targetSfi);
+    return mImpl->abi->readSfiBytecodeTrustedDataRaw(targetSfi);
 }
 
 auto FunctionTrampolineManager::originalFeedbackMetadataOf(const Addr targetSfi) const noexcept -> Addr {

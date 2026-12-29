@@ -1,5 +1,6 @@
 #include <CloverNT/Core/JsHook/V8RuntimeIntercept.hpp>
 #include <CloverNT/Core/Subsystems/JsHookRuntime.hpp>
+#include <CloverNT/Core/Utils/System.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -35,15 +36,15 @@ namespace {
         const __m256i vNeedle = _mm256_set1_epi32(static_cast<int>(needle));
         std::int32_t  i       = 0;
         for (; i + 8 <= len; i += 8) {
-            const __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(data + i));
-            if (_mm256_movemask_epi8(_mm256_cmpeq_epi32(v, vNeedle)) != 0) {
+            if (const __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(data + i));
+                _mm256_movemask_epi8(_mm256_cmpeq_epi32(v, vNeedle)) != 0) {
                 return true;
             }
         }
         const __m128i vNeedle128 = _mm256_castsi256_si128(vNeedle);
         if (i + 4 <= len) {
-            const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(data + i));
-            if (_mm_movemask_epi8(_mm_cmpeq_epi32(v, vNeedle128)) != 0) {
+            if (const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(data + i));
+                _mm_movemask_epi8(_mm_cmpeq_epi32(v, vNeedle128)) != 0) {
                 return true;
             }
             i += 4;
@@ -61,8 +62,8 @@ namespace {
         const __m128i vNeedle = _mm_set1_epi32(static_cast<int>(needle));
         std::int32_t  i       = 0;
         for (; i + 4 <= len; i += 4) {
-            const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(data + i));
-            if (_mm_movemask_epi8(_mm_cmpeq_epi32(v, vNeedle)) != 0) {
+            if (const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(data + i));
+                _mm_movemask_epi8(_mm_cmpeq_epi32(v, vNeedle)) != 0) {
                 return true;
             }
         }
@@ -82,8 +83,8 @@ namespace {
         const __m256i vNeedle = _mm256_set1_epi64x(static_cast<long long>(needle));
         std::int32_t  i       = 0;
         for (; i + 4 <= len; i += 4) {
-            const __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(data + i));
-            if (_mm256_movemask_epi8(_mm256_cmpeq_epi64(v, vNeedle)) != 0) {
+            if (const __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(data + i));
+                _mm256_movemask_epi8(_mm256_cmpeq_epi64(v, vNeedle)) != 0) {
                 return true;
             }
         }
@@ -99,8 +100,8 @@ namespace {
     [[nodiscard]] bool
     SimdContainsU32(const std::uint32_t* data, const std::int32_t len, const std::uint32_t needle) noexcept {
 #if defined(__x86_64__) || defined(_M_X64)
-        return JsHook::HasAvx2Support() ? SimdContainsU32Avx2(data, len, needle)
-                                        : SimdContainsU32Sse2(data, len, needle);
+        static const bool kAvx2 = JsHook::HasAvx2Support();
+        return kAvx2 ? SimdContainsU32Avx2(data, len, needle) : SimdContainsU32Sse2(data, len, needle);
 #else
         for (std::int32_t i = 0; i < len; ++i) {
             if (data[i] == needle) {
@@ -114,7 +115,8 @@ namespace {
     [[nodiscard]] bool
     SimdContainsU64(const std::uint64_t* data, const std::int32_t len, const std::uint64_t needle) noexcept {
 #if defined(__x86_64__) || defined(_M_X64)
-        if (JsHook::HasAvx2Support()) {
+        static const bool kAvx2 = JsHook::HasAvx2Support();
+        if (kAvx2) {
             return SimdContainsU64Avx2(data, len, needle);
         }
 #endif
@@ -140,15 +142,6 @@ namespace {
         return SimdContainsU64(static_cast<const std::uint64_t*>(poolData), len, static_cast<std::uint64_t>(needle));
     }
 
-    [[nodiscard]] auto ReadScriptIdFast(const JsHook::V8AbiLayout& abi, const Addr scriptAddr) noexcept
-            -> std::int32_t {
-        if (!JsHook::V8AbiLayout::isHeapObject(scriptAddr) || abi.scriptIdOffset < 0) {
-            return -1;
-        }
-        const Addr val = abi.readTaggedMain(scriptAddr, abi.scriptIdOffset);
-        return JsHook::V8AbiLayout::isSmi(val) ? JsHook::V8AbiLayout::smiToInt(val) : -1;
-    }
-
     [[nodiscard]] bool IsCleanAsciiNeedle(const std::string_view s) noexcept {
         if (s.empty()) {
             return false;
@@ -159,6 +152,22 @@ namespace {
             }
         }
         return true;
+    }
+
+    [[nodiscard]] bool IsCleanUnicodeNeedle(const std::string_view s) noexcept {
+        if (s.empty()) {
+            return false;
+        }
+        bool hasNonAscii = false;
+        for (const unsigned char c: s) {
+            if (c < 0x20 || c == 0x7F || c == '\\' || c == '\'' || c == '"' || c == '`') {
+                return false;
+            }
+            if (c >= 0x80) {
+                hasNonAscii = true;
+            }
+        }
+        return hasNonAscii;
     }
 
     [[nodiscard]] auto Utf8ToUtf16(const std::string_view s) -> std::u16string {
@@ -284,7 +293,8 @@ namespace {
             return std::string_view::npos;
         }
 #if defined(__x86_64__) || defined(_M_X64)
-        if (JsHook::HasAvx2Support()) {
+        static const bool kAvx2 = JsHook::HasAvx2Support();
+        if (kAvx2) {
             return FindAsciiOneByteAvx2(hay, start, end, needle);
         }
 #endif
@@ -302,7 +312,8 @@ namespace {
             return std::string_view::npos;
         }
 #if defined(__x86_64__) || defined(_M_X64)
-        if (JsHook::HasAvx2Support()) {
+        static const bool kAvx2 = JsHook::HasAvx2Support();
+        if (kAvx2) {
             return FindU16TwoByteAvx2(hay, start, end, needle, nLen);
         }
 #endif
@@ -436,8 +447,25 @@ namespace {
                 return std::string_view::npos;
             }
             if (span.twoByte != nullptr) {
-                return FindU16TwoByte(
-                        span.twoByte, startPos, end, reinterpret_cast<const std::uint16_t*>(u16.data()), u16.size());
+                if (const auto p = FindU16TwoByte(span.twoByte,
+                                                  startPos,
+                                                  end,
+                                                  reinterpret_cast<const std::uint16_t*>(u16.data()),
+                                                  u16.size());
+                    p != std::string_view::npos) {
+                    return p;
+                }
+                for (const char16_t ch: u16) {
+                    if (ch > 0x7F) {
+                        const auto escLo = std::format("\\u{:04x}", static_cast<std::uint16_t>(ch));
+                        if (const auto p = findAscii(escLo, startPos, end); p != std::string_view::npos) {
+                            return p;
+                        }
+                        const auto escHi = std::format("\\u{:04X}", static_cast<std::uint16_t>(ch));
+                        return findAscii(escHi, startPos, end);
+                    }
+                }
+                return std::string_view::npos;
             }
             if (span.oneByte != nullptr) {
                 bool        allLatin1 = true;
@@ -498,7 +526,8 @@ namespace {
         for (const auto& s: q.hasStrings) {
             if (IsCleanAsciiNeedle(s)) {
                 addAscii(s);
-            } else if (!s.empty() && std::ranges::find(out.unicodeNeedles, s) == out.unicodeNeedles.end()) {
+            } else if (IsCleanUnicodeNeedle(s) &&
+                       std::ranges::find(out.unicodeNeedles, s) == out.unicodeNeedles.end()) {
                 out.unicodeNeedles.push_back(s);
             }
         }
@@ -562,7 +591,7 @@ namespace {
     void CollectAnchorHits(const SourceView&         src,
                            const SourceFilter&       f,
                            std::vector<std::size_t>& outHits,
-                           const std::size_t         maxHits = 64) {
+                           const std::size_t         maxHits = 256) {
         outHits.clear();
         if (f.matchAllScripts) {
             return;
@@ -673,7 +702,6 @@ namespace {
         v8::Global<v8::Context>            weakOwnerContext;
         std::vector<std::uint64_t>         subIds;
         JsHook::TargetQuery                query;
-        bool                               cachedNeedlesReady{false};
         std::vector<CachedNeedle>          cachedDirectNeedles;
         std::vector<CachedNeedle>          cachedAnyNeedles;
         bool                               cachedCheckBoilerplates{false};
@@ -720,7 +748,7 @@ namespace {
 struct JsHookRuntime::Impl {
     v8::Isolate*                         isolate{nullptr};
     v8::Global<v8::Context>              defaultContext;
-    bool                                 ready{false};
+    std::atomic<bool>                    ready{false};
     std::vector<v8::Global<v8::Context>> discoveredContexts;
     std::shared_ptr<std::atomic<bool>>   aliveFlag{std::make_shared<std::atomic<bool>>(false)};
 
@@ -735,19 +763,14 @@ struct JsHookRuntime::Impl {
     mutable std::mutex                                               mutex;
     std::atomic<ResourceId>                                          nextResourceId{1};
     std::atomic<std::size_t>                                         activeWatchCount{0};
+    std::atomic<bool>                                                hasLazyWatchAll{false};
     std::unordered_map<ResourceId, std::shared_ptr<ManagedResource>> resources;
     std::unordered_map<std::int32_t, std::vector<ResourceId>>        lazyWatchByScriptId;
     std::vector<ResourceId>                                          lazyWatchAllScripts;
     std::unordered_set<std::int32_t>                                 screenedScriptIds;
 
-    void refreshActiveWatchCountLocked() noexcept {
-        std::size_t n = 0;
-        for (const auto& res: resources | std::views::values) {
-            if (res && res->watching && !res->removed && res->enabled) {
-                ++n;
-            }
-        }
-        activeWatchCount.store(n, std::memory_order_release);
+    [[nodiscard]] bool isReady() const noexcept {
+        return ready.load(std::memory_order_acquire);
     }
 
     [[nodiscard]] static bool isResourceActivelyWatchingLocked(const ManagedResource& res) noexcept {
@@ -762,6 +785,16 @@ struct JsHookRuntime::Impl {
             return false;
         }
         return true;
+    }
+
+    void refreshActiveWatchCountLocked() noexcept {
+        std::size_t n = 0;
+        for (const auto& res: resources | std::views::values) {
+            if (res && isResourceActivelyWatchingLocked(*res)) {
+                ++n;
+            }
+        }
+        activeWatchCount.store(n, std::memory_order_release);
     }
 
     void rebuildLazyWatchIndexLocked() {
@@ -780,13 +813,14 @@ struct JsHookRuntime::Impl {
                 ++it;
             }
         }
+        hasLazyWatchAll.store(!lazyWatchAllScripts.empty(), std::memory_order_release);
     }
 
     [[nodiscard]] bool shouldInspectLazyScript(const std::int32_t scriptId) const {
         if (activeWatchCount.load(std::memory_order_acquire) == 0) {
             return false;
         }
-        if (scriptId < 0) {
+        if (scriptId < 0 || hasLazyWatchAll.load(std::memory_order_acquire)) {
             return true;
         }
         std::lock_guard lock(mutex);
@@ -803,7 +837,7 @@ struct JsHookRuntime::Impl {
         if (watchers.empty() || !JsHook::V8AbiLayout::isHeapObject(scriptAddr)) {
             return;
         }
-        const std::int32_t scriptId = ReadScriptIdFast(abi, scriptAddr);
+        const std::int32_t scriptId = abi.readScriptIdFast(scriptAddr);
         if (scriptId < 0) {
             return;
         }
@@ -838,8 +872,12 @@ struct JsHookRuntime::Impl {
                 }
             }
             if (res->cachedSourceFilter.matchAllScripts) {
-                matchAllIds.push_back(res->id);
-            } else if (hasRealSource && MatchesSourceFilter(src, res->cachedSourceFilter)) {
+                if (!res->query.scriptPattern.empty()) {
+                    matchedIds.push_back(res->id);
+                } else {
+                    matchAllIds.push_back(res->id);
+                }
+            } else if (!hasRealSource || MatchesSourceFilter(src, res->cachedSourceFilter)) {
                 matchedIds.push_back(res->id);
             }
         }
@@ -859,6 +897,34 @@ struct JsHookRuntime::Impl {
                 lazyWatchAllScripts.push_back(id);
             }
         }
+        hasLazyWatchAll.store(!lazyWatchAllScripts.empty(), std::memory_order_release);
+    }
+
+    [[nodiscard]] auto extractJsFunctionSfi(const v8::Local<v8::Function> fn, const std::string_view caller) const
+            -> Expected<Addr> {
+        if (fn.IsEmpty()) {
+            return Unexpected(MakeRuntimeError(std::format("{}: target function is empty", caller),
+                                               CommonErrorCode::InvalidArgument));
+        }
+        const Addr fnAddr = JsHook::V8AbiLayout::unwrapLocal(fn);
+        if (!JsHook::V8AbiLayout::isHeapObject(fnAddr)) {
+            return Unexpected(MakeRuntimeError(std::format("{}: target is not a heap object", caller),
+                                               CommonErrorCode::InvalidArgument));
+        }
+        if (abi.instanceTypeJsFunction != 0 && abi.readInstanceTypeFast(fnAddr) != abi.instanceTypeJsFunction) {
+            return Unexpected(MakeRuntimeError(std::format("{}: target is not a plain JSFunction (bound functions and "
+                                                           "proxies cannot be hooked directly)",
+                                                           caller),
+                                               CommonErrorCode::InvalidArgument));
+        }
+        const Addr sfi = abi.readJsFunctionSfi(fnAddr);
+        if (!JsHook::V8AbiLayout::isHeapObject(sfi) ||
+            (abi.instanceTypeSfi != 0 && abi.readInstanceTypeFast(sfi) != abi.instanceTypeSfi)) {
+            return Unexpected(
+                    MakeRuntimeError(std::format("{}: target function has invalid SharedFunctionInfo", caller),
+                                     CommonErrorCode::InvalidArgument));
+        }
+        return sfi;
     }
 
     void registerWatchersOnTrackedScripts(const v8::Local<v8::Context>                         ctx,
@@ -884,23 +950,48 @@ struct JsHookRuntime::Impl {
     };
 
     struct RelationalCheckView {
-        const JsHook::TargetQuery*         query{nullptr};
-        std::vector<v8::Local<v8::String>> directHandles;
-        std::vector<NeedleEntry>           directNeedles;
-        std::vector<v8::Local<v8::String>> anyHandles;
-        std::vector<NeedleEntry>           anyNeedles;
-        bool                               checkBoilerplates{false};
-        std::size_t                        maxNeedleLen{0};
+        const JsHook::TargetQuery*  query{nullptr};
+        v8::LocalVector<v8::String> directHandles;
+        std::vector<NeedleEntry>    directNeedles;
+        v8::LocalVector<v8::String> anyHandles;
+        std::vector<NeedleEntry>    anyNeedles;
+        bool                        checkBoilerplates{false};
+        std::size_t                 maxNeedleLen{0};
+
+        explicit RelationalCheckView(v8::Isolate* iso) : directHandles(iso), anyHandles(iso) {}
+
+        void refreshAddrs() noexcept {
+            for (std::size_t i = 0; i < directHandles.size() && i < directNeedles.size(); ++i) {
+                directNeedles[i].internedAddr = JsHook::V8AbiLayout::unwrapLocal(directHandles[i]);
+            }
+            for (std::size_t i = 0; i < anyHandles.size() && i < anyNeedles.size(); ++i) {
+                anyNeedles[i].internedAddr = JsHook::V8AbiLayout::unwrapLocal(anyHandles[i]);
+            }
+        }
     };
 
     struct PreparedNeedles {
-        std::vector<v8::Local<v8::String>> directHandles;
-        std::vector<NeedleEntry>           directNeedles;
-        std::vector<v8::Local<v8::String>> anyHandles;
-        std::vector<NeedleEntry>           anyNeedles;
-        bool                               checkBoilerplates{false};
-        std::size_t                        maxNeedleLen{0};
-        std::vector<RelationalCheckView>   relationalChecks;
+        v8::LocalVector<v8::String>      directHandles;
+        std::vector<NeedleEntry>         directNeedles;
+        v8::LocalVector<v8::String>      anyHandles;
+        std::vector<NeedleEntry>         anyNeedles;
+        bool                             checkBoilerplates{false};
+        std::size_t                      maxNeedleLen{0};
+        std::vector<RelationalCheckView> relationalChecks;
+
+        explicit PreparedNeedles(v8::Isolate* iso) : directHandles(iso), anyHandles(iso) {}
+
+        void refreshAddrs() noexcept {
+            for (std::size_t i = 0; i < directHandles.size() && i < directNeedles.size(); ++i) {
+                directNeedles[i].internedAddr = JsHook::V8AbiLayout::unwrapLocal(directHandles[i]);
+            }
+            for (std::size_t i = 0; i < anyHandles.size() && i < anyNeedles.size(); ++i) {
+                anyNeedles[i].internedAddr = JsHook::V8AbiLayout::unwrapLocal(anyHandles[i]);
+            }
+            for (auto& rc: relationalChecks) {
+                rc.refreshAddrs();
+            }
+        }
     };
 
     [[nodiscard]] auto resolveContext(const v8::Local<v8::Context> preferred) const -> v8::Local<v8::Context> {
@@ -928,17 +1019,17 @@ struct JsHookRuntime::Impl {
         return 0;
     }
 
-    void internQueryNeedlesInto(const JsHook::TargetQuery&          q,
-                                std::vector<v8::Local<v8::String>>& directHandles,
-                                std::vector<NeedleEntry>&           directNeedles,
-                                std::vector<v8::Local<v8::String>>& anyHandles,
-                                std::vector<NeedleEntry>&           anyNeedles,
-                                bool&                               checkBoilerplates,
-                                std::size_t&                        maxNeedleLen) const {
-        auto addInto = [&](const std::string&                  s,
-                           std::vector<v8::Local<v8::String>>& handles,
-                           std::vector<NeedleEntry>&           needles,
-                           const std::vector<NeedleEntry>*     alsoCheck) {
+    void internQueryNeedlesInto(const JsHook::TargetQuery&   q,
+                                v8::LocalVector<v8::String>& directHandles,
+                                std::vector<NeedleEntry>&    directNeedles,
+                                v8::LocalVector<v8::String>& anyHandles,
+                                std::vector<NeedleEntry>&    anyNeedles,
+                                bool&                        checkBoilerplates,
+                                std::size_t&                 maxNeedleLen) const {
+        auto addInto = [&](const std::string&              s,
+                           v8::LocalVector<v8::String>&    handles,
+                           std::vector<NeedleEntry>&       needles,
+                           const std::vector<NeedleEntry>* alsoCheck) {
             for (const auto& [addr, text]: needles) {
                 if (text == s) {
                     return;
@@ -979,7 +1070,7 @@ struct JsHookRuntime::Impl {
                 addInto(k, anyHandles, anyNeedles, &directNeedles);
         }
 
-        auto sortLongestFirst = [](std::vector<v8::Local<v8::String>>& h, std::vector<NeedleEntry>& n) {
+        auto sortLongestFirst = [&](v8::LocalVector<v8::String>& h, std::vector<NeedleEntry>& n) {
             if (n.size() <= 1) {
                 return;
             }
@@ -989,8 +1080,8 @@ struct JsHookRuntime::Impl {
             std::ranges::sort(order, [&](const std::size_t a, const std::size_t b) {
                 return n[a].text.size() > n[b].text.size();
             });
-            std::vector<v8::Local<v8::String>> hSorted;
-            std::vector<NeedleEntry>           nSorted;
+            v8::LocalVector<v8::String> hSorted(isolate);
+            std::vector<NeedleEntry>    nSorted;
             hSorted.reserve(h.size());
             nSorted.reserve(n.size());
             for (const auto idx: order) {
@@ -1006,7 +1097,7 @@ struct JsHookRuntime::Impl {
 
     void collectRelationalChecksInto(const JsHook::TargetQuery& q, std::vector<RelationalCheckView>& out) const {
         auto addSub = [&](const JsHook::TargetQuery& sub) {
-            RelationalCheckView rc{};
+            RelationalCheckView rc(isolate);
             rc.query = &sub;
             internQueryNeedlesInto(sub,
                                    rc.directHandles,
@@ -1027,8 +1118,9 @@ struct JsHookRuntime::Impl {
             addSub(child);
     }
 
-    [[nodiscard]] auto prepareNeedles(const JsHook::TargetQuery& query) const -> PreparedNeedles {
-        PreparedNeedles prep{};
+    [[nodiscard]] auto prepareNeedles(const JsHook::TargetQuery& query, const bool includeRelations = true) const
+            -> PreparedNeedles {
+        PreparedNeedles prep(isolate);
         internQueryNeedlesInto(query,
                                prep.directHandles,
                                prep.directNeedles,
@@ -1036,15 +1128,17 @@ struct JsHookRuntime::Impl {
                                prep.anyNeedles,
                                prep.checkBoilerplates,
                                prep.maxNeedleLen);
-        collectRelationalChecksInto(query, prep.relationalChecks);
-        std::ranges::sort(prep.relationalChecks, [](const RelationalCheckView& a, const RelationalCheckView& b) {
-            return a.maxNeedleLen > b.maxNeedleLen;
-        });
+        if (includeRelations) {
+            collectRelationalChecksInto(query, prep.relationalChecks);
+            std::ranges::sort(prep.relationalChecks, [](const RelationalCheckView& a, const RelationalCheckView& b) {
+                return a.maxNeedleLen > b.maxNeedleLen;
+            });
+        }
         return prep;
     }
 
-    [[nodiscard]] static auto materializeCachedNeedles(const ManagedResource& res) -> PreparedNeedles {
-        PreparedNeedles prep{};
+    [[nodiscard]] auto materializeCachedNeedles(const ManagedResource& res) const -> PreparedNeedles {
+        PreparedNeedles prep(isolate);
         prep.checkBoilerplates = res.cachedCheckBoilerplates;
         prep.directNeedles.reserve(res.cachedDirectNeedles.size());
         for (const auto& [interned, text]: res.cachedDirectNeedles) {
@@ -1064,7 +1158,7 @@ struct JsHookRuntime::Impl {
         }
         prep.relationalChecks.reserve(res.cachedRelationalChecks.size());
         for (const auto& [query, directNeedles, anyNeedles, checkBoilerplates]: res.cachedRelationalChecks) {
-            RelationalCheckView rc{};
+            RelationalCheckView rc(isolate);
             rc.query             = query;
             rc.checkBoilerplates = checkBoilerplates;
             rc.directNeedles.reserve(directNeedles.size());
@@ -1090,7 +1184,6 @@ struct JsHookRuntime::Impl {
 
     void populateCachedNeedles(ManagedResource& res) const {
         const auto prep             = prepareNeedles(res.query);
-        res.cachedNeedlesReady      = true;
         res.cachedCheckBoilerplates = prep.checkBoilerplates;
         res.cachedSourceFilter      = ExtractSourceFilter(res.query, true);
         res.cachedDirectNeedles.clear();
@@ -1285,6 +1378,33 @@ struct JsHookRuntime::Impl {
                     clearMissing(k);
                 }
             }
+            if (missingCount > 0 && bpData != nullptr) {
+                for (std::int32_t j = 0; j < bpLen && missingCount > 0; ++j) {
+                    Addr bpElem;
+                    if (abi.pointerCompression) {
+                        const std::uint32_t r = static_cast<const std::uint32_t*>(bpData)[j];
+                        if ((r & 3u) != 1u) {
+                            continue;
+                        }
+                        bpElem = abi.mainCageBase + static_cast<Addr>(r);
+                    } else {
+                        bpElem = static_cast<const Addr*>(bpData)[j];
+                        if (!JsHook::V8AbiLayout::isHeapObject(bpElem)) {
+                            continue;
+                        }
+                    }
+                    const auto bpType = abi.readInstanceTypeFast(bpElem);
+                    if (bpType < firstNonStr && (nonInternBit == 0 || (bpType & nonInternBit) != 0)) {
+                        if (const auto s = abi.tryReadString(isolate, bpElem)) {
+                            for (std::size_t k = 0; k < nAny && missingCount > 0; ++k) {
+                                if (isMissing(k) && *s == anyNeedles[k].text) {
+                                    clearMissing(k);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         };
 
         if (abi.pointerCompression) {
@@ -1292,7 +1412,7 @@ struct JsHookRuntime::Impl {
             const Addr  cageBase = abi.mainCageBase;
             for (std::int32_t i = 0; i < meta.constantPoolLength && missingCount > 0; ++i) {
                 const std::uint32_t raw = cpElems[i];
-                if ((raw & 1u) == 0u) {
+                if ((raw & 3u) != 1u) {
                     continue;
                 }
                 const Addr          elem    = cageBase + static_cast<Addr>(raw);
@@ -1349,6 +1469,162 @@ struct JsHookRuntime::Impl {
             }
         }
         return missingCount == 0;
+    }
+
+    [[nodiscard]] bool metaPassesCachedPreFilter(const ScriptFunctionMeta&        meta,
+                                                 const JsHook::TargetQuery&       query,
+                                                 const std::vector<CachedNeedle>& directCached,
+                                                 const std::vector<CachedNeedle>& anyCached,
+                                                 const bool                       checkBoilerplates) const {
+        NeedleEntry              directStack[16];
+        NeedleEntry              anyStack[16];
+        std::vector<NeedleEntry> directHeap;
+        std::vector<NeedleEntry> anyHeap;
+
+        auto fill = [](const std::vector<CachedNeedle>& src,
+                       NeedleEntry(&stack)[16],
+                       std::vector<NeedleEntry>& heap) -> std::span<const NeedleEntry> {
+            if (src.empty()) {
+                return {};
+            }
+            if (src.size() <= 16) {
+                std::size_t n = 0;
+                for (const auto& [interned, text]: src) {
+                    if (const Addr a = JsHook::V8AbiLayout::readGlobalRaw(interned); a != 0) {
+                        stack[n++] = NeedleEntry{a, text};
+                    }
+                }
+                return {stack, n};
+            }
+            heap.reserve(src.size());
+            for (const auto& [interned, text]: src) {
+                if (const Addr a = JsHook::V8AbiLayout::readGlobalRaw(interned); a != 0) {
+                    heap.push_back(NeedleEntry{a, text});
+                }
+            }
+            return heap;
+        };
+
+        const auto directSpan = fill(directCached, directStack, directHeap);
+        const auto anySpan    = fill(anyCached, anyStack, anyHeap);
+        return metaPassesFastPreFilter(meta, query, directSpan, anySpan, checkBoilerplates);
+    }
+
+    static void MeasureRelationDepths(const JsHook::TargetQuery& q,
+                                      std::size_t&               maxAncestors,
+                                      std::size_t&               maxDescendants,
+                                      const std::size_t          curAnc  = 0,
+                                      const std::size_t          curDesc = 0) noexcept {
+        if (curAnc > maxAncestors) {
+            maxAncestors = curAnc;
+        }
+        if (curDesc > maxDescendants) {
+            maxDescendants = curDesc;
+        }
+        if (q.enclosing) {
+            MeasureRelationDepths(*q.enclosing, maxAncestors, maxDescendants, curAnc + 1, curDesc);
+        }
+        for (const auto& c: q.hasChildren) {
+            MeasureRelationDepths(c, maxAncestors, maxDescendants, curAnc, curDesc + 1);
+        }
+    }
+
+    void buildRelationalNeighborhood(const std::span<const ScriptFunctionMeta> metas,
+                                     std::vector<JsHook::FunctionIr>&          seedIrs,
+                                     const JsHook::TargetQuery&                query,
+                                     std::vector<JsHook::FunctionIr>&          outCorpus,
+                                     std::vector<std::pair<Addr, Addr>>&       outParentMap) const {
+        std::size_t maxAncestors   = 0;
+        std::size_t maxDescendants = 0;
+        MeasureRelationDepths(query, maxAncestors, maxDescendants);
+
+        std::unordered_map<Addr, const ScriptFunctionMeta*> metaBySfi;
+        metaBySfi.reserve(metas.size());
+        for (const auto& m: metas) {
+            metaBySfi.emplace(m.sfi, &m);
+        }
+
+        outCorpus.clear();
+        outParentMap.clear();
+        outCorpus.reserve(seedIrs.size() * 4);
+        std::unordered_map<Addr, std::size_t> indexBySfi;
+        indexBySfi.reserve(seedIrs.size() * 4);
+
+        const std::size_t seedCount = seedIrs.size();
+        for (auto& ir: seedIrs) {
+            const Addr sfi = ir.sfi;
+            for (const Addr child: ir.childSfis) {
+                outParentMap.emplace_back(child, sfi);
+            }
+            indexBySfi.emplace(sfi, outCorpus.size());
+            outCorpus.push_back(std::move(ir));
+        }
+
+        auto liftSfiIfNeeded = [&](const Addr sfi) -> std::optional<std::size_t> {
+            if (const auto it = indexBySfi.find(sfi); it != indexBySfi.end()) {
+                return it->second;
+            }
+            const auto mit = metaBySfi.find(sfi);
+            if (mit == metaBySfi.end()) {
+                return std::nullopt;
+            }
+            auto lifted = JsHook::IgnitionIrLifter::lift(isolate, abi, table, mit->second->sfi, mit->second->bytecode);
+            if (!lifted) {
+                return std::nullopt;
+            }
+            const std::size_t idx = outCorpus.size();
+            for (const Addr child: lifted->childSfis) {
+                outParentMap.emplace_back(child, lifted->sfi);
+            }
+            indexBySfi.emplace(lifted->sfi, idx);
+            outCorpus.push_back(std::move(*lifted));
+            return idx;
+        };
+
+        auto expandDescendants = [&](auto&& self, const std::size_t irIdx, const std::size_t depthLeft) -> void {
+            if (depthLeft == 0) {
+                return;
+            }
+            const auto children = outCorpus[irIdx].childSfis;
+            for (const Addr child: children) {
+                if (const auto cIdx = liftSfiIfNeeded(child)) {
+                    self(self, *cIdx, depthLeft - 1);
+                }
+            }
+        };
+
+        std::vector<std::size_t> ancestorIndices;
+        for (std::size_t sIdx = 0; sIdx < seedCount; ++sIdx) {
+            ancestorIndices.clear();
+            Addr cur = outCorpus[sIdx].sfi;
+            for (std::size_t a = 0; a < maxAncestors; ++a) {
+                Addr parent = 0;
+                for (const auto& m: metas) {
+                    if (m.sfi == cur || m.constantPoolData == nullptr || m.constantPoolLength <= 0) {
+                        continue;
+                    }
+                    if (SimdContainsTagged(abi, m.constantPoolData, m.constantPoolLength, cur)) {
+                        parent = m.sfi;
+                        break;
+                    }
+                }
+                if (parent == 0) {
+                    break;
+                }
+                if (const auto pIdx = liftSfiIfNeeded(parent)) {
+                    ancestorIndices.push_back(*pIdx);
+                    cur = parent;
+                } else {
+                    break;
+                }
+            }
+            expandDescendants(expandDescendants, sIdx, maxDescendants);
+            if (maxDescendants > 0) {
+                for (const std::size_t pIdx: ancestorIndices) {
+                    expandDescendants(expandDescendants, pIdx, maxDescendants);
+                }
+            }
+        }
     }
 
     void matchQueryInMetas(const std::span<const ScriptFunctionMeta> metas,
@@ -1414,14 +1690,10 @@ struct JsHookRuntime::Impl {
             return;
         }
 
-        JsHook::TargetQuery localQuery = query;
-        localQuery.enclosing.reset();
-        localQuery.hasChildren.clear();
-
         std::vector<JsHook::FunctionIr> localMatches;
         for (const auto* m: candidates) {
             if (auto r = JsHook::IgnitionIrLifter::lift(isolate, abi, table, m->sfi, m->bytecode)) {
-                if (JsHook::SemanticMatcher::matchesQuery(*r, localQuery)) {
+                if (JsHook::SemanticMatcher::matchesQuery(*r, query, {}, {}, false)) {
                     localMatches.push_back(std::move(*r));
                 }
             }
@@ -1430,22 +1702,18 @@ struct JsHookRuntime::Impl {
             return;
         }
 
-        std::vector<JsHook::FunctionIr>    scriptCorpus;
-        std::vector<std::pair<Addr, Addr>> scriptParentMap;
-        scriptCorpus.reserve(metas.size());
-        for (const auto& m: metas) {
-            if (auto r = JsHook::IgnitionIrLifter::lift(isolate, abi, table, m.sfi, m.bytecode)) {
-                for (const Addr child: r->childSfis) {
-                    scriptParentMap.emplace_back(child, r->sfi);
-                }
-                scriptCorpus.push_back(std::move(*r));
-            }
-        }
-        for (auto& fn: localMatches) {
-            if (JsHook::SemanticMatcher::matchesQuery(fn, query, scriptCorpus, scriptParentMap)) {
-                matches.push_back(std::move(fn));
-                if (stopOnFirst)
+        const std::size_t                  seedCount = localMatches.size();
+        std::vector<JsHook::FunctionIr>    neighborhoodCorpus;
+        std::vector<std::pair<Addr, Addr>> neighborhoodParentMap;
+        buildRelationalNeighborhood(metas, localMatches, query, neighborhoodCorpus, neighborhoodParentMap);
+
+        for (std::size_t i = 0; i < seedCount; ++i) {
+            if (JsHook::SemanticMatcher::matchesQuery(
+                        neighborhoodCorpus[i], query, neighborhoodCorpus, neighborhoodParentMap)) {
+                matches.push_back(neighborhoodCorpus[i]);
+                if (stopOnFirst) {
                     return;
+                }
             }
         }
     }
@@ -1517,10 +1785,11 @@ struct JsHookRuntime::Impl {
             if (!JsHook::V8AbiLayout::isHeapObject(childSfi)) {
                 continue;
             }
-            const bool   compiled = abi.readSfiBytecodeArrayFast(childSfi) != 0;
-            std::int32_t s        = 0;
-            std::int32_t e        = 0;
-            const bool   hasRange = !compiled && hasSource && abi.readUncompiledSourceRange(childSfi, s, e);
+            const bool   compiled         = abi.readSfiBytecodeArrayFast(childSfi) != 0;
+            std::int32_t s                = 0;
+            std::int32_t e                = 0;
+            const bool   hasRange         = !compiled && hasSource && abi.readUncompiledSourceRange(childSfi, s, e);
+            bool         scheduledCompile = false;
 
             for (std::size_t qi = 0; qi < childQueries.size(); ++qi) {
                 const bool wantRecurse = !childQueries[qi].hasChildren.empty();
@@ -1538,10 +1807,16 @@ struct JsHookRuntime::Impl {
                         (hasRange &&
                          MatchesSourceFilter(src, sf, static_cast<std::size_t>(s), static_cast<std::size_t>(e)));
                 if (match) {
-                    if (const auto w = JsHook::V8AbiLayout::wrapAddress(isolate, childSfi); !w.IsEmpty()) {
-                        pending.push_back(PendingChild{v8::Global<v8::Value>(isolate, w), qi, true});
+                    if (!scheduledCompile) {
+                        if (const auto w = JsHook::V8AbiLayout::wrapAddress(isolate, childSfi); !w.IsEmpty()) {
+                            pending.push_back(PendingChild{v8::Global<v8::Value>(isolate, w), qi, true});
+                            scheduledCompile = true;
+                        }
+                    } else if (wantRecurse) {
+                        if (const auto w = JsHook::V8AbiLayout::wrapAddress(isolate, childSfi); !w.IsEmpty()) {
+                            pending.push_back(PendingChild{v8::Global<v8::Value>(isolate, w), qi, false});
+                        }
                     }
-                    break;
                 }
             }
         }
@@ -1604,18 +1879,22 @@ struct JsHookRuntime::Impl {
         }
 
         SourceView src{};
-        if (!src.load(isolate, abi, scriptAddr) || !MatchesSourceFilter(src, scriptFilter)) {
+        const bool hasRealSource = src.load(isolate, abi, scriptAddr);
+        if (hasRealSource && !MatchesSourceFilter(src, scriptFilter)) {
             return;
         }
 
-        const SourceFilter       targetFilter = ExtractSourceFilter(query, false);
-        const SourceFilter&      anchorFilter = targetFilter.matchAllScripts ? scriptFilter : targetFilter;
+        const SourceFilter       targetFilter      = ExtractSourceFilter(query, false);
+        const SourceFilter&      anchorFilter      = targetFilter.matchAllScripts ? scriptFilter : targetFilter;
+        const bool               scanAllUncompiled = !hasRealSource || anchorFilter.matchAllScripts;
         std::vector<std::size_t> hits;
-        CollectAnchorHits(src, anchorFilter, hits, 64);
+        if (!scanAllUncompiled) {
+            CollectAnchorHits(src, anchorFilter, hits, 256);
+        }
 
         std::vector<v8::Global<v8::Value>> newlyCompiled;
         std::vector<Addr>                  sfis;
-        for (int depth = 0; depth < 4; ++depth) {
+        for (int depth = 0; depth < 8; ++depth) {
             scriptAddr = JsHook::V8AbiLayout::unwrapLocal(rootedScript);
             if (!JsHook::V8AbiLayout::isHeapObject(scriptAddr)) {
                 break;
@@ -1626,7 +1905,7 @@ struct JsHookRuntime::Impl {
                 if (abi.readSfiBytecodeArrayFast(sfi) != 0) {
                     continue;
                 }
-                if (anchorFilter.matchAllScripts) {
+                if (scanAllUncompiled) {
                     if (toCompile.size() < 64) {
                         if (const auto w = JsHook::V8AbiLayout::wrapAddress(isolate, sfi); !w.IsEmpty()) {
                             toCompile.emplace_back(isolate, w);
@@ -1670,10 +1949,7 @@ struct JsHookRuntime::Impl {
         if (query.enclosing || !query.hasChildren.empty()) {
             scriptAddr = JsHook::V8AbiLayout::unwrapLocal(rootedScript);
             if (JsHook::V8AbiLayout::isHeapObject(scriptAddr)) {
-                JsHook::TargetQuery localQuery = query;
-                localQuery.enclosing.reset();
-                localQuery.hasChildren.clear();
-                const auto prep = prepareNeedles(localQuery);
+                const auto prep = prepareNeedles(query, false);
 
                 std::vector<std::pair<Addr, Addr>> originalBytecodes;
                 std::vector<ScriptFunctionMeta>    metas;
@@ -1684,9 +1960,9 @@ struct JsHookRuntime::Impl {
                 std::vector<v8::Global<v8::Value>> candidateSfis;
                 for (const auto& m: metas) {
                     if (metaPassesFastPreFilter(
-                                m, localQuery, prep.directNeedles, prep.anyNeedles, prep.checkBoilerplates)) {
+                                m, query, prep.directNeedles, prep.anyNeedles, prep.checkBoilerplates)) {
                         if (auto r = JsHook::IgnitionIrLifter::lift(isolate, abi, table, m.sfi, m.bytecode);
-                            r && JsHook::SemanticMatcher::matchesQuery(*r, localQuery)) {
+                            r && JsHook::SemanticMatcher::matchesQuery(*r, query, {}, {}, false)) {
                             if (const auto w = JsHook::V8AbiLayout::wrapAddress(isolate, m.sfi); !w.IsEmpty()) {
                                 candidateSfis.emplace_back(isolate, w);
                             }
@@ -1707,50 +1983,51 @@ struct JsHookRuntime::Impl {
     [[nodiscard]] auto matchQueryInScripts(const v8::Local<v8::Context> ctx,
                                            const std::vector<Addr>&     scripts,
                                            const JsHook::TargetQuery&   query,
-                                           const PreparedNeedles&       prep,
+                                           PreparedNeedles&             prep,
                                            const bool                   stopOnFirst,
                                            const bool materializeLazy = false) -> std::vector<JsHook::FunctionIr> {
         std::vector<JsHook::FunctionIr> matches;
         if (scripts.empty()) {
             return matches;
         }
-        std::vector<v8::Local<v8::Value>> rootedScripts;
-        rootedScripts.reserve(scripts.size());
+        v8::LocalVector<v8::Value> matchingScripts(isolate);
+        matchingScripts.reserve(scripts.size());
         for (const Addr sc: scripts) {
-            if (JsHook::V8AbiLayout::isHeapObject(sc)) {
-                if (const auto w = JsHook::V8AbiLayout::wrapAddress(isolate, sc); !w.IsEmpty()) {
-                    rootedScripts.push_back(w);
-                }
+            if (!JsHook::V8AbiLayout::isHeapObject(sc)) {
+                continue;
+            }
+            if (!query.scriptPattern.empty() &&
+                !JsHook::SemanticMatcher::matchesGlob(abi.readScriptName(isolate, sc), query.scriptPattern)) {
+                continue;
+            }
+            if (const auto w = JsHook::V8AbiLayout::wrapAddress(isolate, sc); !w.IsEmpty()) {
+                matchingScripts.push_back(w);
             }
         }
+        if (matchingScripts.empty()) {
+            return matches;
+        }
 
-        const SourceFilter       sourceFilter = materializeLazy ? ExtractSourceFilter(query, true) : SourceFilter{};
-        std::unordered_set<Addr> seenSfis;
-        auto* const              seenPtr = rootedScripts.size() > 1 ? &seenSfis : nullptr;
+        if (materializeLazy) {
+            const SourceFilter sourceFilter = ExtractSourceFilter(query, true);
+            for (const auto& rootedSc: matchingScripts) {
+                materializeLazyTargetsInScript(ctx, rootedSc, query, sourceFilter);
+            }
+            prep.refreshAddrs();
+        }
+
+        std::unordered_set<Addr>           seenSfis;
+        auto* const                        seenPtr = matchingScripts.size() > 1 ? &seenSfis : nullptr;
         std::vector<std::pair<Addr, Addr>> originalBytecodes;
         snapshotOriginalBytecodeMap(originalBytecodes);
         std::vector<Addr>               sfisBuf;
         std::vector<ScriptFunctionMeta> metasBuf;
         sfisBuf.reserve(256);
         metasBuf.reserve(256);
-        for (const auto& rootedSc: rootedScripts) {
-            Addr scriptAddr = JsHook::V8AbiLayout::unwrapLocal(rootedSc);
+        for (const auto& rootedSc: matchingScripts) {
+            const Addr scriptAddr = JsHook::V8AbiLayout::unwrapLocal(rootedSc);
             if (!JsHook::V8AbiLayout::isHeapObject(scriptAddr)) {
                 continue;
-            }
-            if (!query.scriptPattern.empty()) {
-                if (!JsHook::SemanticMatcher::matchesGlob(abi.readScriptName(isolate, scriptAddr),
-                                                          query.scriptPattern)) {
-                    continue;
-                }
-            }
-            if (materializeLazy) {
-                materializeLazyTargetsInScript(ctx, rootedSc, query, sourceFilter);
-                scriptAddr = JsHook::V8AbiLayout::unwrapLocal(rootedSc);
-                if (!JsHook::V8AbiLayout::isHeapObject(scriptAddr)) {
-                    continue;
-                }
-                snapshotOriginalBytecodeMap(originalBytecodes);
             }
             JsHook::ScriptCapture::collectSfisFromScriptInto(abi, scriptAddr, sfisBuf);
             buildScriptFunctionMetas(sfisBuf, originalBytecodes, metasBuf);
@@ -1766,16 +2043,22 @@ struct JsHookRuntime::Impl {
         if (capture.isCompilerHooked() || context.IsEmpty()) {
             return;
         }
+        const Addr rawCtx = JsHook::V8AbiLayout::unwrapData(context);
         std::erase_if(discoveredContexts, [](const v8::Global<v8::Context>& g) { return g.IsEmpty(); });
         for (const auto& g: discoveredContexts) {
-            if (g.Get(isolate) == context) {
+            if (JsHook::V8AbiLayout::readGlobalRaw(g) == rawCtx) {
                 return;
             }
         }
         auto& slot = discoveredContexts.emplace_back(isolate, context);
         slot.SetWeak();
-        for (const Addr sc: deoptimizer.discoverLiveScripts(isolate, context)) {
-            capture.trackScript(isolate, sc, context);
+        auto scripts = deoptimizer.discoverLiveScripts(isolate, context);
+        for (auto& g: scripts) {
+            const Addr sc = JsHook::V8AbiLayout::readGlobalRaw(g);
+            if (JsHook::V8AbiLayout::isHeapObject(sc)) {
+                capture.trackScript(isolate, sc, context);
+            }
+            g.Reset();
         }
     }
 
@@ -1784,12 +2067,17 @@ struct JsHookRuntime::Impl {
                                           const JsHook::DetourSpec&    spec,
                                           const bool                   watchFutureScripts,
                                           std::vector<std::uint64_t> installedIds) -> std::shared_ptr<ManagedResource> {
+        const bool alreadySatisfied =
+                (query.policy == JsHook::MatchPolicy::Unique || query.policy == JsHook::MatchPolicy::First) &&
+                !installedIds.empty();
+        const bool activeWatch = watchFutureScripts && !alreadySatisfied;
+
         auto res          = std::make_shared<ManagedResource>();
         res->id           = nextResourceId.fetch_add(1, std::memory_order_acq_rel);
         res->kind         = ResourceKind::InlineDetour;
         res->owner        = spec.owner;
         res->enabled      = spec.enabled;
-        res->watching     = watchFutureScripts;
+        res->watching     = activeWatch;
         res->subIds       = std::move(installedIds);
         res->query        = query;
         res->priority     = spec.priority;
@@ -1799,7 +2087,7 @@ struct JsHookRuntime::Impl {
             res->weakOwnerContext.Reset(isolate, ctx);
             res->weakOwnerContext.SetWeak();
         }
-        if (watchFutureScripts) {
+        if (activeWatch) {
             populateCachedNeedles(*res);
         }
         if (!spec.jsDetour.IsEmpty()) {
@@ -1812,11 +2100,20 @@ struct JsHookRuntime::Impl {
                                    std::vector<std::pair<Addr, Addr>>& outParentMap)
             -> std::vector<JsHook::FunctionIr> {
         ensureInitialScriptsDiscovered(context);
-        const auto                      sfis = capture.collectAllSfis(isolate, abi, context);
+        const auto                         sfis = capture.collectAllSfis(isolate, abi, context);
+        std::vector<std::pair<Addr, Addr>> originalBytecodes;
+        snapshotOriginalBytecodeMap(originalBytecodes);
+        std::unordered_map<Addr, Addr> origMap;
+        origMap.reserve(originalBytecodes.size());
+        for (const auto& [ovSfi, ovBc]: originalBytecodes) {
+            origMap.emplace(ovSfi, ovBc);
+        }
         std::vector<JsHook::FunctionIr> corpus;
         corpus.reserve(sfis.size());
         for (const Addr sfi: sfis) {
-            if (auto r = JsHook::IgnitionIrLifter::lift(isolate, abi, table, sfi, resolveSemanticBytecode(sfi))) {
+            const auto it = origMap.find(sfi);
+            const Addr bc = it != origMap.end() ? it->second : 0;
+            if (auto r = JsHook::IgnitionIrLifter::lift(isolate, abi, table, sfi, bc)) {
                 for (const Addr child: r->childSfis) {
                     outParentMap.emplace_back(child, r->sfi);
                 }
@@ -1854,7 +2151,7 @@ struct JsHookRuntime::Impl {
     }
 
     void onScriptCompiled(v8::Isolate* iso, const Addr scriptAddr, const v8::Local<v8::Context> scriptCtx) {
-        if (!ready || iso != isolate || activeWatchCount.load(std::memory_order_acquire) == 0) {
+        if (!isReady() || iso != isolate || activeWatchCount.load(std::memory_order_acquire) == 0) {
             return;
         }
         const Addr rawScriptCtx = scriptCtx.IsEmpty() ? 0 : JsHook::V8AbiLayout::unwrapData(scriptCtx);
@@ -1881,6 +2178,8 @@ struct JsHookRuntime::Impl {
                 if ((res->query.policy == JsHook::MatchPolicy::Unique ||
                      res->query.policy == JsHook::MatchPolicy::First) &&
                     !res->subIds.empty()) {
+                    res->watching = false;
+                    diedAny       = true;
                     continue;
                 }
                 if (!res->query.scriptPattern.empty()) {
@@ -1890,6 +2189,7 @@ struct JsHookRuntime::Impl {
             }
             if (diedAny) {
                 refreshActiveWatchCountLocked();
+                rebuildLazyWatchIndexLocked();
             }
         }
         if (watchers.empty()) {
@@ -1903,8 +2203,13 @@ struct JsHookRuntime::Impl {
         }
         const v8::Context::Scope ctxScope(context);
 
+        const auto rootedScript = JsHook::V8AbiLayout::wrapAddress(iso, scriptAddr);
+        if (rootedScript.IsEmpty()) {
+            return;
+        }
+
         if (anyScriptPattern) {
-            const std::string scriptName = abi.readScriptName(iso, scriptAddr);
+            const std::string scriptName = abi.readScriptName(iso, JsHook::V8AbiLayout::unwrapLocal(rootedScript));
             std::erase_if(watchers, [&](const std::shared_ptr<ManagedResource>& res) {
                 return !res->query.scriptPattern.empty() &&
                        !JsHook::SemanticMatcher::matchesGlob(scriptName, res->query.scriptPattern);
@@ -1912,18 +2217,6 @@ struct JsHookRuntime::Impl {
             if (watchers.empty()) {
                 return;
             }
-        }
-
-        const auto rootedScript = JsHook::V8AbiLayout::wrapAddress(iso, scriptAddr);
-        if (rootedScript.IsEmpty()) {
-            return;
-        }
-
-        std::vector<PreparedNeedles> watcherPreps;
-        watcherPreps.reserve(watchers.size());
-        for (const auto& res: watchers) {
-            watcherPreps.push_back(res->cachedNeedlesReady ? materializeCachedNeedles(*res)
-                                                           : prepareNeedles(res->query));
         }
 
         std::vector<std::pair<Addr, Addr>> originalBytecodes;
@@ -1937,11 +2230,17 @@ struct JsHookRuntime::Impl {
             return !metasBuf.empty();
         };
 
-        if (rebuildMetas(scriptAddr)) {
+        bool anySatisfied = false;
+        if (rebuildMetas(JsHook::V8AbiLayout::unwrapLocal(rootedScript))) {
             bool sfisStale = false;
 
-            for (std::size_t wi = 0; wi < watchers.size(); ++wi) {
-                const auto& res = watchers[wi];
+            for (const auto& res: watchers) {
+                {
+                    std::lock_guard lock(mutex);
+                    if (!isResourceActivelyWatchingLocked(*res)) {
+                        continue;
+                    }
+                }
                 if (sfisStale) {
                     const Addr liveScript = JsHook::V8AbiLayout::unwrapLocal(rootedScript);
                     if (!JsHook::V8AbiLayout::isHeapObject(liveScript) || !rebuildMetas(liveScript)) {
@@ -1950,10 +2249,11 @@ struct JsHookRuntime::Impl {
                     sfisStale = false;
                 }
 
+                const auto                      prep = materializeCachedNeedles(*res);
                 std::vector<JsHook::FunctionIr> matchedFns;
                 matchQueryInMetas(metasBuf,
                                   res->query,
-                                  watcherPreps[wi],
+                                  prep,
                                   res->query.policy == JsHook::MatchPolicy::First,
                                   nullptr,
                                   matchedFns);
@@ -1983,23 +2283,62 @@ struct JsHookRuntime::Impl {
                         spec.priority     = res->priority;
                         spec.enabled      = res->enabled;
                         spec.nativeDetour = res->nativeDetour;
-                        spec.ownerContext = context;
+                        spec.ownerContext =
+                                res->hasOwnerContext ? res->weakOwnerContext.Get(iso) : v8::Local<v8::Context>{};
                         if (!res->jsDetour.IsEmpty()) {
                             spec.jsDetour = res->jsDetour.Get(iso);
                         }
                         if (auto id = trampolineManager.addDetour(context, liveSfi, spec, {}, false)) {
-                            std::lock_guard lock(mutex);
-                            res->subIds.push_back(*id);
+                            bool rollback = false;
+                            {
+                                std::lock_guard lock(mutex);
+                                if (res->removed) {
+                                    rollback = true;
+                                } else {
+                                    res->subIds.push_back(*id);
+                                    if (res->query.policy == JsHook::MatchPolicy::First ||
+                                        res->query.policy == JsHook::MatchPolicy::Unique) {
+                                        res->watching = false;
+                                        anySatisfied  = true;
+                                    }
+                                }
+                            }
+                            if (rollback) {
+                                (void) trampolineManager.removeDetour(context, *id);
+                                break;
+                            }
                         }
                     } else {
                         const auto plan = materializePatchPlan(res);
                         if (auto id = rewriter.addPatch(context, liveSfi, plan, {}, false)) {
-                            std::lock_guard lock(mutex);
-                            res->subIds.push_back(*id);
+                            bool rollback = false;
+                            {
+                                std::lock_guard lock(mutex);
+                                if (res->removed) {
+                                    rollback = true;
+                                } else {
+                                    res->subIds.push_back(*id);
+                                    if (res->query.policy == JsHook::MatchPolicy::First ||
+                                        res->query.policy == JsHook::MatchPolicy::Unique) {
+                                        res->watching = false;
+                                        anySatisfied  = true;
+                                    }
+                                }
+                            }
+                            if (rollback) {
+                                (void) rewriter.removePatch(context, *id);
+                                break;
+                            }
                         }
                     }
                 }
             }
+        }
+
+        if (anySatisfied) {
+            std::lock_guard lock(mutex);
+            refreshActiveWatchCountLocked();
+            rebuildLazyWatchIndexLocked();
         }
 
         if (runtimeIntercept.isCompileLazyHooked()) {
@@ -2027,7 +2366,7 @@ struct JsHookRuntime::Impl {
         if (compiledSfis.empty()) {
             return;
         }
-        const bool hasWatchers = ready && activeWatchCount.load(std::memory_order_acquire) > 0 && !ctx.IsEmpty() &&
+        const bool hasWatchers = isReady() && activeWatchCount.load(std::memory_order_acquire) > 0 && !ctx.IsEmpty() &&
                                  !rootedScript.IsEmpty();
         for (auto& gSfi: compiledSfis) {
             const auto localSfi = gSfi.Get(isolate);
@@ -2049,7 +2388,7 @@ struct JsHookRuntime::Impl {
         if (!JsHook::V8AbiLayout::isHeapObject(scriptAddr)) {
             return false;
         }
-        const std::int32_t scriptId = ReadScriptIdFast(abi, scriptAddr);
+        const std::int32_t scriptId = abi.readScriptIdFast(scriptAddr);
 
         bool needsInitialScreen = false;
         {
@@ -2061,7 +2400,7 @@ struct JsHookRuntime::Impl {
             std::vector<std::shared_ptr<ManagedResource>> allActive;
             {
                 std::lock_guard lock(mutex);
-                for (const auto& [id, res]: resources) {
+                for (const auto& res: resources | std::views::values) {
                     if (res && isResourceActivelyWatchingLocked(*res)) {
                         allActive.push_back(res);
                     }
@@ -2111,6 +2450,10 @@ struct JsHookRuntime::Impl {
         std::vector<std::pair<Addr, Addr>> originalBytecodes;
         std::vector<ScriptFunctionMeta>    singleMetaBuf;
         singleMetaBuf.reserve(1);
+        std::string                       cachedScriptName;
+        bool                              readScriptName = false;
+        bool                              metaValid      = false;
+        std::optional<JsHook::FunctionIr> cachedIr;
 
         for (const auto& res: candidates) {
             const Addr liveSfi = JsHook::V8AbiLayout::unwrapLocal(sfiVal);
@@ -2118,65 +2461,68 @@ struct JsHookRuntime::Impl {
                 break;
             }
             if (!res->query.scriptPattern.empty()) {
-                const Addr liveScript = JsHook::V8AbiLayout::unwrapLocal(rootedScript);
-                if (!JsHook::SemanticMatcher::matchesGlob(abi.readScriptName(iso, liveScript),
-                                                          res->query.scriptPattern)) {
+                if (!readScriptName) {
+                    cachedScriptName = abi.readScriptName(iso, JsHook::V8AbiLayout::unwrapLocal(rootedScript));
+                    readScriptName   = true;
+                }
+                if (!JsHook::SemanticMatcher::matchesGlob(cachedScriptName, res->query.scriptPattern)) {
                     continue;
                 }
             }
 
-            snapshotOriginalBytecodeMap(originalBytecodes);
-            const Addr singleArr[1] = {liveSfi};
-            buildScriptFunctionMetas(singleArr, originalBytecodes, singleMetaBuf);
-            if (singleMetaBuf.empty()) {
+            if (!metaValid) {
+                snapshotOriginalBytecodeMap(originalBytecodes);
+                const Addr singleArr[1] = {liveSfi};
+                buildScriptFunctionMetas(singleArr, originalBytecodes, singleMetaBuf);
+                if (singleMetaBuf.empty()) {
+                    break;
+                }
+                metaValid = true;
+            }
+
+            if (!metaPassesCachedPreFilter(singleMetaBuf[0],
+                                           res->query,
+                                           res->cachedDirectNeedles,
+                                           res->cachedAnyNeedles,
+                                           res->cachedCheckBoilerplates)) {
                 continue;
             }
 
-            const auto prep = res->cachedNeedlesReady ? materializeCachedNeedles(*res) : prepareNeedles(res->query);
-            if (!metaPassesFastPreFilter(
-                        singleMetaBuf[0], res->query, prep.directNeedles, prep.anyNeedles, prep.checkBoilerplates)) {
-                continue;
-            }
-
-            auto irRes = JsHook::IgnitionIrLifter::lift(iso, abi, table, liveSfi, singleMetaBuf[0].bytecode);
-            if (!irRes) {
-                continue;
+            if (!cachedIr) {
+                auto irRes = JsHook::IgnitionIrLifter::lift(iso, abi, table, liveSfi, singleMetaBuf[0].bytecode);
+                if (!irRes) {
+                    break;
+                }
+                cachedIr.emplace(std::move(*irRes));
             }
 
             bool matched = false;
             if (!res->query.enclosing && res->query.hasChildren.empty()) {
-                matched = JsHook::SemanticMatcher::matchesQuery(*irRes, res->query);
-            } else {
-                JsHook::TargetQuery localQuery = res->query;
-                localQuery.enclosing.reset();
-                localQuery.hasChildren.clear();
-                if (JsHook::SemanticMatcher::matchesQuery(*irRes, localQuery)) {
-                    materializeLazyRelationalSfis(ctx, rootedScript, sfiVal, res->query, materializedSfis);
-                    const Addr liveScriptNow = JsHook::V8AbiLayout::unwrapLocal(rootedScript);
-                    const Addr liveSfiNow    = JsHook::V8AbiLayout::unwrapLocal(sfiVal);
-                    if (JsHook::V8AbiLayout::isHeapObject(liveScriptNow) &&
-                        JsHook::V8AbiLayout::isHeapObject(liveSfiNow)) {
-                        snapshotOriginalBytecodeMap(originalBytecodes);
-                        std::vector<Addr>               scriptSfis;
-                        std::vector<ScriptFunctionMeta> scriptMetas;
-                        JsHook::ScriptCapture::collectSfisFromScriptInto(abi, liveScriptNow, scriptSfis);
-                        buildScriptFunctionMetas(scriptSfis, originalBytecodes, scriptMetas);
+                matched = JsHook::SemanticMatcher::matchesQuery(*cachedIr, res->query);
+            } else if (JsHook::SemanticMatcher::matchesQuery(*cachedIr, res->query, {}, {}, false)) {
+                materializeLazyRelationalSfis(ctx, rootedScript, sfiVal, res->query, materializedSfis);
+                metaValid = false;
+                cachedIr.reset();
+                const Addr liveScriptNow = JsHook::V8AbiLayout::unwrapLocal(rootedScript);
+                const Addr liveSfiNow    = JsHook::V8AbiLayout::unwrapLocal(sfiVal);
+                if (JsHook::V8AbiLayout::isHeapObject(liveScriptNow) && JsHook::V8AbiLayout::isHeapObject(liveSfiNow)) {
+                    snapshotOriginalBytecodeMap(originalBytecodes);
+                    std::vector<Addr>               scriptSfis;
+                    std::vector<ScriptFunctionMeta> scriptMetas;
+                    JsHook::ScriptCapture::collectSfisFromScriptInto(abi, liveScriptNow, scriptSfis);
+                    buildScriptFunctionMetas(scriptSfis, originalBytecodes, scriptMetas);
 
-                        std::vector<JsHook::FunctionIr>    scriptCorpus;
-                        std::vector<std::pair<Addr, Addr>> scriptParentMap;
-                        scriptCorpus.reserve(scriptMetas.size());
-                        for (const auto& m: scriptMetas) {
-                            if (auto r = JsHook::IgnitionIrLifter::lift(iso, abi, table, m.sfi, m.bytecode)) {
-                                for (const Addr child: r->childSfis) {
-                                    scriptParentMap.emplace_back(child, r->sfi);
-                                }
-                                scriptCorpus.push_back(std::move(*r));
-                            }
-                        }
-                        if (auto freshIr = JsHook::IgnitionIrLifter::lift(
-                                    iso, abi, table, liveSfiNow, resolveSemanticBytecode(liveSfiNow))) {
+                    if (auto freshIr = JsHook::IgnitionIrLifter::lift(
+                                iso, abi, table, liveSfiNow, resolveSemanticBytecode(liveSfiNow))) {
+                        std::vector<JsHook::FunctionIr> seedIrs;
+                        seedIrs.push_back(std::move(*freshIr));
+                        std::vector<JsHook::FunctionIr>    neighborhoodCorpus;
+                        std::vector<std::pair<Addr, Addr>> neighborhoodParentMap;
+                        buildRelationalNeighborhood(
+                                scriptMetas, seedIrs, res->query, neighborhoodCorpus, neighborhoodParentMap);
+                        if (!neighborhoodCorpus.empty()) {
                             matched = JsHook::SemanticMatcher::matchesQuery(
-                                    *freshIr, res->query, scriptCorpus, scriptParentMap);
+                                    neighborhoodCorpus[0], res->query, neighborhoodCorpus, neighborhoodParentMap);
                         }
                     }
                 }
@@ -2197,28 +2543,54 @@ struct JsHookRuntime::Impl {
                 spec.priority     = res->priority;
                 spec.enabled      = res->enabled;
                 spec.nativeDetour = res->nativeDetour;
-                spec.ownerContext = ctx;
+                spec.ownerContext = res->hasOwnerContext ? res->weakOwnerContext.Get(iso) : v8::Local<v8::Context>{};
                 if (!res->jsDetour.IsEmpty()) {
                     spec.jsDetour = res->jsDetour.Get(iso);
                 }
                 if (auto id = trampolineManager.addDetour(ctx, targetSfiNow, spec, fn, false)) {
-                    std::lock_guard lock(mutex);
-                    res->subIds.push_back(*id);
-                    installedAny = true;
-                    if (res->query.policy == JsHook::MatchPolicy::First ||
-                        res->query.policy == JsHook::MatchPolicy::Unique) {
-                        anySatisfied = true;
+                    metaValid = false;
+                    cachedIr.reset();
+                    bool rollback = false;
+                    {
+                        std::lock_guard lock(mutex);
+                        if (res->removed) {
+                            rollback = true;
+                        } else {
+                            res->subIds.push_back(*id);
+                            installedAny = true;
+                            if (res->query.policy == JsHook::MatchPolicy::First ||
+                                res->query.policy == JsHook::MatchPolicy::Unique) {
+                                res->watching = false;
+                                anySatisfied  = true;
+                            }
+                        }
+                    }
+                    if (rollback) {
+                        (void) trampolineManager.removeDetour(ctx, *id);
                     }
                 }
             } else {
                 const auto plan = materializePatchPlan(res);
                 if (auto id = rewriter.addPatch(ctx, targetSfiNow, plan, fn, false)) {
-                    std::lock_guard lock(mutex);
-                    res->subIds.push_back(*id);
-                    installedAny = true;
-                    if (res->query.policy == JsHook::MatchPolicy::First ||
-                        res->query.policy == JsHook::MatchPolicy::Unique) {
-                        anySatisfied = true;
+                    metaValid = false;
+                    cachedIr.reset();
+                    bool rollback = false;
+                    {
+                        std::lock_guard lock(mutex);
+                        if (res->removed) {
+                            rollback = true;
+                        } else {
+                            res->subIds.push_back(*id);
+                            installedAny = true;
+                            if (res->query.policy == JsHook::MatchPolicy::First ||
+                                res->query.policy == JsHook::MatchPolicy::Unique) {
+                                res->watching = false;
+                                anySatisfied  = true;
+                            }
+                        }
+                    }
+                    if (rollback) {
+                        (void) rewriter.removePatch(ctx, *id);
                     }
                 }
             }
@@ -2226,6 +2598,7 @@ struct JsHookRuntime::Impl {
 
         if (anySatisfied) {
             std::lock_guard lock(mutex);
+            refreshActiveWatchCountLocked();
             rebuildLazyWatchIndexLocked();
         }
         if (allowNotifyMaterialized) {
@@ -2239,7 +2612,7 @@ struct JsHookRuntime::Impl {
     }
 
     [[nodiscard]] bool onFunctionLazyCompiled(v8::Isolate* iso, const Addr fnAddr, const Addr sfiAddr) {
-        if (!ready || iso != isolate || activeWatchCount.load(std::memory_order_acquire) == 0) {
+        if (!isReady() || iso != isolate || activeWatchCount.load(std::memory_order_acquire) == 0) {
             return false;
         }
         const v8::HandleScope hs(iso);
@@ -2275,6 +2648,9 @@ JsHookRuntime::~JsHookRuntime() {
     detachIsolate();
     if (gCurrentRuntime.load(std::memory_order_acquire) == this) {
         gCurrentRuntime.store(nullptr, std::memory_order_release);
+    }
+    if (Utils::System::IsProcessShuttingDown()) {
+        (void) mImpl.release();
     }
 }
 
@@ -2315,8 +2691,12 @@ auto JsHookRuntime::ensureAttached(v8::Isolate*                 isolate,
         return Unexpected(MakeRuntimeError("JsHookRuntime::ensureAttached: isolate or context is null",
                                            CommonErrorCode::InvalidArgument));
     }
-    if (mImpl->ready && mImpl->isolate == isolate) {
-        return {};
+    if (mImpl->isReady()) {
+        if (mImpl->isolate == isolate) {
+            return {};
+        }
+        return Unexpected(MakeRuntimeError("JsHookRuntime is already attached to a different V8 isolate",
+                                           CommonErrorCode::InvalidState));
     }
 
     const v8::HandleScope    scope(isolate);
@@ -2340,6 +2720,8 @@ auto JsHookRuntime::ensureAttached(v8::Isolate*                 isolate,
                 isolate, context, &mImpl->abi, &mImpl->deoptimizer, &mImpl->table, false);
         !r) {
         mImpl->deoptimizer.detach();
+        mImpl->defaultContext.Reset();
+        mImpl->isolate = nullptr;
         return Unexpected(r.error());
     }
     if (auto r = mImpl->rewriter.initialize(
@@ -2347,6 +2729,8 @@ auto JsHookRuntime::ensureAttached(v8::Isolate*                 isolate,
         !r) {
         mImpl->trampolineManager.shutdown();
         mImpl->deoptimizer.detach();
+        mImpl->defaultContext.Reset();
+        mImpl->isolate = nullptr;
         return Unexpected(r.error());
     }
 
@@ -2361,8 +2745,6 @@ auto JsHookRuntime::ensureAttached(v8::Isolate*                 isolate,
                 return impl->onFunctionLazyCompiled(iso, fnAddr, sfiAddr);
             });
 
-    isolate->LowMemoryNotification();
-
     mImpl->capture.attachIsolate(
             isolate,
             &mImpl->abi,
@@ -2373,8 +2755,8 @@ auto JsHookRuntime::ensureAttached(v8::Isolate*                 isolate,
         (void) mImpl->capture.installCompilerHooks();
     }
 
-    mImpl->ready = true;
-    mImpl->aliveFlag->store(true, std::memory_order_release);
+    mImpl->aliveFlag = std::make_shared<std::atomic<bool>>(true);
+    mImpl->ready.store(true, std::memory_order_release);
     SetCurrent(this);
     return {};
 }
@@ -2386,10 +2768,15 @@ void JsHookRuntime::detachIsolate() const noexcept {
     if (mImpl->aliveFlag) {
         mImpl->aliveFlag->store(false, std::memory_order_release);
     }
-    if (!mImpl->ready) {
+    if (!mImpl->ready.exchange(false, std::memory_order_acq_rel)) {
         return;
     }
-    mImpl->ready = false;
+    if (Utils::System::IsProcessShuttingDown()) {
+        mImpl->activeWatchCount.store(0, std::memory_order_release);
+        mImpl->hasLazyWatchAll.store(false, std::memory_order_release);
+        mImpl->isolate = nullptr;
+        return;
+    }
     mImpl->runtimeIntercept.detach();
     mImpl->capture.uninstallCompilerHooks();
     if (mImpl->isolate != nullptr) {
@@ -2409,6 +2796,7 @@ void JsHookRuntime::detachIsolate() const noexcept {
         mImpl->lazyWatchAllScripts.clear();
         mImpl->screenedScriptIds.clear();
         mImpl->activeWatchCount.store(0, std::memory_order_release);
+        mImpl->hasLazyWatchAll.store(false, std::memory_order_release);
     }
     mImpl->rewriter.shutdown();
     mImpl->trampolineManager.shutdown();
@@ -2422,20 +2810,20 @@ void JsHookRuntime::detachIsolate() const noexcept {
 }
 
 bool JsHookRuntime::isReady() const noexcept {
-    return mImpl && mImpl->ready;
+    return mImpl && mImpl->isReady();
 }
 
 bool JsHookRuntime::isLazyCompileHooked() const noexcept {
-    return mImpl && mImpl->ready && mImpl->runtimeIntercept.isCompileLazyHooked();
+    return mImpl && mImpl->isReady() && mImpl->runtimeIntercept.isCompileLazyHooked();
 }
 
 bool JsHookRuntime::isBaselineGuardHooked() const noexcept {
-    return mImpl && mImpl->ready && mImpl->runtimeIntercept.isInstallBaselineHooked();
+    return mImpl && mImpl->isReady() && mImpl->runtimeIntercept.isInstallBaselineHooked();
 }
 
 auto JsHookRuntime::status() const -> JsHookRuntimeStatus {
     JsHookRuntimeStatus st{};
-    if (!mImpl || !mImpl->ready) {
+    if (!mImpl || !mImpl->isReady()) {
         return st;
     }
     st.ready               = true;
@@ -2450,7 +2838,7 @@ auto JsHookRuntime::status() const -> JsHookRuntimeStatus {
     {
         std::lock_guard lock(mImpl->mutex);
         for (const auto& [id, res]: mImpl->resources) {
-            if (res && res->watching && !res->removed && res->enabled) {
+            if (res && Impl::isResourceActivelyWatchingLocked(*res)) {
                 ++st.activeWatches;
             }
         }
@@ -2459,17 +2847,19 @@ auto JsHookRuntime::status() const -> JsHookRuntimeStatus {
 }
 
 auto JsHookRuntime::discoverScripts(const v8::Local<v8::Context> context) const -> std::size_t {
-    if (!mImpl || !mImpl->ready) {
+    if (!mImpl || !mImpl->isReady()) {
         return 0;
     }
-    const auto ctx = mImpl->resolveContext(context);
+    const v8::HandleScope scope(mImpl->isolate);
+    const auto            ctx = mImpl->resolveContext(context);
     if (ctx.IsEmpty()) {
         return 0;
     }
+    const Addr rawCtx = JsHook::V8AbiLayout::unwrapData(ctx);
     std::erase_if(mImpl->discoveredContexts, [](const v8::Global<v8::Context>& g) { return g.IsEmpty(); });
     bool seenCtx = false;
     for (const auto& g: mImpl->discoveredContexts) {
-        if (g.Get(mImpl->isolate) == ctx) {
+        if (JsHook::V8AbiLayout::readGlobalRaw(g) == rawCtx) {
             seenCtx = true;
             break;
         }
@@ -2478,40 +2868,46 @@ auto JsHookRuntime::discoverScripts(const v8::Local<v8::Context> context) const 
         auto& slot = mImpl->discoveredContexts.emplace_back(mImpl->isolate, ctx);
         slot.SetWeak();
     }
-    const auto scripts = mImpl->deoptimizer.discoverLiveScripts(mImpl->isolate, ctx);
-    for (const Addr sc: scripts) {
-        mImpl->capture.trackScript(mImpl->isolate, sc, ctx);
+    auto        scripts = mImpl->deoptimizer.discoverLiveScripts(mImpl->isolate, ctx);
+    std::size_t count   = 0;
+    for (auto& g: scripts) {
+        const Addr sc = JsHook::V8AbiLayout::readGlobalRaw(g);
+        if (JsHook::V8AbiLayout::isHeapObject(sc)) {
+            mImpl->capture.trackScript(mImpl->isolate, sc, ctx);
+            ++count;
+        }
+        g.Reset();
     }
-    return scripts.size();
+    return count;
 }
 
 auto JsHookRuntime::search(const v8::Local<v8::Context> context, const JsHook::TargetQuery& query) const
         -> Expected<std::vector<JsHook::FunctionIr>> {
-    if (!mImpl || !mImpl->ready) {
+    if (!mImpl || !mImpl->isReady()) {
         return Unexpected(MakeRuntimeError("JsHookRuntime is not attached to a V8 isolate"));
     }
     const v8::HandleScope scope(mImpl->isolate);
     const auto            ctx = mImpl->resolveContext(context);
     mImpl->ensureInitialScriptsDiscovered(ctx);
-    const auto prep    = mImpl->prepareNeedles(query);
+    auto       prep    = mImpl->prepareNeedles(query);
     const auto scripts = mImpl->capture.snapshotLiveScripts(mImpl->isolate, ctx);
     return mImpl->matchQueryInScripts(ctx, scripts, query, prep, false, true);
 }
 
 auto JsHookRuntime::inspectFunction(const v8::Local<v8::Context> context, const v8::Local<v8::Function> fn) const
         -> Expected<JsHook::InspectReport> {
-    if (!mImpl || !mImpl->ready) {
+    if (!mImpl || !mImpl->isReady()) {
         return Unexpected(MakeRuntimeError("JsHookRuntime is not attached to a V8 isolate"));
     }
-    if (fn.IsEmpty()) {
-        return Unexpected(MakeRuntimeError("JsHookRuntime::inspectFunction: function is empty",
-                                           CommonErrorCode::InvalidArgument));
-    }
     const v8::HandleScope scope(mImpl->isolate);
-    const auto            ctx = mImpl->resolveContext(context);
+    auto                  sfiRes = mImpl->extractJsFunctionSfi(fn, "JsHookRuntime::inspectFunction");
+    if (!sfiRes) {
+        return Unexpected(sfiRes.error());
+    }
+    const auto ctx = mImpl->resolveContext(context);
     mImpl->capture.trackFunction(mImpl->isolate, fn);
 
-    Addr sfi = mImpl->abi.readJsFunctionSfi(JsHook::V8AbiLayout::unwrapLocal(fn));
+    Addr sfi = *sfiRes;
     if (mImpl->abi.readSfiBytecodeArrayFast(sfi) == 0 && !ctx.IsEmpty()) {
         (void) mImpl->runtimeIntercept.compileLazyFunction(mImpl->isolate, ctx, fn);
         sfi = mImpl->abi.readJsFunctionSfi(JsHook::V8AbiLayout::unwrapLocal(fn));
@@ -2542,7 +2938,7 @@ auto JsHookRuntime::inspectFunction(const v8::Local<v8::Context> context, const 
 
 auto JsHookRuntime::inspectQuery(const v8::Local<v8::Context> context, const JsHook::TargetQuery& query) const
         -> Expected<JsHook::InspectReport> {
-    if (!mImpl || !mImpl->ready) {
+    if (!mImpl || !mImpl->isReady()) {
         return Unexpected(MakeRuntimeError("JsHookRuntime is not attached to a V8 isolate"));
     }
     const v8::HandleScope scope(mImpl->isolate);
@@ -2559,6 +2955,14 @@ auto JsHookRuntime::inspectQuery(const v8::Local<v8::Context> context, const JsH
             }
         }
         for (const auto& rSc: rooted) {
+            if (!query.scriptPattern.empty()) {
+                const Addr scAddr = JsHook::V8AbiLayout::unwrapLocal(rSc);
+                if (!JsHook::V8AbiLayout::isHeapObject(scAddr) ||
+                    !JsHook::SemanticMatcher::matchesGlob(mImpl->abi.readScriptName(mImpl->isolate, scAddr),
+                                                          query.scriptPattern)) {
+                    continue;
+                }
+            }
             mImpl->materializeLazyTargetsInScript(ctx, rSc, query, sf);
         }
     }
@@ -2596,18 +3000,18 @@ auto JsHookRuntime::inspectQuery(const v8::Local<v8::Context> context, const JsH
 auto JsHookRuntime::createInlineHook(const v8::Local<v8::Context>  context,
                                      const v8::Local<v8::Function> targetFn,
                                      const JsHook::DetourSpec&     spec) const -> Expected<ResourceId> {
-    if (!mImpl || !mImpl->ready) {
+    if (!mImpl || !mImpl->isReady()) {
         return Unexpected(MakeRuntimeError("JsHookRuntime is not attached to a V8 isolate"));
     }
-    if (targetFn.IsEmpty()) {
-        return Unexpected(MakeRuntimeError("JsHookRuntime::createInlineHook: target function is empty",
-                                           CommonErrorCode::InvalidArgument));
-    }
     const v8::HandleScope scope(mImpl->isolate);
-    const auto            ctx = mImpl->resolveContext(context);
+    auto                  sfiRes = mImpl->extractJsFunctionSfi(targetFn, "JsHookRuntime::createInlineHook");
+    if (!sfiRes) {
+        return Unexpected(sfiRes.error());
+    }
+    const auto ctx = mImpl->resolveContext(context);
     mImpl->capture.trackFunction(mImpl->isolate, targetFn);
 
-    Addr       sfi     = mImpl->abi.readJsFunctionSfi(JsHook::V8AbiLayout::unwrapLocal(targetFn));
+    Addr       sfi     = *sfiRes;
     const bool wasLazy = mImpl->abi.readSfiBytecodeArrayFast(sfi) == 0;
     if (wasLazy && !ctx.IsEmpty()) {
         (void) mImpl->runtimeIntercept.compileLazyFunction(mImpl->isolate, ctx, targetFn);
@@ -2635,13 +3039,13 @@ auto JsHookRuntime::createInlineHook(const v8::Local<v8::Context> context,
                                      const JsHook::TargetQuery&   query,
                                      const JsHook::DetourSpec&    spec,
                                      const bool                   watchFutureScripts) const -> Expected<ResourceId> {
-    if (!mImpl || !mImpl->ready) {
+    if (!mImpl || !mImpl->isReady()) {
         return Unexpected(MakeRuntimeError("JsHookRuntime is not attached to a V8 isolate"));
     }
     const v8::HandleScope scope(mImpl->isolate);
     const auto            ctx = mImpl->resolveContext(context);
     mImpl->ensureInitialScriptsDiscovered(ctx);
-    const auto prep       = mImpl->prepareNeedles(query);
+    auto       prep       = mImpl->prepareNeedles(query);
     const auto scripts    = mImpl->capture.snapshotLiveScripts(mImpl->isolate, ctx);
     const auto matchedIrs = mImpl->matchQueryInScripts(
             ctx, scripts, query, prep, query.policy == JsHook::MatchPolicy::First, !watchFutureScripts);
@@ -2666,7 +3070,7 @@ auto JsHookRuntime::createInlineHook(const v8::Local<v8::Context> context,
     }
 
     bool batchDeopted = false;
-    if (rooted.size() > 1 && !ctx.IsEmpty()) {
+    if (spec.enabled && rooted.size() > 1 && !ctx.IsEmpty()) {
         mImpl->deoptimizer.drainPendingBaselineInstall(mImpl->isolate, ctx);
         std::vector<Addr> batchSfis;
         batchSfis.reserve(rooted.size());
@@ -2687,19 +3091,45 @@ auto JsHookRuntime::createInlineHook(const v8::Local<v8::Context> context,
         effectiveSpec.ownerContext = ctx;
     }
 
-    std::vector<std::uint64_t> installedIds;
+    std::vector<std::uint64_t>         installedIds;
+    std::vector<v8::Global<v8::Value>> needsFeedbackClear;
     installedIds.reserve(rooted.size());
     for (auto& gSfi: rooted) {
-        const Addr liveSfi = JsHook::V8AbiLayout::unwrapLocal(gSfi.Get(mImpl->isolate));
+        const auto localSfi = gSfi.Get(mImpl->isolate);
+        const Addr liveSfi  = JsHook::V8AbiLayout::unwrapLocal(localSfi);
         gSfi.Reset();
         auto id = mImpl->trampolineManager.addDetour(ctx, liveSfi, effectiveSpec, {}, !batchDeopted);
         if (!id) {
+            for (auto& g: needsFeedbackClear) {
+                g.Reset();
+            }
             for (const auto prev: installedIds) {
                 (void) mImpl->trampolineManager.removeDetour(ctx, prev);
             }
             return Unexpected(id.error());
         }
         installedIds.push_back(*id);
+        if (batchDeopted && effectiveSpec.enabled) {
+            if (const Addr postSfi = JsHook::V8AbiLayout::unwrapLocal(localSfi);
+                JsHook::V8AbiLayout::isHeapObject(postSfi) &&
+                !mImpl->trampolineManager.reusesOriginalFeedbackMetadata(postSfi)) {
+                needsFeedbackClear.emplace_back(mImpl->isolate, localSfi);
+            }
+        }
+    }
+    if (!needsFeedbackClear.empty() && !ctx.IsEmpty()) {
+        std::vector<Addr> fbSfis;
+        fbSfis.reserve(needsFeedbackClear.size());
+        for (auto& g: needsFeedbackClear) {
+            if (const Addr a = JsHook::V8AbiLayout::unwrapLocal(g.Get(mImpl->isolate));
+                JsHook::V8AbiLayout::isHeapObject(a)) {
+                fbSfis.push_back(a);
+            }
+            g.Reset();
+        }
+        if (!fbSfis.empty()) {
+            (void) mImpl->deoptimizer.deoptimizeForFunctions(mImpl->isolate, ctx, fbSfis, false, true);
+        }
     }
 
     auto res = mImpl->makeInlineResource(ctx, query, spec, watchFutureScripts, std::move(installedIds));
@@ -2709,7 +3139,7 @@ auto JsHookRuntime::createInlineHook(const v8::Local<v8::Context> context,
         std::lock_guard lock(mImpl->mutex);
         mImpl->resources.emplace(res->id, res);
         mImpl->refreshActiveWatchCountLocked();
-        registerLazy = mImpl->isResourceActivelyWatchingLocked(*res);
+        registerLazy = Impl::isResourceActivelyWatchingLocked(*res);
     }
     if (registerLazy) {
         mImpl->registerWatchersOnTrackedScripts(ctx, {res});
@@ -2720,7 +3150,7 @@ auto JsHookRuntime::createInlineHook(const v8::Local<v8::Context> context,
 auto JsHookRuntime::createInlineHooksBatch(const v8::Local<v8::Context>               context,
                                            const std::vector<BatchInlineHookRequest>& requests) const
         -> Expected<std::vector<ResourceId>> {
-    if (!mImpl || !mImpl->ready) {
+    if (!mImpl || !mImpl->isReady()) {
         return Unexpected(MakeRuntimeError("JsHookRuntime is not attached to a V8 isolate"));
     }
     if (requests.empty()) {
@@ -2762,8 +3192,19 @@ auto JsHookRuntime::createInlineHooksBatch(const v8::Local<v8::Context>         
             }
             const auto sf = ExtractSourceFilter(requests[i].query, true);
             for (const auto& rSc: rootedScripts) {
+                if (!requests[i].query.scriptPattern.empty()) {
+                    const Addr scAddr = JsHook::V8AbiLayout::unwrapLocal(rSc);
+                    if (!JsHook::V8AbiLayout::isHeapObject(scAddr) ||
+                        !JsHook::SemanticMatcher::matchesGlob(mImpl->abi.readScriptName(mImpl->isolate, scAddr),
+                                                              requests[i].query.scriptPattern)) {
+                        continue;
+                    }
+                }
                 mImpl->materializeLazyTargetsInScript(ctx, rSc, requests[i].query, sf);
             }
+        }
+        for (auto& prep: preps) {
+            prep.refreshAddrs();
         }
     }
 
@@ -2828,20 +3269,25 @@ auto JsHookRuntime::createInlineHooksBatch(const v8::Local<v8::Context>         
     }
 
     std::vector<std::vector<v8::Global<v8::Value>>> rootedPerReq(nReq);
-    bool                                            anyMatched = false;
+    bool                                            anyEnabledMatch = false;
     for (std::size_t i = 0; i < nReq; ++i) {
         rootedPerReq[i].reserve(allMatches[i].size());
         for (const auto& fn: allMatches[i]) {
             rootedPerReq[i].emplace_back(mImpl->isolate, JsHook::V8AbiLayout::wrapAddress(mImpl->isolate, fn.sfi));
-            anyMatched = true;
+            if (requests[i].spec.enabled) {
+                anyEnabledMatch = true;
+            }
         }
     }
 
-    if (anyMatched && !ctx.IsEmpty()) {
+    if (anyEnabledMatch && !ctx.IsEmpty()) {
         mImpl->deoptimizer.drainPendingBaselineInstall(mImpl->isolate, ctx);
         std::vector<Addr>        batchHotSfis;
         std::unordered_set<Addr> seenHotSfis;
         for (std::size_t i = 0; i < nReq; ++i) {
+            if (!requests[i].spec.enabled) {
+                continue;
+            }
             for (const auto& gSfi: rootedPerReq[i]) {
                 if (const Addr live = JsHook::V8AbiLayout::unwrapLocal(gSfi.Get(mImpl->isolate));
                     JsHook::V8AbiLayout::isHeapObject(live) && seenHotSfis.insert(live).second &&
@@ -2857,10 +3303,14 @@ auto JsHookRuntime::createInlineHooksBatch(const v8::Local<v8::Context>         
 
     std::vector<ResourceId>                       outIds;
     std::vector<std::shared_ptr<ManagedResource>> createdResources;
+    std::vector<v8::Global<v8::Value>>            needsFeedbackClear;
     outIds.reserve(nReq);
     createdResources.reserve(nReq);
 
     auto rollbackAll = [&]() {
+        for (auto& g: needsFeedbackClear) {
+            g.Reset();
+        }
         for (const auto& r: createdResources) {
             for (const auto subId: r->subIds) {
                 (void) mImpl->trampolineManager.removeDetour(ctx, subId);
@@ -2884,7 +3334,8 @@ auto JsHookRuntime::createInlineHooksBatch(const v8::Local<v8::Context>         
         std::vector<std::uint64_t> installedIds;
         installedIds.reserve(rootedPerReq[i].size());
         for (auto& gSfi: rootedPerReq[i]) {
-            const Addr liveSfi = JsHook::V8AbiLayout::unwrapLocal(gSfi.Get(mImpl->isolate));
+            const auto localSfi = gSfi.Get(mImpl->isolate);
+            const Addr liveSfi  = JsHook::V8AbiLayout::unwrapLocal(localSfi);
             gSfi.Reset();
             if (!JsHook::V8AbiLayout::isHeapObject(liveSfi)) {
                 continue;
@@ -2898,6 +3349,13 @@ auto JsHookRuntime::createInlineHooksBatch(const v8::Local<v8::Context>         
                 return Unexpected(id.error());
             }
             installedIds.push_back(*id);
+            if (effectiveSpec.enabled) {
+                if (const Addr postSfi = JsHook::V8AbiLayout::unwrapLocal(localSfi);
+                    JsHook::V8AbiLayout::isHeapObject(postSfi) &&
+                    !mImpl->trampolineManager.reusesOriginalFeedbackMetadata(postSfi)) {
+                    needsFeedbackClear.emplace_back(mImpl->isolate, localSfi);
+                }
+            }
         }
 
         auto res = mImpl->makeInlineResource(ctx, req.query, req.spec, req.watchFutureScripts, std::move(installedIds));
@@ -2905,11 +3363,27 @@ auto JsHookRuntime::createInlineHooksBatch(const v8::Local<v8::Context>         
         createdResources.push_back(std::move(res));
     }
 
+    if (!needsFeedbackClear.empty() && !ctx.IsEmpty()) {
+        std::vector<Addr>        fbSfis;
+        std::unordered_set<Addr> seenFb;
+        fbSfis.reserve(needsFeedbackClear.size());
+        for (auto& g: needsFeedbackClear) {
+            if (const Addr a = JsHook::V8AbiLayout::unwrapLocal(g.Get(mImpl->isolate));
+                JsHook::V8AbiLayout::isHeapObject(a) && seenFb.insert(a).second) {
+                fbSfis.push_back(a);
+            }
+            g.Reset();
+        }
+        if (!fbSfis.empty()) {
+            (void) mImpl->deoptimizer.deoptimizeForFunctions(mImpl->isolate, ctx, fbSfis, false, true);
+        }
+    }
+
     std::vector<std::shared_ptr<ManagedResource>> activeNewWatchers;
     {
         std::lock_guard lock(mImpl->mutex);
         for (auto& res: createdResources) {
-            if (mImpl->isResourceActivelyWatchingLocked(*res)) {
+            if (Impl::isResourceActivelyWatchingLocked(*res)) {
                 activeNewWatchers.push_back(res);
             }
             mImpl->resources.emplace(res->id, std::move(res));
@@ -2925,18 +3399,18 @@ auto JsHookRuntime::createInlineHooksBatch(const v8::Local<v8::Context>         
 auto JsHookRuntime::createBytecodePatch(const v8::Local<v8::Context>  context,
                                         const v8::Local<v8::Function> targetFn,
                                         const JsHook::PatchPlan&      plan) const -> Expected<ResourceId> {
-    if (!mImpl || !mImpl->ready) {
+    if (!mImpl || !mImpl->isReady()) {
         return Unexpected(MakeRuntimeError("JsHookRuntime is not attached to a V8 isolate"));
     }
-    if (targetFn.IsEmpty()) {
-        return Unexpected(MakeRuntimeError("JsHookRuntime::createBytecodePatch: target function is empty",
-                                           CommonErrorCode::InvalidArgument));
-    }
     const v8::HandleScope scope(mImpl->isolate);
-    const auto            ctx = mImpl->resolveContext(context);
+    auto                  sfiRes = mImpl->extractJsFunctionSfi(targetFn, "JsHookRuntime::createBytecodePatch");
+    if (!sfiRes) {
+        return Unexpected(sfiRes.error());
+    }
+    const auto ctx = mImpl->resolveContext(context);
     mImpl->capture.trackFunction(mImpl->isolate, targetFn);
 
-    Addr       sfi     = mImpl->abi.readJsFunctionSfi(JsHook::V8AbiLayout::unwrapLocal(targetFn));
+    Addr       sfi     = *sfiRes;
     const bool wasLazy = mImpl->abi.readSfiBytecodeArrayFast(sfi) == 0;
     if (wasLazy && !ctx.IsEmpty()) {
         (void) mImpl->runtimeIntercept.compileLazyFunction(mImpl->isolate, ctx, targetFn);
@@ -2964,13 +3438,13 @@ auto JsHookRuntime::createBytecodePatch(const v8::Local<v8::Context> context,
                                         const JsHook::TargetQuery&   query,
                                         const JsHook::PatchPlan&     plan,
                                         const bool                   watchFutureScripts) const -> Expected<ResourceId> {
-    if (!mImpl || !mImpl->ready) {
+    if (!mImpl || !mImpl->isReady()) {
         return Unexpected(MakeRuntimeError("JsHookRuntime is not attached to a V8 isolate"));
     }
     const v8::HandleScope scope(mImpl->isolate);
     const auto            ctx = mImpl->resolveContext(context);
     mImpl->ensureInitialScriptsDiscovered(ctx);
-    const auto prep       = mImpl->prepareNeedles(query);
+    auto       prep       = mImpl->prepareNeedles(query);
     const auto scripts    = mImpl->capture.snapshotLiveScripts(mImpl->isolate, ctx);
     const auto matchedIrs = mImpl->matchQueryInScripts(
             ctx, scripts, query, prep, query.policy == JsHook::MatchPolicy::First, !watchFutureScripts);
@@ -2994,12 +3468,29 @@ auto JsHookRuntime::createBytecodePatch(const v8::Local<v8::Context> context,
         rooted.emplace_back(mImpl->isolate, JsHook::V8AbiLayout::wrapAddress(mImpl->isolate, fn.sfi));
     }
 
+    bool batchDeopted = false;
+    if (plan.enabled && rooted.size() > 1 && !ctx.IsEmpty()) {
+        mImpl->deoptimizer.drainPendingBaselineInstall(mImpl->isolate, ctx);
+        std::vector<Addr> batchSfis;
+        batchSfis.reserve(rooted.size());
+        for (const auto& gSfi: rooted) {
+            if (const Addr a = JsHook::V8AbiLayout::unwrapLocal(gSfi.Get(mImpl->isolate));
+                JsHook::V8AbiLayout::isHeapObject(a)) {
+                batchSfis.push_back(a);
+            }
+        }
+        if (batchSfis.size() > 1) {
+            (void) mImpl->deoptimizer.deoptimizeForFunctions(mImpl->isolate, ctx, batchSfis, true);
+            batchDeopted = true;
+        }
+    }
+
     std::vector<std::uint64_t> installedIds;
     installedIds.reserve(rooted.size());
     for (auto& gSfi: rooted) {
         const Addr liveSfi = JsHook::V8AbiLayout::unwrapLocal(gSfi.Get(mImpl->isolate));
         gSfi.Reset();
-        auto id = mImpl->rewriter.addPatch(ctx, liveSfi, plan, {}, true);
+        auto id = mImpl->rewriter.addPatch(ctx, liveSfi, plan, {}, !batchDeopted);
         if (!id) {
             for (const auto prev: installedIds) {
                 (void) mImpl->rewriter.removePatch(ctx, prev);
@@ -3009,12 +3500,17 @@ auto JsHookRuntime::createBytecodePatch(const v8::Local<v8::Context> context,
         installedIds.push_back(*id);
     }
 
+    const bool stillWatching =
+            watchFutureScripts &&
+            !((query.policy == JsHook::MatchPolicy::Unique || query.policy == JsHook::MatchPolicy::First) &&
+              !installedIds.empty());
+
     auto res      = std::make_shared<ManagedResource>();
     res->id       = mImpl->nextResourceId.fetch_add(1, std::memory_order_acq_rel);
     res->kind     = ResourceKind::BytecodePatch;
     res->owner    = plan.owner;
     res->enabled  = plan.enabled;
-    res->watching = watchFutureScripts;
+    res->watching = stillWatching;
     res->subIds   = std::move(installedIds);
     res->query    = query;
     if (!ctx.IsEmpty()) {
@@ -3023,7 +3519,7 @@ auto JsHookRuntime::createBytecodePatch(const v8::Local<v8::Context> context,
         res->weakOwnerContext.SetWeak();
     }
 
-    if (watchFutureScripts) {
+    if (stillWatching) {
         mImpl->populateCachedNeedles(*res);
         res->patchOps.reserve(plan.ops.size());
         for (const auto& [kind,
@@ -3064,7 +3560,7 @@ auto JsHookRuntime::createBytecodePatch(const v8::Local<v8::Context> context,
         std::lock_guard lock(mImpl->mutex);
         mImpl->resources.emplace(res->id, res);
         mImpl->refreshActiveWatchCountLocked();
-        registerLazy = mImpl->isResourceActivelyWatchingLocked(*res);
+        registerLazy = Impl::isResourceActivelyWatchingLocked(*res);
     }
     if (registerLazy) {
         mImpl->registerWatchersOnTrackedScripts(ctx, {res});
@@ -3073,7 +3569,7 @@ auto JsHookRuntime::createBytecodePatch(const v8::Local<v8::Context> context,
 }
 
 auto JsHookRuntime::enableResource(const v8::Local<v8::Context> context, const ResourceId id) const -> Expected<void> {
-    if (!mImpl || !mImpl->ready) {
+    if (!mImpl || !mImpl->isReady()) {
         return Unexpected(MakeRuntimeError("JsHookRuntime is not ready"));
     }
     std::shared_ptr<ManagedResource> res;
@@ -3090,7 +3586,7 @@ auto JsHookRuntime::enableResource(const v8::Local<v8::Context> context, const R
         subs         = res->subIds;
         mImpl->refreshActiveWatchCountLocked();
         mImpl->rebuildLazyWatchIndexLocked();
-        registerLazy = mImpl->isResourceActivelyWatchingLocked(*res);
+        registerLazy = Impl::isResourceActivelyWatchingLocked(*res);
     }
     const v8::HandleScope scope(mImpl->isolate);
     const auto            ctx = mImpl->resolveContext(context);
@@ -3107,7 +3603,7 @@ auto JsHookRuntime::enableResource(const v8::Local<v8::Context> context, const R
 }
 
 auto JsHookRuntime::disableResource(const v8::Local<v8::Context> context, const ResourceId id) const -> Expected<void> {
-    if (!mImpl || !mImpl->ready) {
+    if (!mImpl || !mImpl->isReady()) {
         return Unexpected(MakeRuntimeError("JsHookRuntime is not ready"));
     }
     std::shared_ptr<ManagedResource> res;
@@ -3136,7 +3632,7 @@ auto JsHookRuntime::disableResource(const v8::Local<v8::Context> context, const 
 }
 
 auto JsHookRuntime::removeResource(const v8::Local<v8::Context> context, const ResourceId id) const -> Expected<void> {
-    if (!mImpl || !mImpl->ready) {
+    if (!mImpl || !mImpl->isReady()) {
         return {};
     }
     std::shared_ptr<ManagedResource> res;
@@ -3172,7 +3668,7 @@ auto JsHookRuntime::removeResource(const v8::Local<v8::Context> context, const R
 }
 
 bool JsHookRuntime::isResourceEnabled(const ResourceId id) const noexcept {
-    if (!mImpl || !mImpl->ready) {
+    if (!mImpl || !mImpl->isReady()) {
         return false;
     }
     std::lock_guard lock(mImpl->mutex);
@@ -3183,7 +3679,7 @@ bool JsHookRuntime::isResourceEnabled(const ResourceId id) const noexcept {
 }
 
 void JsHookRuntime::clearPluginResources(const std::string_view owner) {
-    if (!mImpl || !mImpl->ready || owner.empty()) {
+    if (!mImpl || !mImpl->isReady() || owner.empty()) {
         return;
     }
     const v8::HandleScope scope(mImpl->isolate);
@@ -3191,7 +3687,7 @@ void JsHookRuntime::clearPluginResources(const std::string_view owner) {
 }
 
 void JsHookRuntime::clearPluginResources(const v8::Local<v8::Context> context, const std::string_view owner) const {
-    if (!mImpl || !mImpl->ready || owner.empty()) {
+    if (!mImpl || !mImpl->isReady() || owner.empty()) {
         return;
     }
     std::vector<ResourceId> ids;
@@ -3212,11 +3708,11 @@ void JsHookRuntime::clearPluginResources(const v8::Local<v8::Context> context, c
 }
 
 auto JsHookRuntime::abi() const noexcept -> const JsHook::V8AbiLayout* {
-    return (mImpl && mImpl->ready) ? &mImpl->abi : nullptr;
+    return (mImpl && mImpl->isReady()) ? &mImpl->abi : nullptr;
 }
 
 auto JsHookRuntime::ignitionTable() const noexcept -> const JsHook::IgnitionTable* {
-    return (mImpl && mImpl->ready) ? &mImpl->table : nullptr;
+    return (mImpl && mImpl->isReady()) ? &mImpl->table : nullptr;
 }
 
 auto JsHookRuntime::aliveToken() const noexcept -> std::shared_ptr<std::atomic<bool>> {

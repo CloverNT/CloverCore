@@ -8,8 +8,12 @@
 #include <algorithm>
 #include <atomic>
 #include <bit>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
 #include <mutex>
 #include <optional>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -19,17 +23,20 @@
     #include <immintrin.h>
 #endif
 
-#if defined(CloverNT_SYSTEM_WINDOWS)
-    #include <Windows.h>
-#else
-    #include <dlfcn.h>
-#endif
-
 namespace CloverNT::Core::JsHook {
 
 namespace {
 
     using Addr = v8::internal::Address;
+
+    using CompileScriptDirectSig = v8::MaybeLocal<v8::Script>(v8::Local<v8::Context>,
+                                                              v8::Local<v8::String>,
+                                                              v8::ScriptOrigin*);
+
+    using CompileScriptSig = v8::MaybeLocal<v8::Script>(v8::Local<v8::Context>,
+                                                        v8::ScriptCompiler::Source*,
+                                                        v8::ScriptCompiler::CompileOptions,
+                                                        v8::ScriptCompiler::NoCacheReason);
 
     using CompileUnboundSig = v8::MaybeLocal<v8::UnboundScript>(v8::Isolate*,
                                                                 v8::ScriptCompiler::Source*,
@@ -65,37 +72,44 @@ namespace {
     using ScriptRunSig            = v8::MaybeLocal<v8::Value>*(v8::Script*,
                                                                v8::MaybeLocal<v8::Value>*,
                                                                v8::Local<v8::Context>,
-                                                               void*);
+                                                               v8::Local<v8::Data>);
     using BindToCurrentContextSig = v8::Local<v8::Script>*(v8::UnboundScript*, v8::Local<v8::Script>*);
 #else
-    using ScriptRunSig            = v8::MaybeLocal<v8::Value>(v8::Script*, v8::Local<v8::Context>, void*);
+    using ScriptRunSig            = v8::MaybeLocal<v8::Value>(v8::Script*, v8::Local<v8::Context>, v8::Local<v8::Data>);
     using BindToCurrentContextSig = v8::Local<v8::Script>(v8::UnboundScript*);
 #endif
 
-    [[nodiscard]] auto ResolveCompilerSymbol(const std::string_view demangled,
-                                             const char*            winMangled,
-                                             const char*            nixMangled) noexcept -> void* {
+#if defined(CloverNT_HEADLESS_MODE)
+    template <class R, class C, class... Args>
+    [[nodiscard]] auto MemberFnAddress(R (C::*pmf)(Args...)) noexcept -> void* {
+    #if defined(CloverNT_SYSTEM_WINDOWS)
+        static_assert(sizeof(pmf) == sizeof(void*));
+        void* addr = nullptr;
+        std::memcpy(&addr, &pmf, sizeof(addr));
+        return addr;
+    #else
+        struct ItaniumPmf {
+            std::uintptr_t ptr;
+            std::ptrdiff_t adj;
+        };
+        static_assert(sizeof(pmf) == sizeof(ItaniumPmf));
+        ItaniumPmf raw{};
+        std::memcpy(&raw, &pmf, sizeof(raw));
+        return (raw.ptr & 1u) == 0 ? reinterpret_cast<void*>(raw.ptr) : nullptr;
+    #endif
+    }
+#endif
+
+    [[nodiscard]] auto ResolveCompilerSymbol([[maybe_unused]] const std::string_view demangled,
+                                             [[maybe_unused]] void* const            directAddr) noexcept -> void* {
 #if !defined(CloverNT_HEADLESS_MODE)
-        (void) winMangled;
-        (void) nixMangled;
         return Shim::Resolve(demangled);
 #else
-        (void) demangled;
-    #if defined(CloverNT_SYSTEM_WINDOWS)
-        (void) nixMangled;
-        if (HMODULE mod = ::GetModuleHandleW(L"libnode.dll"); mod != nullptr) {
-            return reinterpret_cast<void*>(::GetProcAddress(mod, winMangled));
-        }
-        return nullptr;
-    #else
-        (void) winMangled;
-        return ::dlsym(RTLD_DEFAULT, nixMangled);
-    #endif
+        return directAddr;
 #endif
     }
 
     struct TrackedScriptNode {
-        v8::Isolate*                         isolate{nullptr};
         std::int32_t                         scriptId{-1};
         bool                                 hadOwnerContext{false};
         v8::Global<v8::Value>                weakScript;
@@ -103,14 +117,6 @@ namespace {
     };
 
     thread_local std::uint32_t tSuppressDepth = 0;
-
-    [[nodiscard]] auto ReadScriptIdFast(const V8AbiLayout& abi, const Addr scriptAddr) noexcept -> std::int32_t {
-        if (abi.scriptIdOffset < 0) {
-            return -1;
-        }
-        const Addr val = abi.readTaggedMain(scriptAddr, abi.scriptIdOffset);
-        return V8AbiLayout::isSmi(val) ? V8AbiLayout::smiToInt(val) : -1;
-    }
 
 #if defined(__x86_64__) || defined(_M_X64)
     #if defined(__clang__) || defined(__GNUC__)
@@ -120,8 +126,8 @@ namespace {
                          const std::int32_t   len,
                          const Addr           cageBase,
                          const std::uint32_t  sfiMapRaw,
-                         std::vector<Addr>&   out) noexcept -> std::int32_t {
-        const __m256i vCleared = _mm256_set1_epi32(static_cast<int>(V8AbiLayout::kClearedWeakHeapObjectLower32));
+                         std::vector<Addr>&   out) -> std::int32_t {
+        const __m256i vCleared = _mm256_set1_epi32(V8AbiLayout::kClearedWeakHeapObjectLower32);
         std::int32_t  i        = 0;
         for (; i + 8 <= len; i += 8) {
             const __m256i v       = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(rawElems + i));
@@ -130,7 +136,7 @@ namespace {
             const __m256i valid   = _mm256_andnot_si256(cleared, tags);
             auto          mask    = static_cast<std::uint32_t>(_mm256_movemask_ps(_mm256_castsi256_ps(valid)));
             while (mask != 0) {
-                const auto bit = static_cast<std::int32_t>(std::countr_zero(mask));
+                const auto bit = std::countr_zero(mask);
                 mask &= mask - 1;
                 const Addr elem = cageBase + static_cast<Addr>(rawElems[i + bit] & ~2u);
                 if (V8AbiLayout::readRaw<std::uint32_t>(elem, v8::internal::Internals::kHeapObjectMapOffset) ==
@@ -147,9 +153,11 @@ namespace {
         v8::Isolate*                                         isolate{nullptr};
         const V8AbiLayout*                                   abi{nullptr};
         ScriptCapture::ScriptCompiledCallback                onCompiled;
+        std::atomic<bool>                                    active{true};
         std::mutex                                           scriptsMutex;
         std::vector<std::unique_ptr<TrackedScriptNode>>      scripts;
         std::unordered_map<std::int32_t, TrackedScriptNode*> byScriptId;
+        std::size_t                                          insertsSincePrune{0};
         std::atomic<std::uint32_t>                           reentrancyDepth{0};
     };
 
@@ -159,8 +167,8 @@ namespace {
     };
 
     auto Hub() -> GlobalCaptureHub& {
-        static GlobalCaptureHub hub{};
-        return hub;
+        static auto* hub = new GlobalCaptureHub();
+        return *hub;
     }
 
     struct ThreadIsolateCache {
@@ -168,6 +176,14 @@ namespace {
         std::weak_ptr<IsolateCaptureState> state;
     };
     thread_local ThreadIsolateCache tIsoCache{};
+
+    struct LastTrackedScript {
+        const IsolateCaptureState* state{nullptr};
+        Addr                       scriptAddr{0};
+        std::int32_t               scriptId{-1};
+        Addr                       rawOwnerCtx{0};
+    };
+    thread_local LastTrackedScript tLastTracked{};
 
     [[nodiscard]] auto LookupState(v8::Isolate* isolate) -> std::shared_ptr<IsolateCaptureState> {
         if (isolate == nullptr) {
@@ -201,17 +217,16 @@ namespace {
             }
             return false;
         });
+        state.insertsSincePrune = 0;
     }
 
-    void RecordAndNotifyScript(v8::Isolate*                 isolate,
-                               const Addr                   scriptAddr,
-                               const v8::Local<v8::Context> explicitCtx = {},
-                               const bool                   notify      = true) {
-        if (tSuppressDepth > 0 || isolate == nullptr || !V8AbiLayout::isHeapObject(scriptAddr)) {
-            return;
-        }
-        const auto state = LookupState(isolate);
-        if (!state || state->abi == nullptr || state->reentrancyDepth.load(std::memory_order_acquire) > 0) {
+    void RecordAndNotifyScriptWithState(const std::shared_ptr<IsolateCaptureState>& state,
+                                        v8::Isolate*                                isolate,
+                                        const Addr                                  scriptAddr,
+                                        const v8::Local<v8::Context>                explicitCtx = {},
+                                        const bool                                  notify      = true) {
+        if (tSuppressDepth > 0 || !state || !state->active.load(std::memory_order_acquire) || state->abi == nullptr ||
+            isolate == nullptr || !V8AbiLayout::isHeapObject(scriptAddr)) {
             return;
         }
         if (state->abi->instanceTypeScript != 0 &&
@@ -219,13 +234,21 @@ namespace {
             return;
         }
 
-        const std::int32_t    scriptId = ReadScriptIdFast(*state->abi, scriptAddr);
+        const std::int32_t    scriptId = state->abi->readScriptIdFast(scriptAddr);
         const v8::HandleScope scope(isolate);
-        const auto            ownerCtx     = !explicitCtx.IsEmpty() ? explicitCtx : isolate->GetCurrentContext();
-        const Addr            rawOwnerCtx  = ownerCtx.IsEmpty() ? 0 : V8AbiLayout::unwrapData(ownerCtx);
-        bool                  shouldNotify = false;
+        const auto            ownerCtx    = !explicitCtx.IsEmpty() ? explicitCtx : isolate->GetCurrentContext();
+        const Addr            rawOwnerCtx = ownerCtx.IsEmpty() ? 0 : V8AbiLayout::unwrapData(ownerCtx);
+        if (scriptId >= 0 && tLastTracked.state == state.get() && tLastTracked.scriptId == scriptId &&
+            tLastTracked.scriptAddr == scriptAddr && tLastTracked.rawOwnerCtx == rawOwnerCtx) {
+            return;
+        }
+
+        bool shouldNotify = false;
         {
-            std::lock_guard    lock(state->scriptsMutex);
+            std::lock_guard lock(state->scriptsMutex);
+            if (!state->active.load(std::memory_order_acquire)) {
+                return;
+            }
             TrackedScriptNode* existingNode = nullptr;
             if (scriptId >= 0) {
                 if (const auto it = state->byScriptId.find(scriptId); it != state->byScriptId.end()) {
@@ -280,12 +303,11 @@ namespace {
                     }
                 }
             } else {
-                if (state->scripts.size() >= 128 && state->scripts.size() > state->byScriptId.size() + 64) {
+                if (++state->insertsSincePrune >= 256) {
                     PruneDeadScriptsLocked(*state);
                 }
                 if (const auto wrapped = V8AbiLayout::wrapAddress(isolate, scriptAddr); !wrapped.IsEmpty()) {
                     auto node      = std::make_unique<TrackedScriptNode>();
-                    node->isolate  = isolate;
                     node->scriptId = scriptId;
                     node->weakScript.Reset(isolate, wrapped);
                     node->weakScript.SetWeak();
@@ -304,7 +326,12 @@ namespace {
             }
         }
 
-        if (notify && shouldNotify && state->onCompiled) {
+        if (scriptId >= 0) {
+            tLastTracked = LastTrackedScript{state.get(), scriptAddr, scriptId, rawOwnerCtx};
+        }
+
+        if (notify && shouldNotify && state->onCompiled &&
+            state->reentrancyDepth.load(std::memory_order_acquire) == 0) {
             state->reentrancyDepth.fetch_add(1, std::memory_order_acq_rel);
             struct DepthGuard {
                 std::atomic<std::uint32_t>* d;
@@ -312,15 +339,28 @@ namespace {
                     d->fetch_sub(1, std::memory_order_release);
                 }
             } guard{&state->reentrancyDepth};
+            const v8::TryCatch tc(isolate);
             state->onCompiled(isolate, scriptAddr, ownerCtx);
         }
     }
 
-    auto ExtractScriptFromData(const V8AbiLayout& abi, const v8::Local<v8::Data> data) noexcept -> Addr {
-        if (data.IsEmpty()) {
+    void RecordAndNotifyScript(v8::Isolate*                 isolate,
+                               const Addr                   scriptAddr,
+                               const v8::Local<v8::Context> explicitCtx = {},
+                               const bool                   notify      = true) {
+        if (tSuppressDepth > 0 || isolate == nullptr || !V8AbiLayout::isHeapObject(scriptAddr)) {
+            return;
+        }
+        if (const auto state = LookupState(isolate)) {
+            RecordAndNotifyScriptWithState(state, isolate, scriptAddr, explicitCtx, notify);
+        }
+    }
+
+    auto ExtractScriptFromDataPtr(const V8AbiLayout& abi, const v8::Data* data) noexcept -> Addr {
+        if (data == nullptr) {
             return 0;
         }
-        const Addr obj = V8AbiLayout::unwrapData(data);
+        const Addr obj = v8::internal::ValueHelper::ValueAsAddress(data);
         if (!V8AbiLayout::isHeapObject(obj)) {
             return 0;
         }
@@ -331,6 +371,49 @@ namespace {
         return itype == abi.instanceTypeScript ? obj : 0;
     }
 
+    auto ExtractScriptFromData(const V8AbiLayout& abi, const v8::Local<v8::Data> data) noexcept -> Addr {
+        return data.IsEmpty() ? 0 : ExtractScriptFromDataPtr(abi, *data);
+    }
+
+    auto DetourCompileScriptDirect(const Mortis::OriginalFunction<CompileScriptDirectSig>& orig,
+                                   const v8::Local<v8::Context>                            context,
+                                   const v8::Local<v8::String>                             source,
+                                   v8::ScriptOrigin* origin) -> v8::MaybeLocal<v8::Script> {
+        const auto            result = orig(context, source, origin);
+        v8::Local<v8::Script> script;
+        if (tSuppressDepth == 0 && !context.IsEmpty() && result.ToLocal(&script)) {
+            v8::Isolate* isolate = v8::Isolate::GetCurrent();
+            if (const auto state = LookupState(isolate); state && state->abi != nullptr) {
+                const v8::HandleScope hs(isolate);
+                if (const Addr scriptAddr = ExtractScriptFromData(*state->abi, script->GetUnboundScript());
+                    scriptAddr != 0) {
+                    RecordAndNotifyScriptWithState(state, isolate, scriptAddr, context);
+                }
+            }
+        }
+        return result;
+    }
+
+    auto DetourCompileScript(const Mortis::OriginalFunction<CompileScriptSig>& orig,
+                             const v8::Local<v8::Context>                      context,
+                             v8::ScriptCompiler::Source*                       source,
+                             const v8::ScriptCompiler::CompileOptions          options,
+                             const v8::ScriptCompiler::NoCacheReason noCacheReason) -> v8::MaybeLocal<v8::Script> {
+        const auto            result = orig(context, source, options, noCacheReason);
+        v8::Local<v8::Script> script;
+        if (tSuppressDepth == 0 && !context.IsEmpty() && result.ToLocal(&script)) {
+            v8::Isolate* isolate = v8::Isolate::GetCurrent();
+            if (const auto state = LookupState(isolate); state && state->abi != nullptr) {
+                const v8::HandleScope hs(isolate);
+                if (const Addr scriptAddr = ExtractScriptFromData(*state->abi, script->GetUnboundScript());
+                    scriptAddr != 0) {
+                    RecordAndNotifyScriptWithState(state, isolate, scriptAddr, context);
+                }
+            }
+        }
+        return result;
+    }
+
     auto DetourCompileUnbound(const Mortis::OriginalFunction<CompileUnboundSig>& orig,
                               v8::Isolate*                                       isolate,
                               v8::ScriptCompiler::Source*                        source,
@@ -339,10 +422,10 @@ namespace {
             -> v8::MaybeLocal<v8::UnboundScript> {
         const auto                   result = orig(isolate, source, options, noCacheReason);
         v8::Local<v8::UnboundScript> unbound;
-        if (isolate != nullptr && result.ToLocal(&unbound)) {
+        if (tSuppressDepth == 0 && isolate != nullptr && result.ToLocal(&unbound)) {
             if (const auto state = LookupState(isolate); state && state->abi != nullptr) {
                 if (const Addr scriptAddr = ExtractScriptFromData(*state->abi, unbound); scriptAddr != 0) {
-                    RecordAndNotifyScript(isolate, scriptAddr);
+                    RecordAndNotifyScriptWithState(state, isolate, scriptAddr);
                 }
             }
         }
@@ -356,11 +439,12 @@ namespace {
                              const v8::ScriptCompiler::NoCacheReason noCacheReason) -> v8::MaybeLocal<v8::Module> {
         const auto            result = orig(isolate, source, options, noCacheReason);
         v8::Local<v8::Module> mod;
-        if (isolate != nullptr && result.ToLocal(&mod)) {
+        if (tSuppressDepth == 0 && isolate != nullptr && result.ToLocal(&mod)) {
             if (const auto state = LookupState(isolate); state && state->abi != nullptr) {
+                const v8::HandleScope hs(isolate);
                 if (const Addr scriptAddr = ExtractScriptFromData(*state->abi, mod->GetUnboundModuleScript());
                     scriptAddr != 0) {
-                    RecordAndNotifyScript(isolate, scriptAddr);
+                    RecordAndNotifyScriptWithState(state, isolate, scriptAddr);
                 }
             }
         }
@@ -374,12 +458,13 @@ namespace {
                                const v8::ScriptOrigin& origin) -> v8::MaybeLocal<v8::Script> {
         const auto            result = orig(context, source, fullSourceString, origin);
         v8::Local<v8::Script> script;
-        if (!context.IsEmpty() && result.ToLocal(&script)) {
+        if (tSuppressDepth == 0 && !context.IsEmpty() && result.ToLocal(&script)) {
             v8::Isolate* isolate = v8::Isolate::GetCurrent();
             if (const auto state = LookupState(isolate); state && state->abi != nullptr) {
+                const v8::HandleScope hs(isolate);
                 if (const Addr scriptAddr = ExtractScriptFromData(*state->abi, script->GetUnboundScript());
                     scriptAddr != 0) {
-                    RecordAndNotifyScript(isolate, scriptAddr, context);
+                    RecordAndNotifyScriptWithState(state, isolate, scriptAddr, context);
                 }
             }
         }
@@ -393,12 +478,13 @@ namespace {
                                      const v8::ScriptOrigin& origin) -> v8::MaybeLocal<v8::Module> {
         const auto            result = orig(context, source, fullSourceString, origin);
         v8::Local<v8::Module> mod;
-        if (!context.IsEmpty() && result.ToLocal(&mod)) {
+        if (tSuppressDepth == 0 && !context.IsEmpty() && result.ToLocal(&mod)) {
             v8::Isolate* isolate = v8::Isolate::GetCurrent();
             if (const auto state = LookupState(isolate); state && state->abi != nullptr) {
+                const v8::HandleScope hs(isolate);
                 if (const Addr scriptAddr = ExtractScriptFromData(*state->abi, mod->GetUnboundModuleScript());
                     scriptAddr != 0) {
-                    RecordAndNotifyScript(isolate, scriptAddr, context);
+                    RecordAndNotifyScriptWithState(state, isolate, scriptAddr, context);
                 }
             }
         }
@@ -416,12 +502,12 @@ namespace {
                                const v8::ScriptCompiler::NoCacheReason noCacheReason) -> v8::MaybeLocal<v8::Function> {
         const auto              result = orig(context, source, argCount, args, extCount, exts, options, noCacheReason);
         v8::Local<v8::Function> fn;
-        if (!context.IsEmpty() && result.ToLocal(&fn)) {
+        if (tSuppressDepth == 0 && !context.IsEmpty() && result.ToLocal(&fn)) {
             v8::Isolate* isolate = v8::Isolate::GetCurrent();
             if (const auto state = LookupState(isolate); state && state->abi != nullptr) {
                 const Addr sfi = state->abi->readJsFunctionSfi(V8AbiLayout::unwrapLocal(fn));
                 if (const Addr scriptAddr = state->abi->readSfiScript(sfi); scriptAddr != 0) {
-                    RecordAndNotifyScript(isolate, scriptAddr, context);
+                    RecordAndNotifyScriptWithState(state, isolate, scriptAddr, context);
                 }
             }
         }
@@ -433,14 +519,14 @@ namespace {
                          v8::Script*                                   self,
                          v8::MaybeLocal<v8::Value>*                    outRet,
                          const v8::Local<v8::Context>                  context,
-                         void* hostDefinedOptions) -> v8::MaybeLocal<v8::Value>* {
+                         const v8::Local<v8::Data> hostDefinedOptions) -> v8::MaybeLocal<v8::Value>* {
         if (tSuppressDepth == 0 && self != nullptr && !context.IsEmpty()) {
             if (v8::Isolate* isolate = v8::Isolate::GetCurrent(); isolate != nullptr) {
                 if (const auto state = LookupState(isolate); state && state->abi != nullptr) {
                     const v8::HandleScope hs(isolate);
                     if (const Addr scriptAddr = ExtractScriptFromData(*state->abi, self->GetUnboundScript());
                         scriptAddr != 0) {
-                        RecordAndNotifyScript(isolate, scriptAddr, context);
+                        RecordAndNotifyScriptWithState(state, isolate, scriptAddr, context);
                     }
                 }
             }
@@ -452,13 +538,11 @@ namespace {
                                     v8::UnboundScript*                                       self,
                                     v8::Local<v8::Script>* outRet) -> v8::Local<v8::Script>* {
         auto* const res = orig(self, outRet);
-        if (tSuppressDepth == 0 && res != nullptr && !res->IsEmpty()) {
+        if (tSuppressDepth == 0 && self != nullptr && res != nullptr && !res->IsEmpty()) {
             if (v8::Isolate* isolate = v8::Isolate::GetCurrent(); isolate != nullptr) {
                 if (const auto state = LookupState(isolate); state && state->abi != nullptr) {
-                    const v8::HandleScope hs(isolate);
-                    if (const Addr scriptAddr = ExtractScriptFromData(*state->abi, (*res)->GetUnboundScript());
-                        scriptAddr != 0) {
-                        RecordAndNotifyScript(isolate, scriptAddr);
+                    if (const Addr scriptAddr = ExtractScriptFromDataPtr(*state->abi, self); scriptAddr != 0) {
+                        RecordAndNotifyScriptWithState(state, isolate, scriptAddr);
                     }
                 }
             }
@@ -469,14 +553,14 @@ namespace {
     auto DetourScriptRun(const Mortis::OriginalFunction<ScriptRunSig>& orig,
                          v8::Script*                                   self,
                          const v8::Local<v8::Context>                  context,
-                         void* hostDefinedOptions) -> v8::MaybeLocal<v8::Value> {
+                         const v8::Local<v8::Data> hostDefinedOptions) -> v8::MaybeLocal<v8::Value> {
         if (tSuppressDepth == 0 && self != nullptr && !context.IsEmpty()) {
             if (v8::Isolate* isolate = v8::Isolate::GetCurrent(); isolate != nullptr) {
                 if (const auto state = LookupState(isolate); state && state->abi != nullptr) {
                     const v8::HandleScope hs(isolate);
                     if (const Addr scriptAddr = ExtractScriptFromData(*state->abi, self->GetUnboundScript());
                         scriptAddr != 0) {
-                        RecordAndNotifyScript(isolate, scriptAddr, context);
+                        RecordAndNotifyScriptWithState(state, isolate, scriptAddr, context);
                     }
                 }
             }
@@ -487,13 +571,11 @@ namespace {
     auto DetourBindToCurrentContext(const Mortis::OriginalFunction<BindToCurrentContextSig>& orig,
                                     v8::UnboundScript* self) -> v8::Local<v8::Script> {
         const auto res = orig(self);
-        if (tSuppressDepth == 0 && !res.IsEmpty()) {
+        if (tSuppressDepth == 0 && self != nullptr && !res.IsEmpty()) {
             if (v8::Isolate* isolate = v8::Isolate::GetCurrent(); isolate != nullptr) {
                 if (const auto state = LookupState(isolate); state && state->abi != nullptr) {
-                    const v8::HandleScope hs(isolate);
-                    if (const Addr scriptAddr = ExtractScriptFromData(*state->abi, res->GetUnboundScript());
-                        scriptAddr != 0) {
-                        RecordAndNotifyScript(isolate, scriptAddr);
+                    if (const Addr scriptAddr = ExtractScriptFromDataPtr(*state->abi, self); scriptAddr != 0) {
+                        RecordAndNotifyScriptWithState(state, isolate, scriptAddr);
                     }
                 }
             }
@@ -506,6 +588,8 @@ namespace {
 
 struct ScriptCapture::Impl {
     std::mutex                                                        mutex;
+    std::optional<Mortis::InlineHookHandle<CompileScriptDirectSig>>   scriptDirectHook;
+    std::optional<Mortis::InlineHookHandle<CompileScriptSig>>         scriptHook;
     std::optional<Mortis::InlineHookHandle<CompileUnboundSig>>        unboundHook;
     std::optional<Mortis::InlineHookHandle<CompileFunctionSig>>       functionHook;
     std::optional<Mortis::InlineHookHandle<CompileModuleSig>>         moduleHook;
@@ -514,7 +598,7 @@ struct ScriptCapture::Impl {
     std::optional<Mortis::InlineHookHandle<ScriptRunSig>>             scriptRunHook;
     std::optional<Mortis::InlineHookHandle<BindToCurrentContextSig>>  bindContextHook;
     std::vector<v8::Isolate*>                                         attachedIsolates;
-    bool                                                              hooked{false};
+    std::atomic<bool>                                                 hooked{false};
 };
 
 ScriptCapture::SuppressScope::SuppressScope() noexcept {
@@ -548,16 +632,15 @@ auto ScriptCapture::installCompilerHooks() -> Expected<void> {
         mImpl = std::make_unique<Impl>();
     }
     std::lock_guard lock(mImpl->mutex);
-    if (mImpl->hooked) {
+    if (mImpl->hooked.load(std::memory_order_acquire)) {
         return {};
     }
 
     auto tryHook = []<typename Sig>(std::optional<Mortis::InlineHookHandle<Sig>>& slot,
                                     const std::string_view                        demangled,
-                                    const char*                                   winMangled,
-                                    const char*                                   nixMangled,
+                                    void* const                                   directAddr,
                                     auto                                          detour) -> bool {
-        if (void* fn = ResolveCompilerSymbol(demangled, winMangled, nixMangled); fn != nullptr) {
+        if (void* fn = ResolveCompilerSymbol(demangled, directAddr); fn != nullptr) {
             if (auto h = Mortis::InlineHook::Create<Sig>(reinterpret_cast<Mortis::Address>(fn), detour)) {
                 slot.emplace(std::move(*h));
                 return true;
@@ -566,65 +649,81 @@ auto ScriptCapture::installCompilerHooks() -> Expected<void> {
         return false;
     };
 
+#if defined(CloverNT_HEADLESS_MODE)
+    void* const kScriptDirectAddr = reinterpret_cast<void*>(static_cast<CompileScriptDirectSig*>(&v8::Script::Compile));
+    void* const kScriptAddr = reinterpret_cast<void*>(static_cast<CompileScriptSig*>(&v8::ScriptCompiler::Compile));
+    void* const kUnboundAddr =
+            reinterpret_cast<void*>(static_cast<CompileUnboundSig*>(&v8::ScriptCompiler::CompileUnboundScript));
+    void* const kFunctionAddr =
+            reinterpret_cast<void*>(static_cast<CompileFunctionSig*>(&v8::ScriptCompiler::CompileFunction));
+    void* const kModuleAddr =
+            reinterpret_cast<void*>(static_cast<CompileModuleSig*>(&v8::ScriptCompiler::CompileModule));
+    void* const kStreamedAddr = reinterpret_cast<void*>(static_cast<CompileStreamedSig*>(&v8::ScriptCompiler::Compile));
+    void* const kStreamedModuleAddr =
+            reinterpret_cast<void*>(static_cast<CompileModuleStreamedSig*>(&v8::ScriptCompiler::CompileModule));
+    void* const kScriptRunAddr = MemberFnAddress(
+            static_cast<v8::MaybeLocal<v8::Value> (v8::Script::*)(v8::Local<v8::Context>, v8::Local<v8::Data>)>(
+                    &v8::Script::Run));
+    void* const kBindContextAddr = MemberFnAddress(
+            static_cast<v8::Local<v8::Script> (v8::UnboundScript::*)()>(&v8::UnboundScript::BindToCurrentContext));
+#else
+    constexpr void* kScriptDirectAddr   = nullptr;
+    constexpr void* kScriptAddr         = nullptr;
+    constexpr void* kUnboundAddr        = nullptr;
+    constexpr void* kFunctionAddr       = nullptr;
+    constexpr void* kModuleAddr         = nullptr;
+    constexpr void* kStreamedAddr       = nullptr;
+    constexpr void* kStreamedModuleAddr = nullptr;
+    constexpr void* kScriptRunAddr      = nullptr;
+    constexpr void* kBindContextAddr    = nullptr;
+#endif
+
     bool any = false;
-    any |= tryHook(mImpl->unboundHook,
-                   "v8::ScriptCompiler::CompileUnboundInternal(v8::Isolate*, v8::ScriptCompiler::Source*, "
+    any |= tryHook(mImpl->scriptDirectHook,
+                   "v8::Script::Compile(v8::Local<v8::Context>, v8::Local<v8::String>, v8::ScriptOrigin*)",
+                   kScriptDirectAddr,
+                   &DetourCompileScriptDirect);
+    any |= tryHook(mImpl->scriptHook,
+                   "v8::ScriptCompiler::Compile(v8::Local<v8::Context>, v8::ScriptCompiler::Source*, "
                    "v8::ScriptCompiler::CompileOptions, v8::ScriptCompiler::NoCacheReason)",
-                   "?CompileUnboundInternal@ScriptCompiler@v8@@CA?AV?$MaybeLocal@VUnboundScript@v8@@@2@"
-                   "PEAVIsolate@2@PEAVSource@12@W4CompileOptions@12@W4NoCacheReason@12@@Z",
-                   "_ZN2v814ScriptCompiler22CompileUnboundInternalEPNS_7IsolateEPNS0_6SourceENS0_14CompileOptionsENS0_"
-                   "13NoCacheReasonE",
+                   kScriptAddr,
+                   &DetourCompileScript);
+    any |= tryHook(mImpl->unboundHook,
+                   "v8::ScriptCompiler::CompileUnboundScript(v8::Isolate*, v8::ScriptCompiler::Source*, "
+                   "v8::ScriptCompiler::CompileOptions, v8::ScriptCompiler::NoCacheReason)",
+                   kUnboundAddr,
                    &DetourCompileUnbound);
-    any |= tryHook(
-            mImpl->functionHook,
-            "v8::ScriptCompiler::CompileFunction(v8::Local<v8::Context>, v8::ScriptCompiler::Source*, size_t, "
-            "v8::Local<v8::String>*, size_t, v8::Local<v8::Object>*, v8::ScriptCompiler::CompileOptions, "
-            "v8::ScriptCompiler::NoCacheReason)",
-            "?CompileFunction@ScriptCompiler@v8@@SA?AV?$MaybeLocal@VFunction@v8@@@2@V?$Local@VContext@v8@@@2@"
-            "PEAVSource@12@_KQEAV?$Local@VString@v8@@@2@2QEAV?$Local@VObject@v8@@@2@W4CompileOptions@12@"
-            "W4NoCacheReason@12@@Z",
-            "_ZN2v814ScriptCompiler15CompileFunctionENS_5LocalINS_7ContextEEEPNS0_6SourceEmPNS1_INS_6StringEEEmPNS1_"
-            "INS_6ObjectEEENS0_14CompileOptionsENS0_13NoCacheReasonE",
-            &DetourCompileFunction);
+    any |= tryHook(mImpl->functionHook,
+                   "v8::ScriptCompiler::CompileFunction(v8::Local<v8::Context>, v8::ScriptCompiler::Source*, size_t, "
+                   "v8::Local<v8::String>*, size_t, v8::Local<v8::Object>*, v8::ScriptCompiler::CompileOptions, "
+                   "v8::ScriptCompiler::NoCacheReason)",
+                   kFunctionAddr,
+                   &DetourCompileFunction);
     any |= tryHook(mImpl->moduleHook,
                    "v8::ScriptCompiler::CompileModule(v8::Isolate*, v8::ScriptCompiler::Source*, "
                    "v8::ScriptCompiler::CompileOptions, v8::ScriptCompiler::NoCacheReason)",
-                   "?CompileModule@ScriptCompiler@v8@@SA?AV?$MaybeLocal@VModule@v8@@@2@"
-                   "PEAVIsolate@2@PEAVSource@12@W4CompileOptions@12@W4NoCacheReason@12@@Z",
-                   "_ZN2v814ScriptCompiler13CompileModuleEPNS_7IsolateEPNS0_6SourceENS0_14CompileOptionsENS0_"
-                   "13NoCacheReasonE",
+                   kModuleAddr,
                    &DetourCompileModule);
-    any |= tryHook(
-            mImpl->streamedHook,
-            "v8::ScriptCompiler::Compile(v8::Local<v8::Context>, v8::ScriptCompiler::StreamedSource*, "
-            "v8::Local<v8::String>, v8::ScriptOrigin const&)",
-            "?Compile@ScriptCompiler@v8@@SA?AV?$MaybeLocal@VScript@v8@@@2@V?$Local@VContext@v8@@@2@"
-            "PEAVStreamedSource@12@V?$Local@VString@v8@@@2@AEBVScriptOrigin@2@@Z",
-            "_ZN2v814ScriptCompiler7CompileENS_5LocalINS_7ContextEEEPNS0_14StreamedSourceENS1_INS_6StringEEERKNS_"
-            "12ScriptOriginE",
-            &DetourCompileStreamed);
-    any |= tryHook(
-            mImpl->streamedModuleHook,
-            "v8::ScriptCompiler::CompileModule(v8::Local<v8::Context>, v8::ScriptCompiler::StreamedSource*, "
-            "v8::Local<v8::String>, v8::ScriptOrigin const&)",
-            "?CompileModule@ScriptCompiler@v8@@SA?AV?$MaybeLocal@VModule@v8@@@2@V?$Local@VContext@v8@@@2@"
-            "PEAVStreamedSource@12@V?$Local@VString@v8@@@2@AEBVScriptOrigin@2@@Z",
-            "_ZN2v814ScriptCompiler13CompileModuleENS_5LocalINS_7ContextEEEPNS0_14StreamedSourceENS1_INS_6StringEEE"
-            "RKNS_12ScriptOriginE",
-            &DetourCompileModuleStreamed);
-    any |= tryHook(
-            mImpl->scriptRunHook,
-            "v8::Script::Run(v8::Local<v8::Context>, v8::Local<v8::Data>)",
-            "?Run@Script@v8@@QEAA?AV?$MaybeLocal@VValue@v8@@@2@V?$Local@VContext@v8@@@2@V?$Local@VData@v8@@@2@@Z",
-            "_ZN2v86Script3RunENS_5LocalINS_7ContextEEENS1_INS_4DataEEE",
-            &DetourScriptRun);
+    any |= tryHook(mImpl->streamedHook,
+                   "v8::ScriptCompiler::Compile(v8::Local<v8::Context>, v8::ScriptCompiler::StreamedSource*, "
+                   "v8::Local<v8::String>, v8::ScriptOrigin const&)",
+                   kStreamedAddr,
+                   &DetourCompileStreamed);
+    any |= tryHook(mImpl->streamedModuleHook,
+                   "v8::ScriptCompiler::CompileModule(v8::Local<v8::Context>, v8::ScriptCompiler::StreamedSource*, "
+                   "v8::Local<v8::String>, v8::ScriptOrigin const&)",
+                   kStreamedModuleAddr,
+                   &DetourCompileModuleStreamed);
+    any |= tryHook(mImpl->scriptRunHook,
+                   "v8::Script::Run(v8::Local<v8::Context>, v8::Local<v8::Data>)",
+                   kScriptRunAddr,
+                   &DetourScriptRun);
     any |= tryHook(mImpl->bindContextHook,
                    "v8::UnboundScript::BindToCurrentContext()",
-                   "?BindToCurrentContext@UnboundScript@v8@@QEAA?AV?$Local@VScript@v8@@@2@XZ",
-                   "_ZN2v813UnboundScript20BindToCurrentContextEv",
+                   kBindContextAddr,
                    &DetourBindToCurrentContext);
 
-    mImpl->hooked = any;
+    mImpl->hooked.store(any, std::memory_order_release);
     if (!any) {
         return Unexpected(Error{
                 .category = ErrorCategory::System,
@@ -640,6 +739,8 @@ void ScriptCapture::uninstallCompilerHooks() const noexcept {
         return;
     }
     std::lock_guard lock(mImpl->mutex);
+    mImpl->scriptDirectHook.reset();
+    mImpl->scriptHook.reset();
     mImpl->unboundHook.reset();
     mImpl->functionHook.reset();
     mImpl->moduleHook.reset();
@@ -647,11 +748,11 @@ void ScriptCapture::uninstallCompilerHooks() const noexcept {
     mImpl->streamedModuleHook.reset();
     mImpl->scriptRunHook.reset();
     mImpl->bindContextHook.reset();
-    mImpl->hooked = false;
+    mImpl->hooked.store(false, std::memory_order_release);
 }
 
 bool ScriptCapture::isCompilerHooked() const noexcept {
-    return mImpl && mImpl->hooked;
+    return mImpl && mImpl->hooked.load(std::memory_order_acquire);
 }
 
 void ScriptCapture::attachIsolate(v8::Isolate* isolate, const V8AbiLayout* abi, ScriptCompiledCallback onCompiled) {
@@ -693,6 +794,7 @@ void ScriptCapture::detachIsolate(v8::Isolate* isolate) noexcept {
         }
     }
     if (removed) {
+        removed->active.store(false, std::memory_order_release);
         std::lock_guard lock(removed->scriptsMutex);
         removed->byScriptId.clear();
         for (auto& node: removed->scripts) {
@@ -705,6 +807,9 @@ void ScriptCapture::detachIsolate(v8::Isolate* isolate) noexcept {
             }
         }
         removed->scripts.clear();
+        if (tLastTracked.state == removed.get()) {
+            tLastTracked = {};
+        }
     }
     if (tIsoCache.isolate == isolate) {
         tIsoCache.isolate = nullptr;
@@ -731,7 +836,7 @@ void ScriptCapture::trackFunction(v8::Isolate*                  isolate,
     }
     const Addr sfi = state->abi->readJsFunctionSfi(V8AbiLayout::unwrapLocal(fn));
     if (const Addr scriptAddr = state->abi->readSfiScript(sfi); scriptAddr != 0) {
-        RecordAndNotifyScript(isolate, scriptAddr, ownerContext);
+        RecordAndNotifyScriptWithState(state, isolate, scriptAddr, ownerContext);
     }
 }
 
@@ -746,7 +851,7 @@ void ScriptCapture::trackUnboundScript(v8::Isolate*                       isolat
         return;
     }
     if (const Addr scriptAddr = ExtractScriptFromData(*state->abi, unbound); scriptAddr != 0) {
-        RecordAndNotifyScript(isolate, scriptAddr, ownerContext);
+        RecordAndNotifyScriptWithState(state, isolate, scriptAddr, ownerContext);
     }
 }
 
@@ -793,9 +898,11 @@ auto ScriptCapture::collectAllSfis(v8::Isolate*                 isolate,
                                    const V8AbiLayout&           abi,
                                    const v8::Local<v8::Context> filterContext) -> std::vector<Addr> {
     std::vector<Addr>        out;
+    std::vector<Addr>        scratch;
     std::unordered_set<Addr> seen;
     for (const Addr scriptAddr: snapshotLiveScripts(isolate, filterContext)) {
-        for (const Addr sfi: collectSfisFromScript(abi, scriptAddr)) {
+        collectSfisFromScriptInto(abi, scriptAddr, scratch);
+        for (const Addr sfi: scratch) {
             if (seen.insert(sfi).second) {
                 out.push_back(sfi);
             }
@@ -804,9 +911,7 @@ auto ScriptCapture::collectAllSfis(v8::Isolate*                 isolate,
     return out;
 }
 
-void ScriptCapture::collectSfisFromScriptInto(const V8AbiLayout& abi,
-                                              const Addr         scriptAddr,
-                                              std::vector<Addr>& out) noexcept {
+void ScriptCapture::collectSfisFromScriptInto(const V8AbiLayout& abi, const Addr scriptAddr, std::vector<Addr>& out) {
     out.clear();
     if (!abi.valid || !V8AbiLayout::isHeapObject(scriptAddr)) {
         return;

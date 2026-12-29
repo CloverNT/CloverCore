@@ -372,7 +372,7 @@ namespace detail {
         }
         static auto toV8(v8::Isolate* iso, v8::Local<v8::Context>, const std::string& v) -> v8::Local<v8::Value> {
             return v8::String::NewFromUtf8(iso, v.data(), v8::NewStringType::kNormal, static_cast<int>(v.size()))
-                    .ToLocalChecked();
+                    .FromMaybe(v8::String::Empty(iso));
         }
     };
 
@@ -384,7 +384,7 @@ namespace detail {
             };
 
     template <typename R>
-    concept SupportedTypedReturn = std::is_void_v<R> || SupportedTypedArg<R>;
+    concept SupportedTypedReturn = std::is_void_v<R> || (!std::is_reference_v<R> && SupportedTypedArg<R>);
 
     template <typename Sig>
     class OriginalFunction;
@@ -408,13 +408,18 @@ namespace detail {
 
     private:
         auto invokeImpl(const v8::Local<v8::Value> receiver, Args... args) const -> Ret {
-            std::vector<v8::Local<v8::Value>> v8Args;
-            v8Args.reserve(sizeof...(Args));
-            (v8Args.push_back(TypedValueCodec<std::remove_cvref_t<Args>>::toV8(
-                     mCall.isolate, mCall.context, std::forward<Args>(args))),
-             ...);
             v8::Local<v8::Value> out;
-            (void) mCall.callOriginalWith(receiver, v8Args).ToLocal(&out);
+            if constexpr (sizeof...(Args) == 0) {
+                static const std::vector<v8::Local<v8::Value>> kEmpty;
+                (void) mCall.callOriginalWith(receiver, kEmpty).ToLocal(&out);
+            } else {
+                std::vector<v8::Local<v8::Value>> v8Args;
+                v8Args.reserve(sizeof...(Args));
+                (v8Args.push_back(TypedValueCodec<std::remove_cvref_t<Args>>::toV8(
+                         mCall.isolate, mCall.context, std::forward<Args>(args))),
+                 ...);
+                (void) mCall.callOriginalWith(receiver, v8Args).ToLocal(&out);
+            }
             if constexpr (!std::is_void_v<Ret>) {
                 return TypedValueCodec<std::remove_cvref_t<Ret>>::fromV8(mCall.isolate, mCall.context, out);
             }
@@ -529,20 +534,20 @@ namespace detail {
             if constexpr (HasConcreteCallOperator<D>) {
                 using Extracted = DetourSignatureTraits<decltype(&D::operator())>;
                 if constexpr (IsOriginalFunctionParam<typename Extracted::FirstArg>) {
-                    return static_cast<typename Extracted::Type*>(nullptr);
+                    return static_cast<Extracted::Type*>(nullptr);
                 } else {
                     return static_cast<void*>(nullptr);
                 }
             } else if constexpr (HasProbeCallOperator<D>) {
-                return static_cast<
-                        typename DetourSignatureTraits<decltype(&D::template operator()<DetourProbe>)>::Type*>(nullptr);
+                return static_cast<DetourSignatureTraits<decltype(&D::template operator()<DetourProbe>)>::Type*>(
+                        nullptr);
             } else {
                 return static_cast<void*>(nullptr);
             }
         } else if constexpr (std::is_pointer_v<D> && std::is_function_v<std::remove_pointer_t<D>>) {
             using Extracted = DetourSignatureTraits<std::remove_pointer_t<D>>;
             if constexpr (IsOriginalFunctionParam<typename Extracted::FirstArg>) {
-                return static_cast<typename Extracted::Type*>(nullptr);
+                return static_cast<Extracted::Type*>(nullptr);
             } else {
                 return static_cast<void*>(nullptr);
             }
@@ -587,18 +592,22 @@ namespace detail {
                     auto getArg = [&](const std::size_t idx) -> v8::Local<v8::Value> {
                         return idx < call.args.size() ? call.args[idx] : v8::Undefined(call.isolate).As<v8::Value>();
                     };
+                    std::tuple<std::remove_cvref_t<Args>...> decoded{TypedValueCodec<std::remove_cvref_t<Args>>::fromV8(
+                            call.isolate, call.context, getArg(Is))...};
+                    if (call.isolate->HasPendingException()) {
+                        return {};
+                    }
                     if constexpr (std::is_void_v<Ret>) {
-                        userFn(orig,
-                               TypedValueCodec<std::remove_cvref_t<Args>>::fromV8(
-                                       call.isolate, call.context, getArg(Is))...);
+                        std::apply([&](auto&&... a) { userFn(orig, std::forward<decltype(a)>(a)...); },
+                                   std::move(decoded));
                         if (call.isolate->HasPendingException()) {
                             return {};
                         }
                         return v8::Undefined(call.isolate);
                     } else {
-                        auto res = userFn(orig,
-                                          TypedValueCodec<std::remove_cvref_t<Args>>::fromV8(
-                                                  call.isolate, call.context, getArg(Is))...);
+                        auto res =
+                                std::apply([&](auto&&... a) { return userFn(orig, std::forward<decltype(a)>(a)...); },
+                                           std::move(decoded));
                         if (call.isolate->HasPendingException()) {
                             return {};
                         }

@@ -125,18 +125,13 @@ clover_add_module(CloverJsHook
         ${CLOVER_NODE_TARGET}
 )
 
-clover_add_module(CloverRendererAgent
+clover_add_module(CloverBridgeV8
         SOURCES
-        Renderer/RendererAgent.cpp
+        Core/Bridge/NativeBridgeV8Binding.cpp
         PUBLIC_DEPS
         CloverFoundation
-        CloverEvent
         CloverBridge
-        CloverHook
-        CloverJsHook
         PRIVATE_DEPS
-        libhat
-        Mortis
         ${CLOVER_NODE_TARGET}
 )
 
@@ -154,6 +149,23 @@ if (CLOVER_RUNTIME_MODE STREQUAL "desktop")
             Mortis
             ${CLOVER_NODE_TARGET}
             $<$<PLATFORM_ID:Windows>:delayimp>
+    )
+
+    clover_add_module(CloverRendererAgent
+            SOURCES
+            Renderer/RendererAgent.cpp
+            PUBLIC_DEPS
+            CloverFoundation
+            CloverEvent
+            CloverBridge
+            CloverBridgeV8
+            CloverHook
+            CloverJsHook
+            CloverShim
+            PRIVATE_DEPS
+            libhat
+            Mortis
+            ${CLOVER_NODE_TARGET}
     )
 endif ()
 
@@ -434,6 +446,7 @@ if (CLOVER_RUNTIME_MODE STREQUAL "desktop")
             CloverFoundation
             CloverEvent
             CloverBridge
+            CloverBridgeV8
             CloverHook
             CloverJsHook
             CloverShim

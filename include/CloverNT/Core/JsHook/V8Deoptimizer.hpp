@@ -54,7 +54,7 @@ public:
     void drainPendingBaselineInstall(v8::Isolate* isolate, v8::Local<v8::Context> context) const;
 
     [[nodiscard]] auto discoverLiveScripts(v8::Isolate* isolate, v8::Local<v8::Context> context) const
-            -> std::vector<v8::internal::Address>;
+            -> std::vector<v8::Global<v8::Value>>;
 
 private:
     struct PinnedEntry {
@@ -76,6 +76,7 @@ private:
     mutable std::mutex       mMutex;
     std::vector<PinnedEntry> mPinned;
     std::atomic<std::size_t> mPinnedCount{0};
+    v8::Global<v8::Private>  mDrainKey;
 };
 
 } // namespace CloverNT::Core::JsHook
