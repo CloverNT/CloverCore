@@ -287,11 +287,23 @@ namespace {
                 if (auto res = ReadRequiredString(item, "entry", spec.entry); !res) {
                     return ManifestError(prefix + "." + res.error().message);
                 }
-                if (item.contains("preloadEntry") || item.contains("rendererEntry")) {
-                    return ManifestError(prefix + ": native sub-plugin cannot declare preloadEntry or rendererEntry");
+                if (item.contains("preloadEntry")) {
+                    return ManifestError(prefix + ": native sub-plugin cannot declare preloadEntry");
                 }
                 if (auto res = ValidateRelativeEntryPath(spec.entry, directory, prefix + ".entry"); !res) {
                     return Unexpected(res.error());
+                }
+                if (auto res = ReadOptionalString(item, "rendererEntry", spec.rendererEntry); !res) {
+                    return ManifestError(prefix + "." + res.error().message);
+                }
+                if (spec.rendererEntry && spec.rendererEntry->empty()) {
+                    return ManifestError(prefix + ".rendererEntry must be a non-empty string");
+                }
+                if (spec.rendererEntry) {
+                    if (auto res = ValidateRelativeEntryPath(*spec.rendererEntry, directory, prefix + ".rendererEntry");
+                        !res) {
+                        return Unexpected(res.error());
+                    }
                 }
             } else if (spec.type == "js") {
                 if (auto res = ReadOptionalFormat(item, prefix + ".", spec.format); !res) {
@@ -524,8 +536,22 @@ auto LoadParsedManifest(std::filesystem::path const& directory) -> Expected<Pars
         if (json.contains("format")) {
             return ManifestError("native plugin cannot declare format");
         }
+        if (json.contains("preloadEntry")) {
+            return ManifestError("native plugin cannot declare preloadEntry");
+        }
         if (auto result = ReadRequiredString(json, "entry", manifest.entry); !result) {
             return Unexpected(result.error());
+        }
+        if (auto result = ReadOptionalString(json, "rendererEntry", manifest.rendererEntry); !result) {
+            return Unexpected(result.error());
+        }
+        if (manifest.rendererEntry && manifest.rendererEntry->empty()) {
+            return ManifestError("rendererEntry must be a non-empty string");
+        }
+        if (manifest.rendererEntry) {
+            if (auto res = ValidateRelativeEntryPath(*manifest.rendererEntry, directory, "rendererEntry"); !res) {
+                return Unexpected(res.error());
+            }
         }
     } else if (manifest.type == "js") {
         if (json.contains("plugins")) {

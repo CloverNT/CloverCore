@@ -142,8 +142,8 @@ namespace {
     class RelayPool final {
     public:
         static auto instance() -> RelayPool& {
-            static RelayPool pool;
-            return pool;
+            static auto* pool = new RelayPool();
+            return *pool;
         }
 
         auto allocate(void* const initialTarget) noexcept -> Memory::Detail::CoreRelayHandle {

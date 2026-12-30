@@ -175,7 +175,11 @@ namespace {
         if (!abi.sfiTrustedFunctionDataIsIndirect) {
             out.bytecodeStrong.Reset(isolate, V8AbiLayout::wrapAddress(isolate, bc));
         }
-        out.trustedDataRaw = abi.readSfiTrustedDataRaw(sfi);
+        const std::uint64_t bcTrustedRaw = abi.readSfiBytecodeTrustedDataRaw(sfi);
+        if (bcTrustedRaw != 0 && abi.readSfiTrustedDataRaw(sfi) != bcTrustedRaw) {
+            abi.writeSfiTrustedDataRaw(sfi, bcTrustedRaw);
+        }
+        out.trustedDataRaw = bcTrustedRaw;
         out.allocatedBcLen = bcLen;
         out.allocatedCpLen = cpLen;
         out.allocatedHtLen = htLen;

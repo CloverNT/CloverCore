@@ -645,6 +645,26 @@ auto HookRuntime::removeResource(const Memory::ResourceId id) -> Expected<void> 
     return {};
 }
 
+auto HookRuntime::pinResource(const Memory::ResourceId id) -> Expected<void> {
+    std::lock_guard lock(mMutex);
+    const auto      it = mResources.find(id);
+    if (it == mResources.end()) {
+        return Unexpected(Memory::MakeMemoryError(Memory::ErrorCode::InvalidHandle, "Invalid resource handle"));
+    }
+
+    if (const auto ownerIt = mPluginResources.find(it->second->owner()); ownerIt != mPluginResources.end()) {
+        ownerIt->second.erase(id);
+        if (ownerIt->second.empty()) {
+            mPluginResources.erase(ownerIt);
+        }
+    }
+
+    static auto* immortal = new std::vector<std::unique_ptr<RuntimeResource>>();
+    immortal->push_back(std::move(it->second));
+    mResources.erase(it);
+    return {};
+}
+
 bool HookRuntime::isResourceEnabled(const Memory::ResourceId id) {
     std::lock_guard lock(mMutex);
     const auto*     resource = findResource(id);

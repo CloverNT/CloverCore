@@ -61,6 +61,13 @@ struct V8AbiLayout {
     std::uint16_t instanceTypeSfi{0};
     std::uint16_t instanceTypeBytecodeArray{0};
     std::uint16_t instanceTypeCode{0};
+    std::uint16_t instanceTypeDeoptData{0};
+    bool          deoptDataLengthIsSmi{true};
+    std::int32_t  deoptDataLengthOffset{v8::internal::kApiTaggedSize};
+    std::int32_t  deoptProtectedLiteralsIndex{-1};
+    std::int32_t  deoptDirectBytecodeIndex{-1};
+    std::int32_t  deoptOptimizationIdIndex{-1};
+    std::int32_t  isolateNextOptimizationIdOffset{-1};
     std::uint16_t instanceTypeScript{0};
     std::uint16_t instanceTypeWeakFixedArray{0};
     std::uint16_t instanceTypeFeedbackVector{0};
@@ -314,6 +321,16 @@ struct V8AbiLayout {
     void               writeSfiTrustedDataRaw(v8::internal::Address sfi, std::uint64_t raw) const noexcept;
     [[nodiscard]] bool isSfiCompiledToBaselineOrJit(v8::internal::Address sfi) const noexcept;
     [[nodiscard]] auto readDispatchEntrypoint(std::uint32_t handle) const noexcept -> std::uintptr_t;
+    [[nodiscard]] auto readDispatchCodeFromEntry(std::uintptr_t entryAddr) const noexcept -> v8::internal::Address;
+    [[nodiscard]] auto readDispatchCode(std::uint32_t handle) const noexcept -> v8::internal::Address;
+    [[nodiscard]] bool isJsBaselineOrOptimizedCode(v8::internal::Address codeObj) const noexcept;
+    [[nodiscard]] bool canInspectDeoptBytecodes() const noexcept;
+    [[nodiscard]] bool canInspectOptimizationId() const noexcept;
+    [[nodiscard]] auto readIsolateNextOptimizationId(v8::Isolate* isolate) const noexcept -> std::int32_t;
+    [[nodiscard]] auto readCodeOptimizationId(v8::internal::Address codeObj) const noexcept -> std::int32_t;
+    [[nodiscard]] bool codeReferencesAnyBytecode(v8::internal::Address                  codeObj,
+                                                 std::span<const v8::internal::Address> bytecodes) const noexcept;
+    [[nodiscard]] bool canFastScanDispatchTable() const noexcept;
     [[nodiscard]] bool isJsFunctionJitCompiled(v8::internal::Address fn) const noexcept;
 
     [[nodiscard]] auto readInstanceTypeFast(const v8::internal::Address heapObj) const noexcept -> std::uint16_t {
@@ -427,6 +444,7 @@ struct V8AbiLayout {
     [[nodiscard]] bool
     tryViewFlatString(v8::Isolate* isolate, v8::internal::Address strObj, StringViewSpan& out) const noexcept;
 
+    bool resetDispatchEntryToInterpreter(std::uintptr_t entryAddr) const noexcept;
     bool resetDispatchHandleToInterpreter(std::uint32_t handle) const noexcept;
 
     [[nodiscard]] bool isStringObject(v8::internal::Address obj) const noexcept;

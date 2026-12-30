@@ -234,6 +234,7 @@ auto PluginRuntime::teardownPlugin(std::shared_ptr<ApiPlugin::Plugin> const& plu
         std::lock_guard lock(mMutex);
         mLoadedPlugins.erase(name);
         std::erase(mLoadOrder, name);
+        syncRendererNativeLibsLocked();
     }
     notifyPluginUnloaded(name);
 

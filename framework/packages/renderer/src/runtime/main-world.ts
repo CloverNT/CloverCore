@@ -118,6 +118,7 @@ const PLUGIN_STACK_URL_RE = /clover:\/\/plugin\/([^/]+)\//;
 
 let importMapInstalled = false;
 let currentEvaluatingOwner: string | null = null;
+let isPageUnloading = false;
 const activePlugins = new Map<string, ActiveRendererPlugin>();
 let rendererUpdateQueue: Promise<void> = Promise.resolve();
 
@@ -266,7 +267,7 @@ function trackCleanup<T extends Cleanup | CloverStyleHandle>(fn: T, boundOwner?:
 
 const win = window as unknown as {
     __clovernt_ipc__?: PreloadIpcBridge;
-    __cloverntNativeJsHook__?: CloverJsHook & { clearOwner?: (owner: string) => void };
+    __cloverntNativeJsHook__?: CloverJsHook & { clearOwner?: (owner: string) => void; clearContext?: () => void };
     clovernt?: PreloadIpcBridge & Record<string, unknown>;
     __cloverntLoadRendererEntries__?: (entries: RendererEntry[]) => Promise<void>;
     __cloverntApplyRendererUpdate__?: (update: RendererPluginUpdateEvent) => Promise<void>;
@@ -425,14 +426,38 @@ function createScopedJsHook(boundOwner?: string): CloverJsHook | undefined {
     if (!raw) {
         return undefined;
     }
+    const wrapHandle = <T extends { remove: () => unknown }>(handle: T): T => {
+        if (!handle || typeof handle !== "object" || typeof handle.remove !== "function") {
+            return handle;
+        }
+        const origRemove = handle.remove.bind(handle);
+        try {
+            Object.defineProperty(handle, "remove", {
+                configurable: true,
+                enumerable: true,
+                writable: true,
+                value() {
+                    if (isPageUnloading) {
+                        return true;
+                    }
+                    return origRemove();
+                },
+            });
+        }
+        catch {}
+        return handle;
+    };
     const scoped: CloverJsHook = {
         status: () => raw.status(),
         discoverScripts: () => raw.discoverScripts(),
         inline(target, detour, options) {
             const owner = resolveCurrentOwner(boundOwner) ?? boundOwner ?? "renderer";
             const opts = { ...options, owner } as Parameters<CloverJsHook["inline"]>[2];
-            const handle = raw.inline(target, detour, opts);
+            const handle = wrapHandle(raw.inline(target, detour, opts));
             trackCleanup(() => {
+                if (isPageUnloading) {
+                    return;
+                }
                 try {
                     handle.remove();
                 }
@@ -447,9 +472,12 @@ function createScopedJsHook(boundOwner?: string): CloverJsHook | undefined {
                 detour: spec.detour,
                 options: { ...spec.options, owner },
             }));
-            const handles = raw.inlineBatch(scopedSpecs);
+            const handles = raw.inlineBatch(scopedSpecs).map(wrapHandle);
             for (const handle of handles) {
                 trackCleanup(() => {
+                    if (isPageUnloading) {
+                        return;
+                    }
                     try {
                         handle.remove();
                     }
@@ -461,8 +489,11 @@ function createScopedJsHook(boundOwner?: string): CloverJsHook | undefined {
         patch(target, ops, options) {
             const owner = resolveCurrentOwner(boundOwner) ?? boundOwner ?? "renderer";
             const opts = { ...options, owner } as Parameters<CloverJsHook["patch"]>[2];
-            const handle = raw.patch(target, ops, opts);
+            const handle = wrapHandle(raw.patch(target, ops, opts));
             trackCleanup(() => {
+                if (isPageUnloading) {
+                    return;
+                }
                 try {
                     handle.remove();
                 }
@@ -474,7 +505,7 @@ function createScopedJsHook(boundOwner?: string): CloverJsHook | undefined {
         inspect: target => raw.inspect(target),
         enable: id => raw.enable(id),
         disable: id => raw.disable(id),
-        remove: id => raw.remove(id),
+        remove: id => (isPageUnloading ? true : raw.remove(id)),
         isEnabled: id => raw.isEnabled(id),
     };
     return Object.freeze(scoped);
@@ -708,3 +739,41 @@ win.__cloverntApplyRendererUpdate__ = (update: RendererPluginUpdateEvent) => enq
         await runSingleRendererEntry(update.entry);
     }
 });
+
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    let pageCleaned = false;
+    window.addEventListener("pagehide", (event: PageTransitionEvent) => {
+        if (event && event.persisted) {
+            return;
+        }
+        if (pageCleaned) {
+            return;
+        }
+        pageCleaned = true;
+        isPageUnloading = true;
+        const names = [...activePlugins.keys()];
+        for (const name of names) {
+            const existing = activePlugins.get(name);
+            if (!existing) {
+                continue;
+            }
+            activePlugins.delete(name);
+            try {
+                existing.abortController.abort(new Error("Page unloading"));
+            }
+            catch {}
+            const pending = [...existing.cleanups].toReversed();
+            existing.cleanups.clear();
+            for (const cleanup of pending) {
+                try {
+                    void cleanup();
+                }
+                catch {}
+            }
+        }
+        try {
+            win.__cloverntNativeJsHook__?.clearContext?.();
+        }
+        catch {}
+    }, { once: true });
+}

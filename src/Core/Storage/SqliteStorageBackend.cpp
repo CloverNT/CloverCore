@@ -198,28 +198,45 @@ public:
         }
 
         std::lock_guard lock(mMutex);
-        auto            written = writeKvEntryLocked(key, value);
-        if (!written) {
-            return written;
-        }
-        return touchUpdatedAtLocked();
+        return mDb->transaction(
+                [&]() -> Expected<void> {
+                    if (auto written = writeKvEntryLocked(key, value); !written) {
+                        return written;
+                    }
+                    return touchUpdatedAtLocked();
+                },
+                TransactionMode::Immediate);
     }
 
     bool removeKv(const std::string_view key) override {
         std::lock_guard lock(mMutex);
-        if (const auto res = mDb->run("DELETE FROM _clover_kv WHERE key = ?;", {key}); !res || res->changes <= 0) {
-            return false;
-        }
-        (void) touchUpdatedAtLocked();
-        return true;
+        bool            removed = false;
+        const auto      txRes   = mDb->transaction(
+                [&]() -> Expected<void> {
+                    const auto res = mDb->run("DELETE FROM _clover_kv WHERE key = ?;", {key});
+                    if (!res) {
+                        return Unexpected(res.error());
+                    }
+                    if (res->changes <= 0) {
+                        return {};
+                    }
+                    removed = true;
+                    return touchUpdatedAtLocked();
+                },
+                TransactionMode::Immediate);
+        return txRes.has_value() && removed;
     }
 
     auto clearKv() -> Expected<void> override {
         std::lock_guard lock(mMutex);
-        if (auto res = mDb->run("DELETE FROM _clover_kv;"); !res) {
-            return Unexpected(std::move(res).error());
-        }
-        return touchUpdatedAtLocked();
+        return mDb->transaction(
+                [&]() -> Expected<void> {
+                    if (auto res = mDb->run("DELETE FROM _clover_kv;"); !res) {
+                        return Unexpected(std::move(res).error());
+                    }
+                    return touchUpdatedAtLocked();
+                },
+                TransactionMode::Immediate);
     }
 
     auto clearAll() -> Expected<void> override {
@@ -310,17 +327,26 @@ public:
         const std::string serialized = BridgeToJson(norm->document).dump();
 
         std::lock_guard lock(mMutex);
-        auto            tableName = ensureCollectionTableLocked(collection);
-        if (!tableName) {
-            return Unexpected(std::move(tableName).error());
-        }
-        auto res =
-                mDb->run("INSERT INTO \"" + *tableName + "\" (_id, doc) VALUES (?, jsonb(?));", {norm->id, serialized});
-        if (!res) {
-            return Unexpected(std::move(res).error());
-        }
-        if (auto touched = touchUpdatedAtLocked(); !touched) {
-            return Unexpected(std::move(touched).error());
+        const bool      hadTable = mCollectionTables.contains(collection);
+        auto            txRes    = mDb->transaction(
+                [&]() -> Expected<void> {
+                    auto tableName = ensureCollectionTableLocked(collection);
+                    if (!tableName) {
+                        return Unexpected(std::move(tableName).error());
+                    }
+                    auto res = mDb->run("INSERT INTO \"" + *tableName + "\" (_id, doc) VALUES (?, jsonb(?));",
+                                        {norm->id, serialized});
+                    if (!res) {
+                        return Unexpected(std::move(res).error());
+                    }
+                    return touchUpdatedAtLocked();
+                },
+                TransactionMode::Immediate);
+        if (!txRes) {
+            if (!hadTable) {
+                mCollectionTables.erase(std::string{collection});
+            }
+            return Unexpected(std::move(txRes).error());
         }
         return norm->id;
     }
@@ -377,19 +403,28 @@ public:
         const std::string serialized = BridgeToJson(norm->document).dump();
 
         std::lock_guard lock(mMutex);
-        auto            tableName = ensureCollectionTableLocked(collection);
-        if (!tableName) {
-            return Unexpected(std::move(tableName).error());
-        }
-        auto res = mDb->run("INSERT INTO \"" + *tableName +
-                                    "\" (_id, doc) VALUES (?, jsonb(?)) "
-                                    "ON CONFLICT(_id) DO UPDATE SET doc = excluded.doc;",
-                            {norm->id, serialized});
-        if (!res) {
-            return Unexpected(std::move(res).error());
-        }
-        if (auto touched = touchUpdatedAtLocked(); !touched) {
-            return Unexpected(std::move(touched).error());
+        const bool      hadTable = mCollectionTables.contains(collection);
+        auto            txRes    = mDb->transaction(
+                [&]() -> Expected<void> {
+                    auto tableName = ensureCollectionTableLocked(collection);
+                    if (!tableName) {
+                        return Unexpected(std::move(tableName).error());
+                    }
+                    auto res = mDb->run("INSERT INTO \"" + *tableName +
+                                                "\" (_id, doc) VALUES (?, jsonb(?)) "
+                                                "ON CONFLICT(_id) DO UPDATE SET doc = excluded.doc;",
+                                        {norm->id, serialized});
+                    if (!res) {
+                        return Unexpected(std::move(res).error());
+                    }
+                    return touchUpdatedAtLocked();
+                },
+                TransactionMode::Immediate);
+        if (!txRes) {
+            if (!hadTable) {
+                mCollectionTables.erase(std::string{collection});
+            }
+            return Unexpected(std::move(txRes).error());
         }
         return norm->id;
     }
@@ -619,17 +654,26 @@ public:
         if (it == mCollectionTables.end()) {
             return false;
         }
-        auto res = mDb->run("UPDATE \"" + it->second + "\" SET doc = jsonb(?) WHERE _id = ?;", {serialized, id});
-        if (!res) {
-            return Unexpected(std::move(res).error());
+        const std::string tableName = it->second;
+        bool              replaced  = false;
+        auto              txRes     = mDb->transaction(
+                [&]() -> Expected<void> {
+                    auto res = mDb->run("UPDATE \"" + tableName + "\" SET doc = jsonb(?) WHERE _id = ?;",
+                                        {serialized, id});
+                    if (!res) {
+                        return Unexpected(std::move(res).error());
+                    }
+                    if (res->changes <= 0) {
+                        return {};
+                    }
+                    replaced = true;
+                    return touchUpdatedAtLocked();
+                },
+                TransactionMode::Immediate);
+        if (!txRes) {
+            return Unexpected(std::move(txRes).error());
         }
-        if (res->changes <= 0) {
-            return false;
-        }
-        if (auto touched = touchUpdatedAtLocked(); !touched) {
-            return Unexpected(std::move(touched).error());
-        }
-        return true;
+        return replaced;
     }
 
     auto deleteDocById(const std::string_view collection, const std::string_view id) -> Expected<bool> override {
@@ -641,17 +685,25 @@ public:
         if (it == mCollectionTables.end()) {
             return false;
         }
-        auto res = mDb->run("DELETE FROM \"" + it->second + "\" WHERE _id = ?;", {id});
-        if (!res) {
-            return Unexpected(std::move(res).error());
+        const std::string tableName = it->second;
+        bool              deleted   = false;
+        auto              txRes     = mDb->transaction(
+                [&]() -> Expected<void> {
+                    auto res = mDb->run("DELETE FROM \"" + tableName + "\" WHERE _id = ?;", {id});
+                    if (!res) {
+                        return Unexpected(std::move(res).error());
+                    }
+                    if (res->changes <= 0) {
+                        return {};
+                    }
+                    deleted = true;
+                    return touchUpdatedAtLocked();
+                },
+                TransactionMode::Immediate);
+        if (!txRes) {
+            return Unexpected(std::move(txRes).error());
         }
-        if (res->changes <= 0) {
-            return false;
-        }
-        if (auto touched = touchUpdatedAtLocked(); !touched) {
-            return Unexpected(std::move(touched).error());
-        }
-        return true;
+        return deleted;
     }
 
     auto deleteOneDoc(const std::string_view collection, const Reflect::BridgeValue& filter)
@@ -677,11 +729,16 @@ public:
         if (it == mCollectionTables.end()) {
             return {};
         }
-        auto res = mDb->run("DELETE FROM \"" + it->second + "\";");
-        if (!res) {
-            return Unexpected(std::move(res).error());
-        }
-        return touchUpdatedAtLocked();
+        const std::string tableName = it->second;
+        return mDb->transaction(
+                [&]() -> Expected<void> {
+                    auto res = mDb->run("DELETE FROM \"" + tableName + "\";");
+                    if (!res) {
+                        return Unexpected(std::move(res).error());
+                    }
+                    return touchUpdatedAtLocked();
+                },
+                TransactionMode::Immediate);
     }
 
     auto ensureIndex(const std::string_view collection, const std::string_view field, const IndexOptions& options)

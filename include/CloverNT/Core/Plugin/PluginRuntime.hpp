@@ -123,6 +123,8 @@ private:
     [[nodiscard]] auto reloadMixedPlugin(std::shared_ptr<CloverNT::Plugin::MixedPlugin> const& plugin)
             -> Expected<void>;
     void               settlePendingMixedBoot(std::string const& pluginName);
+    void               syncRendererNativeLibsLocked() const;
+    void               syncRendererNativeLibs() const;
     [[nodiscard]] auto initializeState() -> Expected<void>;
     [[nodiscard]] auto loadConfiguredPlugins() -> Expected<void>;
     [[nodiscard]] auto unloadLoadedPlugins() -> Expected<void>;

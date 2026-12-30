@@ -355,6 +355,7 @@ public:
     [[nodiscard]] auto apply() const -> Expected<void>;
     [[nodiscard]] auto restore() const -> Expected<void>;
     [[nodiscard]] auto remove() -> Expected<void>;
+    [[nodiscard]] auto pin() -> Expected<void>;
 
 private:
     ResourceId mId{};

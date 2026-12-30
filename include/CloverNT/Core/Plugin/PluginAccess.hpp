@@ -54,6 +54,11 @@ struct PluginAccess {
         return plugin.mImageDirectory;
     }
 
+    [[nodiscard]] static auto rendererEntryPath(NativePlugin& plugin) noexcept
+            -> std::optional<std::filesystem::path>& {
+        return plugin.mRendererEntryPath;
+    }
+
     static void setRegistrationOpen(NativePlugin& plugin, const bool open) noexcept {
         plugin.mRegistrationOpen = open;
     }

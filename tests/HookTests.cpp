@@ -1,5 +1,6 @@
 #include "TestHarness.hpp"
 
+#include <CloverNT/API/Memory/Hook.hpp>
 #include <CloverNT/API/Plugin/PluginManager.hpp>
 #include <CloverNT/Core/Hook/HookTrampolinePool.hpp>
 #include <CloverNT/Core/Subsystems/EventRuntime.hpp>
@@ -91,6 +92,21 @@ void TestHookTrampolinePoolWxRelayLifecycle() {
     ReleaseRelay(relay);
 }
 
+void TestDirectHookStateRelayAndQuiesce() {
+    using Sig = int(int, int);
+    std::atomic<int (*)(int, int)> origSlot{&TargetAdd};
+
+    const auto state = std::make_shared<CloverNT::Memory::Hook::Detail::DirectHookState<Sig>>(
+            &TargetMul, reinterpret_cast<void**>(&origSlot));
+    CHECK(state->rawFunction() != nullptr);
+    CHECK(state->original() == &TargetAdd);
+
+    CHECK(state->rawFunction()(7, 5) == 35);
+
+    state->quiesce();
+    CHECK(state->rawFunction()(7, 5) == 12);
+}
+
 void TestHookRuntimeSubsystemLifecycle() {
     using namespace CloverNT::Core::Subsystems;
 
@@ -111,6 +127,7 @@ void TestHookRuntimeSubsystemLifecycle() {
 int main() {
     return CloverNT::Test::RunSuite("CloverHookTests", [] {
         TestHookTrampolinePoolWxRelayLifecycle();
+        TestDirectHookStateRelayAndQuiesce();
         TestHookRuntimeSubsystemLifecycle();
     });
 }

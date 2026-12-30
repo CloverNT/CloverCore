@@ -82,6 +82,7 @@ clover_add_module(CloverBridge
         Core/Bridge/RpcRouter.cpp
         Core/Bridge/NativeBridgeIpc.cpp
         Core/Bridge/BridgeApi.cpp
+        Core/Renderer/RendererNativeLibs.cpp
         Core/Subsystems/BridgeRuntime.cpp
         PUBLIC_DEPS
         CloverEvent

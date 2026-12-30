@@ -53,6 +53,7 @@ public:
     [[nodiscard]] auto enableResource(Memory::ResourceId id) -> Expected<void>;
     [[nodiscard]] auto disableResource(Memory::ResourceId id) -> Expected<void>;
     [[nodiscard]] auto removeResource(Memory::ResourceId id) -> Expected<void>;
+    [[nodiscard]] auto pinResource(Memory::ResourceId id) -> Expected<void>;
     [[nodiscard]] bool isResourceEnabled(Memory::ResourceId id);
 
     [[nodiscard]] auto suspendPluginResources(std::string_view pluginName) -> Expected<void>;

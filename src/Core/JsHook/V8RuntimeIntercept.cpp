@@ -465,8 +465,8 @@ namespace {
         std::optional<std::ptrdiff_t> bestBias;
         int                           bestVotes = 0;
         for (const auto& [bias, mask]: biasMask) {
-            const int votes = std::popcount(mask);
-            if (votes > bestVotes || (votes == bestVotes && (!bestBias || bias < *bestBias))) {
+            if (const int votes = std::popcount(mask);
+                votes > bestVotes || (votes == bestVotes && (!bestBias || bias < *bestBias))) {
                 bestVotes = votes;
                 bestBias  = bias;
             }
@@ -480,7 +480,8 @@ namespace {
                                              const std::ptrdiff_t rootBias,
                                              const std::uintptr_t refModAddr,
                                              const csh            cs,
-                                             const bool           allowOneHop) -> std::vector<RuntimeTarget> {
+                                             const bool           allowOneHop,
+                                             const bool alwaysFollowHops = false) -> std::vector<RuntimeTarget> {
         std::vector<RuntimeTarget> out;
         if (builtinStart == 0) {
             return out;
@@ -564,19 +565,26 @@ namespace {
                             static_cast<std::int64_t>(insns[i].address + insns[i].size) + x86.operands[1].mem.disp);
                     addUnique(RuntimeTarget{.slotAddr = 0, .fnAddr = fn});
                 }
-            } else if (allowOneHop && insns[i].id == X86_INS_JMP && x86.op_count == 1) {
+            } else if (allowOneHop &&
+                       (insns[i].id == X86_INS_JMP || (alwaysFollowHops && insns[i].id == X86_INS_CALL)) &&
+                       x86.op_count == 1) {
                 if (x86.operands[0].type == X86_OP_IMM) {
                     if (const auto tgt = static_cast<std::uintptr_t>(x86.operands[0].imm);
-                        (tgt < builtinStart || tgt >= builtinStart + 768) && IsSameModule(tgt, refModAddr)) {
-                        hopTargets.push_back(tgt);
+                        tgt != builtinStart && (alwaysFollowHops || tgt < builtinStart || tgt >= builtinStart + 768) &&
+                        IsSameModule(tgt, refModAddr) && IsExecutableAddress(tgt)) {
+                        if (std::ranges::find(hopTargets, tgt) == hopTargets.end()) {
+                            hopTargets.push_back(tgt);
+                        }
                     }
                 } else if (x86.operands[0].type == X86_OP_MEM && x86.operands[0].mem.base == X86_REG_R13 &&
                            x86.operands[0].mem.index == X86_REG_INVALID) {
                     const auto slot = static_cast<std::uintptr_t>(static_cast<std::intptr_t>(rootAddr) +
                                                                   static_cast<std::intptr_t>(x86.operands[0].mem.disp));
-                    if (std::uintptr_t tgt = 0;
-                        mem.readPtr(slot, tgt) && tgt != builtinStart && IsSameModule(tgt, refModAddr)) {
-                        hopTargets.push_back(tgt);
+                    if (std::uintptr_t tgt = 0; mem.readPtr(slot, tgt) && tgt != builtinStart &&
+                                                IsSameModule(tgt, refModAddr) && IsExecutableAddress(tgt)) {
+                        if (std::ranges::find(hopTargets, tgt) == hopTargets.end()) {
+                            hopTargets.push_back(tgt);
+                        }
                     }
                 }
             }
@@ -667,12 +675,16 @@ namespace {
                     hasRootOff[dst] = false;
                     hasAdrp[dst]    = false;
                 }
-            } else if (allowOneHop && insns[i].id == AARCH64_INS_B &&
-                       (a.cc == AArch64CC_Invalid || a.cc == AArch64CC_AL) && a.op_count >= 1 &&
-                       a.operands[0].type == AARCH64_OP_IMM) {
+            } else if (allowOneHop &&
+                       ((insns[i].id == AARCH64_INS_B && (a.cc == AArch64CC_Invalid || a.cc == AArch64CC_AL)) ||
+                        (alwaysFollowHops && insns[i].id == AARCH64_INS_BL)) &&
+                       a.op_count >= 1 && a.operands[0].type == AARCH64_OP_IMM) {
                 const auto tgt = static_cast<std::uintptr_t>(a.operands[0].imm);
-                if ((tgt < builtinStart || tgt >= builtinStart + 768) && IsSameModule(tgt, refModAddr)) {
-                    hopTargets.push_back(tgt);
+                if (tgt != builtinStart && (alwaysFollowHops || tgt < builtinStart || tgt >= builtinStart + 768) &&
+                    IsSameModule(tgt, refModAddr) && IsExecutableAddress(tgt)) {
+                    if (std::ranges::find(hopTargets, tgt) == hopTargets.end()) {
+                        hopTargets.push_back(tgt);
+                    }
                 }
             } else if (a.op_count >= 1 && a.operands[0].type == AARCH64_OP_REG) {
                 if (const int dst = regIdx(a.operands[0].reg); dst >= 0) {
@@ -684,9 +696,13 @@ namespace {
 #endif
         cs_free(insns, count);
 
-        if (out.empty() && allowOneHop) {
+        if ((out.empty() || alwaysFollowHops) && allowOneHop) {
+            std::size_t hops = 0;
             for (const auto tgt: hopTargets) {
-                for (const auto& t: CollectRuntimeTargets(mem, tgt, isoAddr, rootBias, refModAddr, cs, false)) {
+                if (++hops > 32) {
+                    break;
+                }
+                for (const auto& t: CollectRuntimeTargets(mem, tgt, isoAddr, rootBias, refModAddr, cs, false, false)) {
                     addUnique(t);
                 }
             }
@@ -907,10 +923,14 @@ namespace {
         RuntimeTarget compileLazyTarget{};
         RuntimeTarget installBaselineTarget{};
         RuntimeTarget jumpLoopTarget{};
+        RuntimeTarget stackGuardTarget{};
+        RuntimeTarget stackGuardGapTarget{};
 
         V8RuntimeFnPtr origCompileLazy{nullptr};
         V8RuntimeFnPtr origInstallBaseline{nullptr};
         V8RuntimeFnPtr origJumpLoop{nullptr};
+        V8RuntimeFnPtr origStackGuard{nullptr};
+        V8RuntimeFnPtr origStackGuardGap{nullptr};
 
         Addr compileLazyReturnValue{0};
         Addr installBaselineReturnValue{0};
@@ -931,6 +951,8 @@ namespace {
         std::atomic<V8RuntimeFnPtr>                                              fallbackCompileLazy{nullptr};
         std::atomic<V8RuntimeFnPtr>                                              fallbackInstallBaseline{nullptr};
         std::atomic<V8RuntimeFnPtr>                                              fallbackJumpLoop{nullptr};
+        std::atomic<V8RuntimeFnPtr>                                              fallbackStackGuard{nullptr};
+        std::atomic<V8RuntimeFnPtr>                                              fallbackStackGuardGap{nullptr};
     };
 
     auto Hub() -> InterceptHub& {
@@ -1045,7 +1067,12 @@ namespace {
                 }
             }
         }
-        return orig(argc, argv, internalIso);
+        const Addr ret = orig(argc, argv, internalIso);
+        if (state && state->active.load(std::memory_order_acquire) && state->deoptimizer != nullptr &&
+            state->deoptimizer->hasStaleOptimizedWatch()) {
+            state->deoptimizer->evictStaleOptimizedCode();
+        }
+        return ret;
     }
 
     template <class OrigFn>
@@ -1055,9 +1082,33 @@ namespace {
                                  Addr*                                         argv,
                                  v8::internal::Isolate*                        internalIso) -> Addr {
         const Addr ret = orig(argc, argv, internalIso);
-        if (state && state->active.load(std::memory_order_acquire) && state->deoptimizer != nullptr &&
-            state->deoptimizer->hasPinnedFunctions()) {
-            (void) state->deoptimizer->verifyOrRestoreAllPinned();
+        if (state && state->active.load(std::memory_order_acquire) && state->deoptimizer != nullptr) {
+            bool restoredPinned = false;
+            if (state->deoptimizer->hasPinnedFunctions()) {
+                restoredPinned = state->deoptimizer->verifyOrRestoreAllPinned();
+            }
+            if (state->deoptimizer->hasStaleOptimizedWatch()) {
+                state->deoptimizer->evictStaleOptimizedCode(restoredPinned);
+            }
+        }
+        return ret;
+    }
+
+    template <class OrigFn>
+    auto HandleStackGuard(const std::shared_ptr<IsolateInterceptState>& state,
+                          OrigFn&&                                      orig,
+                          const int                                     argc,
+                          Addr*                                         argv,
+                          v8::internal::Isolate*                        internalIso) -> Addr {
+        const Addr ret = orig(argc, argv, internalIso);
+        if (state && state->active.load(std::memory_order_acquire) && state->deoptimizer != nullptr) {
+            bool restoredPinned = false;
+            if (state->deoptimizer->hasPinnedFunctions()) {
+                restoredPinned = state->deoptimizer->verifyOrRestoreAllPinned();
+            }
+            if (state->deoptimizer->hasStaleOptimizedWatch()) {
+                state->deoptimizer->evictStaleOptimizedCode(restoredPinned);
+            }
         }
         return ret;
     }
@@ -1120,6 +1171,46 @@ namespace {
             return orig(argc, argv, internalIso);
         }
         return HandleJumpLoopInterrupt(state, orig, argc, argv, internalIso);
+    }
+
+    auto SlotStackGuard(const int argc, Addr* argv, v8::internal::Isolate* internalIso) -> Addr {
+        const auto state = LookupState(reinterpret_cast<v8::Isolate*>(internalIso));
+        if (!state || state->origStackGuard == nullptr) {
+            const auto orig = Hub().fallbackStackGuard.load(std::memory_order_acquire);
+            return orig != nullptr ? orig(argc, argv, internalIso) : 0;
+        }
+        return HandleStackGuard(state, state->origStackGuard, argc, argv, internalIso);
+    }
+
+    auto InlineStackGuard(const Mortis::OriginalFunction<V8RuntimeFnSig>& orig,
+                          const int                                       argc,
+                          Addr*                                           argv,
+                          v8::internal::Isolate*                          internalIso) -> Addr {
+        const auto state = LookupState(reinterpret_cast<v8::Isolate*>(internalIso));
+        if (!state) {
+            return orig(argc, argv, internalIso);
+        }
+        return HandleStackGuard(state, orig, argc, argv, internalIso);
+    }
+
+    auto SlotStackGuardGap(const int argc, Addr* argv, v8::internal::Isolate* internalIso) -> Addr {
+        const auto state = LookupState(reinterpret_cast<v8::Isolate*>(internalIso));
+        if (!state || state->origStackGuardGap == nullptr) {
+            const auto orig = Hub().fallbackStackGuardGap.load(std::memory_order_acquire);
+            return orig != nullptr ? orig(argc, argv, internalIso) : 0;
+        }
+        return HandleStackGuard(state, state->origStackGuardGap, argc, argv, internalIso);
+    }
+
+    auto InlineStackGuardGap(const Mortis::OriginalFunction<V8RuntimeFnSig>& orig,
+                             const int                                       argc,
+                             Addr*                                           argv,
+                             v8::internal::Isolate*                          internalIso) -> Addr {
+        const auto state = LookupState(reinterpret_cast<v8::Isolate*>(internalIso));
+        if (!state) {
+            return orig(argc, argv, internalIso);
+        }
+        return HandleStackGuard(state, orig, argc, argv, internalIso);
     }
 
     template <class InlineDetourFn>
@@ -1187,6 +1278,8 @@ struct V8RuntimeIntercept::Impl {
     bool                                   compileLazyHooked{false};
     bool                                   installBaselineHooked{false};
     bool                                   jumpLoopHooked{false};
+    bool                                   stackGuardHooked{false};
+    bool                                   stackGuardGapHooked{false};
     std::atomic<std::uint64_t>             dummyNonce{1};
 
     [[nodiscard]] auto createVirginLazyDummy(v8::Isolate*                 isolate,
@@ -1305,8 +1398,9 @@ auto V8RuntimeIntercept::attach(v8::Isolate*                 isolate,
         }
     }
 
-    RuntimeTarget installBaselineTarget{};
-    Addr          installBaselineRetVal = 0;
+    RuntimeTarget           installBaselineTarget{};
+    Addr                    installBaselineRetVal = 0;
+    v8::Local<v8::Function> baselineProbeFn;
     if (abi->sfiTrustedFunctionDataIsIndirect || abi->instanceTypeCode != 0) {
         const auto candidates = CollectRuntimeTargets(mem,
                                                       abi->interpreterTrampolineEntrypoint,
@@ -1359,10 +1453,11 @@ auto V8RuntimeIntercept::attach(v8::Isolate*                 isolate,
                         }
 
                         if (isBaseline()) {
+                            baselineProbeFn = c1;
                             for (const auto& cand: candidates) {
                                 (void) abi->resetFunctionDispatchToInterpreter(V8AbiLayout::unwrapLocal(c2));
-                                const Addr preC2 = V8AbiLayout::unwrapLocal(c2);
-                                if (TestRuntimeCandidate(
+                                if (const Addr preC2 = V8AbiLayout::unwrapLocal(c2);
+                                    TestRuntimeCandidate(
                                             cand,
                                             [&]() { (void) c2->Call(context, v8::Undefined(isolate), 1, &arg); }) &&
                                     (tProbeLastArg0 == preC2 || tProbeLastArg0 == V8AbiLayout::unwrapLocal(c2))) {
@@ -1431,6 +1526,79 @@ auto V8RuntimeIntercept::attach(v8::Isolate*                 isolate,
         }
     }
 
+    RuntimeTarget stackGuardTarget{};
+    RuntimeTarget stackGuardGapTarget{};
+    {
+        auto probeInterruptTarget = [&](const std::vector<RuntimeTarget>& cands,
+                                        const v8::Local<v8::Function>     fn,
+                                        const int                         argc,
+                                        v8::Local<v8::Value>*             argv,
+                                        const RuntimeTarget&              skipA,
+                                        const RuntimeTarget&              skipB,
+                                        const RuntimeTarget&              skipC,
+                                        const RuntimeTarget&              skipD) -> RuntimeTarget {
+            for (const auto& cand: cands) {
+                if (cand == skipA || cand == skipB || cand == skipC || cand == skipD) {
+                    continue;
+                }
+                if (TestRuntimeCandidate(cand, [&]() {
+                        isolate->RequestInterrupt([](v8::Isolate*, void*) {}, nullptr);
+                        (void) fn->Call(context, v8::Undefined(isolate), argc, argv);
+                    })) {
+                    if (!TestRuntimeCandidate(
+                                cand, [&]() { (void) fn->Call(context, v8::Undefined(isolate), argc, argv); })) {
+                        return cand;
+                    }
+                }
+            }
+            return {};
+        };
+
+        const auto            sgSrc = v8::String::NewFromUtf8Literal(isolate, "(function __cl_sg__(){ return 1; })");
+        v8::Local<v8::Script> sgScript;
+        v8::Local<v8::Value>  sgVal;
+        v8::ScriptCompiler::Source sgCs(sgSrc);
+        if (v8::ScriptCompiler::Compile(context, &sgCs, v8::ScriptCompiler::kEagerCompile).ToLocal(&sgScript) &&
+            sgScript->Run(context).ToLocal(&sgVal) && sgVal->IsFunction()) {
+            const auto sgFn = sgVal.As<v8::Function>();
+            (void) sgFn->Call(context, v8::Undefined(isolate), 0, nullptr);
+            const auto sgCands = CollectRuntimeTargets(mem,
+                                                       abi->interpreterTrampolineEntrypoint,
+                                                       isoAddr,
+                                                       *rootBias,
+                                                       abi->interpreterTrampolineEntrypoint,
+                                                       cs.handle,
+                                                       true,
+                                                       true);
+            stackGuardTarget   = probeInterruptTarget(sgCands,
+                                                      sgFn,
+                                                      0,
+                                                      nullptr,
+                                                      compileLazyTarget,
+                                                      installBaselineTarget,
+                                                      jumpLoopTarget,
+                                                      RuntimeTarget{});
+        }
+
+        if (!baselineProbeFn.IsEmpty()) {
+            const auto dh = abi->readJsFunctionDispatchHandle(V8AbiLayout::unwrapLocal(baselineProbeFn));
+            if (const auto ep = abi->readDispatchEntrypoint(dh);
+                ep != 0 && ep != abi->interpreterTrampolineEntrypoint) {
+                const auto gapCands = CollectRuntimeTargets(
+                        mem, ep, isoAddr, *rootBias, abi->interpreterTrampolineEntrypoint, cs.handle, true, true);
+                v8::Local<v8::Value> arg = v8::Integer::New(isolate, 1);
+                stackGuardGapTarget      = probeInterruptTarget(gapCands,
+                                                                baselineProbeFn,
+                                                                1,
+                                                                &arg,
+                                                                compileLazyTarget,
+                                                                installBaselineTarget,
+                                                                jumpLoopTarget,
+                                                                stackGuardTarget);
+            }
+        }
+    }
+
     auto state                        = std::make_shared<IsolateInterceptState>();
     state->isolate                    = isolate;
     state->abi                        = abi;
@@ -1440,6 +1608,8 @@ auto V8RuntimeIntercept::attach(v8::Isolate*                 isolate,
     state->compileLazyTarget          = compileLazyTarget;
     state->installBaselineTarget      = installBaselineTarget;
     state->jumpLoopTarget             = jumpLoopTarget;
+    state->stackGuardTarget           = stackGuardTarget;
+    state->stackGuardGapTarget        = stackGuardGapTarget;
     state->compileLazyReturnValue     = compileLazyRetVal;
     state->installBaselineReturnValue = installBaselineRetVal;
 
@@ -1470,6 +1640,17 @@ auto V8RuntimeIntercept::attach(v8::Isolate*                 isolate,
                                                    &InlineJumpLoopInterrupt,
                                                    state->origJumpLoop);
     }
+    if (stackGuardTarget.fnAddr != 0) {
+        mImpl->stackGuardHooked = InstallRuntimeHook(
+                stackGuardTarget, &SlotStackGuard, hub.fallbackStackGuard, &InlineStackGuard, state->origStackGuard);
+    }
+    if (stackGuardGapTarget.fnAddr != 0 && stackGuardGapTarget.fnAddr != stackGuardTarget.fnAddr) {
+        mImpl->stackGuardGapHooked = InstallRuntimeHook(stackGuardGapTarget,
+                                                        &SlotStackGuardGap,
+                                                        hub.fallbackStackGuardGap,
+                                                        &InlineStackGuardGap,
+                                                        state->origStackGuardGap);
+    }
 
     state->active.store(true, std::memory_order_release);
     mImpl->state = std::move(state);
@@ -1480,7 +1661,7 @@ void V8RuntimeIntercept::detach() noexcept {
     if (!mImpl || !mImpl->state) {
         return;
     }
-    auto state = std::move(mImpl->state);
+    const auto state = std::move(mImpl->state);
     state->active.store(false, std::memory_order_release);
 
     if (mImpl->compileLazyHooked) {
@@ -1494,6 +1675,14 @@ void V8RuntimeIntercept::detach() noexcept {
     if (mImpl->jumpLoopHooked) {
         UninstallRuntimeHook(state->jumpLoopTarget);
         mImpl->jumpLoopHooked = false;
+    }
+    if (mImpl->stackGuardHooked) {
+        UninstallRuntimeHook(state->stackGuardTarget);
+        mImpl->stackGuardHooked = false;
+    }
+    if (mImpl->stackGuardGapHooked) {
+        UninstallRuntimeHook(state->stackGuardGapTarget);
+        mImpl->stackGuardGapHooked = false;
     }
 
     {
@@ -1513,6 +1702,10 @@ bool V8RuntimeIntercept::isCompileLazyHooked() const noexcept {
 
 bool V8RuntimeIntercept::isInstallBaselineHooked() const noexcept {
     return mImpl && mImpl->installBaselineHooked;
+}
+
+bool V8RuntimeIntercept::isStackGuardHooked() const noexcept {
+    return mImpl && (mImpl->stackGuardHooked || mImpl->stackGuardGapHooked);
 }
 
 bool V8RuntimeIntercept::compileLazyFunction(v8::Isolate*                  isolate,
@@ -1548,8 +1741,8 @@ bool V8RuntimeIntercept::compileLazyFunction(v8::Isolate*                  isola
 #else
     auto* argSlot = reinterpret_cast<Addr*>(*fn);
 #endif
-    const Addr ret = mImpl->state->origCompileLazy(1, argSlot, reinterpret_cast<v8::internal::Isolate*>(isolate));
-    if (tc.HasCaught() || ret == 0) {
+    if (const Addr ret = mImpl->state->origCompileLazy(1, argSlot, reinterpret_cast<v8::internal::Isolate*>(isolate));
+        tc.HasCaught() || ret == 0) {
         return false;
     }
     const Addr liveSfi = abi.readJsFunctionSfi(V8AbiLayout::unwrapLocal(fn));

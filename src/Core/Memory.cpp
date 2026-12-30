@@ -257,6 +257,24 @@ auto PatchHandle::remove() -> Expected<void> {
     return {};
 }
 
+auto PatchHandle::pin() -> Expected<void> {
+    if (mId == 0) {
+        return {};
+    }
+
+    auto runtime = RequireHookRuntime();
+    if (!runtime) {
+        return Unexpected(runtime.error());
+    }
+
+    if (auto pinned = runtime->get().pinResource(mId); !pinned) {
+        return Unexpected(pinned.error());
+    }
+
+    mId = 0;
+    return {};
+}
+
 auto FindModule(const std::string_view moduleName) -> Expected<Module> {
     const auto module = Mortis::Process::FindModule(moduleName);
     if (!module) {
@@ -567,6 +585,24 @@ namespace Hook {
 
         if (auto removed = runtime->get().removeResource(mId); !removed) {
             return Unexpected(removed.error());
+        }
+
+        mId = 0;
+        return {};
+    }
+
+    auto Handle::pin() -> Expected<void> {
+        if (mId == 0) {
+            return {};
+        }
+
+        auto runtime = RequireHookRuntime();
+        if (!runtime) {
+            return Unexpected(runtime.error());
+        }
+
+        if (auto pinned = runtime->get().pinResource(mId); !pinned) {
+            return Unexpected(pinned.error());
         }
 
         mId = 0;

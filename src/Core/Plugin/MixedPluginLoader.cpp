@@ -52,6 +52,7 @@ void PluginRuntime::settlePendingMixedBoot(std::string const& pluginName) {
     }
 
     if (loadedMixed) {
+        syncRendererNativeLibs();
         mReporter.recordLoaded(PluginLabel(pluginName, loadedMixed->manifest().version));
         return;
     }
@@ -73,6 +74,7 @@ void PluginRuntime::settlePendingMixedBoot(std::string const& pluginName) {
             mLoadedPlugins.erase(pluginName);
             std::erase(mLoadOrder, pluginName);
             PluginAccess::setState(*failedMixed, ApiPlugin::PluginState::Failed);
+            syncRendererNativeLibsLocked();
         }
         notifyPluginUnloaded(pluginName);
         mReporter.recordFailed(pluginName, failureReason.empty() ? "sub-plugin failed to load" : failureReason);
@@ -315,6 +317,7 @@ auto PluginRuntime::teardownMixedPlugin(std::shared_ptr<ApiPlugin::MixedPlugin> 
         std::erase(mLoadOrder, name);
         PluginAccess::setState(*mixed,
                                errors.empty() ? ApiPlugin::PluginState::Unloaded : ApiPlugin::PluginState::Failed);
+        syncRendererNativeLibsLocked();
     }
     notifyPluginUnloaded(name);
 
@@ -350,6 +353,16 @@ auto PluginRuntime::loadMixedPlugin(const ApiPlugin::Manifest&   manifest,
                 return Unexpected(
                         makePluginError(std::format("{} unit '{}': {}", name, spec.id, validEntry.error().message),
                                         CommonErrorCode::NotFound));
+            }
+            if (!Host::IsHeadless() && spec.rendererEntry) {
+                if (auto validRenderer = ValidateNativeEntry(*spec.rendererEntry, directory); !validRenderer) {
+                    return Unexpected(makePluginError(
+                            std::format("{} unit '{}': invalid rendererEntry path: {}",
+                                        name,
+                                        spec.id,
+                                        *spec.rendererEntry),
+                            CommonErrorCode::NotFound));
+                }
             }
         } else if (spec.type == "js") {
             if (!Platform::NodeEnvironment::isRunnable() || !mJs->isReady()) {
@@ -470,6 +483,7 @@ auto PluginRuntime::loadMixedPlugin(const ApiPlugin::Manifest&   manifest,
         PluginAccess::setUnloadable(*mixed, unloadable);
         PluginAccess::setState(*mixed, ApiPlugin::PluginState::Loaded);
         mManifests.insert_or_assign(name, ManifestEntry{mixed->manifest(), directory, std::move(subPlugins)});
+        syncRendererNativeLibsLocked();
     }
     if (!silentLog) {
         LogInfo("Loaded " + PluginLabel(name, mixed->manifest().version));
@@ -514,6 +528,16 @@ auto PluginRuntime::reloadMixedPlugin(std::shared_ptr<ApiPlugin::MixedPlugin> co
                 return Unexpected(
                         makePluginError(std::format("{} unit '{}': {}", name, spec.id, validEntry.error().message),
                                         CommonErrorCode::NotFound));
+            }
+            if (!Host::IsHeadless() && spec.rendererEntry) {
+                if (auto validRenderer = ValidateNativeEntry(*spec.rendererEntry, directory); !validRenderer) {
+                    return Unexpected(makePluginError(
+                            std::format("{} unit '{}': invalid rendererEntry path: {}",
+                                        name,
+                                        spec.id,
+                                        *spec.rendererEntry),
+                            CommonErrorCode::NotFound));
+                }
             }
         } else if (spec.type == "js") {
             if (!Platform::NodeEnvironment::isRunnable() || !mJs->isReady()) {

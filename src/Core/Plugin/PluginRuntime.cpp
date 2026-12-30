@@ -1,4 +1,5 @@
 #include <CloverNT/Core/Plugin/PluginRuntimeInternal.hpp>
+#include <CloverNT/Core/Renderer/RendererNativeLibs.hpp>
 
 namespace CloverNT::Core::Plugin {
 
@@ -15,6 +16,88 @@ PluginRuntime::PluginRuntime()
       })) {}
 
 PluginRuntime::~PluginRuntime() = default;
+
+void PluginRuntime::syncRendererNativeLibsLocked() const {
+    if (Host::IsHeadless()) {
+        return;
+    }
+
+    std::vector<std::filesystem::path> libs;
+    auto                               appendValidated = [&](std::string const& rel, std::filesystem::path const& dir) {
+        std::error_code ec;
+        const auto      absDir = std::filesystem::absolute(dir, ec).lexically_normal();
+        if (ec) {
+            return;
+        }
+        if (auto validated = ValidateNativeEntry(rel, absDir); validated) {
+            auto canonical = std::filesystem::weakly_canonical(*validated, ec);
+            libs.push_back(!ec && !canonical.empty() ? std::move(canonical) : std::move(*validated));
+        }
+    };
+
+    if (!mConfiguredPluginsLoaded) {
+        auto [selected, _] = Resolver::ResolveLoadSet(mManifests);
+        if (const auto order = Resolver::SortLoadOrder(mManifests, selected); order) {
+            for (const auto& name: *order) {
+                if (name == kCorePluginName) {
+                    continue;
+                }
+                const auto it = mManifests.find(name);
+                if (it == mManifests.end() || Resolver::IsPluginDirectoryDisabled(it->second.directory)) {
+                    continue;
+                }
+                if (const auto& [manifest, directory, subPlugins] = it->second;
+                    manifest.type == "native" && manifest.rendererEntry) {
+                    appendValidated(*manifest.rendererEntry, directory);
+                } else if (manifest.type == "mixed") {
+                    for (const auto& spec: ActivePlatformUnits(subPlugins)) {
+                        if (spec.type == "native" && spec.rendererEntry) {
+                            appendValidated(*spec.rendererEntry, directory);
+                        }
+                    }
+                }
+            }
+        }
+        Renderer::PublishRendererNativeLibs(libs);
+        return;
+    }
+
+    for (const auto& name: mLoadOrder) {
+        const auto it = mLoadedPlugins.find(name);
+        if (it == mLoadedPlugins.end() || !it->second) {
+            continue;
+        }
+        if (const auto st = it->second->state();
+            st != ApiPlugin::PluginState::Loaded && st != ApiPlugin::PluginState::Loading) {
+            continue;
+        }
+        if (const auto* native = dynamic_cast<ApiPlugin::NativePlugin const*>(it->second.get())) {
+            if (native->rendererEntryPath()) {
+                libs.push_back(*native->rendererEntryPath());
+            }
+        } else if (const auto* mixed = dynamic_cast<ApiPlugin::MixedPlugin const*>(it->second.get())) {
+            for (const auto& unit: mixed->subPlugins()) {
+                if (!unit) {
+                    continue;
+                }
+                if (const auto ust = unit->state();
+                    ust != ApiPlugin::PluginState::Loaded && ust != ApiPlugin::PluginState::Loading) {
+                    continue;
+                }
+                if (const auto* nativeUnit = dynamic_cast<ApiPlugin::NativePlugin const*>(unit.get());
+                    nativeUnit != nullptr && nativeUnit->rendererEntryPath()) {
+                    libs.push_back(*nativeUnit->rendererEntryPath());
+                }
+            }
+        }
+    }
+    Renderer::PublishRendererNativeLibs(libs);
+}
+
+void PluginRuntime::syncRendererNativeLibs() const {
+    std::lock_guard lock(mMutex);
+    syncRendererNativeLibsLocked();
+}
 
 void PluginRuntime::notifyPluginUnloaded(const std::string_view logicalPluginName) {
     if (logicalPluginName.empty()) {
@@ -366,6 +449,7 @@ auto PluginRuntime::initializeState() -> Expected<void> {
     }
 
     mInitialized = true;
+    syncRendererNativeLibsLocked();
     return {};
 }
 
@@ -491,6 +575,14 @@ auto PluginRuntime::loadConfiguredPlugins() -> Expected<void> {
                     if (auto validEntry = ValidateNativeEntry(spec.entry, pluginDirectory); !validEntry) {
                         prepError = std::format("unit '{}': {}", spec.id, validEntry.error().message);
                         break;
+                    }
+                    if (!Host::IsHeadless() && spec.rendererEntry) {
+                        if (auto validRenderer = ValidateNativeEntry(*spec.rendererEntry, pluginDirectory);
+                            !validRenderer) {
+                            prepError = std::format(
+                                    "unit '{}': invalid rendererEntry path: {}", spec.id, *spec.rendererEntry);
+                            break;
+                        }
                     }
                 } else if (spec.type == "js") {
                     auto built = MakeJsPlugin(MakeUnitManifest(manifest, spec), pluginDirectory);
@@ -712,6 +804,7 @@ auto PluginRuntime::loadConfiguredPlugins() -> Expected<void> {
         std::lock_guard lock(mMutex);
         mConfiguredPluginsLoaded = true;
         mHasFailedUnload         = false;
+        syncRendererNativeLibsLocked();
     }
     return {};
 }
@@ -753,6 +846,7 @@ auto PluginRuntime::clearState() -> Expected<void> {
     CloverNT::Storage::PluginStorage::closeAll();
     CloverNT::Storage::PluginStorage::clearManifestDefaultBackends();
     CloverNT::Storage::RawPluginConfig::clearAll();
+    Renderer::ClearRendererNativeLibs();
     return unloadResult;
 }
 

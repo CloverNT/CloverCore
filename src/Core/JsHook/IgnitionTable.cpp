@@ -1312,11 +1312,20 @@ auto IgnitionTable::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context>
         registerOp(p->bytes[2], SemanticOpcode::StaGlobal, {OperandKind::Idx, OperandKind::Idx});
     }
 
-    regFirstOp(P_ArgsUnmapped, SemanticOpcode::CreateUnmappedArguments, {}, 2);
-    regFirstOp(P_ArgsMapped, SemanticOpcode::CreateMappedArguments, {}, 2);
-    regFirstOp(P_Rest, SemanticOpcode::CreateRestParameter, {}, 2);
+    auto regZeroOpPrefix = [&](const ProbeIdx idx, const SemanticOpcode sem) {
+        if (const auto& p = probes[idx];
+            p && p->bytes.size() >= 2 && p->bytes.size() <= 6 && p->bytes.back() == opReturn) {
+            registerOp(p->bytes[0], sem, {});
+        }
+    };
+    regZeroOpPrefix(P_ArgsUnmapped, SemanticOpcode::CreateUnmappedArguments);
+    regZeroOpPrefix(P_ArgsMapped, SemanticOpcode::CreateMappedArguments);
+    regZeroOpPrefix(P_Rest, SemanticOpcode::CreateRestParameter);
     regFirstOp(P_EmptyObj, SemanticOpcode::CreateEmptyObjectLiteral, {}, 2);
-    regFirstOp(P_EmptyArr, SemanticOpcode::CreateEmptyArrayLiteral, {}, 2);
+    regFirstOp(P_EmptyArr, SemanticOpcode::CreateEmptyArrayLiteral, {OperandKind::Idx}, 3);
+    if (!tbl.opcodeByte(SemanticOpcode::CreateEmptyArrayLiteral)) {
+        regFirstOp(P_EmptyArr, SemanticOpcode::CreateEmptyArrayLiteral, {}, 2);
+    }
     regFirstOp(
             P_ObjLit, SemanticOpcode::CreateObjectLiteral, {OperandKind::Idx, OperandKind::Idx, OperandKind::Flag8}, 5);
     regFirstOp(

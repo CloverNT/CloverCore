@@ -106,6 +106,7 @@ public:
 
     void clearPluginResources(std::string_view owner);
     void clearPluginResources(v8::Local<v8::Context> context, std::string_view owner) const;
+    void clearContextResources(v8::Local<v8::Context> context) const;
 
     [[nodiscard]] auto abi() const noexcept -> const JsHook::V8AbiLayout*;
     [[nodiscard]] auto ignitionTable() const noexcept -> const JsHook::IgnitionTable*;

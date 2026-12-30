@@ -765,6 +765,198 @@ auto V8AbiLayout::readDispatchEntrypoint(const std::uint32_t handle) const noexc
             .load(std::memory_order_acquire);
 }
 
+auto V8AbiLayout::readDispatchCodeFromEntry(const std::uintptr_t entryAddr) const noexcept -> Addr {
+    if (!jsDispatchTableValid || entryAddr == 0) {
+        return 0;
+    }
+    if (jsDispatchCodeOffset >= 0) {
+        if (pointerCompression) {
+            const auto raw = std::atomic_ref(*reinterpret_cast<std::uint32_t*>(entryAddr + jsDispatchCodeOffset))
+                                     .load(std::memory_order_acquire);
+            if ((raw & 3u) != 1u || raw < 0x1000u) {
+                return 0;
+            }
+            const auto base = sandboxEnabled && trustedCageBase != 0 ? trustedCageBase : mainCageBase;
+            return base + static_cast<Addr>(raw);
+        }
+        const auto raw = std::atomic_ref(*reinterpret_cast<Addr*>(entryAddr + jsDispatchCodeOffset))
+                                 .load(std::memory_order_acquire);
+        return IsPlausibleHeapObject(raw) ? raw : 0;
+    }
+    if (jsDispatchParamWordOffset >= 0 && jsDispatchParamCountOffset == jsDispatchParamWordOffset &&
+        jsDispatchParamBitMask == 0x1FFFFULL) {
+        const auto word = std::atomic_ref(*reinterpret_cast<std::uint64_t*>(entryAddr + jsDispatchParamWordOffset))
+                                  .load(std::memory_order_acquire);
+        const std::uint64_t codeBits = word & ~jsDispatchParamBitMask;
+        if (codeBits == 0) {
+            return 0;
+        }
+        const Addr unpacked = (codeBits >> 16) | v8::internal::kHeapObjectTag;
+        return IsPlausibleHeapObject(unpacked) ? unpacked : 0;
+    }
+    return 0;
+}
+
+auto V8AbiLayout::readDispatchCode(const std::uint32_t handle) const noexcept -> Addr {
+    if (!jsDispatchTableValid || jsDispatchTableBase == 0 || handle == 0) {
+        return 0;
+    }
+    const auto idx       = handle >> jsDispatchHandleShift;
+    const auto entryAddr = jsDispatchTableBase + static_cast<std::uintptr_t>(idx) * jsDispatchEntrySize;
+    return readDispatchCodeFromEntry(entryAddr);
+}
+
+bool V8AbiLayout::isJsBaselineOrOptimizedCode(const Addr codeObj) const noexcept {
+    if (!IsPlausibleHeapObject(codeObj) || codeBytecodeFieldOffset < 0 || instanceTypeCode == 0) {
+        return false;
+    }
+    if (readInstanceTypeFast(codeObj) != instanceTypeCode) {
+        return false;
+    }
+    if (extractBytecodeFromCodeOrData(codeObj) != 0) {
+        return true;
+    }
+    if (instanceTypeDeoptData == 0) {
+        return false;
+    }
+    const Addr cand = codeBytecodeFieldIsIndirect
+                              ? resolveTrustedPointerHandle(readRaw<std::uint32_t>(codeObj, codeBytecodeFieldOffset))
+                              : (sandboxEnabled ? readTaggedTrusted(codeObj, codeBytecodeFieldOffset)
+                                                : readTaggedMain(codeObj, codeBytecodeFieldOffset));
+    if (!IsPlausibleHeapObject(cand) || readInstanceTypeFast(cand) != instanceTypeDeoptData) {
+        return false;
+    }
+    std::int32_t len = 0;
+    if (deoptDataLengthIsSmi) {
+        const Addr raw = readTaggedMain(cand, deoptDataLengthOffset);
+        if (!isSmi(raw)) {
+            return false;
+        }
+        len = smiToInt(raw);
+    } else {
+        len = readRaw<std::int32_t>(cand, deoptDataLengthOffset);
+    }
+    return len >= 4 && len <= 1048576;
+}
+
+bool V8AbiLayout::canInspectDeoptBytecodes() const noexcept {
+    return instanceTypeDeoptData != 0 && (deoptProtectedLiteralsIndex >= 0 || deoptDirectBytecodeIndex >= 0);
+}
+
+bool V8AbiLayout::canInspectOptimizationId() const noexcept {
+    return instanceTypeDeoptData != 0 && deoptOptimizationIdIndex >= 0 && isolateNextOptimizationIdOffset >= 0;
+}
+
+auto V8AbiLayout::readIsolateNextOptimizationId(v8::Isolate* isolate) const noexcept -> std::int32_t {
+    if (isolate == nullptr || isolateNextOptimizationIdOffset < 0) {
+        return -1;
+    }
+    const auto addr =
+            reinterpret_cast<std::uintptr_t>(isolate) + static_cast<std::size_t>(isolateNextOptimizationIdOffset);
+    return std::atomic_ref(*reinterpret_cast<std::int32_t*>(addr)).load(std::memory_order_acquire);
+}
+
+auto V8AbiLayout::readCodeOptimizationId(const Addr codeObj) const noexcept -> std::int32_t {
+    if (instanceTypeDeoptData == 0 || deoptOptimizationIdIndex < 0 || !IsPlausibleHeapObject(codeObj) ||
+        codeBytecodeFieldOffset < 0 || instanceTypeCode == 0) {
+        return -1;
+    }
+    if (readInstanceTypeFast(codeObj) != instanceTypeCode) {
+        return -1;
+    }
+    if (extractBytecodeFromCodeOrData(codeObj) != 0) {
+        return -1; // Sparkplug baseline Code has BytecodeArray, not DeoptimizationData
+    }
+    const Addr dataObj = codeBytecodeFieldIsIndirect
+                                 ? resolveTrustedPointerHandle(readRaw<std::uint32_t>(codeObj, codeBytecodeFieldOffset))
+                                 : (sandboxEnabled ? readTaggedTrusted(codeObj, codeBytecodeFieldOffset)
+                                                   : readTaggedMain(codeObj, codeBytecodeFieldOffset));
+    if (!IsPlausibleHeapObject(dataObj) || readInstanceTypeFast(dataObj) != instanceTypeDeoptData) {
+        return -1;
+    }
+    std::int32_t len = 0;
+    if (deoptDataLengthIsSmi) {
+        const Addr raw = readTaggedMain(dataObj, deoptDataLengthOffset);
+        if (!isSmi(raw)) {
+            return -1;
+        }
+        len = smiToInt(raw);
+    } else {
+        len = readRaw<std::int32_t>(dataObj, deoptDataLengthOffset);
+    }
+    if (deoptOptimizationIdIndex >= len) {
+        return -1;
+    }
+    const std::int32_t off    = deoptDataLengthOffset + static_cast<std::int32_t>(taggedSize) +
+                                deoptOptimizationIdIndex * static_cast<std::int32_t>(taggedSize);
+    const Addr         rawOpt = readTaggedMain(dataObj, off);
+    return isSmi(rawOpt) ? smiToInt(rawOpt) : -1;
+}
+
+bool V8AbiLayout::codeReferencesAnyBytecode(const Addr codeObj, const std::span<const Addr> bytecodes) const noexcept {
+    if (bytecodes.empty() || !IsPlausibleHeapObject(codeObj) || codeBytecodeFieldOffset < 0 || instanceTypeCode == 0) {
+        return false;
+    }
+    if (readInstanceTypeFast(codeObj) != instanceTypeCode) {
+        return false;
+    }
+    if (const Addr directBc = extractBytecodeFromCodeOrData(codeObj); directBc != 0) {
+        return std::ranges::find(bytecodes, directBc) != bytecodes.end();
+    }
+    if (!canInspectDeoptBytecodes()) {
+        return false;
+    }
+    const Addr dataObj = codeBytecodeFieldIsIndirect
+                                 ? resolveTrustedPointerHandle(readRaw<std::uint32_t>(codeObj, codeBytecodeFieldOffset))
+                                 : (sandboxEnabled ? readTaggedTrusted(codeObj, codeBytecodeFieldOffset)
+                                                   : readTaggedMain(codeObj, codeBytecodeFieldOffset));
+    if (!IsPlausibleHeapObject(dataObj) || readInstanceTypeFast(dataObj) != instanceTypeDeoptData) {
+        return false;
+    }
+    auto readProtectedArrayLen = [&](const Addr arr) noexcept -> std::int32_t {
+        if (deoptDataLengthIsSmi) {
+            const Addr raw = readTaggedMain(arr, deoptDataLengthOffset);
+            return isSmi(raw) ? smiToInt(raw) : 0;
+        }
+        return readRaw<std::int32_t>(arr, deoptDataLengthOffset);
+    };
+    const std::int32_t len      = readProtectedArrayLen(dataObj);
+    const std::int32_t elemBase = deoptDataLengthOffset + static_cast<std::int32_t>(taggedSize);
+    const auto         step     = static_cast<std::int32_t>(taggedSize);
+    auto               readElem = [&](const Addr arr, const std::int32_t idx) noexcept -> Addr {
+        const std::int32_t off = elemBase + idx * step;
+        return sandboxEnabled ? readTaggedTrusted(arr, off) : readTaggedMain(arr, off);
+    };
+    if (deoptDirectBytecodeIndex >= 0 && deoptDirectBytecodeIndex < len) {
+        const Addr bc = readElem(dataObj, deoptDirectBytecodeIndex);
+        if (std::ranges::find(bytecodes, bc) != bytecodes.end()) {
+            return true;
+        }
+    }
+    if (deoptProtectedLiteralsIndex >= 0 && deoptProtectedLiteralsIndex < len) {
+        if (const Addr lits = readElem(dataObj, deoptProtectedLiteralsIndex);
+            IsPlausibleHeapObject(lits) && readInstanceTypeFast(lits) == instanceTypeDeoptData) {
+            const std::int32_t litLen = readProtectedArrayLen(lits);
+            const std::int32_t limit  = std::min<std::int32_t>(litLen, 256);
+            for (std::int32_t j = 0; j < limit; ++j) {
+                if (const Addr elem = readElem(lits, j); std::ranges::find(bytecodes, elem) != bytecodes.end()) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+bool V8AbiLayout::canFastScanDispatchTable() const noexcept {
+    return jsDispatchTableValid && jsDispatchTableBase != 0 && jsDispatchEntrypointOffset >= 0 &&
+           interpreterTrampolineEntrypoint != 0 && codeBytecodeFieldOffset >= 0 && instanceTypeCode != 0 &&
+           instanceTypeDeoptData != 0 &&
+           (jsDispatchCodeOffset >= 0 ||
+            (jsDispatchParamWordOffset >= 0 && jsDispatchParamCountOffset == jsDispatchParamWordOffset &&
+             jsDispatchParamBitMask == 0x1FFFFULL));
+}
+
 bool V8AbiLayout::isJsFunctionJitCompiled(const Addr fn) const noexcept {
     if (!IsPlausibleHeapObject(fn) || interpreterTrampolineEntrypoint == 0) {
         return false;
@@ -1227,13 +1419,11 @@ auto V8AbiLayout::tryReadNumber(v8::Isolate* isolate, const Addr obj) const -> s
     return val.As<v8::Number>()->Value();
 }
 
-bool V8AbiLayout::resetDispatchHandleToInterpreter(const std::uint32_t handle) const noexcept {
-    if (!jsDispatchTableValid || jsDispatchTableBase == 0 || jsDispatchHandleShift >= 32 ||
-        jsDispatchEntrypointOffset < 0 || interpreterTrampolineEntrypoint == 0 || handle == 0) {
+bool V8AbiLayout::resetDispatchEntryToInterpreter(const std::uintptr_t entryAddr) const noexcept {
+    if (!jsDispatchTableValid || entryAddr == 0 || jsDispatchEntrypointOffset < 0 ||
+        interpreterTrampolineEntrypoint == 0) {
         return false;
     }
-    const std::uint32_t index     = handle >> jsDispatchHandleShift;
-    const auto          entryAddr = jsDispatchTableBase + static_cast<std::uintptr_t>(index) * jsDispatchEntrySize;
     std::atomic_ref(*reinterpret_cast<std::uintptr_t*>(entryAddr + jsDispatchEntrypointOffset))
             .store(interpreterTrampolineEntrypoint, std::memory_order_release);
     if (jsDispatchCodeOffset >= 0 && interpreterTrampolineCode != 0) {
@@ -1245,7 +1435,6 @@ bool V8AbiLayout::resetDispatchHandleToInterpreter(const std::uint32_t handle) c
                     .store(interpreterTrampolineCode, std::memory_order_release);
         }
     } else if (jsDispatchParamWordOffset >= 0 && jsDispatchParamBitMask != 0) {
-
         auto*                 wordPtr = reinterpret_cast<std::uint64_t*>(entryAddr + jsDispatchParamWordOffset);
         const std::atomic_ref atom(*wordPtr);
         std::uint64_t         cur = atom.load(std::memory_order_acquire);
@@ -1258,6 +1447,16 @@ bool V8AbiLayout::resetDispatchHandleToInterpreter(const std::uint32_t handle) c
         }
     }
     return true;
+}
+
+bool V8AbiLayout::resetDispatchHandleToInterpreter(const std::uint32_t handle) const noexcept {
+    if (!jsDispatchTableValid || jsDispatchTableBase == 0 || jsDispatchHandleShift >= 32 ||
+        jsDispatchEntrypointOffset < 0 || interpreterTrampolineEntrypoint == 0 || handle == 0) {
+        return false;
+    }
+    const std::uint32_t index     = handle >> jsDispatchHandleShift;
+    const auto          entryAddr = jsDispatchTableBase + static_cast<std::uintptr_t>(index) * jsDispatchEntrySize;
+    return resetDispatchEntryToInterpreter(entryAddr);
 }
 
 bool V8AbiLayout::resetFunctionDispatchToInterpreter(const Addr fn) const noexcept {
@@ -1288,7 +1487,7 @@ auto V8AbiLayout::summary() const -> std::string {
             "objectBoilerplate[type={},offset={},bias={},pairs={}], "
             "codePointerTable[active={},bytecodeOffset={},indirect={},selfHandleOffset={}], "
             "jsDispatchTable[valid={},shift={},entrypointOffset={},codeOffset={},paramOffset={},"
-            "paramWordOffset={}])",
+            "paramWordOffset={},deoptData={}/{}/lit={}/dir={}/optId={}/{},fastScan={}])",
             valid,
             pointerCompression,
             sandboxEnabled,
@@ -1336,7 +1535,14 @@ auto V8AbiLayout::summary() const -> std::string {
             jsDispatchEntrypointOffset,
             jsDispatchCodeOffset,
             jsDispatchParamCountOffset,
-            jsDispatchParamWordOffset);
+            jsDispatchParamWordOffset,
+            instanceTypeDeoptData,
+            deoptDataLengthIsSmi,
+            deoptProtectedLiteralsIndex,
+            deoptDirectBytecodeIndex,
+            deoptOptimizationIdIndex,
+            isolateNextOptimizationIdOffset,
+            canFastScanDispatchTable());
 }
 
 auto V8AbiProbe::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context> context) -> Expected<V8AbiLayout> {
@@ -1452,6 +1658,9 @@ auto V8AbiProbe::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context> co
   const fUninvokedNested = (function() { return function uninvokedNestedFn(a) { return function innerLazy(b) { return a + b; }; }; })();
   const fBudget1 = (function() { return function budgetFn1(x) { let a = x + 1; let b = a + 2; return a + b; }; })();
   const fBudget2 = (function() { return function budgetFn2(x) { let a = x + 1; let b = a + 2; return a + b; }; })();
+  const fJit = function jitCalibFn(n) { let s = 0; for (let i = 0; i < n; ++i) s = (s + i) | 0; return s; };
+  const fJit2 = function jitCalibFn2(n) { let s = 0; for (let i = 0; i < n; ++i) s = (s + i) | 0; return s; };
+  const fJit3 = function jitCalibFn3(n) { let s = 0; for (let i = 0; i < n; ++i) s = (s + i) | 0; return s; };
 
   f1(1, 2, 3);
   f2(1, 2, 3);
@@ -1482,8 +1691,11 @@ auto V8AbiProbe::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context> co
   fBudget2(2);
   for (let wi = 0; wi < 64; ++wi) { fWarm(wi, 1); fWarmCls(wi); }
   for (let si = 0; si < 600; ++si) { fSparkplug(si & 1); }
+  for (let ji = 0; ji < 400; ++ji) { fJit(100); }
+  fJit2(1);
+  fJit3(1);
 
-  return { f1, f2, f0, fTrue, fSmi, fStrings, f5, f11, fStrict, fArrow, fAsync, fGen, fAsyncGen, fAsyncArrow, fMethod, fAsyncMethod, fGenMethod, fAsyncGenMethod, fGetter, fSetter, fObjLit, fLocals, fNewTarget, fCold, fWarm, fWarmCls, fSparkplug, fClsA, fClsB, fUninvoked, fUninvokedNested, fBudget1, fBudget2 };
+  return { f1, f2, f0, fTrue, fSmi, fStrings, f5, f11, fStrict, fArrow, fAsync, fGen, fAsyncGen, fAsyncArrow, fMethod, fAsyncMethod, fGenMethod, fAsyncGenMethod, fGetter, fSetter, fObjLit, fLocals, fNewTarget, fCold, fWarm, fWarmCls, fSparkplug, fClsA, fClsB, fUninvoked, fUninvokedNested, fBudget1, fBudget2, fJit, fJit2, fJit3 };
 })()
 )JS";
 
@@ -2689,6 +2901,291 @@ auto V8AbiProbe::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context> co
         }
     }
 
+    if (abi.jsDispatchTableValid && abi.codeBytecodeFieldOffset >= 0 && abi.instanceTypeCode != 0) {
+        if (const auto fJitVal = GetObjProp(isolate, context, bag, "fJit");
+            !fJitVal.IsEmpty() && fJitVal->IsFunction()) {
+            const auto fnJit              = fJitVal.As<v8::Function>();
+            auto       probeOptimizedCode = [&]() -> bool {
+                const Addr fnAddr = V8AbiLayout::unwrapLocal(fnJit);
+                const auto handle = abi.readJsFunctionDispatchHandle(fnAddr);
+                if (const auto ep = abi.readDispatchEntrypoint(handle);
+                    ep == 0 || ep == abi.interpreterTrampolineEntrypoint ||
+                    (abi.compileLazyEntrypoint != 0 && ep == abi.compileLazyEntrypoint)) {
+                    return false;
+                }
+                const Addr codeObj = abi.readDispatchCode(handle);
+                if (!IsPlausibleHeapObject(codeObj) || mem.readInstanceType(abi, codeObj) != abi.instanceTypeCode) {
+                    return false;
+                }
+                if (abi.extractBytecodeFromCodeOrData(codeObj) != 0) {
+                    return false; // Still Sparkplug baseline, not Maglev/TurboFan yet
+                }
+                Addr dataObj = 0;
+                if (abi.codeBytecodeFieldIsIndirect) {
+                    std::uint32_t h = 0;
+                    if (!mem.readObj(codeObj, abi.codeBytecodeFieldOffset, h) || h == 0) {
+                        return false;
+                    }
+                    dataObj = mem.resolveTrustedHandle(abi, h);
+                } else if (abi.sandboxEnabled) {
+                    if (!mem.readTaggedTrusted(abi, codeObj, abi.codeBytecodeFieldOffset, dataObj)) {
+                        return false;
+                    }
+                } else {
+                    if (!mem.readTaggedMain(abi, codeObj, abi.codeBytecodeFieldOffset, dataObj)) {
+                        return false;
+                    }
+                }
+                if (!IsPlausibleHeapObject(dataObj)) {
+                    return false;
+                }
+                const auto dt = mem.readInstanceType(abi, dataObj);
+                if (dt == V8AbiLayout::kInvalidInstanceType || dt == abi.instanceTypeBytecodeArray) {
+                    return false;
+                }
+
+                for (const std::int32_t lenOff: {tagged, 2 * tagged}) {
+                    std::int32_t len   = 0;
+                    bool         isSmi = false;
+                    if (Addr rawSmi = 0;
+                        mem.readTaggedMain(abi, dataObj, lenOff, rawSmi) && V8AbiLayout::isSmi(rawSmi)) {
+                        if (const std::int32_t l = V8AbiLayout::smiToInt(rawSmi); l >= 4 && l <= 65536) {
+                            len   = l;
+                            isSmi = true;
+                        }
+                    }
+                    if (len == 0) {
+                        if (std::int32_t rawI32 = 0;
+                            mem.readObj(dataObj, lenOff, rawI32) && rawI32 >= 4 && rawI32 <= 65536) {
+                            len   = rawI32;
+                            isSmi = false;
+                        }
+                    }
+                    if (len == 0) {
+                        continue;
+                    }
+                    abi.instanceTypeDeoptData = dt;
+                    abi.deoptDataLengthIsSmi  = isSmi;
+                    abi.deoptDataLengthOffset = lenOff;
+
+                    const Addr sfiJit = abi.readJsFunctionSfi(fnAddr);
+                    const Addr bcJit  = IsPlausibleHeapObject(sfiJit) ? abi.readSfiBytecodeArray(sfiJit) : 0;
+                    if (IsPlausibleHeapObject(bcJit)) {
+                        const std::int32_t elemBase = lenOff + tagged;
+                        const std::int32_t scanLim  = std::min<std::int32_t>(len, 16);
+                        auto               readSlot = [&](const Addr arr, const std::int32_t idx, Addr& out) -> bool {
+                            const std::int32_t off = elemBase + idx * tagged;
+                            return abi.sandboxEnabled ? mem.readTaggedTrusted(abi, arr, off, out)
+                                                      : mem.readTaggedMain(abi, arr, off, out);
+                        };
+                        for (std::int32_t i = 0; i < scanLim; ++i) {
+                            Addr elem = 0;
+                            if (!readSlot(dataObj, i, elem) || !IsPlausibleHeapObject(elem)) {
+                                continue;
+                            }
+                            if (elem == bcJit && abi.deoptDirectBytecodeIndex < 0) {
+                                abi.deoptDirectBytecodeIndex = i;
+                            } else if (abi.deoptProtectedLiteralsIndex < 0 && mem.readInstanceType(abi, elem) == dt) {
+                                std::int32_t subLen = 0;
+                                if (isSmi) {
+                                    if (Addr sRaw = 0;
+                                        mem.readTaggedMain(abi, elem, lenOff, sRaw) && V8AbiLayout::isSmi(sRaw)) {
+                                        subLen = V8AbiLayout::smiToInt(sRaw);
+                                    }
+                                } else {
+                                    (void) mem.readObj(elem, lenOff, subLen);
+                                }
+                                const std::int32_t subLim = std::min<std::int32_t>(subLen, 64);
+                                for (std::int32_t j = 0; j < subLim; ++j) {
+                                    if (Addr subElem = 0; readSlot(elem, j, subElem) && subElem == bcJit) {
+                                        abi.deoptProtectedLiteralsIndex = i;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    return true;
+                }
+                return false;
+            };
+
+            if (!probeOptimizedCode()) {
+                const auto           deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(25);
+                v8::Local<v8::Value> arg      = v8::Integer::New(isolate, 300);
+                for (int attempt = 0; attempt < 60 && !probeOptimizedCode(); ++attempt) {
+                    for (int k = 0; k < 64; ++k) {
+                        (void) fnJit->Call(context, v8::Undefined(isolate), 1, &arg);
+                    }
+                    if (probeOptimizedCode() || std::chrono::steady_clock::now() >= deadline) {
+                        break;
+                    }
+                    std::this_thread::yield();
+                }
+            }
+
+            if (abi.instanceTypeDeoptData != 0) {
+                const auto fJit2Val = GetObjProp(isolate, context, bag, "fJit2");
+                const auto fJit3Val = GetObjProp(isolate, context, bag, "fJit3");
+                if (!fJit2Val.IsEmpty() && fJit2Val->IsFunction() && !fJit3Val.IsEmpty() && fJit3Val->IsFunction()) {
+                    auto readDeoptDataFor = [&](const v8::Local<v8::Function> fn) -> Addr {
+                        const Addr fnAddr = V8AbiLayout::unwrapLocal(fn);
+                        const auto handle = abi.readJsFunctionDispatchHandle(fnAddr);
+                        const auto ep     = abi.readDispatchEntrypoint(handle);
+                        if (ep == 0 || ep == abi.interpreterTrampolineEntrypoint ||
+                            (abi.compileLazyEntrypoint != 0 && ep == abi.compileLazyEntrypoint)) {
+                            return 0;
+                        }
+                        const Addr codeObj = abi.readDispatchCode(handle);
+                        if (!IsPlausibleHeapObject(codeObj) ||
+                            mem.readInstanceType(abi, codeObj) != abi.instanceTypeCode ||
+                            abi.extractBytecodeFromCodeOrData(codeObj) != 0) {
+                            return 0;
+                        }
+                        Addr dataObj = 0;
+                        if (abi.codeBytecodeFieldIsIndirect) {
+                            std::uint32_t h = 0;
+                            if (!mem.readObj(codeObj, abi.codeBytecodeFieldOffset, h) || h == 0) {
+                                return 0;
+                            }
+                            dataObj = mem.resolveTrustedHandle(abi, h);
+                        } else if (abi.sandboxEnabled) {
+                            if (!mem.readTaggedTrusted(abi, codeObj, abi.codeBytecodeFieldOffset, dataObj)) {
+                                return 0;
+                            }
+                        } else {
+                            if (!mem.readTaggedMain(abi, codeObj, abi.codeBytecodeFieldOffset, dataObj)) {
+                                return 0;
+                            }
+                        }
+                        if (!IsPlausibleHeapObject(dataObj) ||
+                            mem.readInstanceType(abi, dataObj) != abi.instanceTypeDeoptData) {
+                            return 0;
+                        }
+                        return dataObj;
+                    };
+                    auto warmDeoptData = [&](const v8::Local<v8::Function> fn) -> Addr {
+                        if (const Addr d = readDeoptDataFor(fn); d != 0) {
+                            return d;
+                        }
+                        const auto           dl  = std::chrono::steady_clock::now() + std::chrono::milliseconds(30);
+                        v8::Local<v8::Value> arg = v8::Integer::New(isolate, 200);
+                        for (int attempt = 0; attempt < 80; ++attempt) {
+                            for (int k = 0; k < 64; ++k) {
+                                (void) fn->Call(context, v8::Undefined(isolate), 1, &arg);
+                            }
+                            if (const Addr d = readDeoptDataFor(fn); d != 0) {
+                                return d;
+                            }
+                            if (std::chrono::steady_clock::now() >= dl) {
+                                break;
+                            }
+                            std::this_thread::yield();
+                        }
+                        return readDeoptDataFor(fn);
+                    };
+                    auto readDeoptSmis = [&](const Addr dataObj, std::array<std::int32_t, 16>& outSmis) -> int {
+                        outSmis.fill(-1);
+                        std::int32_t len = 0;
+                        if (abi.deoptDataLengthIsSmi) {
+                            if (Addr raw = 0; mem.readTaggedMain(abi, dataObj, abi.deoptDataLengthOffset, raw) &&
+                                              V8AbiLayout::isSmi(raw)) {
+                                len = V8AbiLayout::smiToInt(raw);
+                            }
+                        } else {
+                            (void) mem.readObj(dataObj, abi.deoptDataLengthOffset, len);
+                        }
+                        const int          lim      = std::min<int>(len, 16);
+                        const std::int32_t elemBase = abi.deoptDataLengthOffset + tagged;
+                        for (int i = 0; i < lim; ++i) {
+                            if (Addr raw = 0; mem.readTaggedMain(abi, dataObj, elemBase + i * tagged, raw) &&
+                                              V8AbiLayout::isSmi(raw)) {
+                                outSmis[static_cast<std::size_t>(i)] = V8AbiLayout::smiToInt(raw);
+                            }
+                        }
+                        return lim;
+                    };
+                    constexpr std::size_t kIsoScanBytes        = 131072;
+                    constexpr std::size_t kIsoScanWords        = kIsoScanBytes / sizeof(std::int32_t);
+                    const auto            isoBase              = reinterpret_cast<std::uintptr_t>(isolate);
+                    auto                  snapshotIsolateWords = [&]() -> std::vector<std::int32_t> {
+                        std::vector snap(kIsoScanWords, -1);
+                        for (std::size_t off = 0; off < kIsoScanBytes; off += 4096) {
+                            if (!mem.isReadable(isoBase + off, 4096)) {
+                                break;
+                            }
+                            std::memcpy(snap.data() + off / sizeof(std::int32_t),
+                                        reinterpret_cast<const void*>(isoBase + off),
+                                        4096);
+                        }
+                        return snap;
+                    };
+
+                    if (const Addr d1 = readDeoptDataFor(fnJit); d1 != 0) {
+                        std::array<std::int32_t, 16> s1{};
+                        const int                    n1    = readDeoptSmis(d1, s1);
+                        const auto                   snap1 = snapshotIsolateWords();
+                        if (const Addr d2 = warmDeoptData(fJit2Val.As<v8::Function>()); d2 != 0) {
+                            std::array<std::int32_t, 16> s2{};
+                            const int                    n2    = readDeoptSmis(d2, s2);
+                            const auto                   snap2 = snapshotIsolateWords();
+                            if (const Addr d3 = warmDeoptData(fJit3Val.As<v8::Function>()); d3 != 0) {
+                                std::array<std::int32_t, 16> s3{};
+                                const int                    n3        = readDeoptSmis(d3, s3);
+                                const auto                   snap3     = snapshotIsolateWords();
+                                const int                    lim       = std::min({n1, n2, n3, 16});
+                                std::int32_t                 bestIdx   = -1;
+                                std::int32_t                 bestDelta = 1000000;
+                                for (int i = 0; i < lim; ++i) {
+                                    const auto v1 = s1[static_cast<std::size_t>(i)];
+                                    const auto v2 = s2[static_cast<std::size_t>(i)];
+                                    const auto v3 = s3[static_cast<std::size_t>(i)];
+                                    if (v1 >= 0 && v2 > v1 && v3 > v2 && (v2 - v1) <= 16 && (v3 - v2) <= 16) {
+                                        if (const std::int32_t dSum = (v2 - v1) + (v3 - v2); dSum < bestDelta) {
+                                            bestDelta = dSum;
+                                            bestIdx   = i;
+                                        }
+                                    }
+                                }
+                                if (bestIdx >= 0) {
+                                    abi.deoptOptimizationIdIndex  = bestIdx;
+                                    const auto                id1 = s1[static_cast<std::size_t>(bestIdx)];
+                                    const auto                id2 = s2[static_cast<std::size_t>(bestIdx)];
+                                    const auto                id3 = s3[static_cast<std::size_t>(bestIdx)];
+                                    std::vector<std::int32_t> isoCands;
+                                    std::vector<std::int32_t> exactCands;
+                                    for (std::size_t w = 0; w < kIsoScanWords; ++w) {
+                                        const auto x1 = snap1[w];
+                                        const auto x2 = snap2[w];
+                                        const auto x3 = snap3[w];
+                                        if (x1 > id1 && x1 <= id2 && x2 > id2 && x2 <= id3 && x3 > id3 &&
+                                            x3 <= id3 + 16) {
+                                            const auto byteOff = static_cast<std::int32_t>(w * sizeof(std::int32_t));
+                                            isoCands.push_back(byteOff);
+                                            if (x1 == id2 && x2 == id3) {
+                                                exactCands.push_back(byteOff);
+                                            }
+                                        }
+                                    }
+                                    if (isoCands.size() == 1) {
+                                        abi.isolateNextOptimizationIdOffset = isoCands[0];
+                                    } else if (exactCands.size() == 1) {
+                                        abi.isolateNextOptimizationIdOffset = exactCands[0];
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (abi.instanceTypeDeoptData != 0 && IsPlausibleHeapObject(abi.interpreterTrampolineCode) &&
+                abi.isJsBaselineOrOptimizedCode(abi.interpreterTrampolineCode)) {
+                abi.instanceTypeDeoptData = 0;
+            }
+        }
+    }
+
     abi.valid = abi.jsFunctionSharedOffset >= 0 && abi.jsFunctionContextOffset >= 0 &&
                 abi.sfiTrustedFunctionDataOffset >= 0 && abi.bytecodeLengthOffset >= 0 &&
                 abi.bytecodeBytesOffset >= 0 && abi.bytecodeConstantPoolOffset >= 0;
@@ -2709,8 +3206,7 @@ bool HasAvx2Support() noexcept {
             return false;
         }
         __cpuid(info, 1);
-        constexpr int kOsXsaveAndAvx = (1 << 27) | (1 << 28);
-        if ((info[2] & kOsXsaveAndAvx) != kOsXsaveAndAvx) {
+        if (constexpr int kOsXsaveAndAvx = (1 << 27) | (1 << 28); (info[2] & kOsXsaveAndAvx) != kOsXsaveAndAvx) {
             return false;
         }
         if ((_xgetbv(0) & 0x6ULL) != 0x6ULL) {

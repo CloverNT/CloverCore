@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -294,6 +295,7 @@ public:
 
     [[nodiscard]] auto  directory() const noexcept -> std::filesystem::path const&;
     [[nodiscard]] auto  entryPath() const noexcept -> std::filesystem::path const&;
+    [[nodiscard]] auto  rendererEntryPath() const noexcept -> std::optional<std::filesystem::path> const&;
     [[nodiscard]] void* nativeHandle() const noexcept;
 
     [[nodiscard]] auto ownerKey() const -> std::string;
@@ -337,14 +339,15 @@ public:
     }
 
 private:
-    std::filesystem::path   mDirectory;
-    std::filesystem::path   mEntryPath;
-    Utils::DynamicLibrary   mLibrary;
-    Callback                mLoadCallback{};
-    UnloadFn                mUnloadFn{};
-    bool                    mRegistrationOpen{false};
-    std::filesystem::path   mImageDirectory;
-    std::shared_ptr<Logger> mLogger;
+    std::filesystem::path                mDirectory;
+    std::filesystem::path                mEntryPath;
+    std::optional<std::filesystem::path> mRendererEntryPath;
+    Utils::DynamicLibrary                mLibrary;
+    Callback                             mLoadCallback{};
+    UnloadFn                             mUnloadFn{};
+    bool                                 mRegistrationOpen{false};
+    std::filesystem::path                mImageDirectory;
+    std::shared_ptr<Logger>              mLogger;
 
     friend void Detail::SetUnloadHandler(NativePlugin& plugin, UnloadFn fn) noexcept;
     friend class PluginManager;

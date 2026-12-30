@@ -1242,10 +1242,18 @@ auto CreateJsHookV8Object(v8::Isolate*                 isolate,
     });
 
     bindMethod("clearOwner", [](const v8::FunctionCallbackInfo<v8::Value>& info) {
-        auto*       iso = info.GetIsolate();
-        const auto* bc  = static_cast<BindingContext*>(info.Data().As<v8::External>()->Value());
-        if (bc != nullptr && bc->isAlive() && info.Length() >= 1 && info[0]->IsString()) {
+        auto* iso = info.GetIsolate();
+        if (const auto* bc = static_cast<BindingContext*>(info.Data().As<v8::External>()->Value());
+            bc != nullptr && bc->isAlive() && info.Length() >= 1 && info[0]->IsString()) {
             bc->runtime->clearPluginResources(iso->GetCurrentContext(), ToStdString(iso, info[0]));
+        }
+    });
+
+    bindMethod("clearContext", [](const v8::FunctionCallbackInfo<v8::Value>& info) {
+        auto* iso = info.GetIsolate();
+        if (const auto* bc = static_cast<BindingContext*>(info.Data().As<v8::External>()->Value());
+            bc != nullptr && bc->isAlive()) {
+            bc->runtime->clearContextResources(iso->GetCurrentContext());
         }
     });
 

@@ -33,6 +33,7 @@ public:
 
     [[nodiscard]] bool isCompileLazyHooked() const noexcept;
     [[nodiscard]] bool isInstallBaselineHooked() const noexcept;
+    [[nodiscard]] bool isStackGuardHooked() const noexcept;
 
     [[nodiscard]] bool
     compileLazyFunction(v8::Isolate* isolate, v8::Local<v8::Context> context, v8::Local<v8::Function> fn) const;

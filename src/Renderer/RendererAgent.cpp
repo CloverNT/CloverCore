@@ -4,6 +4,7 @@
 #include <CloverNT/Core/Bridge/NativeBridgeV8Binding.hpp>
 #include <CloverNT/Core/JsHook/JsHookV8Binding.hpp>
 #include <CloverNT/Core/Renderer/RendererAgent.hpp>
+#include <CloverNT/Core/Renderer/RendererNativeLibs.hpp>
 #include <CloverNT/Core/Subsystems/JsHookRuntime.hpp>
 #include <CloverNT/Core/Utils/System.hpp>
 
@@ -15,11 +16,13 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #if defined(CloverNT_SYSTEM_WINDOWS)
     #ifndef WIN32_LEAN_AND_MEAN
@@ -37,6 +40,7 @@
     #include <unistd.h>
 #else
     #include <cerrno>
+    #include <dlfcn.h>
     #include <fcntl.h>
     #include <pthread.h>
     #include <unistd.h>
@@ -111,7 +115,8 @@ namespace {
     }
 #elif defined(CloverNT_SYSTEM_MACOS)
     [[nodiscard]] bool MatchesDarwinHostBaseName(const std::string_view baseName) noexcept {
-        return Utils::IequalsAscii(baseName, "QQNT") || Utils::IequalsAscii(baseName, "Electron Framework");
+        return ::CloverNT::Utils::IequalsAscii(baseName, "QQNT") ||
+               ::CloverNT::Utils::IequalsAscii(baseName, "Electron Framework");
     }
 
     [[nodiscard]] auto ResolveDarwinImagePath(const mach_header_64* const mh) noexcept -> const char* {
@@ -296,6 +301,7 @@ struct RendererAgent::Impl {
     std::atomic<bool>                  hostHooked{false};
     std::atomic<bool>                  moduleBound{false};
     std::atomic<bool>                  bridgeRetryAttempted{false};
+    std::atomic<bool>                  nativeRendererLibsLoaded{false};
     std::atomic<v8::Platform*>         v8Platform{nullptr};
     std::atomic<v8::Isolate*>          attachedIsolate{nullptr};
     std::shared_ptr<std::atomic<bool>> bridgeClientAlive{std::make_shared<std::atomic<bool>>(true)};
@@ -371,10 +377,57 @@ struct RendererAgent::Impl {
             self->attachedIsolate.store(nullptr, std::memory_order_relaxed);
             self->jsHookAttachAttempted.store(false, std::memory_order_relaxed);
             self->bridgeRetryAttempted.store(false, std::memory_order_relaxed);
+            self->nativeRendererLibsLoaded.store(false, std::memory_order_relaxed);
             self->seenContextsCursor = 0;
         }
     }
 #endif
+
+    void loadNativeRendererLibs() noexcept {
+#if defined(CloverNT_SYSTEM_LINUX)
+        if (isInZygoteParent()) {
+            return;
+        }
+#endif
+        if (nativeRendererLibsLoaded.exchange(true, std::memory_order_acq_rel)) {
+            return;
+        }
+        try {
+            const auto libs = ReadRendererNativeLibs();
+            for (const auto& libPath: libs) {
+                if (libPath.empty()) {
+                    continue;
+                }
+                using OptionalEntryFn = void (*)();
+#if defined(CloverNT_SYSTEM_WINDOWS)
+                const auto wide = libPath.wstring();
+                HMODULE    mod  = LoadLibraryExW(wide.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+                if (mod == nullptr) {
+                    mod = LoadLibraryW(wide.c_str());
+                }
+                if (mod != nullptr) {
+                    if (auto* fn = reinterpret_cast<OptionalEntryFn>(GetProcAddress(mod, "clovernt_renderer_load"));
+                        fn != nullptr) {
+                        try {
+                            fn();
+                        } catch (...) {}
+                    }
+                }
+#else
+                const auto rawPath = libPath.string();
+                void*      handle  = ::dlopen(rawPath.c_str(), RTLD_NOW | RTLD_LOCAL);
+                if (handle != nullptr) {
+                    if (auto* fn = reinterpret_cast<OptionalEntryFn>(::dlsym(handle, "clovernt_renderer_load"));
+                        fn != nullptr) {
+                        try {
+                            fn();
+                        } catch (...) {}
+                    }
+                }
+#endif
+            }
+        } catch (...) {}
+    }
 
     [[nodiscard]] bool hasAnyCompileHook() const noexcept {
         return compileScriptHook.has_value() || compileUnboundScriptHook.has_value() ||
@@ -437,8 +490,13 @@ struct RendererAgent::Impl {
     }
 
     static void DetourInitPlatform(Mortis::OriginalFunction<InitPlatformFnSig>& orig, v8::Platform* platform) {
-        if (auto* self = sSelf.load(std::memory_order_acquire); self != nullptr && platform != nullptr) {
-            self->v8Platform.store(platform, std::memory_order_release);
+        if (auto* self = sSelf.load(std::memory_order_acquire); self != nullptr) {
+            if (platform != nullptr) {
+                self->v8Platform.store(platform, std::memory_order_release);
+            }
+            if (!self->nativeRendererLibsLoaded.load(std::memory_order_acquire)) {
+                self->loadNativeRendererLibs();
+            }
         }
         orig(platform);
     }
@@ -452,6 +510,9 @@ struct RendererAgent::Impl {
             return;
         }
 #endif
+        if (!nativeRendererLibsLoaded.load(std::memory_order_acquire)) {
+            loadNativeRendererLibs();
+        }
         if (!moduleBound.load(std::memory_order_acquire)) {
             bindShim();
             if (!moduleBound.load(std::memory_order_acquire)) {
@@ -696,7 +757,10 @@ struct RendererAgent::Impl {
         });
     }
 
-    void onHostRuntimeLoaded() {
+    void onHostRuntimeLoaded(const bool inDllMain = false) {
+        if (!inDllMain && !nativeRendererLibsLoaded.load(std::memory_order_acquire)) {
+            loadNativeRendererLibs();
+        }
         if (hostHooked.load(std::memory_order_acquire)) {
             return;
         }
@@ -755,7 +819,7 @@ struct RendererAgent::Impl {
     void armHooksDirectly() {
 #if defined(CloverNT_SYSTEM_WINDOWS)
         if (GetModuleHandleW(L"QQNT.dll") != nullptr) {
-            onHostRuntimeLoaded();
+            onHostRuntimeLoaded(/*inDllMain=*/true);
             return;
         }
         if (void* llExW = ResolveWinProc(L"kernelbase.dll", L"kernel32.dll", "LoadLibraryExW"); llExW != nullptr) {
@@ -766,11 +830,11 @@ struct RendererAgent::Impl {
             }
         }
         if (GetModuleHandleW(L"QQNT.dll") != nullptr) {
-            onHostRuntimeLoaded();
+            onHostRuntimeLoaded(/*inDllMain=*/true);
         }
 #elif defined(CloverNT_SYSTEM_MACOS)
         if (IsDarwinHostRuntimeLoaded()) {
-            onHostRuntimeLoaded();
+            onHostRuntimeLoaded(/*inDllMain=*/false);
             if (hostHooked.load(std::memory_order_acquire)) {
                 return;
             }
@@ -778,7 +842,7 @@ struct RendererAgent::Impl {
         static std::once_flag sDyldRegistered;
         std::call_once(sDyldRegistered, [] { ::_dyld_register_func_for_add_image(&OnDyldImageAdded); });
 #else
-        onHostRuntimeLoaded();
+        onHostRuntimeLoaded(/*inDllMain=*/false);
 #endif
     }
 };

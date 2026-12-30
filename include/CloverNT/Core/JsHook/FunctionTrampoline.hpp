@@ -9,6 +9,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -74,6 +75,7 @@ public:
                                   const IgnitionTable*   table      = nullptr,
                                   bool                   promoteNow = false) -> Expected<void>;
     void               shutdown() const noexcept;
+    void               markDispatchTenured() const noexcept;
     void               setPatchedBaseResolver(PatchedBaseResolver resolver) const;
 
     [[nodiscard]] bool isInitialized() const noexcept;
@@ -89,8 +91,11 @@ public:
     [[nodiscard]] auto enableDetour(v8::Local<v8::Context> context, std::uint64_t detourId) const -> Expected<void>;
     [[nodiscard]] auto disableDetour(v8::Local<v8::Context> context, std::uint64_t detourId) const -> Expected<void>;
     [[nodiscard]] auto removeDetour(v8::Local<v8::Context> context, std::uint64_t detourId) -> Expected<void>;
+    [[nodiscard]] auto removeDetoursBatch(v8::Local<v8::Context> context, std::span<const std::uint64_t> detourIds)
+            -> Expected<void>;
 
     void removeAllForOwner(v8::Local<v8::Context> context, std::string_view owner);
+    void removeAllForContext(v8::Local<v8::Context> context);
 
     void setPatchedBaseBytecode(v8::internal::Address targetSfi,
                                 v8::Local<v8::Value>  bytecodeStrongRef,

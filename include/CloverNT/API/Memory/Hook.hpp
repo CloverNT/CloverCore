@@ -42,6 +42,7 @@ public:
     [[nodiscard]] auto enable() const -> Expected<void>;
     [[nodiscard]] auto disable() const -> Expected<void>;
     [[nodiscard]] auto remove() -> Expected<void>;
+    [[nodiscard]] auto pin() -> Expected<void>;
 
 private:
     ResourceId mId{};
@@ -542,6 +543,63 @@ namespace Detail {
         return state;
     }
 
+    template <FunctionSignature Sig>
+    class DirectHookState;
+
+    template <typename R, typename... Args>
+    class DirectHookState<R(Args...)> final : public Memory::Detail::ResourcePayload {
+    public:
+        using Signature = R(Args...);
+        using FnPtr     = R (*)(Args...);
+
+        explicit DirectHookState(FnPtr rawDetour, void** externalOriginalSlot = nullptr) noexcept
+            : mRawDetour(rawDetour),
+              mOriginalSlot(externalOriginalSlot != nullptr ? externalOriginalSlot : &mOwnedOriginal) {
+            mRelay = Memory::Detail::AllocateCoreRelay(reinterpret_cast<void*>(rawDetour));
+            mEntry = mRelay ? reinterpret_cast<FnPtr>(mRelay.entryAddress) : rawDetour;
+        }
+
+        ~DirectHookState() override {
+            if (mRelay) {
+                Memory::Detail::ReleaseCoreRelay(mRelay);
+                mRelay = {};
+            }
+        }
+
+        DirectHookState(DirectHookState const&)            = delete;
+        DirectHookState& operator=(DirectHookState const&) = delete;
+
+        [[nodiscard]] auto rawFunction() const noexcept -> FnPtr {
+            return mEntry;
+        }
+
+        [[nodiscard]] auto originalSlot() const noexcept -> void** {
+            return mOriginalSlot;
+        }
+
+        [[nodiscard]] auto original() const noexcept -> FnPtr {
+            return reinterpret_cast<FnPtr>(std::atomic_ref(*mOriginalSlot).load(std::memory_order_acquire));
+        }
+
+        void quiesce() noexcept override {
+            if (mRelay) {
+                void* const orig = std::atomic_ref(*mOriginalSlot).load(std::memory_order_acquire);
+                if (orig != nullptr) {
+                    Memory::Detail::RedirectCoreRelay(mRelay, orig);
+                }
+                std::atomic zeroInFlight{0};
+                Memory::Detail::QuiesceHookTrampoline(mRelay.entryAddress, mRelay.entrySpan, zeroInFlight, 0);
+            }
+        }
+
+    private:
+        FnPtr                                                             mRawDetour{};
+        alignas(std::atomic_ref<void*>::required_alignment) mutable void* mOwnedOriginal{};
+        void**                                                            mOriginalSlot{};
+        Memory::Detail::CoreRelayHandle                                   mRelay{};
+        FnPtr                                                             mEntry{};
+    };
+
 } // namespace Detail
 
 template <Detail::FunctionSignature Sig>
@@ -592,6 +650,10 @@ public:
         return mHandle.remove();
     }
 
+    [[nodiscard]] auto pin() -> Expected<void> {
+        return mHandle.pin();
+    }
+
 private:
     Handle                                mHandle;
     std::weak_ptr<Detail::HookState<Sig>> mState;
@@ -632,11 +694,122 @@ public:
         return mHandle.remove();
     }
 
+    [[nodiscard]] auto pin() -> Expected<void> {
+        return mHandle.pin();
+    }
+
 private:
     Handle mHandle;
 };
 
+template <Detail::FunctionSignature Sig>
+class DirectHandle {
+public:
+    using FnPtr = Detail::FunctionTraits<Sig>::Pointer;
+
+    DirectHandle() = default;
+    DirectHandle(Handle handle, std::weak_ptr<Detail::DirectHookState<Sig>> state) noexcept
+        : mHandle(std::move(handle)), mState(std::move(state)) {}
+
+    DirectHandle(DirectHandle const&)                        = delete;
+    DirectHandle& operator=(DirectHandle const&)             = delete;
+    DirectHandle(DirectHandle&&) noexcept                    = default;
+    auto operator=(DirectHandle&&) noexcept -> DirectHandle& = default;
+
+    [[nodiscard]] explicit operator bool() const noexcept {
+        return static_cast<bool>(mHandle);
+    }
+
+    [[nodiscard]] auto id() const noexcept -> ResourceId {
+        return mHandle.id();
+    }
+
+    [[nodiscard]] bool isEnabled() const {
+        return mHandle.isEnabled();
+    }
+
+    [[nodiscard]] auto original() const noexcept -> FnPtr {
+        if (auto state = mState.lock()) {
+            return state->original();
+        }
+        return nullptr;
+    }
+
+    [[nodiscard]] auto enable() const -> Expected<void> {
+        return mHandle.enable();
+    }
+
+    [[nodiscard]] auto disable() const -> Expected<void> {
+        return mHandle.disable();
+    }
+
+    [[nodiscard]] auto remove() -> Expected<void> {
+        return mHandle.remove();
+    }
+
+    [[nodiscard]] auto pin() -> Expected<void> {
+        return mHandle.pin();
+    }
+
+private:
+    Handle                                      mHandle;
+    std::weak_ptr<Detail::DirectHookState<Sig>> mState;
+};
+
 namespace Inline {
+
+    template <Detail::FunctionSignature Sig>
+    [[nodiscard]] auto CreateDirect(const Address                                               target,
+                                    typename Detail::FunctionTraits<Sig>::Pointer               detour,
+                                    std::atomic<typename Detail::FunctionTraits<Sig>::Pointer>& originalSlot,
+                                    const Options                                               options = {})
+            -> Expected<DirectHandle<Sig>> {
+        using FnPtr = Detail::FunctionTraits<Sig>::Pointer;
+        static_assert(sizeof(std::atomic<FnPtr>) == sizeof(void*) && alignof(std::atomic<FnPtr>) == alignof(void*) &&
+                              std::atomic<FnPtr>::is_always_lock_free,
+                      "std::atomic<FnPtr> must be lock-free and layout-compatible with void*");
+        if (target == 0 || detour == nullptr) {
+            return Unexpected(MakeMemoryError(ErrorCode::InvalidArgument, "Inline hook target or detour is null"));
+        }
+
+        auto state   = std::make_shared<Detail::DirectHookState<Sig>>(detour, reinterpret_cast<void**>(&originalSlot));
+        auto payload = std::static_pointer_cast<Memory::Detail::ResourcePayload>(state);
+        auto created = Memory::Detail::CreateInlineHook(target,
+                                                        reinterpret_cast<Address>(state->rawFunction()),
+                                                        options.priority,
+                                                        state->originalSlot(),
+                                                        options.owner,
+                                                        std::move(payload));
+        if (!created) {
+            return Unexpected(created.error());
+        }
+
+        return DirectHandle<Sig>(Handle(created.value()), state);
+    }
+
+    template <Detail::FunctionSignature Sig>
+    [[nodiscard]] auto CreateDirect(const Address                                 target,
+                                    typename Detail::FunctionTraits<Sig>::Pointer detour,
+                                    const Options                                 options = {})
+            -> Expected<DirectHandle<Sig>> {
+        if (target == 0 || detour == nullptr) {
+            return Unexpected(MakeMemoryError(ErrorCode::InvalidArgument, "Inline hook target or detour is null"));
+        }
+
+        auto state   = std::make_shared<Detail::DirectHookState<Sig>>(detour, nullptr);
+        auto payload = std::static_pointer_cast<Memory::Detail::ResourcePayload>(state);
+        auto created = Memory::Detail::CreateInlineHook(target,
+                                                        reinterpret_cast<Address>(state->rawFunction()),
+                                                        options.priority,
+                                                        state->originalSlot(),
+                                                        options.owner,
+                                                        std::move(payload));
+        if (!created) {
+            return Unexpected(created.error());
+        }
+
+        return DirectHandle<Sig>(Handle(created.value()), state);
+    }
 
     template <Detail::FunctionSignature Sig, typename Detour>
         requires Detail::DetourCallable<Detour, Sig>
@@ -700,6 +873,69 @@ namespace Inline {
 } // namespace Inline
 
 namespace Import {
+
+    template <Detail::FunctionSignature Sig>
+    [[nodiscard]] auto CreateDirect(const std::string_view                                      moduleName,
+                                    const std::string_view                                      importModule,
+                                    const std::string_view                                      functionName,
+                                    typename Detail::FunctionTraits<Sig>::Pointer               detour,
+                                    std::atomic<typename Detail::FunctionTraits<Sig>::Pointer>& originalSlot,
+                                    const Options                                               options = {})
+            -> Expected<DirectHandle<Sig>> {
+        using FnPtr = typename Detail::FunctionTraits<Sig>::Pointer;
+        static_assert(sizeof(std::atomic<FnPtr>) == sizeof(void*) && alignof(std::atomic<FnPtr>) == alignof(void*) &&
+                              std::atomic<FnPtr>::is_always_lock_free,
+                      "std::atomic<FnPtr> must be lock-free and layout-compatible with void*");
+        if (importModule.empty() || functionName.empty() || detour == nullptr) {
+            return Unexpected(
+                    MakeMemoryError(ErrorCode::InvalidArgument, "Import module, function, and detour are required"));
+        }
+
+        auto state   = std::make_shared<Detail::DirectHookState<Sig>>(detour, reinterpret_cast<void**>(&originalSlot));
+        auto payload = std::static_pointer_cast<Memory::Detail::ResourcePayload>(state);
+        auto created = Memory::Detail::CreateImportHook(moduleName,
+                                                        importModule,
+                                                        functionName,
+                                                        reinterpret_cast<Address>(state->rawFunction()),
+                                                        options.priority,
+                                                        state->originalSlot(),
+                                                        options.owner,
+                                                        std::move(payload));
+        if (!created) {
+            return Unexpected(created.error());
+        }
+
+        return DirectHandle<Sig>(Handle(created.value()), state);
+    }
+
+    template <Detail::FunctionSignature Sig>
+    [[nodiscard]] auto CreateDirect(const std::string_view                        moduleName,
+                                    const std::string_view                        importModule,
+                                    const std::string_view                        functionName,
+                                    typename Detail::FunctionTraits<Sig>::Pointer detour,
+                                    const Options                                 options = {})
+            -> Expected<DirectHandle<Sig>> {
+        if (importModule.empty() || functionName.empty() || detour == nullptr) {
+            return Unexpected(
+                    MakeMemoryError(ErrorCode::InvalidArgument, "Import module, function, and detour are required"));
+        }
+
+        auto state   = std::make_shared<Detail::DirectHookState<Sig>>(detour, nullptr);
+        auto payload = std::static_pointer_cast<Memory::Detail::ResourcePayload>(state);
+        auto created = Memory::Detail::CreateImportHook(moduleName,
+                                                        importModule,
+                                                        functionName,
+                                                        reinterpret_cast<Address>(state->rawFunction()),
+                                                        options.priority,
+                                                        state->originalSlot(),
+                                                        options.owner,
+                                                        std::move(payload));
+        if (!created) {
+            return Unexpected(created.error());
+        }
+
+        return DirectHandle<Sig>(Handle(created.value()), state);
+    }
 
     template <Detail::FunctionSignature Sig, typename Detour>
         requires Detail::DetourCallable<Detour, Sig>

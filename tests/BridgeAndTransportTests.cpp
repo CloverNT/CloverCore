@@ -7,6 +7,7 @@
 #include <CloverNT/API/Reflect/Reflect.hpp>
 #include <CloverNT/Core/Bridge/NativeBridgeIpc.hpp>
 #include <CloverNT/Core/Plugin/PluginOwner.hpp>
+#include <CloverNT/Core/Renderer/RendererNativeLibs.hpp>
 #include <CloverNT/Core/Subsystems/BridgeRuntime.hpp>
 #include <CloverNT/Core/Subsystems/EventRuntime.hpp>
 #include <CloverNT/Core/Subsystems/SubsystemManager.hpp>
@@ -998,6 +999,35 @@ void TestNativeBridgeIpcFastPath() {
     CHECK(Bridge::Bridge::clearPlugin("NativeFastPlugin").has_value());
 }
 
+void TestRendererNativeLibsSharedManifest() {
+    using namespace CloverNT::Core::Renderer;
+    const auto selfPid = Core::BridgeIpc::CurrentProcessId();
+
+    const std::vector initial{
+            std::filesystem::path("C:/Plugins/Alpha/AlphaRenderer.dll"),
+            std::filesystem::path("C:/Plugins/Beta/BetaRenderer.dll"),
+            std::filesystem::path("C:/Plugins/Alpha/AlphaRenderer.dll"), // duplicate should be deduped
+    };
+    PublishRendererNativeLibs(initial);
+
+    const auto read1 = ReadRendererNativeLibs(selfPid);
+    CHECK(read1.size() == 2);
+    CHECK(read1[0] == initial[0]);
+    CHECK(read1[1] == initial[1]);
+
+    const std::vector updated{
+            std::filesystem::path("C:/Plugins/Gamma/GammaRenderer.dll"),
+    };
+    PublishRendererNativeLibs(updated);
+    const auto read2 = ReadRendererNativeLibs(selfPid);
+    CHECK(read2.size() == 1);
+    CHECK(read2[0] == updated[0]);
+
+    ClearRendererNativeLibs();
+    const auto read3 = ReadRendererNativeLibs(selfPid);
+    CHECK(read3.empty());
+}
+
 } // namespace
 
 int main() {
@@ -1033,6 +1063,7 @@ int main() {
         TestJsThreadPolicySchemaSafetyAndRingWrapAround();
         TestStreamHubCloseAndOverwriteSubCleanup();
         TestNativeBridgeIpcFastPath();
+        TestRendererNativeLibsSharedManifest();
 
         guard.active = false;
         CHECK(mgr.destroy().has_value());

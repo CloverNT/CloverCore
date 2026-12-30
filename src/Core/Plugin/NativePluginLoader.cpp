@@ -16,9 +16,25 @@ auto PluginRuntime::loadNativeUnit(ApiPlugin::Manifest          manifest,
     }
     const auto entryPath = std::move(validatedEntry.value());
 
+    std::optional<std::filesystem::path> rendererEntryPath;
+    if (!Host::IsHeadless() && manifest.rendererEntry) {
+        auto validatedRenderer = ValidateNativeEntry(*manifest.rendererEntry, directory);
+        if (!validatedRenderer) {
+            return Unexpected(MakeError(ErrorCategory::Plugin,
+                                        CommonErrorCode::NotFound,
+                                        "invalid rendererEntry path: " + *manifest.rendererEntry));
+        }
+        std::error_code ec;
+        auto            absRenderer = std::filesystem::weakly_canonical(*validatedRenderer, ec);
+        rendererEntryPath = !ec && !absRenderer.empty() ? std::move(absRenderer) : std::move(*validatedRenderer);
+    }
+
     const std::string name     = manifest.name;
     const std::string ownerStr = std::string(ownerKey);
     auto              plugin   = std::make_shared<ApiPlugin::NativePlugin>(std::move(manifest), directory, entryPath);
+    if (rendererEntryPath) {
+        PluginAccess::rendererEntryPath(*plugin) = std::move(*rendererEntryPath);
+    }
     if (ownerStr != name) {
         SetOwnerKey(plugin.get(), ownerStr);
     }
@@ -145,6 +161,7 @@ void PluginRuntime::commitNativePlugin(std::shared_ptr<ApiPlugin::NativePlugin> 
     mLoadOrder.emplace_back(name);
     mManifests.insert_or_assign(
             name, ManifestEntry{.manifest = plugin->manifest(), .directory = plugin->directory(), .subPlugins = {}});
+    syncRendererNativeLibsLocked();
 }
 
 

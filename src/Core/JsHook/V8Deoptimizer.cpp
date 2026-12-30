@@ -8,8 +8,29 @@
 #endif
 
 #include <atomic>
+#include <chrono>
+#include <cstring>
+#include <thread>
 #include <unordered_set>
 #include <vector>
+
+#if defined(CloverNT_SYSTEM_WINDOWS)
+    #ifndef WIN32_LEAN_AND_MEAN
+        #define WIN32_LEAN_AND_MEAN
+    #endif
+    #ifndef NOMINMAX
+        #define NOMINMAX
+    #endif
+    #include <Windows.h>
+#elif defined(CloverNT_SYSTEM_MACOS)
+    #include <mach/mach.h>
+    #include <mach/mach_vm.h>
+#elif defined(CloverNT_SYSTEM_LINUX)
+    #include <fcntl.h>
+    #include <string>
+    #include <string_view>
+    #include <unistd.h>
+#endif
 
 namespace CloverNT::Core::JsHook {
 
@@ -30,7 +51,7 @@ namespace {
                                              const v8::Local<v8::Object> object,
                                              Addr&                       outFunction,
                                              Addr&                       outSfi) noexcept {
-        if (object.IsEmpty() || !object->IsFunction()) {
+        if (object.IsEmpty()) {
             return false;
         }
         const Addr functionAddr = V8AbiLayout::unwrapLocal(object);
@@ -53,7 +74,17 @@ namespace {
                                      const V8AbiLayout*                abi,
                                      const v8::LocalVector<v8::Value>& rootedTargetSfis,
                                      const bool                        resetJitCallers)
-            : mIsolate(isolate), mAbi(abi), mRootedTargetSfis(rootedTargetSfis), mResetJitCallers(resetJitCallers) {}
+            : mIsolate(isolate), mAbi(abi), mResetJitCallers(resetJitCallers) {
+            mTargetSfiSet.reserve(rootedTargetSfis.size() * 2 + 1);
+            for (const auto& rootedTarget: rootedTargetSfis) {
+                if (!rootedTarget.IsEmpty()) {
+                    const Addr sfi = V8AbiLayout::unwrapLocal(rootedTarget);
+                    if (V8AbiLayout::isHeapObject(sfi)) {
+                        mTargetSfiSet.insert(sfi);
+                    }
+                }
+            }
+        }
 
         bool Filter(const v8::Local<v8::Object> object) override {
             if (mIsolate == nullptr || mAbi == nullptr) {
@@ -64,11 +95,9 @@ namespace {
             if (!ExtractFunctionAndSfi(*mAbi, object, functionAddr, sfi)) {
                 return false;
             }
-            for (const auto& rootedTarget: mRootedTargetSfis) {
-                if (!rootedTarget.IsEmpty() && sfi == V8AbiLayout::unwrapLocal(rootedTarget)) {
-                    collectedTargetFunctions.emplace_back(mIsolate, object);
-                    return false;
-                }
+            if (mTargetSfiSet.contains(sfi)) {
+                collectedTargetFunctions.emplace_back(mIsolate, object);
+                return false;
             }
             if (mResetJitCallers && mAbi->isJsFunctionJitCompiled(functionAddr) &&
                 HasLiveFeedbackVector(*mAbi, functionAddr) && mAbi->readSfiBytecodeArray(sfi) != 0) {
@@ -81,10 +110,10 @@ namespace {
         std::vector<v8::Global<v8::Object>> collectedJitCallers;
 
     private:
-        v8::Isolate*                      mIsolate{nullptr};
-        const V8AbiLayout*                mAbi{nullptr};
-        const v8::LocalVector<v8::Value>& mRootedTargetSfis;
-        bool                              mResetJitCallers{false};
+        v8::Isolate*             mIsolate{nullptr};
+        const V8AbiLayout*       mAbi{nullptr};
+        std::unordered_set<Addr> mTargetSfiSet;
+        bool                     mResetJitCallers{false};
     };
 
     class ScriptDiscoveryPredicate final : public v8::QueryObjectPredicate {
@@ -157,6 +186,12 @@ void V8Deoptimizer::detach() noexcept {
     }
     mPinned.clear();
     mPinnedCount.store(0, std::memory_order_release);
+    mPinnedBloomLo.store(0, std::memory_order_release);
+    mPinnedBloomHi.store(0, std::memory_order_release);
+    mStaleBytecodes.clear();
+    mStaleBytecodeCount.store(0, std::memory_order_release);
+    mStaleOptIdCutoff.store(0, std::memory_order_release);
+    mStaleWatchUntilNs.store(0, std::memory_order_release);
     mDrainKey.Reset();
     mAttached = false;
     mIsolate  = nullptr;
@@ -200,6 +235,7 @@ void V8Deoptimizer::pinFunction(const Addr          sfi,
     entry.sfiStrong.Reset(mIsolate, wrapped);
     updateEntry(entry);
     mPinned.push_back(std::move(entry));
+    rebuildPinnedBloomLocked();
     mPinnedCount.store(mPinned.size(), std::memory_order_release);
 }
 
@@ -217,7 +253,38 @@ void V8Deoptimizer::unpinFunction(const Addr sfi) {
         }
         return false;
     });
+    rebuildPinnedBloomLocked();
     mPinnedCount.store(mPinned.size(), std::memory_order_release);
+}
+
+void V8Deoptimizer::computePinnedBloomBits(const Addr sfi, std::uint64_t& outLo, std::uint64_t& outHi) noexcept {
+    std::uint64_t h   = static_cast<std::uint64_t>(sfi >> 3) + 0x9e3779b97f4a7c15ULL;
+    h                 = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    h                 = (h ^ (h >> 27)) * 0x94d049bb133111ebULL;
+    h                 = h ^ (h >> 31);
+    const unsigned b0 = static_cast<unsigned>(h & 63u);
+    const unsigned b1 = static_cast<unsigned>((h >> 8) & 63u);
+    const unsigned b2 = static_cast<unsigned>((h >> 16) & 63u);
+    const unsigned b3 = static_cast<unsigned>((h >> 24) & 63u);
+    outLo             = (1ULL << b0) | (1ULL << b1);
+    outHi             = (1ULL << b2) | (1ULL << b3);
+}
+
+void V8Deoptimizer::rebuildPinnedBloomLocked() noexcept {
+    std::uint64_t lo = 0;
+    std::uint64_t hi = 0;
+    for (const auto& entry: mPinned) {
+        const Addr sfi = V8AbiLayout::readGlobalRaw(entry.sfiStrong);
+        if (V8AbiLayout::isHeapObject(sfi)) {
+            std::uint64_t eLo = 0;
+            std::uint64_t eHi = 0;
+            computePinnedBloomBits(sfi, eLo, eHi);
+            lo |= eLo;
+            hi |= eHi;
+        }
+    }
+    mPinnedBloomLo.store(lo, std::memory_order_release);
+    mPinnedBloomHi.store(hi, std::memory_order_release);
 }
 
 bool V8Deoptimizer::hasPinnedFunctions() const noexcept {
@@ -270,6 +337,13 @@ bool V8Deoptimizer::verifyOrRestorePinnedSfi(const Addr sfi) noexcept {
         !V8AbiLayout::isHeapObject(sfi)) {
         return false;
     }
+    std::uint64_t loMask = 0;
+    std::uint64_t hiMask = 0;
+    computePinnedBloomBits(sfi, loMask, hiMask);
+    if ((mPinnedBloomLo.load(std::memory_order_acquire) & loMask) != loMask ||
+        (mPinnedBloomHi.load(std::memory_order_acquire) & hiMask) != hiMask) {
+        return false;
+    }
     const std::unique_lock lock(mMutex, std::try_to_lock);
     if (!lock.owns_lock()) {
         return false;
@@ -312,11 +386,31 @@ void V8Deoptimizer::OnGcEpilogue(v8::Isolate*, const v8::GCType type, v8::GCCall
     }
     if (auto* self = static_cast<V8Deoptimizer*>(data); self != nullptr) {
         self->onGcCallback();
+        // Full Mark-Sweep-Compact GC aborts all in-flight concurrent compiler jobs and
+        // may move/collect old BytecodeArrays, so stale-bytecode watch entries are obsolete.
+        if (self->mStaleWatchUntilNs.load(std::memory_order_acquire) != 0 ||
+            self->mStaleBytecodeCount.load(std::memory_order_acquire) != 0) {
+            if (const std::unique_lock lock(self->mMutex, std::try_to_lock); lock.owns_lock()) {
+                self->mStaleBytecodes.clear();
+                self->mStaleBytecodeCount.store(0, std::memory_order_release);
+                self->mStaleWatchUntilNs.store(0, std::memory_order_release);
+            }
+        }
     }
 }
 
 void V8Deoptimizer::onGcCallback() noexcept {
-    (void) verifyOrRestoreAllPinned();
+    if (mPinnedCount.load(std::memory_order_acquire) == 0 || mAbi == nullptr || !mAbi->valid) {
+        return;
+    }
+    const std::unique_lock lock(mMutex, std::try_to_lock);
+    if (!lock.owns_lock()) {
+        return;
+    }
+    for (const auto& entry: mPinned) {
+        (void) restoreEntryIfStale(entry);
+    }
+    rebuildPinnedBloomLocked();
 }
 
 void V8Deoptimizer::resetSingleClosure(const Addr function, const bool clearFeedbackCell) const noexcept {
@@ -370,7 +464,254 @@ void V8Deoptimizer::drainPendingBaselineInstall(v8::Isolate* isolate, const v8::
     }
     if (!drainFn.IsEmpty()) {
         (void) drainFn->Call(context, v8::Undefined(isolate), 0, nullptr);
+        if (isolate->HasPendingBackgroundTasks()) {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(20);
+            while (isolate->HasPendingBackgroundTasks() && std::chrono::steady_clock::now() < deadline) {
+                std::this_thread::yield();
+                (void) drainFn->Call(context, v8::Undefined(isolate), 0, nullptr);
+            }
+            (void) drainFn->Call(context, v8::Undefined(isolate), 0, nullptr);
+        }
     }
+}
+
+bool V8Deoptimizer::hasStaleOptimizedWatch() const noexcept {
+    const auto untilNs = mStaleWatchUntilNs.load(std::memory_order_acquire);
+    if (untilNs == 0) {
+        return false;
+    }
+    if (mStaleBytecodeCount.load(std::memory_order_acquire) == 0 &&
+        mStaleOptIdCutoff.load(std::memory_order_acquire) <= 0) {
+        return false;
+    }
+    const auto nowNs =
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+                    .count();
+    return nowNs < untilNs;
+}
+
+void V8Deoptimizer::evictStaleOptimizedCode(const bool includeSparkplug) const noexcept {
+    if (mIsolate == nullptr || mAbi == nullptr || !mAbi->canFastScanDispatchTable() ||
+        (!mAbi->canInspectDeoptBytecodes() && !mAbi->canInspectOptimizationId()) || !hasStaleOptimizedWatch()) {
+        return;
+    }
+    const std::int32_t optCutoff  = mStaleOptIdCutoff.load(std::memory_order_acquire);
+    const bool         checkOptId = mAbi->canInspectOptimizationId() && optCutoff > 0;
+    std::vector<Addr>  staleSnapshot;
+    if ((!checkOptId || includeSparkplug) && mStaleBytecodeCount.load(std::memory_order_acquire) != 0) {
+        const std::unique_lock lock(mMutex, std::try_to_lock);
+        if (lock.owns_lock()) {
+            staleSnapshot = mStaleBytecodes;
+        }
+    }
+    const bool checkBc = !staleSnapshot.empty();
+    if (!checkOptId && !checkBc) {
+        return;
+    }
+
+    void*       codeStartPtr = nullptr;
+    std::size_t codeSize     = 0;
+    mIsolate->GetCodeRange(&codeStartPtr, &codeSize);
+    const auto codeStart = reinterpret_cast<std::uintptr_t>(codeStartPtr);
+    const auto codeEnd   = codeStart + codeSize;
+
+    const void* embStartPtr = nullptr;
+    std::size_t embSize     = 0;
+    mIsolate->GetEmbeddedCodeRange(&embStartPtr, &embSize);
+    const auto embStart = reinterpret_cast<std::uintptr_t>(embStartPtr);
+    const auto embEnd   = embStart + embSize;
+
+    const std::uintptr_t tableBase    = mAbi->jsDispatchTableBase;
+    const std::size_t    entrySize    = mAbi->jsDispatchEntrySize;
+    const std::int32_t   epOff        = mAbi->jsDispatchEntrypointOffset;
+    const std::uintptr_t interpEp     = mAbi->interpreterTrampolineEntrypoint;
+    const std::uintptr_t lazyEp       = mAbi->compileLazyEntrypoint;
+    const bool           checkTrusted = mAbi->sandboxEnabled && mAbi->trustedCageBase != 0;
+    const std::uint64_t  trustedHi    = mAbi->trustedCageBase & ~0xFFFFFFFFULL;
+
+    auto scanRegion = [&](const std::uintptr_t regStart, const std::uintptr_t regEnd) {
+        std::uintptr_t p = regStart;
+        if (p <= tableBase) {
+            p = tableBase + entrySize;
+        } else if (const std::size_t rem = (p - tableBase) % entrySize; rem != 0) {
+            p += (entrySize - rem);
+        }
+        for (; p + entrySize <= regEnd; p += entrySize) {
+            const auto ep =
+                    std::atomic_ref(*reinterpret_cast<std::uintptr_t*>(p + epOff)).load(std::memory_order_acquire);
+            if (ep == 0 || (ep & 1u) != 0 || ep == interpEp || (lazyEp != 0 && ep == lazyEp)) {
+                continue;
+            }
+            if (embSize != 0 && ep >= embStart && ep < embEnd) {
+                continue;
+            }
+            if (codeSize != 0 && (ep < codeStart || ep >= codeEnd)) {
+                continue;
+            }
+            const Addr codeObj = mAbi->readDispatchCodeFromEntry(p);
+            if (!V8AbiLayout::isHeapObject(codeObj)) {
+                continue;
+            }
+            if (checkTrusted && (codeObj & ~0xFFFFFFFFULL) != trustedHi) {
+                continue;
+            }
+            bool isStale = false;
+            if (checkOptId) {
+                if (const std::int32_t codeOptId = mAbi->readCodeOptimizationId(codeObj); codeOptId >= 0) {
+                    isStale = codeOptId < optCutoff;
+                } else if (includeSparkplug && checkBc) {
+                    if (const Addr directBc = mAbi->extractBytecodeFromCodeOrData(codeObj);
+                        directBc != 0 && std::ranges::find(staleSnapshot, directBc) != staleSnapshot.end()) {
+                        isStale = true;
+                    }
+                }
+            } else if (checkBc && mAbi->codeReferencesAnyBytecode(codeObj, staleSnapshot)) {
+                isStale = true;
+            }
+            if (isStale) {
+                (void) mAbi->resetDispatchEntryToInterpreter(p);
+            }
+        }
+    };
+
+    constexpr std::size_t kTailStop = 4ULL * 1024ULL * 1024ULL;
+#if defined(CloverNT_SYSTEM_WINDOWS)
+    MEMORY_BASIC_INFORMATION firstMbi{};
+    if (VirtualQuery(reinterpret_cast<LPCVOID>(tableBase), &firstMbi, sizeof(firstMbi)) != 0 &&
+        firstMbi.Type == MEM_PRIVATE && (firstMbi.State == MEM_COMMIT || firstMbi.State == MEM_RESERVE)) {
+        std::uintptr_t       cur    = tableBase;
+        const std::uintptr_t maxEnd = tableBase + (512ULL * 1024ULL * 1024ULL);
+        constexpr DWORD      kBad   = PAGE_NOACCESS | PAGE_GUARD;
+        constexpr DWORD      kRw    = PAGE_READWRITE | PAGE_EXECUTE_READWRITE;
+        constexpr DWORD      kRo    = PAGE_READONLY | PAGE_EXECUTE_READ;
+        while (cur < maxEnd) {
+            MEMORY_BASIC_INFORMATION mbi{};
+            if (VirtualQuery(reinterpret_cast<LPCVOID>(cur), &mbi, sizeof(mbi)) == 0 || mbi.RegionSize == 0 ||
+                mbi.State == MEM_FREE || mbi.Type != MEM_PRIVATE) {
+                break;
+            }
+            const auto regBase = reinterpret_cast<std::uintptr_t>(mbi.BaseAddress);
+            const auto regEnd  = std::min(maxEnd, regBase + mbi.RegionSize);
+            if (mbi.State == MEM_RESERVE) {
+                if (mbi.RegionSize >= kTailStop) {
+                    break;
+                }
+            } else if (mbi.State == MEM_COMMIT && (mbi.Protect & kBad) == 0) {
+                if (cur > tableBase && (mbi.Protect & kRo) != 0) {
+                    break;
+                }
+                if ((mbi.Protect & kRw) != 0 && regEnd > cur) {
+                    scanRegion(cur, regEnd);
+                }
+            }
+            const auto nextCur = regBase + mbi.RegionSize;
+            if (nextCur <= cur) {
+                break;
+            }
+            cur = nextCur;
+        }
+    }
+#elif defined(CloverNT_SYSTEM_MACOS)
+    {
+        std::uintptr_t       cur    = tableBase;
+        const std::uintptr_t maxEnd = tableBase + (512ULL * 1024ULL * 1024ULL);
+        while (cur < maxEnd) {
+            mach_vm_address_t              regionAddr = cur;
+            mach_vm_size_t                 regionSize = 0;
+            vm_region_basic_info_data_64_t info{};
+            mach_msg_type_number_t         infoCount  = VM_REGION_BASIC_INFO_COUNT_64;
+            mach_port_t                    objectName = MACH_PORT_NULL;
+            if (::mach_vm_region(::mach_task_self(),
+                                 &regionAddr,
+                                 &regionSize,
+                                 VM_REGION_BASIC_INFO_64,
+                                 reinterpret_cast<vm_region_info_t>(&info),
+                                 &infoCount,
+                                 &objectName) != KERN_SUCCESS ||
+                regionSize == 0 || regionAddr > cur || regionAddr >= maxEnd) {
+                break;
+            }
+            const auto regStart = std::max<std::uintptr_t>(cur, static_cast<std::uintptr_t>(regionAddr));
+            const auto regEnd = std::min<std::uintptr_t>(maxEnd, static_cast<std::uintptr_t>(regionAddr + regionSize));
+            const bool isRo   = (info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == VM_PROT_READ;
+            const bool isRw   = (info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE);
+            if ((info.protection == VM_PROT_NONE && regionSize >= kTailStop) || (cur > tableBase && isRo)) {
+                break;
+            }
+            if (isRw && regEnd > regStart) {
+                scanRegion(regStart, regEnd);
+            }
+            const auto nextCur = static_cast<std::uintptr_t>(regionAddr + regionSize);
+            if (nextCur <= cur) {
+                break;
+            }
+            cur = nextCur;
+        }
+    }
+#elif defined(CloverNT_SYSTEM_LINUX)
+    {
+        const int fd = ::open("/proc/self/maps", O_RDONLY);
+        if (fd >= 0) {
+            std::string buf;
+            char        chunk[4096];
+            for (;;) {
+                const ssize_t n = ::read(fd, chunk, sizeof(chunk));
+                if (n <= 0) {
+                    break;
+                }
+                buf.append(chunk, static_cast<std::size_t>(n));
+            }
+            ::close(fd);
+            const std::uintptr_t maxEnd   = tableBase + (512ULL * 1024ULL * 1024ULL);
+            std::uintptr_t       prevEnd  = tableBase;
+            auto                 parseHex = [](const std::string_view sv) noexcept -> std::uintptr_t {
+                std::uintptr_t v = 0;
+                for (const char c: sv) {
+                    std::uintptr_t d = 0;
+                    if (c >= '0' && c <= '9')
+                        d = static_cast<std::uintptr_t>(c - '0');
+                    else if (c >= 'a' && c <= 'f')
+                        d = static_cast<std::uintptr_t>(c - 'a' + 10);
+                    else if (c >= 'A' && c <= 'F')
+                        d = static_cast<std::uintptr_t>(c - 'A' + 10);
+                    else
+                        break;
+                    v = (v << 4) | d;
+                }
+                return v;
+            };
+            std::size_t pos = 0;
+            while (pos < buf.size()) {
+                const std::size_t nl   = buf.find('\n', pos);
+                const std::size_t endL = nl == std::string::npos ? buf.size() : nl;
+                const auto        line = std::string_view(buf).substr(pos, endL - pos);
+                pos                    = nl == std::string::npos ? buf.size() : nl + 1;
+                const auto dash        = line.find('-');
+                const auto space       = line.find(' ');
+                if (dash == std::string_view::npos || space == std::string_view::npos || space + 2 >= line.size()) {
+                    continue;
+                }
+                const auto s = parseHex(line.substr(0, dash));
+                const auto e = parseHex(line.substr(dash + 1, space - dash - 1));
+                if (e <= tableBase) {
+                    continue;
+                }
+                if (s >= maxEnd || s > prevEnd) {
+                    break;
+                }
+                const char r = line[space + 1];
+                const char w = line[space + 2];
+                if ((r == '-' && w == '-' && (e - s) >= kTailStop) || (s > tableBase && r == 'r' && w == '-')) {
+                    break;
+                }
+                if (r == 'r' && w == 'w') {
+                    scanRegion(std::max(s, tableBase), std::min(e, maxEnd));
+                }
+                prevEnd = e;
+            }
+        }
+    }
+#endif
 }
 
 auto V8Deoptimizer::deoptimizeForFunction(v8::Isolate*                 isolate,
@@ -394,6 +735,276 @@ auto V8Deoptimizer::deoptimizeForFunctions(v8::Isolate*                 isolate,
     if (isolate == nullptr || context.IsEmpty() || mAbi == nullptr || !mAbi->valid || targetSfis.empty()) {
         return stats;
     }
+
+    if (!clearTargetFeedbackCell && mAbi->canFastScanDispatchTable()) {
+        if (mAbi->canInspectDeoptBytecodes() || mAbi->canInspectOptimizationId()) {
+            if (resetJitCallers && mAbi->canInspectOptimizationId()) {
+                if (const std::int32_t curNextOptId = mAbi->readIsolateNextOptimizationId(isolate); curNextOptId > 0) {
+                    std::int32_t prev = mStaleOptIdCutoff.load(std::memory_order_acquire);
+                    while (curNextOptId > prev &&
+                           !mStaleOptIdCutoff.compare_exchange_weak(
+                                   prev, curNextOptId, std::memory_order_acq_rel, std::memory_order_acquire)) {}
+                }
+            }
+            {
+                std::lock_guard lock(mMutex);
+                for (const Addr sfi: targetSfis) {
+                    if (const Addr bc = mAbi->readSfiBytecodeArray(sfi);
+                        V8AbiLayout::isHeapObject(bc) &&
+                        std::ranges::find(mStaleBytecodes, bc) == mStaleBytecodes.end()) {
+                        if (mStaleBytecodes.size() >= 256) {
+                            mStaleBytecodes.erase(mStaleBytecodes.begin());
+                        }
+                        mStaleBytecodes.push_back(bc);
+                    }
+                }
+                mStaleBytecodeCount.store(mStaleBytecodes.size(), std::memory_order_release);
+            }
+            const auto untilNs =
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            (std::chrono::steady_clock::now() + std::chrono::milliseconds(2000)).time_since_epoch())
+                            .count();
+            mStaleWatchUntilNs.store(untilNs, std::memory_order_release);
+        }
+
+        void*       codeStartPtr = nullptr;
+        std::size_t codeSize     = 0;
+        isolate->GetCodeRange(&codeStartPtr, &codeSize);
+        const auto codeStart = reinterpret_cast<std::uintptr_t>(codeStartPtr);
+        const auto codeEnd   = codeStart + codeSize;
+
+        const void* embStartPtr = nullptr;
+        std::size_t embSize     = 0;
+        isolate->GetEmbeddedCodeRange(&embStartPtr, &embSize);
+        const auto embStart = reinterpret_cast<std::uintptr_t>(embStartPtr);
+        const auto embEnd   = embStart + embSize;
+
+        std::unordered_set<Addr> targetBytecodes;
+        if (!resetJitCallers) {
+            targetBytecodes.reserve(targetSfis.size() * 2 + 1);
+            for (const Addr sfi: targetSfis) {
+                if (const Addr bc = mAbi->readSfiBytecodeArray(sfi); V8AbiLayout::isHeapObject(bc)) {
+                    targetBytecodes.insert(bc);
+                }
+            }
+        }
+
+        const std::uintptr_t tableBase    = mAbi->jsDispatchTableBase;
+        const std::size_t    entrySize    = mAbi->jsDispatchEntrySize;
+        const std::int32_t   epOff        = mAbi->jsDispatchEntrypointOffset;
+        const std::uintptr_t interpEp     = mAbi->interpreterTrampolineEntrypoint;
+        const std::uintptr_t lazyEp       = mAbi->compileLazyEntrypoint;
+        const bool           checkTrusted = mAbi->sandboxEnabled && mAbi->trustedCageBase != 0;
+        const std::uint64_t  trustedHi    = mAbi->trustedCageBase & ~0xFFFFFFFFULL;
+
+        auto scanRegion = [&](const std::uintptr_t regStart, const std::uintptr_t regEnd) {
+            std::uintptr_t p = regStart;
+            if (p <= tableBase) {
+                p = tableBase + entrySize; // skip sentinel entry 0
+            } else if (const std::size_t rem = (p - tableBase) % entrySize; rem != 0) {
+                p += (entrySize - rem);
+            }
+            for (; p + entrySize <= regEnd; p += entrySize) {
+                const auto ep =
+                        std::atomic_ref(*reinterpret_cast<std::uintptr_t*>(p + epOff)).load(std::memory_order_acquire);
+                if (ep == 0 || (ep & 1u) != 0 || ep == interpEp || (lazyEp != 0 && ep == lazyEp)) {
+                    continue;
+                }
+                if (embSize != 0 && ep >= embStart && ep < embEnd) {
+                    continue;
+                }
+                if (codeSize != 0 && (ep < codeStart || ep >= codeEnd)) {
+                    continue;
+                }
+                const Addr codeObj = mAbi->readDispatchCodeFromEntry(p);
+                if (!V8AbiLayout::isHeapObject(codeObj)) {
+                    continue;
+                }
+                if (checkTrusted && (codeObj & ~0xFFFFFFFFULL) != trustedHi) {
+                    continue;
+                }
+                if (!mAbi->isJsBaselineOrOptimizedCode(codeObj)) {
+                    continue;
+                }
+                if (!resetJitCallers) {
+                    if (const Addr bc = mAbi->extractBytecodeFromCodeOrData(codeObj);
+                        bc != 0 && !targetBytecodes.contains(bc)) {
+                        continue;
+                    }
+                }
+                if (mAbi->resetDispatchEntryToInterpreter(p)) {
+                    ++stats.jitCallersReset;
+                }
+            }
+        };
+
+        bool                  scanned   = false;
+        constexpr std::size_t kTailStop = 4ULL * 1024ULL * 1024ULL;
+#if defined(CloverNT_SYSTEM_WINDOWS)
+        MEMORY_BASIC_INFORMATION firstMbi{};
+        if (VirtualQuery(reinterpret_cast<LPCVOID>(tableBase), &firstMbi, sizeof(firstMbi)) != 0 &&
+            firstMbi.Type == MEM_PRIVATE && (firstMbi.State == MEM_COMMIT || firstMbi.State == MEM_RESERVE)) {
+            std::uintptr_t       cur    = tableBase;
+            const std::uintptr_t maxEnd = tableBase + (512ULL * 1024ULL * 1024ULL);
+            constexpr DWORD      kBad   = PAGE_NOACCESS | PAGE_GUARD;
+            constexpr DWORD      kRw    = PAGE_READWRITE | PAGE_EXECUTE_READWRITE;
+            constexpr DWORD      kRo    = PAGE_READONLY | PAGE_EXECUTE_READ;
+
+            while (cur < maxEnd) {
+                MEMORY_BASIC_INFORMATION mbi{};
+                if (::VirtualQuery(reinterpret_cast<LPCVOID>(cur), &mbi, sizeof(mbi)) == 0 || mbi.RegionSize == 0 ||
+                    mbi.State == MEM_FREE || mbi.Type != MEM_PRIVATE) {
+                    break;
+                }
+                const auto regBase = reinterpret_cast<std::uintptr_t>(mbi.BaseAddress);
+                const auto regEnd  = std::min(maxEnd, regBase + mbi.RegionSize);
+                if (mbi.State == MEM_RESERVE) {
+                    if (mbi.RegionSize >= kTailStop) {
+                        break;
+                    }
+                } else if (mbi.State == MEM_COMMIT && (mbi.Protect & kBad) == 0) {
+                    if (cur > tableBase && (mbi.Protect & kRo) != 0) {
+                        break;
+                    }
+                    if ((mbi.Protect & kRw) != 0 && regEnd > cur) {
+                        scanRegion(cur, regEnd);
+                        scanned = true;
+                    } else if (cur == tableBase && (mbi.Protect & kRo) != 0) {
+                        scanned = true;
+                    }
+                }
+                const auto nextCur = regBase + mbi.RegionSize;
+                if (nextCur <= cur) {
+                    break;
+                }
+                cur = nextCur;
+            }
+        }
+#elif defined(CloverNT_SYSTEM_MACOS)
+        {
+            std::uintptr_t       cur    = tableBase;
+            const std::uintptr_t maxEnd = tableBase + (512ULL * 1024ULL * 1024ULL);
+            while (cur < maxEnd) {
+                mach_vm_address_t              regionAddr = cur;
+                mach_vm_size_t                 regionSize = 0;
+                vm_region_basic_info_data_64_t info{};
+                mach_msg_type_number_t         infoCount  = VM_REGION_BASIC_INFO_COUNT_64;
+                mach_port_t                    objectName = MACH_PORT_NULL;
+                if (::mach_vm_region(::mach_task_self(),
+                                     &regionAddr,
+                                     &regionSize,
+                                     VM_REGION_BASIC_INFO_64,
+                                     reinterpret_cast<vm_region_info_t>(&info),
+                                     &infoCount,
+                                     &objectName) != KERN_SUCCESS ||
+                    regionSize == 0) {
+                    break;
+                }
+                if (regionAddr > cur || regionAddr >= maxEnd) {
+                    break;
+                }
+                const auto regStart = std::max<std::uintptr_t>(cur, static_cast<std::uintptr_t>(regionAddr));
+                const auto regEnd =
+                        std::min<std::uintptr_t>(maxEnd, static_cast<std::uintptr_t>(regionAddr + regionSize));
+                const bool isRo = (info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == VM_PROT_READ;
+                const bool isRw = (info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE);
+                if (info.protection == VM_PROT_NONE && regionSize >= kTailStop) {
+                    break;
+                }
+                if (cur > tableBase && isRo) {
+                    break;
+                }
+                if (isRw && regEnd > regStart) {
+                    scanRegion(regStart, regEnd);
+                    scanned = true;
+                } else if (cur == tableBase && isRo) {
+                    scanned = true;
+                }
+                const auto nextCur = static_cast<std::uintptr_t>(regionAddr + regionSize);
+                if (nextCur <= cur) {
+                    break;
+                }
+                cur = nextCur;
+            }
+        }
+#elif defined(CloverNT_SYSTEM_LINUX)
+        {
+            const int fd = ::open("/proc/self/maps", O_RDONLY);
+            if (fd >= 0) {
+                std::string buf;
+                char        chunk[4096];
+                for (;;) {
+                    const ssize_t n = ::read(fd, chunk, sizeof(chunk));
+                    if (n <= 0) {
+                        break;
+                    }
+                    buf.append(chunk, static_cast<std::size_t>(n));
+                }
+                ::close(fd);
+                const std::uintptr_t maxEnd   = tableBase + (512ULL * 1024ULL * 1024ULL);
+                std::uintptr_t       prevEnd  = tableBase;
+                auto                 parseHex = [](const std::string_view sv) noexcept -> std::uintptr_t {
+                    std::uintptr_t v = 0;
+                    for (const char c: sv) {
+                        std::uintptr_t d = 0;
+                        if (c >= '0' && c <= '9')
+                            d = static_cast<std::uintptr_t>(c - '0');
+                        else if (c >= 'a' && c <= 'f')
+                            d = static_cast<std::uintptr_t>(c - 'a' + 10);
+                        else if (c >= 'A' && c <= 'F')
+                            d = static_cast<std::uintptr_t>(c - 'A' + 10);
+                        else
+                            break;
+                        v = (v << 4) | d;
+                    }
+                    return v;
+                };
+                std::size_t pos = 0;
+                while (pos < buf.size()) {
+                    const std::size_t nl   = buf.find('\n', pos);
+                    const std::size_t endL = nl == std::string::npos ? buf.size() : nl;
+                    const auto        line = std::string_view(buf).substr(pos, endL - pos);
+                    pos                    = nl == std::string::npos ? buf.size() : nl + 1;
+                    const auto dash        = line.find('-');
+                    const auto space       = line.find(' ');
+                    if (dash == std::string_view::npos || space == std::string_view::npos || space + 2 >= line.size()) {
+                        continue;
+                    }
+                    const auto s = parseHex(line.substr(0, dash));
+                    const auto e = parseHex(line.substr(dash + 1, space - dash - 1));
+                    if (e <= tableBase) {
+                        continue;
+                    }
+                    if (s >= maxEnd || s > prevEnd) {
+                        break;
+                    }
+                    const char r      = line[space + 1];
+                    const char w      = line[space + 2];
+                    const bool isRw   = (r == 'r' && w == 'w');
+                    const bool isRo   = (r == 'r' && w == '-');
+                    const bool isNone = (r == '-' && w == '-');
+                    if (isNone && (e - s) >= kTailStop) {
+                        break;
+                    }
+                    if (s > tableBase && isRo) {
+                        break;
+                    }
+                    if (isRw) {
+                        scanRegion(std::max(s, tableBase), std::min(e, maxEnd));
+                        scanned = true;
+                    } else if (s <= tableBase && isRo) {
+                        scanned = true;
+                    }
+                    prevEnd = e;
+                }
+            }
+        }
+#endif
+        if (scanned) {
+            return stats;
+        }
+    }
+
     auto* profiler = isolate->GetHeapProfiler();
     if (profiler == nullptr) {
         return stats;
@@ -418,6 +1029,9 @@ auto V8Deoptimizer::deoptimizeForFunctions(v8::Isolate*                 isolate,
     DeoptimizationQueryPredicate        predicate{isolate, mAbi, rootedTargets, resetJitCallers};
     std::vector<v8::Global<v8::Object>> unusedOutput;
     profiler->QueryObjects(context, &predicate, &unusedOutput);
+    if (clearTargetFeedbackCell) {
+        drainPendingBaselineInstall(isolate, context);
+    }
 
     for (auto& globalObj: predicate.collectedTargetFunctions) {
         const Addr functionAddr = V8AbiLayout::readGlobalRaw(globalObj);

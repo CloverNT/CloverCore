@@ -706,6 +706,7 @@ void TestFunctionTrampolineAndDeopt(v8::Isolate* isolate) {
             {},
             true);
     CHECK(hHot.has_value());
+    CHECK(trampolineManager.reusesOriginalFeedbackMetadata(sfiHot));
 
     {
         v8::Local<v8::Value> n   = v8::Integer::New(isolate, 4);
@@ -2773,9 +2774,179 @@ void TestMultiContextIsolation(v8::Isolate* isolate) {
             v8::String::Utf8Value svRest(isolate, rRestored);
             CHECK(std::string_view(*svRest) == "__CLOVER_HOT_SP_MARKER__:7");
         }
+
+        {
+            static constexpr const char kRealmGlobalJs[] = R"JS(
+                globalThis.__realmRead = (function realmRead(tag) {
+                    const readInner = () => __realmGlobalName + ":" + globalThis.__realmGlobalName + ":" + tag;
+                    return readInner() + "|" + __realmGlobalName;
+                });
+                globalThis.__realmZeroCall = (function realmZeroCall() {
+                    return __realmGlobalName;
+                });
+            )JS";
+            {
+                v8::Script::Compile(ctx1, v8::String::NewFromUtf8Literal(isolate, "globalThis.__realmGlobalName = 'CTX1';"))
+                        .ToLocalChecked()
+                        ->Run(ctx1)
+                        .ToLocalChecked();
+                v8::Script::Compile(ctx1, v8::String::NewFromUtf8Literal(isolate, kRealmGlobalJs))
+                        .ToLocalChecked()
+                        ->Run(ctx1)
+                        .ToLocalChecked();
+            }
+            {
+                const v8::Context::Scope s2(ctx2);
+                v8::Script::Compile(ctx2, v8::String::NewFromUtf8Literal(isolate, "globalThis.__realmGlobalName = 'CTX2';"))
+                        .ToLocalChecked()
+                        ->Run(ctx2)
+                        .ToLocalChecked();
+                v8::Script::Compile(ctx2, v8::String::NewFromUtf8Literal(isolate, kRealmGlobalJs))
+                        .ToLocalChecked()
+                        ->Run(ctx2)
+                        .ToLocalChecked();
+            }
+
+            TargetQuery qRealm{};
+            qRealm.label        = "multiCtx.realmRead";
+            qRealm.arity        = 1;
+            qRealm.hasStrings   = {"|"};
+            qRealm.callsMethods = {};
+            qRealm.policy       = MatchPolicy::All;
+
+            TargetQuery qRealmZero{};
+            qRealmZero.label  = "multiCtx.realmZeroCall";
+            qRealmZero.arity  = 0;
+            qRealmZero.policy = MatchPolicy::All;
+            qRealmZero.irPattern = {
+                    IrPatternStep{.kind = IrKind::GetGlobal, .strArg = "__realmGlobalName"},
+                    IrPatternStep::Wildcard(0, 4),
+                    IrPatternStep{.kind = IrKind::Return},
+            };
+
+            auto d1 = v8::Script::Compile(
+                              ctx1, v8::String::NewFromUtf8Literal(isolate, "(function(orig, t) { return 'D1:' + orig(t); })"))
+                              .ToLocalChecked()
+                              ->Run(ctx1)
+                              .ToLocalChecked()
+                              .As<v8::Function>();
+            auto dz1 = v8::Script::Compile(
+                               ctx1, v8::String::NewFromUtf8Literal(isolate, "(function(orig) { return 'Z1:' + orig(); })"))
+                               .ToLocalChecked()
+                               ->Run(ctx1)
+                               .ToLocalChecked()
+                               .As<v8::Function>();
+
+            std::vector<JsHookRuntime::BatchInlineHookRequest> req1;
+            req1.push_back({qRealm, DetourSpec{.owner = "ctx1.realm", .jsDetour = d1}, true});
+            req1.push_back({qRealmZero, DetourSpec{.owner = "ctx1.realm", .jsDetour = dz1}, true});
+            auto ids1 = runtime.createInlineHooksBatch(ctx1, req1);
+            CHECK(ids1.has_value());
+            CHECK(ids1->size() == 2);
+
+            for (int i = 0; i < 300; ++i) {
+                auto v = v8::Script::Compile(ctx1, v8::String::NewFromUtf8Literal(isolate, "globalThis.__realmRead('A')"))
+                                 .ToLocalChecked()
+                                 ->Run(ctx1)
+                                 .ToLocalChecked();
+                v8::String::Utf8Value sv(isolate, v);
+                CHECK(std::string_view(*sv) == "D1:CTX1:CTX1:A|CTX1");
+
+                auto vz = v8::Script::Compile(ctx1, v8::String::NewFromUtf8Literal(isolate, "globalThis.__realmZeroCall()"))
+                                  .ToLocalChecked()
+                                  ->Run(ctx1)
+                                  .ToLocalChecked();
+                v8::String::Utf8Value svz(isolate, vz);
+                CHECK(std::string_view(*svz) == "Z1:CTX1");
+            }
+
+            const auto stBeforeCtx2 = runtime.status();
+
+            {
+                const v8::Context::Scope s2(ctx2);
+                auto v2Pass = v8::Script::Compile(ctx2, v8::String::NewFromUtf8Literal(isolate, "globalThis.__realmRead('P')"))
+                                      .ToLocalChecked()
+                                      ->Run(ctx2)
+                                      .ToLocalChecked();
+                v8::String::Utf8Value sv2p(isolate, v2Pass);
+                CHECK(std::string_view(*sv2p) == "CTX2:CTX2:P|CTX2");
+
+                auto vz2Pass = v8::Script::Compile(ctx2, v8::String::NewFromUtf8Literal(isolate, "globalThis.__realmZeroCall()"))
+                                       .ToLocalChecked()
+                                       ->Run(ctx2)
+                                       .ToLocalChecked();
+                v8::String::Utf8Value svz2p(isolate, vz2Pass);
+                CHECK(std::string_view(*svz2p) == "CTX2");
+
+                // Now batch-hook the SAME already-hooked SFIs in ctx2!
+                auto d2 = v8::Script::Compile(
+                                  ctx2, v8::String::NewFromUtf8Literal(isolate, "(function(orig, t) { return 'D2:' + orig(t); })"))
+                                  .ToLocalChecked()
+                                  ->Run(ctx2)
+                                  .ToLocalChecked()
+                                  .As<v8::Function>();
+                auto dz2 = v8::Script::Compile(
+                                   ctx2, v8::String::NewFromUtf8Literal(isolate, "(function(orig) { return 'Z2:' + orig(); })"))
+                                   .ToLocalChecked()
+                                   ->Run(ctx2)
+                                   .ToLocalChecked()
+                                   .As<v8::Function>();
+
+                std::vector<JsHookRuntime::BatchInlineHookRequest> req2;
+                req2.push_back({qRealm, DetourSpec{.owner = "ctx2.realm", .jsDetour = d2}, true});
+                req2.push_back({qRealmZero, DetourSpec{.owner = "ctx2.realm", .jsDetour = dz2}, true});
+                auto ids2 = runtime.createInlineHooksBatch(ctx2, req2);
+                CHECK(ids2.has_value());
+                CHECK(ids2->size() == 2);
+
+                for (int i = 0; i < 100; ++i) {
+                    auto v2 = v8::Script::Compile(ctx2, v8::String::NewFromUtf8Literal(isolate, "globalThis.__realmRead('B')"))
+                                      .ToLocalChecked()
+                                      ->Run(ctx2)
+                                      .ToLocalChecked();
+                    v8::String::Utf8Value sv2(isolate, v2);
+                    CHECK(std::string_view(*sv2) == "D2:CTX2:CTX2:B|CTX2");
+
+                    auto vz2 = v8::Script::Compile(ctx2, v8::String::NewFromUtf8Literal(isolate, "globalThis.__realmZeroCall()"))
+                                       .ToLocalChecked()
+                                       ->Run(ctx2)
+                                       .ToLocalChecked();
+                    v8::String::Utf8Value svz2(isolate, vz2);
+                    CHECK(std::string_view(*svz2) == "Z2:CTX2");
+                }
+
+                runtime.clearContextResources(ctx2);
+
+                auto v2After = v8::Script::Compile(ctx2, v8::String::NewFromUtf8Literal(isolate, "globalThis.__realmRead('C')"))
+                                       .ToLocalChecked()
+                                       ->Run(ctx2)
+                                       .ToLocalChecked();
+                v8::String::Utf8Value sv2a(isolate, v2After);
+                CHECK(std::string_view(*sv2a) == "CTX2:CTX2:C|CTX2");
+            }
+
+            const auto stAfterCtx2 = runtime.status();
+            CHECK(stAfterCtx2.activeDetours == stBeforeCtx2.activeDetours);
+            CHECK(stAfterCtx2.activeWatches == stBeforeCtx2.activeWatches);
+
+            auto v1Still = v8::Script::Compile(ctx1, v8::String::NewFromUtf8Literal(isolate, "globalThis.__realmRead('D')"))
+                                   .ToLocalChecked()
+                                   ->Run(ctx1)
+                                   .ToLocalChecked();
+            v8::String::Utf8Value sv1s(isolate, v1Still);
+            CHECK(std::string_view(*sv1s) == "D1:CTX1:CTX1:D|CTX1");
+
+            runtime.clearPluginResources(ctx1, "ctx1.realm");
+            auto v1Final = v8::Script::Compile(ctx1, v8::String::NewFromUtf8Literal(isolate, "globalThis.__realmRead('E')"))
+                                   .ToLocalChecked()
+                                   ->Run(ctx1)
+                                   .ToLocalChecked();
+            v8::String::Utf8Value sv1f(isolate, v1Final);
+            CHECK(std::string_view(*sv1f) == "CTX1:CTX1:E|CTX1");
+        }
     }
     std::cout << "[INFO] Multi-Context Isolation (2 v8::Contexts sharing 1 Isolate + CompilationCache + Future Watch + "
-                 "Cross-Context Bind/Run + Sparkplug Hot Hook) PASSED!\n";
+                 "Cross-Context Bind/Run + Sparkplug Hot Hook + Per-Context FeedbackVector + clearContextResources) PASSED!\n";
     runtime.detachIsolate();
 }
 
@@ -3234,6 +3405,7 @@ void TestDeoptAndRuntimeReoptimization(v8::Isolate* isolate, v8::Platform* platf
     CHECK(abi != nullptr && abi->valid);
     CHECK(abi->feedbackCellInterruptBudgetOffset >= 0);
     CHECK(abi->initialFeedbackCellInterruptBudget > 0);
+    CHECK(abi->canFastScanDispatchTable());
 
     auto evalJs = [&](const char* code) -> v8::Local<v8::Value> {
         v8::ScriptCompiler::Source src(v8::String::NewFromUtf8(isolate, code).ToLocalChecked());
@@ -3355,8 +3527,12 @@ void TestDeoptAndRuntimeReoptimization(v8::Isolate* isolate, v8::Platform* platf
                        abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnTinyCaller));
             }));
 
-    auto hInline = JH::Inline::Create(fnHotInline, [](auto& orig, int x) -> int { return orig(x) + 100; });
+    const auto tInlineStart = std::chrono::steady_clock::now();
+    auto       hInline      = JH::Inline::Create(fnHotInline, [](auto& orig, int x) -> int { return orig(x) + 100; });
+    const auto inlineMs =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tInlineStart).count();
     CHECK(hInline.has_value());
+    CHECK(inlineMs < 250.0);
 
     CHECK(!abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotInline)));
     CHECK(!abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotInlineCaller)));
@@ -3384,7 +3560,12 @@ void TestDeoptAndRuntimeReoptimization(v8::Isolate* isolate, v8::Platform* platf
     CHECK(callInt1(fnHotInline, 5) == 114);
     CHECK(callInt1(fnHotInlineCaller, 8) == 888);
 
+    const auto tRemoveStart = std::chrono::steady_clock::now();
     CHECK(hInline->remove().has_value());
+    const auto removeMs =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tRemoveStart).count();
+    CHECK(removeMs < 250.0);
+    std::println("[BENCH] Zero-GC JSDispatchTable hot deopt: inline={:.3f}ms, remove={:.3f}ms", inlineMs, removeMs);
     CHECK(!abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotInline)));
     CHECK(!abi->isJsFunctionJitCompiled(V8AbiLayout::unwrapLocal(fnHotInlineCaller)));
     CHECK(callInt1(fnHotInline, 5) == 14);

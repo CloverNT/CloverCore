@@ -24,6 +24,10 @@ auto NativePlugin::entryPath() const noexcept -> std::filesystem::path const& {
     return mEntryPath;
 }
 
+auto NativePlugin::rendererEntryPath() const noexcept -> std::optional<std::filesystem::path> const& {
+    return mRendererEntryPath;
+}
+
 void* NativePlugin::nativeHandle() const noexcept {
     return mLibrary.handle();
 }

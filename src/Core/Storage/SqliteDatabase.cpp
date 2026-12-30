@@ -257,6 +257,26 @@ namespace {
         return Reflect::BridgeValue{std::move(row)};
     }
 
+    [[nodiscard]] auto QueryJournalModeLower(sqlite3* const db) -> std::string {
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db, "PRAGMA journal_mode;", -1, &stmt, nullptr) != SQLITE_OK || stmt == nullptr) {
+            return {};
+        }
+        std::string mode;
+        if (sqlite3_step(stmt) == SQLITE_ROW) {
+            if (const auto* text = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0)); text != nullptr) {
+                mode.assign(text);
+                for (char& ch: mode) {
+                    if (ch >= 'A' && ch <= 'Z') {
+                        ch = static_cast<char>(ch - 'A' + 'a');
+                    }
+                }
+            }
+        }
+        sqlite3_finalize(stmt);
+        return mode;
+    }
+
 } // namespace
 
 struct SqliteDatabase::Impl {
@@ -434,15 +454,18 @@ auto SqliteDatabase::open(const std::filesystem::path& filePath, const bool read
         return Unexpected(std::move(err));
     }
 
-    sqlite3_busy_timeout(rawDb, 5000);
+    sqlite3_busy_timeout(rawDb, 10000);
 
     auto dbObj = std::shared_ptr<SqliteDatabase>(new SqliteDatabase(std::make_unique<Impl>(filePath, readOnly, rawDb)));
 
     if (!readOnly) {
-        if (!isMemory) {
+        if (!isMemory && QueryJournalModeLower(rawDb) != "wal") {
             (void) dbObj->exec("PRAGMA journal_mode = WAL;");
         }
-        (void) dbObj->exec("PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA temp_store = MEMORY;");
+        (void) dbObj->exec("PRAGMA synchronous = NORMAL; "
+                           "PRAGMA foreign_keys = ON; "
+                           "PRAGMA temp_store = MEMORY; "
+                           "PRAGMA journal_size_limit = 67108864;");
     }
     return dbObj;
 }

@@ -800,6 +800,72 @@ void testSortJsUnitOrderTopological() {
     }
 }
 
+void TestNativeRendererEntryManifestParsing() {
+    using namespace CloverNT::Core::Plugin;
+
+    TempDir    temp("clover-native-renderer");
+    const auto curPlat = std::string(CloverNT::Utils::System::GetCurrentPlatformName());
+
+    {
+        const auto dir = writePluginManifest(temp.path,
+                                             "NativeWithRenderer",
+                                             std::string(R"({
+            "name":"NativeWithRenderer",
+            "type":"native",
+            "version":"1.0.0",
+            "platform":")") + curPlat + R"(",
+            "entry":"PluginMain.dll",
+            "rendererEntry":"PluginRenderer.dll"
+        })");
+        const auto parsed = Resolver::LoadParsedManifest(dir);
+        CHECK(parsed.has_value());
+        CHECK(parsed->manifest.entry == "PluginMain.dll");
+        CHECK(parsed->manifest.rendererEntry == std::optional<std::string>{"PluginRenderer.dll"});
+    }
+
+    {
+        const auto dir = writePluginManifest(temp.path,
+                                             "MixedNativeRenderer",
+                                             std::string(R"({
+            "name":"MixedNativeRenderer",
+            "type":"mixed",
+            "version":"1.0.0",
+            "plugins":[
+                {"id":"core","type":"native","entry":"Main.dll","rendererEntry":"Renderer.dll","platform":")") +
+                                                     curPlat + R"("}
+            ]
+        })");
+        const auto parsed = Resolver::LoadParsedManifest(dir);
+        CHECK(parsed.has_value());
+        CHECK(parsed->subPlugins.size() == 1);
+        CHECK(parsed->subPlugins[0].rendererEntry == std::optional<std::string>{"Renderer.dll"});
+    }
+
+    {
+        const auto dir = writePluginManifest(temp.path,
+                                             "BadNativeRendererTraversal",
+                                             R"({
+            "name":"BadNativeRendererTraversal",
+            "type":"native",
+            "entry":"Main.dll",
+            "rendererEntry":"../escape.dll"
+        })");
+        CHECK(!Resolver::LoadParsedManifest(dir).has_value());
+    }
+
+    {
+        const auto dir = writePluginManifest(temp.path,
+                                             "BadNativePreload",
+                                             R"({
+            "name":"BadNativePreload",
+            "type":"native",
+            "entry":"Main.dll",
+            "preloadEntry":"preload.js"
+        })");
+        CHECK(!Resolver::LoadParsedManifest(dir).has_value());
+    }
+}
+
 void TestPluginContextAndDecoupledPluginBase() {
     using namespace CloverNT::Plugin;
 
@@ -848,6 +914,7 @@ int main() {
         testPluginTouchesView();
         testDisabledMarkerInResolveLoadSet();
         testSortJsUnitOrderTopological();
+        TestNativeRendererEntryManifestParsing();
         TestPluginContextAndDecoupledPluginBase();
     });
 }
