@@ -56,7 +56,12 @@ struct EmbeddedV8 {
     v8::ArrayBuffer::Allocator*   allocator{};
     v8::Isolate*                  isolate{};
 
-    EmbeddedV8() {
+    explicit EmbeddedV8(const bool stressFlushCode = false) {
+        if (stressFlushCode) {
+            v8::V8::SetFlagsFromString("--expose-gc --flush-bytecode --flush-baseline-code --stress-flush-code");
+        } else {
+            v8::V8::SetFlagsFromString("--expose-gc --flush-bytecode --flush-baseline-code");
+        }
         platform = v8::platform::NewDefaultPlatform();
         v8::V8::InitializePlatform(platform.get());
         v8::V8::Initialize();
@@ -2786,7 +2791,8 @@ void TestMultiContextIsolation(v8::Isolate* isolate) {
                 });
             )JS";
             {
-                v8::Script::Compile(ctx1, v8::String::NewFromUtf8Literal(isolate, "globalThis.__realmGlobalName = 'CTX1';"))
+                v8::Script::Compile(ctx1,
+                                    v8::String::NewFromUtf8Literal(isolate, "globalThis.__realmGlobalName = 'CTX1';"))
                         .ToLocalChecked()
                         ->Run(ctx1)
                         .ToLocalChecked();
@@ -2797,7 +2803,8 @@ void TestMultiContextIsolation(v8::Isolate* isolate) {
             }
             {
                 const v8::Context::Scope s2(ctx2);
-                v8::Script::Compile(ctx2, v8::String::NewFromUtf8Literal(isolate, "globalThis.__realmGlobalName = 'CTX2';"))
+                v8::Script::Compile(ctx2,
+                                    v8::String::NewFromUtf8Literal(isolate, "globalThis.__realmGlobalName = 'CTX2';"))
                         .ToLocalChecked()
                         ->Run(ctx2)
                         .ToLocalChecked();
@@ -2815,23 +2822,25 @@ void TestMultiContextIsolation(v8::Isolate* isolate) {
             qRealm.policy       = MatchPolicy::All;
 
             TargetQuery qRealmZero{};
-            qRealmZero.label  = "multiCtx.realmZeroCall";
-            qRealmZero.arity  = 0;
-            qRealmZero.policy = MatchPolicy::All;
+            qRealmZero.label     = "multiCtx.realmZeroCall";
+            qRealmZero.arity     = 0;
+            qRealmZero.policy    = MatchPolicy::All;
             qRealmZero.irPattern = {
                     IrPatternStep{.kind = IrKind::GetGlobal, .strArg = "__realmGlobalName"},
                     IrPatternStep::Wildcard(0, 4),
                     IrPatternStep{.kind = IrKind::Return},
             };
 
-            auto d1 = v8::Script::Compile(
-                              ctx1, v8::String::NewFromUtf8Literal(isolate, "(function(orig, t) { return 'D1:' + orig(t); })"))
-                              .ToLocalChecked()
-                              ->Run(ctx1)
-                              .ToLocalChecked()
-                              .As<v8::Function>();
+            auto d1  = v8::Script::Compile(ctx1,
+                                           v8::String::NewFromUtf8Literal(
+                                                   isolate, "(function(orig, t) { return 'D1:' + orig(t); })"))
+                               .ToLocalChecked()
+                               ->Run(ctx1)
+                               .ToLocalChecked()
+                               .As<v8::Function>();
             auto dz1 = v8::Script::Compile(
-                               ctx1, v8::String::NewFromUtf8Literal(isolate, "(function(orig) { return 'Z1:' + orig(); })"))
+                               ctx1,
+                               v8::String::NewFromUtf8Literal(isolate, "(function(orig) { return 'Z1:' + orig(); })"))
                                .ToLocalChecked()
                                ->Run(ctx1)
                                .ToLocalChecked()
@@ -2845,14 +2854,16 @@ void TestMultiContextIsolation(v8::Isolate* isolate) {
             CHECK(ids1->size() == 2);
 
             for (int i = 0; i < 300; ++i) {
-                auto v = v8::Script::Compile(ctx1, v8::String::NewFromUtf8Literal(isolate, "globalThis.__realmRead('A')"))
+                auto v = v8::Script::Compile(ctx1,
+                                             v8::String::NewFromUtf8Literal(isolate, "globalThis.__realmRead('A')"))
                                  .ToLocalChecked()
                                  ->Run(ctx1)
                                  .ToLocalChecked();
                 v8::String::Utf8Value sv(isolate, v);
                 CHECK(std::string_view(*sv) == "D1:CTX1:CTX1:A|CTX1");
 
-                auto vz = v8::Script::Compile(ctx1, v8::String::NewFromUtf8Literal(isolate, "globalThis.__realmZeroCall()"))
+                auto vz = v8::Script::Compile(ctx1,
+                                              v8::String::NewFromUtf8Literal(isolate, "globalThis.__realmZeroCall()"))
                                   .ToLocalChecked()
                                   ->Run(ctx1)
                                   .ToLocalChecked();
@@ -2864,29 +2875,33 @@ void TestMultiContextIsolation(v8::Isolate* isolate) {
 
             {
                 const v8::Context::Scope s2(ctx2);
-                auto v2Pass = v8::Script::Compile(ctx2, v8::String::NewFromUtf8Literal(isolate, "globalThis.__realmRead('P')"))
-                                      .ToLocalChecked()
-                                      ->Run(ctx2)
-                                      .ToLocalChecked();
-                v8::String::Utf8Value sv2p(isolate, v2Pass);
+                auto                     v2Pass = v8::Script::Compile(
+                                                          ctx2, v8::String::NewFromUtf8Literal(isolate, "globalThis.__realmRead('P')"))
+                                                          .ToLocalChecked()
+                                                          ->Run(ctx2)
+                                                          .ToLocalChecked();
+                v8::String::Utf8Value    sv2p(isolate, v2Pass);
                 CHECK(std::string_view(*sv2p) == "CTX2:CTX2:P|CTX2");
 
-                auto vz2Pass = v8::Script::Compile(ctx2, v8::String::NewFromUtf8Literal(isolate, "globalThis.__realmZeroCall()"))
-                                       .ToLocalChecked()
-                                       ->Run(ctx2)
-                                       .ToLocalChecked();
+                auto                  vz2Pass = v8::Script::Compile(
+                                                        ctx2, v8::String::NewFromUtf8Literal(isolate, "globalThis.__realmZeroCall()"))
+                                                        .ToLocalChecked()
+                                                        ->Run(ctx2)
+                                                        .ToLocalChecked();
                 v8::String::Utf8Value svz2p(isolate, vz2Pass);
                 CHECK(std::string_view(*svz2p) == "CTX2");
 
                 // Now batch-hook the SAME already-hooked SFIs in ctx2!
-                auto d2 = v8::Script::Compile(
-                                  ctx2, v8::String::NewFromUtf8Literal(isolate, "(function(orig, t) { return 'D2:' + orig(t); })"))
-                                  .ToLocalChecked()
-                                  ->Run(ctx2)
-                                  .ToLocalChecked()
-                                  .As<v8::Function>();
-                auto dz2 = v8::Script::Compile(
-                                   ctx2, v8::String::NewFromUtf8Literal(isolate, "(function(orig) { return 'Z2:' + orig(); })"))
+                auto d2  = v8::Script::Compile(ctx2,
+                                               v8::String::NewFromUtf8Literal(
+                                                       isolate, "(function(orig, t) { return 'D2:' + orig(t); })"))
+                                   .ToLocalChecked()
+                                   ->Run(ctx2)
+                                   .ToLocalChecked()
+                                   .As<v8::Function>();
+                auto dz2 = v8::Script::Compile(ctx2,
+                                               v8::String::NewFromUtf8Literal(
+                                                       isolate, "(function(orig) { return 'Z2:' + orig(); })"))
                                    .ToLocalChecked()
                                    ->Run(ctx2)
                                    .ToLocalChecked()
@@ -2900,27 +2915,30 @@ void TestMultiContextIsolation(v8::Isolate* isolate) {
                 CHECK(ids2->size() == 2);
 
                 for (int i = 0; i < 100; ++i) {
-                    auto v2 = v8::Script::Compile(ctx2, v8::String::NewFromUtf8Literal(isolate, "globalThis.__realmRead('B')"))
-                                      .ToLocalChecked()
-                                      ->Run(ctx2)
-                                      .ToLocalChecked();
+                    auto                  v2 = v8::Script::Compile(
+                                                       ctx2, v8::String::NewFromUtf8Literal(isolate, "globalThis.__realmRead('B')"))
+                                                       .ToLocalChecked()
+                                                       ->Run(ctx2)
+                                                       .ToLocalChecked();
                     v8::String::Utf8Value sv2(isolate, v2);
                     CHECK(std::string_view(*sv2) == "D2:CTX2:CTX2:B|CTX2");
 
-                    auto vz2 = v8::Script::Compile(ctx2, v8::String::NewFromUtf8Literal(isolate, "globalThis.__realmZeroCall()"))
-                                       .ToLocalChecked()
-                                       ->Run(ctx2)
-                                       .ToLocalChecked();
+                    auto                  vz2 = v8::Script::Compile(
+                                                        ctx2, v8::String::NewFromUtf8Literal(isolate, "globalThis.__realmZeroCall()"))
+                                                        .ToLocalChecked()
+                                                        ->Run(ctx2)
+                                                        .ToLocalChecked();
                     v8::String::Utf8Value svz2(isolate, vz2);
                     CHECK(std::string_view(*svz2) == "Z2:CTX2");
                 }
 
                 runtime.clearContextResources(ctx2);
 
-                auto v2After = v8::Script::Compile(ctx2, v8::String::NewFromUtf8Literal(isolate, "globalThis.__realmRead('C')"))
-                                       .ToLocalChecked()
-                                       ->Run(ctx2)
-                                       .ToLocalChecked();
+                auto                  v2After = v8::Script::Compile(
+                                                        ctx2, v8::String::NewFromUtf8Literal(isolate, "globalThis.__realmRead('C')"))
+                                                        .ToLocalChecked()
+                                                        ->Run(ctx2)
+                                                        .ToLocalChecked();
                 v8::String::Utf8Value sv2a(isolate, v2After);
                 CHECK(std::string_view(*sv2a) == "CTX2:CTX2:C|CTX2");
             }
@@ -2929,24 +2947,27 @@ void TestMultiContextIsolation(v8::Isolate* isolate) {
             CHECK(stAfterCtx2.activeDetours == stBeforeCtx2.activeDetours);
             CHECK(stAfterCtx2.activeWatches == stBeforeCtx2.activeWatches);
 
-            auto v1Still = v8::Script::Compile(ctx1, v8::String::NewFromUtf8Literal(isolate, "globalThis.__realmRead('D')"))
-                                   .ToLocalChecked()
-                                   ->Run(ctx1)
-                                   .ToLocalChecked();
+            auto v1Still =
+                    v8::Script::Compile(ctx1, v8::String::NewFromUtf8Literal(isolate, "globalThis.__realmRead('D')"))
+                            .ToLocalChecked()
+                            ->Run(ctx1)
+                            .ToLocalChecked();
             v8::String::Utf8Value sv1s(isolate, v1Still);
             CHECK(std::string_view(*sv1s) == "D1:CTX1:CTX1:D|CTX1");
 
             runtime.clearPluginResources(ctx1, "ctx1.realm");
-            auto v1Final = v8::Script::Compile(ctx1, v8::String::NewFromUtf8Literal(isolate, "globalThis.__realmRead('E')"))
-                                   .ToLocalChecked()
-                                   ->Run(ctx1)
-                                   .ToLocalChecked();
+            auto v1Final =
+                    v8::Script::Compile(ctx1, v8::String::NewFromUtf8Literal(isolate, "globalThis.__realmRead('E')"))
+                            .ToLocalChecked()
+                            ->Run(ctx1)
+                            .ToLocalChecked();
             v8::String::Utf8Value sv1f(isolate, v1Final);
             CHECK(std::string_view(*sv1f) == "CTX1:CTX1:E|CTX1");
         }
     }
     std::cout << "[INFO] Multi-Context Isolation (2 v8::Contexts sharing 1 Isolate + CompilationCache + Future Watch + "
-                 "Cross-Context Bind/Run + Sparkplug Hot Hook + Per-Context FeedbackVector + clearContextResources) PASSED!\n";
+                 "Cross-Context Bind/Run + Sparkplug Hot Hook + Per-Context FeedbackVector + clearContextResources) "
+                 "PASSED!\n";
     runtime.detachIsolate();
 }
 
@@ -4163,7 +4184,7 @@ void TestZeroFlagLazyAndConcurrentSparkplug(v8::Isolate* isolate, v8::Platform* 
     runtime.detachIsolate();
 }
 
-void TestDeepAuditSweepRegressions(v8::Isolate* isolate, v8::Platform* platform) {
+void TestDeepAuditSweepRegressions(v8::Isolate* isolate, v8::Platform* platform, const bool stressFlushMode = false) {
     namespace JH        = CloverNT::JsHook;
     namespace BridgeIpc = CloverNT::Core::BridgeIpc;
     using namespace CloverNT::Core::JsHook;
@@ -4509,17 +4530,182 @@ void TestDeepAuditSweepRegressions(v8::Isolate* isolate, v8::Platform* platform)
         }
     }
 
+    {
+        const auto* abi = runtime.abi();
+        CHECK(abi != nullptr && abi->valid);
+        std::cout << "[INFO] Calibrated ABI summary: " << abi->summary() << "\n";
+        CHECK(abi->sfiFlagAllowLazyCompilationMask != 0);
+
+        auto fnControl = evalVal(R"JS(
+            (function() {
+                const f = function flushControlTarget(x) {
+                    let s = x | 0;
+                    for (let i = 0; i < 16; ++i) {
+                        s = (s + i * 3 + 7) | 0;
+                    }
+                    const parts = ["CTRL", String(s), String(x + 1), "PADDING_ALPHA", "PADDING_BETA"];
+                    return parts.join(":");
+                };
+                f(0);
+                return f;
+            })()
+        )JS",
+                                 "reg_flush_ctrl.js")
+                                 .As<v8::Function>();
+        auto fnDetour  = evalVal(R"JS(
+            (function() {
+                return function flushDetourTarget(x) {
+                    return "REAL_DETOUR_OUT:" + (x * 7 + 1);
+                };
+            })()
+        )JS",
+                                 "reg_flush_detour.js")
+                                 .As<v8::Function>();
+        auto fnPatch   = evalVal(R"JS(
+            (function() {
+                return function flushPatchTarget(x) {
+                    return "__FLUSH_BEFORE__:" + x;
+                };
+            })()
+        )JS",
+                                 "reg_flush_patch.js")
+                                 .As<v8::Function>();
+        auto fnBoth    = evalVal(R"JS(
+            (function() {
+                return function flushBothTarget(x) {
+                    return "__FLUSH_BOTH_BEFORE__:" + x;
+                };
+            })()
+        )JS",
+                                 "reg_flush_both.js")
+                                 .As<v8::Function>();
+
+        const auto mask       = abi->sfiFlagAllowLazyCompilationMask;
+        const auto sfiDetour0 = abi->readJsFunctionSfi(V8AbiLayout::unwrapLocal(fnDetour));
+        const auto sfiPatch0  = abi->readJsFunctionSfi(V8AbiLayout::unwrapLocal(fnPatch));
+        CHECK((abi->readSfiFlags(sfiDetour0) & mask) != 0);
+        CHECK((abi->readSfiFlags(sfiPatch0) & mask) != 0);
+
+        auto hDetour =
+                JH::Inline::Create(context, fnDetour, [](auto& orig, int x) -> std::string { return "D:" + orig(x); });
+        CHECK(hDetour.has_value());
+        auto hPatch = JH::Patch::Create(
+                context, fnPatch, JH::PatchBuilder().replaceString("__FLUSH_BEFORE__:", "__FLUSH_AFTER__:"));
+        CHECK(hPatch.has_value());
+        auto hBothP = JH::Patch::Create(
+                context, fnBoth, JH::PatchBuilder().replaceString("__FLUSH_BOTH_BEFORE__:", "__FLUSH_BOTH_AFTER__:"));
+        CHECK(hBothP.has_value());
+        auto hBothD =
+                JH::Inline::Create(context, fnBoth, [](auto& orig, int x) -> std::string { return "BD:" + orig(x); });
+        CHECK(hBothD.has_value());
+
+        CHECK((abi->readSfiFlags(abi->readJsFunctionSfi(V8AbiLayout::unwrapLocal(fnDetour))) & mask) == 0);
+        CHECK((abi->readSfiFlags(abi->readJsFunctionSfi(V8AbiLayout::unwrapLocal(fnPatch))) & mask) == 0);
+        CHECK((abi->readSfiFlags(abi->readJsFunctionSfi(V8AbiLayout::unwrapLocal(fnBoth))) & mask) == 0);
+
+        for (int gcIter = 0; gcIter < 3; ++gcIter) {
+            isolate->RequestGarbageCollectionForTesting(v8::Isolate::kFullGarbageCollection,
+                                                        v8::StackState::kNoHeapPointers);
+        }
+        isolate->LowMemoryNotification();
+        isolate->LowMemoryNotification();
+        const bool ctrlFlushed =
+                abi->readSfiBytecodeArray(abi->readJsFunctionSfi(V8AbiLayout::unwrapLocal(fnControl))) == 0;
+        const bool detourKept =
+                abi->readSfiBytecodeArray(abi->readJsFunctionSfi(V8AbiLayout::unwrapLocal(fnDetour))) != 0;
+        const bool patchKept =
+                abi->readSfiBytecodeArray(abi->readJsFunctionSfi(V8AbiLayout::unwrapLocal(fnPatch))) != 0;
+        const bool bothKept = abi->readSfiBytecodeArray(abi->readJsFunctionSfi(V8AbiLayout::unwrapLocal(fnBoth))) != 0;
+        std::cout << std::format(
+                "[INFO] BytecodeFlush test (stressFlush={}): ctrlFlushed={} detourKept={} patchKept={} bothKept={}\n",
+                stressFlushMode,
+                ctrlFlushed,
+                detourKept,
+                patchKept,
+                bothKept);
+        if (stressFlushMode) {
+            CHECK(ctrlFlushed);
+        }
+        CHECK(detourKept);
+        CHECK(patchKept);
+        CHECK(bothKept);
+
+        {
+            v8::Local<v8::Value>  arg = v8::Integer::New(isolate, 6);
+            v8::String::Utf8Value sv(isolate,
+                                     fnDetour->Call(context, v8::Undefined(isolate), 1, &arg).ToLocalChecked());
+            CHECK(std::string_view(*sv) == "D:REAL_DETOUR_OUT:43");
+        }
+        {
+            v8::Local<v8::Value>  arg = v8::Integer::New(isolate, 9);
+            v8::String::Utf8Value sv(isolate, fnPatch->Call(context, v8::Undefined(isolate), 1, &arg).ToLocalChecked());
+            CHECK(std::string_view(*sv) == "__FLUSH_AFTER__:9");
+        }
+        {
+            v8::Local<v8::Value>  arg = v8::Integer::New(isolate, 5);
+            v8::String::Utf8Value sv(isolate, fnBoth->Call(context, v8::Undefined(isolate), 1, &arg).ToLocalChecked());
+            CHECK(std::string_view(*sv) == "BD:__FLUSH_BOTH_AFTER__:5");
+        }
+
+        for (int gcIter = 0; gcIter < 3; ++gcIter) {
+            isolate->LowMemoryNotification();
+        }
+        {
+            v8::Local<v8::Value>  arg = v8::Integer::New(isolate, 3);
+            v8::String::Utf8Value sv(isolate,
+                                     fnDetour->Call(context, v8::Undefined(isolate), 1, &arg).ToLocalChecked());
+            CHECK(std::string_view(*sv) == "D:REAL_DETOUR_OUT:22");
+        }
+
+        CHECK(hDetour->remove().has_value());
+        CHECK(hPatch->remove().has_value());
+        CHECK(hBothD->remove().has_value());
+        CHECK(hBothP->remove().has_value());
+
+        CHECK((abi->readSfiFlags(abi->readJsFunctionSfi(V8AbiLayout::unwrapLocal(fnDetour))) & mask) != 0);
+        CHECK((abi->readSfiFlags(abi->readJsFunctionSfi(V8AbiLayout::unwrapLocal(fnPatch))) & mask) != 0);
+
+        {
+            v8::Local<v8::Value>  arg = v8::Integer::New(isolate, 6);
+            v8::String::Utf8Value sv(isolate,
+                                     fnDetour->Call(context, v8::Undefined(isolate), 1, &arg).ToLocalChecked());
+            CHECK(std::string_view(*sv) == "REAL_DETOUR_OUT:43");
+        }
+        {
+            v8::Local<v8::Value>  arg = v8::Integer::New(isolate, 9);
+            v8::String::Utf8Value sv(isolate, fnPatch->Call(context, v8::Undefined(isolate), 1, &arg).ToLocalChecked());
+            CHECK(std::string_view(*sv) == "__FLUSH_BEFORE__:9");
+        }
+        {
+            v8::Local<v8::Value>  arg = v8::Integer::New(isolate, 5);
+            v8::String::Utf8Value sv(isolate, fnBoth->Call(context, v8::Undefined(isolate), 1, &arg).ToLocalChecked());
+            CHECK(std::string_view(*sv) == "__FLUSH_BOTH_BEFORE__:5");
+        }
+    }
+
     std::cout << "[INFO] Deep Audit Sweep Regressions (try/finally ReThrow + JumpConstant + SharedPropStr + "
-                 "StrictErrors + Bound/Proxy + StrictThis + BindingValidation + ShmOOB + PatchThenDetour) PASSED!\n";
+                 "StrictErrors + Bound/Proxy + StrictThis + BindingValidation + ShmOOB + PatchThenDetour + "
+                 "BytecodeFlushPinning) PASSED!\n";
     runtime.detachIsolate();
 }
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     std::cout << std::unitbuf;
     std::cerr << std::unitbuf;
-    EmbeddedV8 v8Env;
+    bool stressFlush = false;
+    for (int i = 1; i < argc; ++i) {
+        if (std::string_view(argv[i]) == "--stress-flush") {
+            stressFlush = true;
+        }
+    }
+    EmbeddedV8 v8Env(stressFlush);
+    if (stressFlush) {
+        return CloverNT::Test::RunSuite("CloverJsHookTests(stress-flush)", [&] {
+            TestDeepAuditSweepRegressions(v8Env.isolate, v8Env.platform.get(), true);
+        });
+    }
     return CloverNT::Test::RunSuite("CloverJsHookTests", [&] {
         TestV8AbiProbeAndIgnitionTable(v8Env.isolate);
         TestFunctionTrampolineAndDeopt(v8Env.isolate);
@@ -4534,6 +4720,6 @@ int main() {
         TestCppInlineStyleErgonomics(v8Env.isolate);
         TestDeoptAndRuntimeReoptimization(v8Env.isolate, v8Env.platform.get());
         TestZeroFlagLazyAndConcurrentSparkplug(v8Env.isolate, v8Env.platform.get());
-        TestDeepAuditSweepRegressions(v8Env.isolate, v8Env.platform.get());
+        TestDeepAuditSweepRegressions(v8Env.isolate, v8Env.platform.get(), false);
     });
 }

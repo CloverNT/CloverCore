@@ -333,8 +333,12 @@ namespace {
             }
         }
 
+        (void) abi.pinSfiAgainstBytecodeFlushing(sfi);
         const std::uint64_t bcTrustedDataRaw = abi.readSfiBytecodeTrustedDataRaw(sfi);
-        if (bcTrustedDataRaw != 0 && abi.readSfiTrustedDataRaw(sfi) != bcTrustedDataRaw) {
+        if (!abi.isValidBytecodeTrustedDataRaw(bcTrustedDataRaw)) {
+            return Unexpected(MakeTrampolineError("FunctionTrampoline: trampoline produced invalid BytecodeArray"));
+        }
+        if (abi.readSfiTrustedDataRaw(sfi) != bcTrustedDataRaw) {
             abi.writeSfiTrustedDataRaw(sfi, bcTrustedDataRaw);
         }
 
@@ -343,10 +347,8 @@ namespace {
         out.trustedDataRaw                 = bcTrustedDataRaw;
         out.feedbackMetadata               = abi.readSfiFeedbackMetadata(sfi);
         out.reusesOriginalFeedbackMetadata = reusesOriginalFeedback;
-        if (!abi.sfiTrustedFunctionDataIsIndirect) {
-            if (const auto bcVal = V8AbiLayout::wrapAddress(isolate, bytecode); !bcVal.IsEmpty()) {
-                out.bytecodeStrong.Reset(isolate, bcVal);
-            }
+        if (const auto bcVal = abi.makeBytecodeStrongRoot(isolate, bytecode); !bcVal.IsEmpty()) {
+            out.bytecodeStrong.Reset(isolate, bcVal);
         }
         if (out.feedbackMetadata != 0) {
             if (const auto fmVal = V8AbiLayout::wrapAddress(isolate, out.feedbackMetadata); !fmVal.IsEmpty()) {
@@ -399,7 +401,12 @@ namespace {
         if (!V8AbiLayout::isHeapObject(sfi)) {
             return Unexpected(MakeTrampolineError("FunctionTrampoline: sandbox original anchor has invalid SFI"));
         }
+        if (!abi.isValidBytecodeTrustedDataRaw(originalTrustedDataRaw)) {
+            return Unexpected(
+                    MakeTrampolineError("FunctionTrampoline: sandbox original anchor received invalid handle"));
+        }
         abi.writeSfiTrustedDataRaw(sfi, originalTrustedDataRaw);
+        (void) abi.pinSfiAgainstBytecodeFlushing(sfi);
         return v8::Global<v8::Function>(isolate, fn);
     }
 
@@ -456,9 +463,19 @@ namespace {
             return Unexpected(MakeTrampolineError("FunctionTrampoline: failed to read shadow or target SFI"));
         }
 
-        abi.writeSfiTrustedDataRaw(shadowSfi,
-                                   overrideTrustedDataRaw != 0 ? overrideTrustedDataRaw
-                                                               : abi.readSfiBytecodeTrustedDataRaw(targetSfi));
+        const std::uint64_t trustedDataToWrite =
+                overrideTrustedDataRaw != 0 ? overrideTrustedDataRaw : abi.readSfiBytecodeTrustedDataRaw(targetSfi);
+        if (!abi.isValidBytecodeTrustedDataRaw(trustedDataToWrite)) {
+            return Unexpected(MakeTrampolineError(
+                    "FunctionTrampoline: target SFI has no valid BytecodeArray handle for shadow factory"));
+        }
+
+        if (const Addr factorySfi = abi.readJsFunctionSfi(V8AbiLayout::unwrapLocal(factoryFn));
+            V8AbiLayout::isHeapObject(factorySfi)) {
+            (void) abi.pinSfiAgainstBytecodeFlushing(factorySfi);
+        }
+
+        abi.writeSfiTrustedDataRaw(shadowSfi, trustedDataToWrite);
         if (abi.sfiOuterScopeOrFeedbackMetadataOffset >= 0) {
             abi.writeSfiFeedbackMetadata(shadowSfi,
                                          overrideFeedbackMeta != 0 ? overrideFeedbackMeta
@@ -470,6 +487,7 @@ namespace {
         if (abi.sfiFlagsOffset >= 0) {
             abi.writeSfiFlags(shadowSfi, abi.readSfiFlags(targetSfi));
         }
+        (void) abi.pinSfiAgainstBytecodeFlushing(shadowSfi);
 
         if (const Addr feedbackCell = abi.readJsFunctionFeedbackCell(sampleAddr);
             V8AbiLayout::isHeapObject(feedbackCell)) {
@@ -505,6 +523,7 @@ namespace {
         FunctionKindInfo kindInfo{};
         bool             trampolineInstalled{false};
         bool             reusesOriginalFeedback{false};
+        bool             targetWasAllowLazy{false};
 
         struct ContextOriginalFactory {
             v8::Global<v8::Context>  weakContext;
@@ -532,8 +551,16 @@ namespace {
         std::vector<std::shared_ptr<DetourEntry>>                        detours;
         std::shared_ptr<const std::vector<std::shared_ptr<DetourEntry>>> activeChainSnapshot;
 
-        [[nodiscard]] auto currentOriginalBytecode(v8::Isolate* isolate, const V8AbiLayout& abi) const noexcept
+        [[nodiscard]] auto currentOriginalBytecode(const v8::Isolate* isolate, const V8AbiLayout& abi) const noexcept
                 -> Addr {
+            (void) isolate;
+            if (!originalBytecodeStrong.IsEmpty()) {
+                if (const Addr bc =
+                            abi.resolveBytecodeFromStrongRoot(V8AbiLayout::readGlobalRaw(originalBytecodeStrong));
+                    bc != 0) {
+                    return bc;
+                }
+            }
             if (abi.sfiTrustedFunctionDataIsIndirect) {
                 if (!originalAnchorFn.IsEmpty()) {
                     const Addr fnAddr = V8AbiLayout::readGlobalRaw(originalAnchorFn);
@@ -543,70 +570,118 @@ namespace {
                         }
                     }
                 }
-                return abi.resolveTrustedPointerHandle(static_cast<std::uint32_t>(originalTrustedDataRaw));
+                return abi.isValidBytecodeTrustedDataRaw(originalTrustedDataRaw)
+                               ? abi.resolveTrustedPointerHandle(static_cast<std::uint32_t>(originalTrustedDataRaw))
+                               : 0;
             }
-            return V8AbiLayout::readGlobalRaw(originalBytecodeStrong);
+            return 0;
         }
 
-        [[nodiscard]] auto currentPatchedBytecode(v8::Isolate* isolate, const V8AbiLayout& abi) const noexcept -> Addr {
+        [[nodiscard]] auto currentPatchedBytecode(const v8::Isolate* isolate, const V8AbiLayout& abi) const noexcept
+                -> Addr {
             (void) isolate;
+            if (!patchedBytecodeStrong.IsEmpty()) {
+                if (const Addr bc =
+                            abi.resolveBytecodeFromStrongRoot(V8AbiLayout::readGlobalRaw(patchedBytecodeStrong));
+                    bc != 0) {
+                    return bc;
+                }
+            }
             if (abi.sfiTrustedFunctionDataIsIndirect) {
-                return patchedTrustedDataRaw != 0
+                return abi.isValidBytecodeTrustedDataRaw(patchedTrustedDataRaw)
                                ? abi.resolveTrustedPointerHandle(static_cast<std::uint32_t>(patchedTrustedDataRaw))
                                : 0;
             }
-            return V8AbiLayout::readGlobalRaw(patchedBytecodeStrong);
+            return 0;
         }
 
-        [[nodiscard]] auto currentTrampolineBytecode(v8::Isolate* isolate, const V8AbiLayout& abi) const noexcept
+        [[nodiscard]] auto currentTrampolineBytecode(const v8::Isolate* isolate, const V8AbiLayout& abi) const noexcept
                 -> Addr {
             (void) isolate;
-            if (abi.sfiTrustedFunctionDataIsIndirect) {
-                return abi.resolveTrustedPointerHandle(static_cast<std::uint32_t>(trampolineTrustedDataRaw));
+            if (!trampolineBytecodeStrong.IsEmpty()) {
+                if (const Addr bc =
+                            abi.resolveBytecodeFromStrongRoot(V8AbiLayout::readGlobalRaw(trampolineBytecodeStrong));
+                    bc != 0) {
+                    return bc;
+                }
             }
-            return V8AbiLayout::readGlobalRaw(trampolineBytecodeStrong);
+            if (abi.sfiTrustedFunctionDataIsIndirect) {
+                if (!trampolineFnStrong.IsEmpty()) {
+                    const Addr fnAddr = V8AbiLayout::readGlobalRaw(trampolineFnStrong);
+                    if (V8AbiLayout::isHeapObject(fnAddr)) {
+                        if (const Addr bc = abi.readSfiBytecodeArray(abi.readJsFunctionSfi(fnAddr)); bc != 0) {
+                            return bc;
+                        }
+                    }
+                }
+                return abi.isValidBytecodeTrustedDataRaw(trampolineTrustedDataRaw)
+                               ? abi.resolveTrustedPointerHandle(static_cast<std::uint32_t>(trampolineTrustedDataRaw))
+                               : 0;
+            }
+            return 0;
         }
 
-        [[nodiscard]] auto currentOriginalFeedbackMetadata(v8::Isolate* isolate) const noexcept -> Addr {
+        [[nodiscard]] auto currentOriginalFeedbackMetadata(const v8::Isolate* isolate) const noexcept -> Addr {
             (void) isolate;
             return V8AbiLayout::readGlobalRaw(originalFeedbackMetadataStrong);
         }
 
-        [[nodiscard]] auto currentTrampolineFeedbackMetadata(v8::Isolate* isolate) const noexcept -> Addr {
+        [[nodiscard]] auto currentTrampolineFeedbackMetadata(const v8::Isolate* isolate) const noexcept -> Addr {
             (void) isolate;
             return V8AbiLayout::readGlobalRaw(trampolineFeedbackMetadataStrong);
         }
 
-        [[nodiscard]] auto currentPatchedFeedbackMetadata(v8::Isolate* isolate) const noexcept -> Addr {
+        [[nodiscard]] auto currentPatchedFeedbackMetadata(const v8::Isolate* isolate) const noexcept -> Addr {
             (void) isolate;
             return V8AbiLayout::readGlobalRaw(patchedFeedbackMetadataStrong);
         }
 
-        [[nodiscard]] auto activeBaseBytecode(v8::Isolate* isolate, const V8AbiLayout& abi) const noexcept -> Addr {
+        [[nodiscard]] auto activeBaseBytecode(const v8::Isolate* isolate, const V8AbiLayout& abi) const noexcept
+                -> Addr {
             const Addr patched = currentPatchedBytecode(isolate, abi);
             return patched != 0 ? patched : currentOriginalBytecode(isolate, abi);
         }
 
-        [[nodiscard]] auto activeBaseTrustedDataRaw(v8::Isolate* isolate, const V8AbiLayout& abi) const noexcept
+        [[nodiscard]] auto activeBaseTrustedDataRaw(const v8::Isolate* isolate, const V8AbiLayout& abi) const noexcept
                 -> std::uint64_t {
-            if (abi.sfiTrustedFunctionDataIsIndirect) {
-                return patchedTrustedDataRaw != 0 ? patchedTrustedDataRaw : originalTrustedDataRaw;
+            (void) isolate;
+            if (patchedTrustedDataRaw != 0 || !patchedBytecodeStrong.IsEmpty()) {
+                if (!patchedBytecodeStrong.IsEmpty()) {
+                    if (const auto raw = abi.resolveTrustedDataRawFromStrongRoot(
+                                V8AbiLayout::readGlobalRaw(patchedBytecodeStrong));
+                        raw != 0) {
+                        return raw;
+                    }
+                }
+                if (abi.sfiTrustedFunctionDataIsIndirect && abi.isValidBytecodeTrustedDataRaw(patchedTrustedDataRaw)) {
+                    return patchedTrustedDataRaw;
+                }
             }
-            if (const Addr bytecode = activeBaseBytecode(isolate, abi); V8AbiLayout::isHeapObject(bytecode)) {
-                return abi.pointerCompression ? static_cast<std::uint32_t>(bytecode)
-                                              : static_cast<std::uint64_t>(bytecode);
+            if (!originalBytecodeStrong.IsEmpty()) {
+                if (const auto raw =
+                            abi.resolveTrustedDataRawFromStrongRoot(V8AbiLayout::readGlobalRaw(originalBytecodeStrong));
+                    raw != 0) {
+                    return raw;
+                }
+            }
+            if (abi.sfiTrustedFunctionDataIsIndirect && abi.isValidBytecodeTrustedDataRaw(originalTrustedDataRaw)) {
+                return originalTrustedDataRaw;
             }
             return 0;
         }
 
         [[nodiscard]] auto activeTrampolineTrustedDataRaw(v8::Isolate* isolate, const V8AbiLayout& abi) const noexcept
                 -> std::uint64_t {
-            if (abi.sfiTrustedFunctionDataIsIndirect) {
-                return trampolineTrustedDataRaw;
+            (void) isolate;
+            if (!trampolineBytecodeStrong.IsEmpty()) {
+                if (const auto raw = abi.resolveTrustedDataRawFromStrongRoot(
+                            V8AbiLayout::readGlobalRaw(trampolineBytecodeStrong));
+                    raw != 0) {
+                    return raw;
+                }
             }
-            if (const Addr bytecode = currentTrampolineBytecode(isolate, abi); V8AbiLayout::isHeapObject(bytecode)) {
-                return abi.pointerCompression ? static_cast<std::uint32_t>(bytecode)
-                                              : static_cast<std::uint64_t>(bytecode);
+            if (abi.sfiTrustedFunctionDataIsIndirect && abi.isValidBytecodeTrustedDataRaw(trampolineTrustedDataRaw)) {
+                return trampolineTrustedDataRaw;
             }
             return 0;
         }
@@ -906,12 +981,16 @@ struct FunctionTrampolineManager::Impl {
         const Addr rawTargetCtx = V8AbiLayout::unwrapData(targetCtx);
 
         v8::Local<v8::Function> factory;
+        v8::Local<v8::Value>    shadowSfiVal;
         {
             std::lock_guard lock(record->detoursMutex);
             std::erase_if(record->contextFactories, [](const auto& cf) { return cf.weakContext.IsEmpty(); });
             for (const auto& cf: record->contextFactories) {
                 if (V8AbiLayout::readGlobalRaw(cf.weakContext) == rawTargetCtx && !cf.factoryFn.IsEmpty()) {
                     factory = cf.factoryFn.Get(isolate);
+                    if (!cf.shadowSfiStrong.IsEmpty()) {
+                        shadowSfiVal = cf.shadowSfiStrong.Get(isolate);
+                    }
                     break;
                 }
             }
@@ -924,19 +1003,28 @@ struct FunctionTrampolineManager::Impl {
             }
             const auto targetSfiHandle = record->targetSfiStrong.Get(isolate);
             const auto baseData        = record->activeBaseTrustedDataRaw(isolate, *abi);
-            const Addr baseFeedback    = record->activeBaseFeedbackMetadata(isolate);
-            auto       factoryRes      = CompileOriginalClosureFactory(
+            if (!abi->isValidBytecodeTrustedDataRaw(baseData)) {
+                return {};
+            }
+            const Addr baseFeedback = record->activeBaseFeedbackMetadata(isolate);
+            auto       factoryRes   = CompileOriginalClosureFactory(
                     isolate, targetCtx, *abi, targetSfiHandle, record->arity, record->kindInfo, baseData, baseFeedback);
             if (!factoryRes) {
                 return {};
             }
             factory = factoryRes->first.Get(isolate);
+            if (!factoryRes->second.IsEmpty()) {
+                shadowSfiVal = factoryRes->second.Get(isolate);
+            }
             std::lock_guard lock(record->detoursMutex);
             bool            exists = false;
-            for (const auto& cf: record->contextFactories) {
-                if (V8AbiLayout::readGlobalRaw(cf.weakContext) == rawTargetCtx && !cf.factoryFn.IsEmpty()) {
-                    factory = cf.factoryFn.Get(isolate);
-                    exists  = true;
+            for (const auto& [weakContext, factoryFn, shadowSfiStrong]: record->contextFactories) {
+                if (V8AbiLayout::readGlobalRaw(weakContext) == rawTargetCtx && !factoryFn.IsEmpty()) {
+                    factory = factoryFn.Get(isolate);
+                    if (!shadowSfiStrong.IsEmpty()) {
+                        shadowSfiVal = shadowSfiStrong.Get(isolate);
+                    }
+                    exists = true;
                     break;
                 }
             }
@@ -947,6 +1035,31 @@ struct FunctionTrampolineManager::Impl {
                 cf.factoryFn       = std::move(factoryRes->first);
                 cf.shadowSfiStrong = std::move(factoryRes->second);
                 record->contextFactories.push_back(std::move(cf));
+            }
+        }
+
+        if (const Addr factorySfi = abi->readJsFunctionSfi(V8AbiLayout::unwrapLocal(factory));
+            V8AbiLayout::isHeapObject(factorySfi)) {
+            (void) abi->pinSfiAgainstBytecodeFlushing(factorySfi);
+        }
+        if (const Addr shadowSfi = shadowSfiVal.IsEmpty() ? 0 : V8AbiLayout::unwrapLocal(shadowSfiVal);
+            V8AbiLayout::isHeapObject(shadowSfi)) {
+            const Addr curShadowBc = abi->readSfiBytecodeArray(shadowSfi);
+            const Addr wantBaseBc  = record->activeBaseBytecode(isolate, *abi);
+            if (curShadowBc == 0 || (wantBaseBc != 0 && curShadowBc != wantBaseBc)) {
+                const auto baseData = record->activeBaseTrustedDataRaw(isolate, *abi);
+                if (!abi->isValidBytecodeTrustedDataRaw(baseData)) {
+                    return {};
+                }
+                abi->writeSfiTrustedDataRaw(shadowSfi, baseData);
+                if (const Addr baseFeedback = record->activeBaseFeedbackMetadata(isolate);
+                    baseFeedback != 0 && abi->sfiOuterScopeOrFeedbackMetadataOffset >= 0) {
+                    abi->writeSfiFeedbackMetadata(shadowSfi, baseFeedback);
+                }
+            }
+            (void) abi->pinSfiAgainstBytecodeFlushing(shadowSfi);
+            if (abi->readSfiBytecodeArray(shadowSfi) == 0) {
+                return {};
             }
         }
 
@@ -1376,13 +1489,22 @@ struct FunctionTrampolineManager::Impl {
                                                                : record->activeBaseFeedbackMetadata(isolate))
                                              : 0;
 
-        if (desiredData != 0) {
+        if (abi->isValidBytecodeTrustedDataRaw(desiredData)) {
             abi->writeSfiTrustedDataRaw(liveTargetSfi, desiredData);
         }
         if (mutateFeedbackMetadata && desiredFeedback != 0 && abi->sfiOuterScopeOrFeedbackMetadataOffset >= 0) {
             abi->writeSfiFeedbackMetadata(liveTargetSfi, desiredFeedback);
         }
         record->trampolineInstalled = wantTrampoline;
+
+        if (wantTrampoline || record->patchedTrustedDataRaw != 0) {
+            if (abi->pinSfiAgainstBytecodeFlushing(liveTargetSfi)) {
+                record->targetWasAllowLazy = true;
+            }
+        } else {
+            abi->restoreSfiAllowLazyCompilation(liveTargetSfi, record->targetWasAllowLazy);
+            record->targetWasAllowLazy = false;
+        }
 
         if (deoptimizer != nullptr) {
             if (wantTrampoline || record->patchedTrustedDataRaw != 0) {
@@ -1671,18 +1793,23 @@ void FunctionTrampolineManager::shutdown() const noexcept {
             if (!record->targetSfiStrong.IsEmpty() && mImpl->abi != nullptr && mImpl->abi->valid) {
                 if (const Addr sfi = V8AbiLayout::readGlobalRaw(record->targetSfiStrong);
                     V8AbiLayout::isHeapObject(sfi)) {
-                    const Addr originalBytecode = record->currentOriginalBytecode(mImpl->isolate, *mImpl->abi);
-                    const auto originalData =
-                            mImpl->abi->sfiTrustedFunctionDataIsIndirect ? record->originalTrustedDataRaw
-                            : mImpl->abi->pointerCompression             ? static_cast<std::uint32_t>(originalBytecode)
-                                                                         : static_cast<std::uint64_t>(originalBytecode);
-                    if (originalData != 0) {
+                    std::uint64_t originalData = 0;
+                    if (!record->originalBytecodeStrong.IsEmpty()) {
+                        originalData = mImpl->abi->resolveTrustedDataRawFromStrongRoot(
+                                V8AbiLayout::readGlobalRaw(record->originalBytecodeStrong));
+                    }
+                    if (originalData == 0 && mImpl->abi->sfiTrustedFunctionDataIsIndirect) {
+                        originalData = record->originalTrustedDataRaw;
+                    }
+                    if (mImpl->abi->isValidBytecodeTrustedDataRaw(originalData)) {
                         mImpl->abi->writeSfiTrustedDataRaw(sfi, originalData);
                     }
                     if (const Addr originalFeedback = record->currentOriginalFeedbackMetadata(mImpl->isolate);
                         originalFeedback != 0 && mImpl->abi->sfiOuterScopeOrFeedbackMetadataOffset >= 0) {
                         mImpl->abi->writeSfiFeedbackMetadata(sfi, originalFeedback);
                     }
+                    mImpl->abi->restoreSfiAllowLazyCompilation(sfi, record->targetWasAllowLazy);
+                    record->targetWasAllowLazy = false;
                     if (mImpl->deoptimizer != nullptr) {
                         mImpl->deoptimizer->unpinFunction(sfi);
                     }
@@ -1799,6 +1926,20 @@ auto FunctionTrampolineManager::addDetour(const v8::Local<v8::Context>  context,
     }
 
     if (!record) {
+        const bool prePinnedLazy = mImpl->abi->pinSfiAgainstBytecodeFlushing(V8AbiLayout::unwrapLocal(targetSfiHandle));
+        bool       pinOwnershipTransferred = false;
+        struct PrePinRollback {
+            const V8AbiLayout*   abi;
+            v8::Local<v8::Value> sfiHandle;
+            bool                 wasLazy;
+            bool*                transferred;
+            ~PrePinRollback() {
+                if (wasLazy && !*transferred) {
+                    abi->restoreSfiAllowLazyCompilation(V8AbiLayout::unwrapLocal(sfiHandle), true);
+                }
+            }
+        } prePinRollback{mImpl->abi, targetSfiHandle, prePinnedLazy, &pinOwnershipTransferred};
+
         if (!mImpl->dispatchTenured) {
             mImpl->isolate->LowMemoryNotification();
             mImpl->dispatchTenured = true;
@@ -1817,18 +1958,18 @@ auto FunctionTrampolineManager::addDetour(const v8::Local<v8::Context>  context,
             return Unexpected(MakeTrampolineError(
                     "FunctionTrampolineManager::addDetour: target SFI has no compiled BytecodeArray"));
         }
-        v8::Global<v8::Value> preOrigBcRoot;
+        v8::Global<v8::Value> origBcRoot;
+        if (const auto rootVal = mImpl->abi->makeBytecodeStrongRoot(mImpl->isolate, originalBytecode);
+            !rootVal.IsEmpty()) {
+            origBcRoot.Reset(mImpl->isolate, rootVal);
+        }
         v8::Global<v8::Value> prePatchedBcRoot;
         v8::Global<v8::Value> preOrigFmRoot;
         if (prePatched) {
-            if (!mImpl->abi->sfiTrustedFunctionDataIsIndirect) {
-                if (V8AbiLayout::isHeapObject(prePatched->origBytecode)) {
-                    preOrigBcRoot.Reset(mImpl->isolate,
-                                        V8AbiLayout::wrapAddress(mImpl->isolate, prePatched->origBytecode));
-                }
-                if (V8AbiLayout::isHeapObject(prePatched->patchedBytecode)) {
-                    prePatchedBcRoot.Reset(mImpl->isolate,
-                                           V8AbiLayout::wrapAddress(mImpl->isolate, prePatched->patchedBytecode));
+            if (V8AbiLayout::isHeapObject(prePatched->patchedBytecode)) {
+                if (const auto pRoot = mImpl->abi->makeBytecodeStrongRoot(mImpl->isolate, prePatched->patchedBytecode);
+                    !pRoot.IsEmpty()) {
+                    prePatchedBcRoot.Reset(mImpl->isolate, pRoot);
                 }
             }
             if (V8AbiLayout::isHeapObject(prePatched->origFeedbackMetadata)) {
@@ -1884,17 +2025,26 @@ auto FunctionTrampolineManager::addDetour(const v8::Local<v8::Context>  context,
             }
         }
 
-        const Addr          liveSfi          = V8AbiLayout::unwrapLocal(targetSfiHandle);
-        const Addr          liveOrigBytecode = !preOrigBcRoot.IsEmpty() ? V8AbiLayout::readGlobalRaw(preOrigBcRoot)
-                                                                        : mImpl->abi->readSfiBytecodeArray(liveSfi);
-        const Addr          liveOrigFeedback = !preOrigFmRoot.IsEmpty() ? V8AbiLayout::readGlobalRaw(preOrigFmRoot)
-                                                                        : mImpl->abi->readSfiFeedbackMetadata(liveSfi);
-        const std::uint64_t liveOrigTrustedRaw = prePatched && prePatched->origTrustedDataRaw != 0
-                                                         ? prePatched->origTrustedDataRaw
-                                                         : mImpl->abi->readSfiBytecodeTrustedDataRaw(liveSfi);
+        const Addr    liveSfi            = V8AbiLayout::unwrapLocal(targetSfiHandle);
+        const Addr    liveOrigFeedback   = !preOrigFmRoot.IsEmpty() ? V8AbiLayout::readGlobalRaw(preOrigFmRoot)
+                                                                    : mImpl->abi->readSfiFeedbackMetadata(liveSfi);
+        std::uint64_t liveOrigTrustedRaw = 0;
+        if (!origBcRoot.IsEmpty()) {
+            liveOrigTrustedRaw =
+                    mImpl->abi->resolveTrustedDataRawFromStrongRoot(V8AbiLayout::readGlobalRaw(origBcRoot));
+        }
+        if (liveOrigTrustedRaw == 0) {
+            liveOrigTrustedRaw = prePatched && prePatched->origTrustedDataRaw != 0
+                                         ? prePatched->origTrustedDataRaw
+                                         : mImpl->abi->readSfiBytecodeTrustedDataRaw(liveSfi);
+        }
+        if (!mImpl->abi->isValidBytecodeTrustedDataRaw(liveOrigTrustedRaw)) {
+            return Unexpected(MakeTrampolineError(
+                    "FunctionTrampolineManager::addDetour: original BytecodeArray handle became invalid"));
+        }
 
         v8::Global<v8::Function> origAnchorFn;
-        if (mImpl->abi->sfiTrustedFunctionDataIsIndirect && liveOrigTrustedRaw != 0) {
+        if (mImpl->abi->sfiTrustedFunctionDataIsIndirect && origBcRoot.IsEmpty()) {
             const v8::Context::Scope trampScope(trampolineCtx);
             if (auto anchorRes = CreateSandboxOriginalAnchor(
                         mImpl->isolate, trampolineCtx, *mImpl->abi, arity, liveOrigTrustedRaw)) {
@@ -1907,6 +2057,7 @@ auto FunctionTrampolineManager::addDetour(const v8::Local<v8::Context>  context,
         createdRecord->arity                    = arity;
         createdRecord->kindInfo                 = kindInfo;
         createdRecord->reusesOriginalFeedback   = trampolineRes->reusesOriginalFeedbackMetadata;
+        createdRecord->targetWasAllowLazy       = prePinnedLazy;
         createdRecord->originalTrustedDataRaw   = liveOrigTrustedRaw;
         createdRecord->trampolineTrustedDataRaw = trampolineRes->trustedDataRaw;
         createdRecord->targetSfiStrong.Reset(mImpl->isolate, targetSfiHandle);
@@ -1918,23 +2069,11 @@ auto FunctionTrampolineManager::addDetour(const v8::Local<v8::Context>  context,
             cf.shadowSfiStrong = std::move(factoryRes->second);
             createdRecord->contextFactories.push_back(std::move(cf));
         }
-        createdRecord->originalAnchorFn = std::move(origAnchorFn);
-        if (!mImpl->abi->sfiTrustedFunctionDataIsIndirect) {
-            const Addr finalOrigBc =
-                    !preOrigBcRoot.IsEmpty()
-                            ? V8AbiLayout::readGlobalRaw(preOrigBcRoot)
-                            : mImpl->abi->readSfiBytecodeArray(V8AbiLayout::unwrapLocal(targetSfiHandle));
-            if (V8AbiLayout::isHeapObject(finalOrigBc)) {
-                createdRecord->originalBytecodeStrong.Reset(mImpl->isolate,
-                                                            V8AbiLayout::wrapAddress(mImpl->isolate, finalOrigBc));
-            } else if (V8AbiLayout::isHeapObject(liveOrigBytecode)) {
-                createdRecord->originalBytecodeStrong.Reset(mImpl->isolate,
-                                                            V8AbiLayout::wrapAddress(mImpl->isolate, liveOrigBytecode));
-            }
-        }
+        createdRecord->originalAnchorFn       = std::move(origAnchorFn);
+        createdRecord->originalBytecodeStrong = std::move(origBcRoot);
         if (prePatched) {
             createdRecord->patchedTrustedDataRaw = prePatched->patchedTrustedDataRaw;
-            if (!mImpl->abi->sfiTrustedFunctionDataIsIndirect && !prePatchedBcRoot.IsEmpty()) {
+            if (!prePatchedBcRoot.IsEmpty()) {
                 createdRecord->patchedBytecodeStrong = std::move(prePatchedBcRoot);
             }
         }
@@ -1949,8 +2088,12 @@ auto FunctionTrampolineManager::addDetour(const v8::Local<v8::Context>  context,
 
         std::lock_guard lock(mImpl->mutex);
         if (auto existing = mImpl->findRecordBySfiLocked(V8AbiLayout::unwrapLocal(targetSfiHandle))) {
-            record       = std::move(existing);
-            newlyCreated = false;
+            if (prePinnedLazy) {
+                existing->targetWasAllowLazy = true;
+            }
+            record                  = std::move(existing);
+            newlyCreated            = false;
+            pinOwnershipTransferred = true;
         } else {
             record = std::move(createdRecord);
             if (hookId > 0) {
@@ -1961,7 +2104,8 @@ auto FunctionTrampolineManager::addDetour(const v8::Local<v8::Context>  context,
                 mImpl->recordsByHookId[index] = record;
                 mImpl->recordCount.fetch_add(1, std::memory_order_release);
             }
-            newlyCreated = true;
+            newlyCreated            = true;
+            pinOwnershipTransferred = true;
         }
     }
 
@@ -2318,7 +2462,7 @@ void FunctionTrampolineManager::setPatchedBaseBytecode(const Addr               
     }
     const v8::HandleScope scope(mImpl->isolate);
     record->patchedTrustedDataRaw = patchedTrustedDataRaw;
-    if (!mImpl->abi->sfiTrustedFunctionDataIsIndirect && !bytecodeStrongRef.IsEmpty()) {
+    if (!bytecodeStrongRef.IsEmpty()) {
         record->patchedBytecodeStrong.Reset(mImpl->isolate, bytecodeStrongRef);
     } else {
         record->patchedBytecodeStrong.Reset();
@@ -2366,12 +2510,13 @@ void FunctionTrampolineManager::setPatchedBaseBytecode(const Addr               
             if (!cf.shadowSfiStrong.IsEmpty()) {
                 if (const Addr shadowSfi = V8AbiLayout::readGlobalRaw(cf.shadowSfiStrong);
                     V8AbiLayout::isHeapObject(shadowSfi)) {
-                    if (baseData != 0) {
+                    if (mImpl->abi->isValidBytecodeTrustedDataRaw(baseData)) {
                         mImpl->abi->writeSfiTrustedDataRaw(shadowSfi, baseData);
                     }
                     if (baseFeedback != 0 && mImpl->abi->sfiOuterScopeOrFeedbackMetadataOffset >= 0) {
                         mImpl->abi->writeSfiFeedbackMetadata(shadowSfi, baseFeedback);
                     }
+                    (void) mImpl->abi->pinSfiAgainstBytecodeFlushing(shadowSfi);
                 }
             }
         }
@@ -2379,8 +2524,16 @@ void FunctionTrampolineManager::setPatchedBaseBytecode(const Addr               
 
     if (!record->trampolineInstalled && !record->targetSfiStrong.IsEmpty()) {
         if (const Addr sfi = V8AbiLayout::readGlobalRaw(record->targetSfiStrong); V8AbiLayout::isHeapObject(sfi)) {
-            if (baseData != 0) {
+            if (mImpl->abi->isValidBytecodeTrustedDataRaw(baseData)) {
                 mImpl->abi->writeSfiTrustedDataRaw(sfi, baseData);
+            }
+            if (patchedTrustedDataRaw != 0) {
+                if (mImpl->abi->pinSfiAgainstBytecodeFlushing(sfi)) {
+                    record->targetWasAllowLazy = true;
+                }
+            } else {
+                mImpl->abi->restoreSfiAllowLazyCompilation(sfi, record->targetWasAllowLazy);
+                record->targetWasAllowLazy = false;
             }
             if (mImpl->deoptimizer != nullptr) {
                 if (patchedTrustedDataRaw != 0) {
@@ -2423,10 +2576,7 @@ void FunctionTrampolineManager::copyOriginalBytecodeMap(std::vector<std::pair<Ad
         if (!V8AbiLayout::isHeapObject(sfi)) {
             continue;
         }
-        const Addr bytecode = mImpl->abi->sfiTrustedFunctionDataIsIndirect
-                                      ? mImpl->abi->resolveTrustedPointerHandle(
-                                                static_cast<std::uint32_t>(record->originalTrustedDataRaw))
-                                      : V8AbiLayout::readGlobalRaw(record->originalBytecodeStrong);
+        const Addr bytecode = record->currentOriginalBytecode(mImpl->isolate, *mImpl->abi);
         if (V8AbiLayout::isHeapObject(bytecode)) {
             out.emplace_back(sfi, bytecode);
         }
@@ -2456,16 +2606,17 @@ auto FunctionTrampolineManager::originalTrustedDataRawOf(const Addr targetSfi) c
     if (mImpl->recordCount.load(std::memory_order_acquire) != 0) {
         std::lock_guard lock(mImpl->mutex);
         if (const auto record = mImpl->findRecordBySfiLocked(targetSfi)) {
-            if (mImpl->abi->sfiTrustedFunctionDataIsIndirect) {
+            if (!record->originalBytecodeStrong.IsEmpty()) {
+                if (const auto raw = mImpl->abi->resolveTrustedDataRawFromStrongRoot(
+                            V8AbiLayout::readGlobalRaw(record->originalBytecodeStrong));
+                    raw != 0) {
+                    return raw;
+                }
+            }
+            if (mImpl->abi->isValidBytecodeTrustedDataRaw(record->originalTrustedDataRaw)) {
                 return record->originalTrustedDataRaw;
             }
-            const v8::HandleScope scope(mImpl->isolate);
-            if (const Addr bytecode = record->currentOriginalBytecode(mImpl->isolate, *mImpl->abi);
-                V8AbiLayout::isHeapObject(bytecode)) {
-                return mImpl->abi->pointerCompression ? static_cast<std::uint32_t>(bytecode)
-                                                      : static_cast<std::uint64_t>(bytecode);
-            }
-            return record->originalTrustedDataRaw;
+            return 0;
         }
     }
     return mImpl->abi->readSfiBytecodeTrustedDataRaw(targetSfi);

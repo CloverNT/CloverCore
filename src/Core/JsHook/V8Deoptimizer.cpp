@@ -209,9 +209,8 @@ void V8Deoptimizer::pinFunction(const Addr          sfi,
     const v8::HandleScope scope(mIsolate);
     auto                  updateEntry = [&](PinnedEntry& entry) {
         entry.indirectTrustedHandle = indirectTrustedHandle;
-        // TrustedSpace BytecodeArrays under V8 sandbox cannot enter GlobalHandles.
-        if (!mAbi->sfiTrustedFunctionDataIsIndirect && V8AbiLayout::isHeapObject(expectedBytecode)) {
-            entry.bytecodeStrong.Reset(mIsolate, V8AbiLayout::wrapAddress(mIsolate, expectedBytecode));
+        if (const auto bcRoot = mAbi->makeBytecodeStrongRoot(mIsolate, expectedBytecode); !bcRoot.IsEmpty()) {
+            entry.bytecodeStrong.Reset(mIsolate, bcRoot);
         } else {
             entry.bytecodeStrong.Reset();
         }
@@ -296,34 +295,39 @@ bool V8Deoptimizer::restoreEntryIfStale(const PinnedEntry& entry) const noexcept
     if (!V8AbiLayout::isHeapObject(sfi)) {
         return false;
     }
-    const Addr expectedBytecode = mAbi->sfiTrustedFunctionDataIsIndirect
-                                          ? (entry.indirectTrustedHandle != 0
-                                                     ? mAbi->resolveTrustedPointerHandle(
-                                                               static_cast<std::uint32_t>(entry.indirectTrustedHandle))
-                                                     : 0)
-                                          : V8AbiLayout::readGlobalRaw(entry.bytecodeStrong);
+    Addr expectedBytecode = 0;
+    if (!entry.bytecodeStrong.IsEmpty()) {
+        expectedBytecode = mAbi->resolveBytecodeFromStrongRoot(V8AbiLayout::readGlobalRaw(entry.bytecodeStrong));
+    }
+    if (expectedBytecode == 0 && mAbi->sfiTrustedFunctionDataIsIndirect &&
+        mAbi->isValidBytecodeTrustedDataRaw(entry.indirectTrustedHandle)) {
+        expectedBytecode =
+                mAbi->resolveTrustedPointerHandle(static_cast<std::uint32_t>(entry.indirectTrustedHandle));
+    }
     if (!V8AbiLayout::isHeapObject(expectedBytecode) ||
         mAbi->readInstanceTypeFast(expectedBytecode) != mAbi->instanceTypeBytecodeArray) {
         return false;
     }
+    std::uint64_t expectedRaw = 0;
+    if (!entry.bytecodeStrong.IsEmpty()) {
+        expectedRaw = mAbi->resolveTrustedDataRawFromStrongRoot(V8AbiLayout::readGlobalRaw(entry.bytecodeStrong));
+    }
+    if (expectedRaw == 0) {
+        expectedRaw = mAbi->sfiTrustedFunctionDataIsIndirect
+                              ? entry.indirectTrustedHandle
+                              : (mAbi->pointerCompression ? static_cast<std::uint32_t>(expectedBytecode)
+                                                          : static_cast<std::uint64_t>(expectedBytecode));
+    }
     const Addr expectedFeedback = V8AbiLayout::readGlobalRaw(entry.feedbackMetadataStrong);
 
     bool restored = false;
-    if (mAbi->readSfiBytecodeArray(sfi) != expectedBytecode) {
-        if (mAbi->sfiTrustedFunctionDataIsIndirect) {
-            if (entry.indirectTrustedHandle != 0 && mAbi->readSfiTrustedDataRaw(sfi) != entry.indirectTrustedHandle) {
-                mAbi->writeSfiTrustedDataRaw(sfi, entry.indirectTrustedHandle);
-                restored = true;
-            }
-        } else {
-            const std::uint64_t expectedRaw = mAbi->pointerCompression ? static_cast<std::uint32_t>(expectedBytecode)
-                                                                       : static_cast<std::uint64_t>(expectedBytecode);
-            if (mAbi->readSfiTrustedDataRaw(sfi) != expectedRaw) {
-                mAbi->writeSfiTrustedDataRaw(sfi, expectedRaw);
-                restored = true;
-            }
+    if (mAbi->readSfiBytecodeArray(sfi) != expectedBytecode && mAbi->isValidBytecodeTrustedDataRaw(expectedRaw)) {
+        if (mAbi->readSfiTrustedDataRaw(sfi) != expectedRaw) {
+            mAbi->writeSfiTrustedDataRaw(sfi, expectedRaw);
+            restored = true;
         }
     }
+    (void) mAbi->pinSfiAgainstBytecodeFlushing(sfi);
     if (V8AbiLayout::isHeapObject(expectedFeedback) && mAbi->sfiOuterScopeOrFeedbackMetadataOffset >= 0 &&
         mAbi->readSfiFeedbackMetadata(sfi) != expectedFeedback) {
         mAbi->writeSfiFeedbackMetadata(sfi, expectedFeedback);

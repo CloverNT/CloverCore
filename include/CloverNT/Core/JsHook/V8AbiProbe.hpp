@@ -60,6 +60,7 @@ struct V8AbiLayout {
     std::uint16_t instanceTypeJsFunction{0};
     std::uint16_t instanceTypeSfi{0};
     std::uint16_t instanceTypeBytecodeArray{0};
+    std::uint16_t instanceTypeBytecodeWrapper{0};
     std::uint16_t instanceTypeCode{0};
     std::uint16_t instanceTypeDeoptData{0};
     bool          deoptDataLengthIsSmi{true};
@@ -100,6 +101,7 @@ struct V8AbiLayout {
     std::uint32_t sfiFlagKindMask{0};
     std::uint32_t sfiFlagKindShift{0};
     std::uint32_t sfiFlagStrictMask{0};
+    std::uint32_t sfiFlagAllowLazyCompilationMask{0};
     std::uint32_t sfiKindNormal{0xFFFFFFFFu};
     std::uint32_t sfiKindArrow{0xFFFFFFFFu};
     std::uint32_t sfiKindAsync{0xFFFFFFFFu};
@@ -138,6 +140,8 @@ struct V8AbiLayout {
 
     std::int32_t bytecodeLengthOffset{-1};
     bool         bytecodeLengthIsSmi{false};
+    std::int32_t bytecodeWrapperOffset{-1};
+    std::int32_t bytecodeWrapperBytecodeOffset{-1};
     std::int32_t bytecodeConstantPoolOffset{-1};
     bool         bytecodeConstantPoolUsesTrustedCage{false};
     std::int32_t bytecodeHandlerTableOffset{-1};
@@ -284,6 +288,16 @@ struct V8AbiLayout {
             -> v8::internal::Address;
     [[nodiscard]] auto readBytecodeSelfTrustedHandle(v8::internal::Address bytecodeArray) const noexcept
             -> std::uint32_t;
+    [[nodiscard]] auto readBytecodeWrapper(v8::internal::Address bytecodeArray) const noexcept -> v8::internal::Address;
+    [[nodiscard]] auto makeBytecodeStrongRoot(v8::Isolate* isolate, v8::internal::Address bytecodeArray) const noexcept
+            -> v8::Local<v8::Value>;
+    [[nodiscard]] auto resolveBytecodeFromStrongRoot(v8::internal::Address strongRootAddr) const noexcept
+            -> v8::internal::Address;
+    [[nodiscard]] auto resolveTrustedDataRawFromStrongRoot(v8::internal::Address strongRootAddr) const noexcept
+            -> std::uint64_t;
+    [[nodiscard]] bool isValidBytecodeTrustedDataRaw(std::uint64_t raw) const noexcept;
+    [[nodiscard]] bool pinSfiAgainstBytecodeFlushing(v8::internal::Address sfi) const noexcept;
+    void               restoreSfiAllowLazyCompilation(v8::internal::Address sfi, bool wasAllowLazy) const noexcept;
 
     [[nodiscard]] auto readSfiBytecodeArray(v8::internal::Address sfi) const noexcept -> v8::internal::Address;
     [[nodiscard]] auto readSfiBytecodeArrayFast(const v8::internal::Address sfi) const noexcept

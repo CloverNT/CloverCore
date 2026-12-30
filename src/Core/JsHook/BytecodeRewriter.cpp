@@ -69,6 +69,12 @@ namespace {
 
         [[nodiscard]] auto liveBytecode(v8::Isolate* isolate, const V8AbiLayout& abi) const noexcept -> Addr {
             (void) isolate;
+            if (!bytecodeStrong.IsEmpty()) {
+                if (const Addr bc = abi.resolveBytecodeFromStrongRoot(V8AbiLayout::readGlobalRaw(bytecodeStrong));
+                    bc != 0) {
+                    return bc;
+                }
+            }
             if (abi.sfiTrustedFunctionDataIsIndirect) {
                 const Addr fnAddr = V8AbiLayout::readGlobalRaw(carrierFn);
                 if (!V8AbiLayout::isHeapObject(fnAddr)) {
@@ -76,7 +82,20 @@ namespace {
                 }
                 return abi.readSfiBytecodeArray(abi.readJsFunctionSfi(fnAddr));
             }
-            return V8AbiLayout::readGlobalRaw(bytecodeStrong);
+            return 0;
+        }
+
+        [[nodiscard]] auto liveTrustedDataRaw(v8::Isolate* isolate, const V8AbiLayout& abi) const noexcept
+                -> std::uint64_t {
+            (void) isolate;
+            if (!bytecodeStrong.IsEmpty()) {
+                if (const auto raw =
+                            abi.resolveTrustedDataRawFromStrongRoot(V8AbiLayout::readGlobalRaw(bytecodeStrong));
+                    raw != 0) {
+                    return raw;
+                }
+            }
+            return abi.isValidBytecodeTrustedDataRaw(trustedDataRaw) ? trustedDataRaw : 0;
         }
     };
 
@@ -107,7 +126,11 @@ namespace {
         if (!V8AbiLayout::isHeapObject(sfi)) {
             return Unexpected(MakePatchError("BytecodeRewriter: sandbox original anchor has invalid SFI"));
         }
+        if (!abi.isValidBytecodeTrustedDataRaw(originalTrustedDataRaw)) {
+            return Unexpected(MakePatchError("BytecodeRewriter: sandbox original anchor received invalid handle"));
+        }
         abi.writeSfiTrustedDataRaw(sfi, originalTrustedDataRaw);
+        (void) abi.pinSfiAgainstBytecodeFlushing(sfi);
         return v8::Global<v8::Function>(isolate, fn);
     }
 
@@ -171,12 +194,16 @@ namespace {
 
         CarrierAllocation out{};
         out.carrierFn.Reset(isolate, fn);
+        (void) abi.pinSfiAgainstBytecodeFlushing(sfi);
 
-        if (!abi.sfiTrustedFunctionDataIsIndirect) {
-            out.bytecodeStrong.Reset(isolate, V8AbiLayout::wrapAddress(isolate, bc));
+        if (const auto rootVal = abi.makeBytecodeStrongRoot(isolate, bc); !rootVal.IsEmpty()) {
+            out.bytecodeStrong.Reset(isolate, rootVal);
         }
         const std::uint64_t bcTrustedRaw = abi.readSfiBytecodeTrustedDataRaw(sfi);
-        if (bcTrustedRaw != 0 && abi.readSfiTrustedDataRaw(sfi) != bcTrustedRaw) {
+        if (!abi.isValidBytecodeTrustedDataRaw(bcTrustedRaw)) {
+            return Unexpected(MakePatchError("BytecodeRewriter: carrier produced invalid BytecodeArray handle"));
+        }
+        if (abi.readSfiTrustedDataRaw(sfi) != bcTrustedRaw) {
             abi.writeSfiTrustedDataRaw(sfi, bcTrustedRaw);
         }
         out.trustedDataRaw = bcTrustedRaw;
@@ -641,21 +668,43 @@ namespace {
         v8::Global<v8::Function>                  origAnchorFn;
         v8::Global<v8::Value>                     origFeedbackMetadataStrong;
         std::uint64_t                             origTrustedDataRaw{0};
+        bool                                      targetWasAllowLazy{false};
         std::optional<CarrierAllocation>          activeCarrier;
         std::vector<v8::Global<v8::Value>>        pinnedConstants;
         std::vector<std::shared_ptr<PatchRecord>> patches;
 
         [[nodiscard]] auto liveOrigBytecode(v8::Isolate* isolate, const V8AbiLayout& abi) const noexcept -> Addr {
             (void) isolate;
+            if (!origBytecodeStrong.IsEmpty()) {
+                if (const Addr bc = abi.resolveBytecodeFromStrongRoot(V8AbiLayout::readGlobalRaw(origBytecodeStrong));
+                    bc != 0) {
+                    return bc;
+                }
+            }
             if (abi.sfiTrustedFunctionDataIsIndirect) {
                 if (const Addr fnAddr = V8AbiLayout::readGlobalRaw(origAnchorFn); V8AbiLayout::isHeapObject(fnAddr)) {
                     if (const Addr bc = abi.readSfiBytecodeArray(abi.readJsFunctionSfi(fnAddr)); bc != 0) {
                         return bc;
                     }
                 }
-                return abi.resolveTrustedPointerHandle(static_cast<std::uint32_t>(origTrustedDataRaw));
+                return abi.isValidBytecodeTrustedDataRaw(origTrustedDataRaw)
+                               ? abi.resolveTrustedPointerHandle(static_cast<std::uint32_t>(origTrustedDataRaw))
+                               : 0;
             }
-            return V8AbiLayout::readGlobalRaw(origBytecodeStrong);
+            return 0;
+        }
+
+        [[nodiscard]] auto liveOrigTrustedDataRaw(const v8::Isolate* isolate, const V8AbiLayout& abi) const noexcept
+                -> std::uint64_t {
+            (void) isolate;
+            if (!origBytecodeStrong.IsEmpty()) {
+                if (const auto raw =
+                            abi.resolveTrustedDataRawFromStrongRoot(V8AbiLayout::readGlobalRaw(origBytecodeStrong));
+                    raw != 0) {
+                    return raw;
+                }
+            }
+            return abi.isValidBytecodeTrustedDataRaw(origTrustedDataRaw) ? origTrustedDataRaw : 0;
         }
     };
 
@@ -1046,19 +1095,18 @@ struct BytecodeRewriter::Impl {
                 }
             }
             const Addr liveSfi       = V8AbiLayout::readGlobalRaw(state->targetSfiStrong);
-            const Addr liveBc        = state->liveOrigBytecode(isolate, *abi);
             const bool hasTrampoline = (trampolineManager != nullptr && trampolineManager->isInitialized() &&
                                         trampolineManager->hasActiveTrampoline(liveSfi));
             if (!hasTrampoline && state->activeCarrier.has_value() && V8AbiLayout::isHeapObject(liveSfi)) {
                 const Addr curBc = abi->readSfiBytecodeArray(liveSfi);
                 if (const Addr prevCarrierBc = state->activeCarrier->liveBytecode(isolate, *abi);
                     prevCarrierBc != 0 && curBc == prevCarrierBc) {
-                    const std::uint64_t origRaw =
-                            abi->sfiTrustedFunctionDataIsIndirect
-                                    ? state->origTrustedDataRaw
-                                    : (abi->pointerCompression ? static_cast<std::uint32_t>(liveBc)
-                                                               : static_cast<std::uint64_t>(liveBc));
-                    abi->writeSfiTrustedDataRaw(liveSfi, origRaw);
+                    if (const std::uint64_t origRaw = state->liveOrigTrustedDataRaw(isolate, *abi);
+                        abi->isValidBytecodeTrustedDataRaw(origRaw)) {
+                        abi->writeSfiTrustedDataRaw(liveSfi, origRaw);
+                    }
+                    abi->restoreSfiAllowLazyCompilation(liveSfi, state->targetWasAllowLazy);
+                    state->targetWasAllowLazy = false;
                     if (deoptimizer != nullptr) {
                         deoptimizer->unpinFunction(liveSfi);
                     }
@@ -1952,35 +2000,35 @@ struct BytecodeRewriter::Impl {
             }
         }
 
-        const Addr          preLiveSfi   = V8AbiLayout::readGlobalRaw(state->targetSfiStrong);
-        const Addr          preLiveNewBc = carrierRes->liveBytecode(isolate, *abi);
-        const std::uint64_t newDataRaw = abi->sfiTrustedFunctionDataIsIndirect
-                                                 ? carrierRes->trustedDataRaw
-                                                 : (abi->pointerCompression ? static_cast<std::uint32_t>(preLiveNewBc)
-                                                                            : static_cast<std::uint64_t>(preLiveNewBc));
+        const Addr          preLiveSfi = V8AbiLayout::readGlobalRaw(state->targetSfiStrong);
+        const std::uint64_t newDataRaw = carrierRes->liveTrustedDataRaw(isolate, *abi);
         const Addr          preOrigFm  = V8AbiLayout::readGlobalRaw(state->origFeedbackMetadataStrong);
+        if (!abi->isValidBytecodeTrustedDataRaw(newDataRaw)) {
+            return Unexpected(MakePatchError("BytecodeRewriter: carrier BytecodeArray handle became invalid"));
+        }
 
         state->activeCarrier.emplace(std::move(*carrierRes));
         state->pinnedConstants = std::move(newPinnedConstants);
 
         if (trampolineManager != nullptr && trampolineManager->isInitialized()) {
-            const v8::Local<v8::Value> bcRef = abi->sfiTrustedFunctionDataIsIndirect
+            const v8::Local<v8::Value> bcRef = state->activeCarrier->bytecodeStrong.IsEmpty()
                                                        ? v8::Local<v8::Value>{}
                                                        : state->activeCarrier->bytecodeStrong.Get(isolate);
             trampolineManager->setPatchedBaseBytecode(preLiveSfi, bcRef, newDataRaw, preOrigFm);
         }
 
-        const Addr          liveSfi     = V8AbiLayout::readGlobalRaw(state->targetSfiStrong);
-        const Addr          liveNewBc   = state->activeCarrier->liveBytecode(isolate, *abi);
-        const std::uint64_t liveDataRaw = abi->sfiTrustedFunctionDataIsIndirect
-                                                  ? state->activeCarrier->trustedDataRaw
-                                                  : (abi->pointerCompression ? static_cast<std::uint32_t>(liveNewBc)
-                                                                             : static_cast<std::uint64_t>(liveNewBc));
-        const Addr          origFm      = V8AbiLayout::readGlobalRaw(state->origFeedbackMetadataStrong);
+        const Addr          liveSfi            = V8AbiLayout::readGlobalRaw(state->targetSfiStrong);
+        const Addr          liveNewBc          = state->activeCarrier->liveBytecode(isolate, *abi);
+        const std::uint64_t liveDataRaw        = state->activeCarrier->liveTrustedDataRaw(isolate, *abi);
+        const Addr          origFm             = V8AbiLayout::readGlobalRaw(state->origFeedbackMetadataStrong);
         const bool          hasTrampolineOnSfi = (trampolineManager != nullptr && trampolineManager->isInitialized() &&
                                                   trampolineManager->hasActiveTrampoline(liveSfi));
-        if (!hasTrampolineOnSfi && V8AbiLayout::isHeapObject(liveSfi)) {
+        if (!hasTrampolineOnSfi && V8AbiLayout::isHeapObject(liveSfi) &&
+            abi->isValidBytecodeTrustedDataRaw(liveDataRaw)) {
             abi->writeSfiTrustedDataRaw(liveSfi, liveDataRaw);
+            if (abi->pinSfiAgainstBytecodeFlushing(liveSfi)) {
+                state->targetWasAllowLazy = true;
+            }
             if (deoptimizer != nullptr) {
                 deoptimizer->pinFunction(
                         liveSfi, abi->sfiTrustedFunctionDataIsIndirect ? liveDataRaw : 0, liveNewBc, origFm);
@@ -2092,16 +2140,12 @@ auto BytecodeRewriter::initialize(v8::Isolate*                 isolate,
                     std::lock_guard                                stateLock(st->stateMutex);
                     FunctionTrampolineManager::PatchedBaseSnapshot snap{};
                     snap.origBytecode         = st->liveOrigBytecode(implPtr->isolate, *implPtr->abi);
-                    snap.origTrustedDataRaw   = st->origTrustedDataRaw;
+                    snap.origTrustedDataRaw   = st->liveOrigTrustedDataRaw(implPtr->isolate, *implPtr->abi);
                     snap.origFeedbackMetadata = V8AbiLayout::readGlobalRaw(st->origFeedbackMetadataStrong);
                     if (st->activeCarrier.has_value()) {
                         snap.patchedBytecode = st->activeCarrier->liveBytecode(implPtr->isolate, *implPtr->abi);
                         snap.patchedTrustedDataRaw =
-                                implPtr->abi->sfiTrustedFunctionDataIsIndirect
-                                        ? st->activeCarrier->trustedDataRaw
-                                        : (implPtr->abi->pointerCompression
-                                                   ? static_cast<std::uint32_t>(snap.patchedBytecode)
-                                                   : snap.patchedBytecode);
+                                st->activeCarrier->liveTrustedDataRaw(implPtr->isolate, *implPtr->abi);
                     }
                     return snap;
                 });
@@ -2150,12 +2194,12 @@ void BytecodeRewriter::shutdown() noexcept {
                                              : 0;
                 if (V8AbiLayout::isHeapObject(liveSfi) && V8AbiLayout::isHeapObject(origBc) && carBc != 0 &&
                     mImpl->abi->readSfiBytecodeArray(liveSfi) == carBc) {
-                    const std::uint64_t origRaw =
-                            mImpl->abi->sfiTrustedFunctionDataIsIndirect
-                                    ? st->origTrustedDataRaw
-                                    : (mImpl->abi->pointerCompression ? static_cast<std::uint32_t>(origBc)
-                                                                      : static_cast<std::uint64_t>(origBc));
-                    mImpl->abi->writeSfiTrustedDataRaw(liveSfi, origRaw);
+                    if (const std::uint64_t origRaw = st->liveOrigTrustedDataRaw(mImpl->isolate, *mImpl->abi);
+                        mImpl->abi->isValidBytecodeTrustedDataRaw(origRaw)) {
+                        mImpl->abi->writeSfiTrustedDataRaw(liveSfi, origRaw);
+                    }
+                    mImpl->abi->restoreSfiAllowLazyCompilation(liveSfi, st->targetWasAllowLazy);
+                    st->targetWasAllowLazy = false;
                     if (mImpl->deoptimizer != nullptr) {
                         mImpl->deoptimizer->unpinFunction(liveSfi);
                     }
@@ -2251,9 +2295,23 @@ auto BytecodeRewriter::addPatch(const v8::Local<v8::Context>  context,
             origTrustedDataRaw = mImpl->abi->readSfiBytecodeTrustedDataRaw(curSfi);
             origFm             = mImpl->abi->readSfiFeedbackMetadata(curSfi);
         }
-        if (origBc == 0) {
+        if (origBc == 0 || !mImpl->abi->isValidBytecodeTrustedDataRaw(origTrustedDataRaw)) {
             return Unexpected(MakePatchError("BytecodeRewriter::addPatch: target SFI has no BytecodeArray"));
         }
+
+        const bool pinnedLazy = mImpl->abi->pinSfiAgainstBytecodeFlushing(curSfi);
+        bool       pinOwned   = false;
+        struct PatchPinRollback {
+            const V8AbiLayout*   abi;
+            v8::Local<v8::Value> sfiHandle;
+            bool                 wasLazy;
+            bool*                owned;
+            ~PatchPinRollback() {
+                if (wasLazy && !*owned) {
+                    abi->restoreSfiAllowLazyCompilation(V8AbiLayout::unwrapLocal(sfiHandle), true);
+                }
+            }
+        } pinRollback{mImpl->abi, targetSfiHandle, pinnedLazy, &pinOwned};
 
         v8::Local<v8::Value> origFmHandle;
         if (origFm != 0) {
@@ -2262,7 +2320,11 @@ auto BytecodeRewriter::addPatch(const v8::Local<v8::Context>  context,
 
         auto newState                = std::make_shared<PatchedFunctionState>();
         newState->origTrustedDataRaw = origTrustedDataRaw;
-        if (mImpl->abi->sfiTrustedFunctionDataIsIndirect) {
+        newState->targetWasAllowLazy = pinnedLazy;
+        if (const auto bcRoot = mImpl->abi->makeBytecodeStrongRoot(mImpl->isolate, origBc); !bcRoot.IsEmpty()) {
+            newState->origBytecodeStrong.Reset(mImpl->isolate, bcRoot);
+        }
+        if (mImpl->abi->sfiTrustedFunctionDataIsIndirect && newState->origBytecodeStrong.IsEmpty()) {
             std::uint16_t arity = mImpl->abi->readSfiFormalParamCount(curSfi);
             if (const std::int32_t bcParams = mImpl->abi->readBytecodeParameterCount(origBc); bcParams >= 1) {
                 arity = static_cast<std::uint16_t>(bcParams - 1);
@@ -2273,8 +2335,6 @@ auto BytecodeRewriter::addPatch(const v8::Local<v8::Context>  context,
                 return Unexpected(anchorRes.error());
             }
             newState->origAnchorFn = std::move(*anchorRes);
-        } else {
-            newState->origBytecodeStrong.Reset(mImpl->isolate, V8AbiLayout::wrapAddress(mImpl->isolate, origBc));
         }
         newState->targetSfiStrong.Reset(mImpl->isolate, targetSfiHandle);
         if (!origFmHandle.IsEmpty()) {
@@ -2287,7 +2347,10 @@ auto BytecodeRewriter::addPatch(const v8::Local<v8::Context>  context,
             state = std::move(newState);
             mImpl->functionStates.push_back(state);
             mImpl->stateCount.fetch_add(1, std::memory_order_release);
+        } else if (pinnedLazy) {
+            state->targetWasAllowLazy = true;
         }
+        pinOwned = true;
     }
 
     auto rec   = std::make_shared<PatchRecord>();
