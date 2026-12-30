@@ -26,18 +26,12 @@ auto SqlValue::fromBridge(const Reflect::BridgeValue& value) -> Expected<SqlValu
             []<class Alt>(const Alt& alt) -> Expected<SqlValue> {
                 if constexpr (std::same_as<Alt, std::nullptr_t>) {
                     return SqlValue{nullptr};
-                } else if constexpr (std::same_as<Alt, bool>) {
-                    return SqlValue{alt};
-                } else if constexpr (std::same_as<Alt, std::int64_t>) {
+                } else if constexpr (std::same_as<Alt, bool> || std::same_as<Alt, std::int64_t> ||
+                                     std::same_as<Alt, double> || std::same_as<Alt, std::string> ||
+                                     std::same_as<Alt, Reflect::BridgeValue::Bytes>) {
                     return SqlValue{alt};
                 } else if constexpr (std::same_as<Alt, std::uint64_t>) {
                     return SqlValue{static_cast<std::int64_t>(alt)};
-                } else if constexpr (std::same_as<Alt, double>) {
-                    return SqlValue{alt};
-                } else if constexpr (std::same_as<Alt, std::string>) {
-                    return SqlValue{alt};
-                } else if constexpr (std::same_as<Alt, Reflect::BridgeValue::Bytes>) {
-                    return SqlValue{alt};
                 } else if constexpr (std::same_as<Alt, Reflect::BridgeTypedBytes>) {
                     if (!alt.buffer.alive()) {
                         return Unexpected(MakeError(ErrorCategory::Storage,
@@ -61,11 +55,8 @@ auto SqlValue::fromBridge(const Reflect::BridgeValue& value) -> Expected<SqlValu
 auto SqlValue::toBridge() const -> Reflect::BridgeValue {
     return std::visit(
             []<class Alt>(const Alt& alt) -> Reflect::BridgeValue {
-                if constexpr (std::same_as<Alt, std::nullptr_t>) {
-                    return Reflect::BridgeValue{nullptr};
-                } else if constexpr (std::same_as<Alt, bool> || std::same_as<Alt, std::int64_t> ||
-                                     std::same_as<Alt, double> || std::same_as<Alt, std::string> ||
-                                     std::same_as<Alt, Bytes>) {
+                if constexpr (std::same_as<Alt, bool> || std::same_as<Alt, std::int64_t> || std::same_as<Alt, double> ||
+                              std::same_as<Alt, std::string> || std::same_as<Alt, Bytes>) {
                     return Reflect::BridgeValue{alt};
                 } else {
                     return Reflect::BridgeValue{nullptr};
@@ -192,11 +183,10 @@ namespace {
         if (const auto* b = std::get_if<Reflect::BridgeValue::Bytes>(&v.data)) {
             return std::span{*b};
         }
-        if (const auto* tb = std::get_if<Reflect::BridgeTypedBytes>(&v.data)) {
-            if (tb->buffer.alive()) {
-                return tb->buffer.u8Span();
-            }
+        if (const auto* tb = std::get_if<Reflect::BridgeTypedBytes>(&v.data); tb && tb->buffer.alive()) {
+            return tb->buffer.u8Span();
         }
+
         return std::nullopt;
     }
 
@@ -533,7 +523,7 @@ auto GetNestedField(const Reflect::BridgeValue& doc, const std::string_view fiel
     if (!doc.isObject() || fieldPath.empty()) {
         return nullptr;
     }
-    if (fieldPath.find('.') == std::string_view::npos) {
+    if (!fieldPath.contains('.')) {
         return doc.findField(fieldPath);
     }
     const Reflect::BridgeValue* cur = &doc;
@@ -547,7 +537,7 @@ auto GetNestedField(const Reflect::BridgeValue& doc, const std::string_view fiel
 }
 
 void SetNestedField(Reflect::BridgeValue::Object& obj, const std::string_view fieldPath, Reflect::BridgeValue value) {
-    if (fieldPath.find('.') == std::string_view::npos) {
+    if (!fieldPath.contains('.')) {
         if (auto* slot = FindObjectEntry(obj, fieldPath); slot != nullptr) {
             *slot = std::move(value);
         } else {
@@ -577,7 +567,7 @@ void SetNestedField(Reflect::BridgeValue::Object& obj, const std::string_view fi
 }
 
 bool UnsetNestedField(Reflect::BridgeValue::Object& obj, const std::string_view fieldPath) {
-    if (fieldPath.find('.') == std::string_view::npos) {
+    if (!fieldPath.contains('.')) {
         const auto erased = obj.eraseKey(fieldPath);
         return erased > 0;
     }
@@ -768,9 +758,13 @@ auto ValidateFilter(const Reflect::BridgeValue& filter) -> Expected<void> {
         if (IsOperatorObject(val)) {
             for (const auto& [op, operand]: val.asObject()) {
                 if (!IsKnownFieldOperator(op)) {
-                    return Unexpected(MakeError(ErrorCategory::Storage,
-                                                CommonErrorCode::InvalidArgument,
-                                                "unsupported filter operator '" + op + "' on field '" + key + "'"));
+                    std::string msg = "unsupported filter operator '";
+                    msg += op;
+                    msg += "' on field '";
+                    msg += key;
+                    msg += '\'';
+                    return Unexpected(
+                            MakeError(ErrorCategory::Storage, CommonErrorCode::InvalidArgument, std::move(msg)));
                 }
                 if ((op == "$in" || op == "$nin") && !operand.isArray()) {
                     return Unexpected(MakeError(ErrorCategory::Storage,
@@ -856,7 +850,7 @@ namespace {
         if (op == "$contains") {
             if (const auto* actualStr = std::get_if<std::string>(&actual->data)) {
                 const auto* sub = std::get_if<std::string>(&operand.data);
-                return sub != nullptr && actualStr->find(*sub) != std::string::npos;
+                return sub != nullptr && actualStr->contains(*sub);
             }
             if (actual->isArray()) {
                 for (const auto& elem: actual->asArray()) {

@@ -9,9 +9,7 @@ namespace CloverNT::Core::Nt {
 namespace {
 
     [[nodiscard]] auto stripServicePrefix(std::string_view name) -> std::string {
-        if (name.starts_with("nodeIKernel")) {
-            name.remove_prefix(11);
-        } else if (name.starts_with("NodeIKernel")) {
+        if (name.starts_with("nodeIKernel") || name.starts_with("NodeIKernel")) {
             name.remove_prefix(11);
         } else if (name.starts_with("IKernel")) {
             name.remove_prefix(7);
@@ -51,10 +49,8 @@ void ForEachV8MapOrObject(v8::Isolate*                                          
         for (std::uint32_t i = 0; i < names->Length(); ++i) {
             v8::Local<v8::Value> kVal;
             v8::Local<v8::Value> vVal;
-            if (names->Get(ctx, i).ToLocal(&kVal) && obj->Get(ctx, kVal).ToLocal(&vVal)) {
-                if (!vVal->IsFunction()) {
-                    visitor(ToUtf8(isolate, kVal), vVal);
-                }
+            if ((names->Get(ctx, i).ToLocal(&kVal) && obj->Get(ctx, kVal).ToLocal(&vVal)) && (!vVal->IsFunction())) {
+                visitor(ToUtf8(isolate, kVal), vVal);
             }
         }
     }
@@ -139,10 +135,8 @@ auto V8ToJson(v8::Isolate* isolate, const v8::Local<v8::Context> ctx, const v8::
         for (std::uint32_t i = 0; i + 1 < len; i += 2) {
             v8::Local<v8::Value> kVal;
             v8::Local<v8::Value> vVal;
-            if (flat->Get(ctx, i).ToLocal(&kVal) && flat->Get(ctx, i + 1).ToLocal(&vVal)) {
-                if (!vVal->IsFunction()) {
-                    out[ToUtf8(isolate, kVal)] = V8ToJson(isolate, ctx, vVal, depth + 1);
-                }
+            if ((flat->Get(ctx, i).ToLocal(&kVal) && flat->Get(ctx, i + 1).ToLocal(&vVal)) && (!vVal->IsFunction())) {
+                out[ToUtf8(isolate, kVal)] = V8ToJson(isolate, ctx, vVal, depth + 1);
             }
         }
         return out;
@@ -177,10 +171,9 @@ auto V8ToJson(v8::Isolate* isolate, const v8::Local<v8::Context> ctx, const v8::
             for (std::uint32_t i = 0; i < names->Length(); ++i) {
                 v8::Local<v8::Value> kVal;
                 v8::Local<v8::Value> vVal;
-                if (names->Get(ctx, i).ToLocal(&kVal) && obj->Get(ctx, kVal).ToLocal(&vVal)) {
-                    if (!vVal->IsFunction() && !vVal->IsUndefined()) {
-                        out[ToUtf8(isolate, kVal)] = V8ToJson(isolate, ctx, vVal, depth + 1);
-                    }
+                if ((names->Get(ctx, i).ToLocal(&kVal) && obj->Get(ctx, kVal).ToLocal(&vVal)) &&
+                    (!vVal->IsFunction() && !vVal->IsUndefined())) {
+                    out[ToUtf8(isolate, kVal)] = V8ToJson(isolate, ctx, vVal, depth + 1);
                 }
             }
         }

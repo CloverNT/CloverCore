@@ -17,7 +17,7 @@
         #define CloverNT_RESTORE_AFTER_INJECT() ((void) 0)
     #endif
 
-struct HINSTANCE__;
+struct HINSTANCE__; // NOLINT(*-reserved-identifier)
 
     #define CloverNT_PLUGIN_DSO_ATEXIT()
 

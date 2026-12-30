@@ -22,7 +22,7 @@ struct PropertyDescriptor {
     const TypeSchema* schema{};
     bool              readonly{false};
     bool              transient{false};
-    std::string_view  description{};
+    std::string_view  description;
     GetterFn          get{};
     SetterFn          set{};
     RawConstFn        rawConst{};
@@ -68,7 +68,7 @@ struct MethodDescriptor {
     const CallableSchema* signature{};
     InvokeFn              invoke{};
     FastMethodDescriptor  fast{};
-    std::string_view      description{};
+    std::string_view      description;
 };
 
 struct CtorDescriptor {
@@ -76,7 +76,7 @@ struct CtorDescriptor {
 
     std::size_t                        minArity{};
     std::size_t                        maxArity{};
-    std::span<const TypeSchema* const> paramTypes{};
+    std::span<const TypeSchema* const> paramTypes;
     ConstructFn                        construct{};
 };
 
@@ -91,10 +91,10 @@ struct ClassDescriptor {
     std::string_view                    name;
     TypeId                              typeId{};
     const ClassDescriptor*              base{};
-    std::span<const BaseCastEntry>      baseChain{};
-    std::span<const PropertyDescriptor> properties{};
-    std::span<const MethodDescriptor>   methods{};
-    std::span<const CtorDescriptor>     ctors{};
+    std::span<const BaseCastEntry>      baseChain;
+    std::span<const PropertyDescriptor> properties;
+    std::span<const MethodDescriptor>   methods;
+    std::span<const CtorDescriptor>     ctors;
 
     [[nodiscard]] auto castTo(void* instancePtr, const TypeId targetType) const noexcept -> void* {
         if (instancePtr == nullptr) {
@@ -139,7 +139,7 @@ struct InterfaceMemberRequirement {
 struct InterfaceDescriptor {
     std::string_view                            name;
     TypeId                                      typeId{};
-    std::span<const InterfaceMemberRequirement> requirements{};
+    std::span<const InterfaceMemberRequirement> requirements;
 };
 
 } // namespace CloverNT::Reflect

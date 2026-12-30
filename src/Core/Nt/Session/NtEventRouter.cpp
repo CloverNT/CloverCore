@@ -1,6 +1,7 @@
 #include <CloverNT/Core/Nt/NtSubsystem.hpp>
 #include <CloverNT/Core/Nt/Session/NtEventRouterInternal.hpp>
 #include <CloverNT/Core/Nt/Session/NtSessionBridgeInternal.hpp>
+#include <ranges>
 
 namespace CloverNT::Core::Nt {
 
@@ -78,7 +79,7 @@ namespace {
         return out;
     }
 
-    void bindFnProp(v8::Isolate*                 isolate,
+    void bindFnProp(v8::Isolate*,
                     const v8::Local<v8::Context> ctx,
                     const v8::Local<v8::Object>  obj,
                     const std::string_view       name,
@@ -422,12 +423,12 @@ void NtEventRouter::detachFromSession(v8::Isolate* isolate, const v8::Local<v8::
     }
     if (isolate != nullptr && !ctx.IsEmpty() && v8::Isolate::TryGetCurrent() == isolate) {
         const v8::TryCatch tc(isolate);
-        for (auto it = listeners.rbegin(); it != listeners.rend(); ++it) {
-            const auto svcObj = SessionDetail::AsV8Object(it->service, isolate);
-            if (const auto token = it->token.local(isolate);
+        for (auto& listener: std::views::reverse(listeners)) {
+            const auto svcObj = SessionDetail::AsV8Object(listener.service, isolate);
+            if (const auto token = listener.token.local(isolate);
                 !svcObj.IsEmpty() && !token.IsEmpty() && !token->IsUndefined() && !token->IsNull()) {
                 v8::Local<v8::Value> rmArgs[1] = {token};
-                (void) CallMethod(ctx, svcObj, it->removeMethod, rmArgs);
+                (void) CallMethod(ctx, svcObj, listener.removeMethod, rmArgs);
             }
         }
     }

@@ -982,12 +982,10 @@ void Deasync::loopWhile(const v8::FunctionCallbackInfo<v8::Value>& args) {
                 return;
             }
             state->tickCallback();
-            if (test()) {
-                if (state->runEventLoopOnce() == 0 && test()) {
-                    isolate->ThrowException(v8::Exception::Error(
-                            V8Str(isolate, "deasync.loopWhile: event loop has no active handles left")));
-                    return;
-                }
+            if (test() && state->runEventLoopOnce() == 0 && test()) {
+                isolate->ThrowException(v8::Exception::Error(
+                        V8Str(isolate, "deasync.loopWhile: event loop has no active handles left")));
+                return;
             }
         }
     });
@@ -1055,16 +1053,14 @@ void Deasync::await(const v8::FunctionCallbackInfo<v8::Value>& args) {
                 return;
             }
             state->tickCallback();
-            if (!st->done) {
-                if (state->runEventLoopOnce() == 0 && !st->done) {
-                    st->done = true;
-                    st->value.Reset();
-                    st->error.Reset();
-                    isolate->ThrowException(v8::Exception::Error(V8Str(isolate,
-                                                                       "deasync.await: promise never settled and event "
-                                                                       "loop has no active handles")));
-                    return;
-                }
+            if ((!st->done) && (state->runEventLoopOnce() == 0 && !st->done)) {
+                st->done = true;
+                st->value.Reset();
+                st->error.Reset();
+                isolate->ThrowException(v8::Exception::Error(V8Str(isolate,
+                                                                   "deasync.await: promise never settled and event "
+                                                                   "loop has no active handles")));
+                return;
             }
         }
         if (st->failed) {

@@ -34,7 +34,7 @@ namespace {
         if (packet.body == originalBody) {
             return;
         }
-        constexpr std::size_t                           kMaxRetainedRingBytes = 64 * 1024;
+        constexpr std::size_t                           kMaxRetainedRingBytes = std::size_t{64} * 1024;
         thread_local std::array<CloverNT::Nt::Bytes, 8> ring;
         thread_local std::size_t                        cursor = 0;
         auto&                                           buffer = ring[cursor++ & (ring.size() - 1)];
@@ -156,8 +156,9 @@ void PacketEventAdapter::start() {
         return;
     }
 
-    const auto subscribeOne = [this](const std::string_view topic, const CloverEventCallback cb) {
-        if (const auto sub = CloverEventSubscribe(topic.data(), cb, nullptr); sub != 0) {
+    const auto subscribeOne = [this](const std::string_view topic, CloverEventCallback cb) {
+        const std::string topicStr{topic};
+        if (const auto sub = CloverEventSubscribe(topicStr.c_str(), cb, nullptr); sub != 0) {
             mSubs.push_back(sub);
         } else {
             GetLogger().warn("CloverEventSubscribe failed (topic=\"{}\")", topic);

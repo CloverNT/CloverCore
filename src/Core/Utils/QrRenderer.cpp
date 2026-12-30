@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 namespace CloverNT::Core::Utils {
@@ -150,13 +151,13 @@ auto RenderPngQrToTerminal(const std::span<const std::uint8_t> pngBytes) -> Expe
                 const std::size_t byteIdx       = x / pixelsPerByte;
                 const int         shift         = (pixelsPerByte - 1 - static_cast<int>(x % pixelsPerByte)) * bitDepth;
                 const int         mask          = (1 << bitDepth) - 1;
-                const int         idx           = (row[byteIdx] >> shift) & mask;
-                if (colorType == 3 && static_cast<std::size_t>(idx * 3 + 2) < palette.size()) {
-                    if (const int alpha = static_cast<std::size_t>(idx) < trns.size() ? trns[idx] : 255; alpha >= 128) {
+                const auto        idx           = static_cast<std::size_t>((row[byteIdx] >> shift) & mask);
+                if (colorType == 3 && idx * 3 + 2 < palette.size()) {
+                    if (const int alpha = idx < trns.size() ? trns[idx] : 255; alpha >= 128) {
                         luma = (palette[idx * 3] + palette[idx * 3 + 1] + palette[idx * 3 + 2]) / 3;
                     }
                 } else {
-                    luma = (idx * 255) / mask;
+                    luma = (static_cast<int>(idx) * 255) / mask;
                 }
             } else {
                 const std::size_t px = static_cast<std::size_t>(x) * bpp;
@@ -166,8 +167,8 @@ auto RenderPngQrToTerminal(const std::span<const std::uint8_t> pngBytes) -> Expe
                     const int alpha = row[px + sampleBytes];
                     luma            = (alpha < 128) ? 255 : row[px];
                 } else if (colorType == 3) {
-                    if (const int idx = row[px]; static_cast<std::size_t>(idx * 3 + 2) < palette.size()) {
-                        const int alpha = static_cast<std::size_t>(idx) < trns.size() ? trns[idx] : 255;
+                    if (const std::size_t idx = row[px]; idx * 3 + 2 < palette.size()) {
+                        const int alpha = idx < trns.size() ? trns[idx] : 255;
                         if (alpha >= 128) {
                             luma = (palette[idx * 3] + palette[idx * 3 + 1] + palette[idx * 3 + 2]) / 3;
                         }
@@ -216,8 +217,7 @@ auto RenderPngQrToTerminal(const std::span<const std::uint8_t> pngBytes) -> Expe
             std::max(1u, static_cast<std::uint32_t>(std::lround(static_cast<double>(maxY - minY + 1) / modulePx)));
 
     auto sampleModule = [&](const int mx, const int my) -> bool {
-        if (mx < 0 || my < 0 || static_cast<std::uint32_t>(mx) >= modulesX ||
-            static_cast<std::uint32_t>(my) >= modulesY) {
+        if (mx < 0 || my < 0 || std::cmp_greater_equal(mx, modulesX) || std::cmp_greater_equal(my, modulesY)) {
             return false;
         }
         const std::uint32_t px = std::min(width - 1, minX + static_cast<std::uint32_t>(mx) * modulePx + modulePx / 2);

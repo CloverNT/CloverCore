@@ -138,7 +138,7 @@ namespace {
         std::vector<v8::Global<v8::Function>> listeners;
         std::size_t                           index{0};
 
-        void reset() noexcept {
+        void clear() noexcept {
             details.Reset();
             finalCallback.Reset();
             mergedResponse.Reset();
@@ -189,7 +189,7 @@ namespace {
                     SetProperty(context, merged, "cancel", v8::Boolean::New(isolate, true));
                     const auto finalCb = chain->finalCallback.IsEmpty() ? v8::Local<v8::Function>{}
                                                                         : chain->finalCallback.Get(isolate);
-                    chain->reset();
+                    chain->clear();
                     if (!finalCb.IsEmpty()) {
                         v8::Local<v8::Value> cbArgs[] = {merged};
                         (void) finalCb->Call(context, v8::Undefined(isolate), 1, cbArgs);
@@ -220,7 +220,7 @@ namespace {
                     chain->finalCallback.IsEmpty() ? v8::Local<v8::Function>{} : chain->finalCallback.Get(isolate);
             const auto merged =
                     chain->mergedResponse.IsEmpty() ? v8::Local<v8::Object>{} : chain->mergedResponse.Get(isolate);
-            chain->reset();
+            chain->clear();
             if (!finalCb.IsEmpty() && !merged.IsEmpty()) {
                 v8::Local<v8::Value> cbArgs[] = {merged};
                 (void) finalCb->Call(context, v8::Undefined(isolate), 1, cbArgs);
@@ -973,10 +973,10 @@ auto CloverContext::create(JsRuntimeState& state, const v8::Local<v8::Context> c
 
     SetProperty(context, ctxObj, "name", V8Str(isolate, record.name));
     SetProperty(context, ctxObj, "version", V8Str(isolate, CLOVERNT_VERSION_FULL));
-    SetProperty(context, ctxObj, "loaderVersion", V8Str(isolate, std::string{Runtime::Kernel::selfVersion()}));
-    SetProperty(context, ctxObj, "qqVersion", V8Str(isolate, std::string{Runtime::Kernel::qqVersion()}));
+    SetProperty(context, ctxObj, "loaderVersion", V8Str(isolate, Runtime::Kernel::selfVersion()));
+    SetProperty(context, ctxObj, "qqVersion", V8Str(isolate, Runtime::Kernel::qqVersion()));
     SetProperty(context, ctxObj, "coreDir", V8Str(isolate, state.mCoreDir.string()));
-    SetProperty(context, ctxObj, "pluginsDir", V8Str(isolate, std::string{Runtime::Kernel::pluginsDir()}));
+    SetProperty(context, ctxObj, "pluginsDir", V8Str(isolate, Runtime::Kernel::pluginsDir()));
     SetProperty(context, ctxObj, "configDir", V8Str(isolate, Host::GetPluginConfigDirectory(record.name).string()));
     SetProperty(context, ctxObj, "dataDir", V8Str(isolate, Host::GetPluginDataDirectory(record.name).string()));
     SetProperty(context, ctxObj, "env", Bindings::MintHostEnv(context, state));

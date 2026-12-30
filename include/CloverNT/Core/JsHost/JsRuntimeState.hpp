@@ -64,7 +64,7 @@ struct JsRuntimeState {
     };
 
     struct SelfCell {
-        std::atomic<JsRuntimeState*>     state{};
+        std::atomic<JsRuntimeState*>     state;
         std::mutex                       deferredMutex;
         std::unique_ptr<DeferredCleanup> deferred;
     };
@@ -301,8 +301,8 @@ struct JsRuntimeState {
         std::function<void()>    nativeAction;
     };
     struct PluginBinding {
-        std::atomic<JsRuntimeState*> state{};
-        std::atomic<JsPluginRecord*> record{};
+        std::atomic<JsRuntimeState*> state;
+        std::atomic<JsPluginRecord*> record;
         std::atomic<bool>            alive{true};
     };
 

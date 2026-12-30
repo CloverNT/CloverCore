@@ -168,7 +168,7 @@ namespace {
                 }
             }
         }
-        return std::vector<std::string>(names.begin(), names.end());
+        return {names.begin(), names.end()};
     }
 
     void RefreshDynamicSoftEnums() noexcept {
@@ -723,10 +723,10 @@ namespace {
         (void) latch->cv.wait_for(lock, std::chrono::milliseconds(250), [&] { return latch->done; });
     }
 
-    void CloverNT_KERNEL_CALL OnHostComplete(const char* const          lineUtf8,
-                                             const std::size_t          cursorBytes,
-                                             HostCompletionEmitFn const emit,
-                                             void* const                emitCtx,
+    void CloverNT_KERNEL_CALL OnHostComplete(const char* const    lineUtf8,
+                                             const std::size_t    cursorBytes,
+                                             HostCompletionEmitFn emit,
+                                             void* const          emitCtx,
                                              void*) {
         if (lineUtf8 == nullptr || emit == nullptr) {
             return;
@@ -735,7 +735,7 @@ namespace {
 
         const auto completions = ::CloverNT::Command::CommandRegistry::complete(
                 lineUtf8, cursorBytes, ::CloverNT::Command::CommandOrigin::Console());
-        constexpr std::size_t kNpos = (std::numeric_limits<std::size_t>::max)();
+        constexpr std::size_t kNpos = std::numeric_limits<std::size_t>::max();
         for (const auto& item: completions) {
             emit(item.value.c_str(),
                  item.display.empty() ? item.value.c_str() : item.display.c_str(),
@@ -748,11 +748,11 @@ namespace {
         }
     }
 
-    void CloverNT_KERNEL_CALL OnHostAnalyze(const char* const         lineUtf8,
-                                            const std::size_t         cursorBytes,
-                                            HostHighlightEmitFn const emitSpan,
-                                            HostHintEmitFn const      emitHint,
-                                            void* const               emitCtx,
+    void CloverNT_KERNEL_CALL OnHostAnalyze(const char* const   lineUtf8,
+                                            const std::size_t   cursorBytes,
+                                            HostHighlightEmitFn emitSpan,
+                                            HostHintEmitFn      emitHint,
+                                            void* const         emitCtx,
                                             void*) {
         if (lineUtf8 == nullptr) {
             return;

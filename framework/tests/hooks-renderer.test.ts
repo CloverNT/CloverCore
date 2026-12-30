@@ -2382,3 +2382,209 @@ void test("late-activated vue hook with __VUE_PROD_DEVTOOLS__=false walks app._c
     offComp();
     offApp();
 });
+
+void test("dom.observe deduplicates shared selectors and skips querySelectorAll on leaf and template nodes", () => {
+    const env = createDomSandbox("#/main/message", "MainWindow");
+    const { dom } = env.ctx.clovernt;
+    const doc = env.document;
+
+    const container = doc.createElement("div");
+    const msg = doc.createElement("div");
+    msg.className = "message-container";
+    container.appendChild(msg);
+
+    const leaf = doc.createElement("div");
+    const tpl = doc.createElement("template");
+    tpl.appendChild(doc.createElement("div"));
+
+    let hitsA = 0;
+    let hitsB = 0;
+    let hitsC = 0;
+    const offA = dom.observe(".message-container", () => {
+        hitsA++;
+    }, { immediate: false });
+    const offB = dom.observe(".message-container", () => {
+        hitsB++;
+    }, { immediate: false });
+    const offC = dom.observe(".chat-func-bar", () => {
+        hitsC++;
+    }, { immediate: false });
+
+    let qsaCount = 0;
+    for (const el of [container, leaf, tpl]) {
+        const orig = el.querySelectorAll.bind(el);
+        Object.defineProperty(el, "firstElementChild", {
+            value: el === leaf
+                ? null
+                : el.children[0] ?? null,
+            configurable: true,
+        });
+        el.querySelectorAll = (sel: string) => {
+            qsaCount++;
+            return orig(sel);
+        };
+    }
+
+    doc.body.appendChild(container);
+    doc.body.appendChild(leaf);
+    doc.body.appendChild(tpl);
+
+    // 2 rules share `.message-container` + 1 rule watches `.chat-func-bar` -> combined into ONE querySelectorAll!
+    // container queries ONCE (NOT 3, NOT 2), while leaf and <template> query 0!
+    assert.equal(qsaCount, 1, "combines distinct selectors per root and skips leaf + template nodes");
+    assert.equal(hitsA, 1);
+    assert.equal(hitsB, 1);
+    assert.equal(hitsC, 0);
+
+    offA();
+    offB();
+    offC();
+});
+
+void test("dom.observe falls back per-selector when an invalid selector is registered alongside a valid one", () => {
+    const env = createDomSandbox("#/main/message", "MainWindow");
+    const { dom } = env.ctx.clovernt;
+    const doc = env.document;
+
+    const wrap = doc.createElement("div");
+    const good = doc.createElement("div");
+    good.className = "good-node";
+    wrap.appendChild(good);
+
+    let validHits = 0;
+    const offBad = dom.observe(":::invalid", () => {}, { immediate: false });
+    const offGood = dom.observe(".good-node", () => {
+        validHits++;
+    }, { immediate: false });
+
+    const origMatches = wrap.matches.bind(wrap);
+    wrap.matches = (sel: string) => {
+        if (sel.includes(":::invalid")) {
+            throw new Error("SyntaxError: invalid selector");
+        }
+        return origMatches(sel);
+    };
+    const origQsa = wrap.querySelectorAll.bind(wrap);
+    wrap.querySelectorAll = (sel: string) => {
+        if (sel.includes(":::invalid")) {
+            throw new Error("SyntaxError: invalid selector");
+        }
+        return origQsa(sel);
+    };
+
+    doc.body.appendChild(wrap);
+    assert.equal(validHits, 1, "valid selector still matches even when combined selector throws");
+
+    offBad();
+    offGood();
+});
+
+void test("chat.onMessage shares one observer across subscribers, skips redundant detectIsSelf querySelector, and isolates cleanups", () => {
+    const env = createDomSandbox("#/main/message", "MainWindow");
+    const { chat } = env.ctx.clovernt;
+    const doc = env.document;
+
+    const events: string[] = [];
+    const seenA: Array<{ msgId: unknown; isSelf: boolean; hasContent: boolean }> = [];
+    const seenB: Array<{ msgId: unknown; isSelf: boolean; hasContent: boolean }> = [];
+
+    const offA = chat.onMessage(ctx => {
+        seenA.push({ msgId: ctx.message?.msgId, isSelf: ctx.isSelf, hasContent: ctx.contentEl !== null });
+        return () => events.push(`leaveA:${String(ctx.message?.msgId)}`);
+    });
+    const offB = chat.onMessage(ctx => {
+        seenB.push({ msgId: ctx.message?.msgId, isSelf: ctx.isSelf, hasContent: ctx.contentEl !== null });
+        return () => events.push(`leaveB:${String(ctx.message?.msgId)}`);
+    });
+
+    const msgEl = doc.createElement("div");
+    msgEl.className = "message-container";
+    (msgEl as unknown as { __cloverntMsgRecord: Record<string, unknown> }).__cloverntMsgRecord = {
+        msgId: "1001",
+        elements: [],
+        sendType: 0,
+    };
+    const content = doc.createElement("div");
+    content.className = "msg-content-container";
+    msgEl.appendChild(content);
+
+    let qsCalls = 0;
+    const origQs = msgEl.querySelector.bind(msgEl);
+    msgEl.querySelector = (sel: string) => {
+        qsCalls++;
+        return origQs(sel);
+    };
+
+    doc.body.appendChild(msgEl);
+
+    // 2 subscribers share 1 observer + detectIsSelf trusts sendType=0 -> ONLY 1 querySelector (for contentEl)!
+    assert.equal(qsCalls, 1, "shared onMessage runs contentEl querySelector ONCE and skips self-class querySelector when sendType is known");
+    assert.deepEqual(seenA, [
+        { msgId: "1001", isSelf: false, hasContent: true },
+    ]);
+    assert.deepEqual(seenB, [
+        { msgId: "1001", isSelf: false, hasContent: true },
+    ]);
+
+    // Late 3rd subscriber replays cached context with 0 extra querySelector calls!
+    const seenC: unknown[] = [];
+    const offC = chat.onMessage(ctx => {
+        seenC.push(ctx.message?.msgId);
+        return () => events.push(`leaveC:${String(ctx.message?.msgId)}`);
+    });
+    assert.equal(qsCalls, 1, "late onMessage subscriber reuses tracked message context without re-querying DOM");
+    assert.deepEqual(seenC, ["1001"]);
+
+    // Unsubscribing B runs only B's cleanup; A and C stay active until DOM removal.
+    offB();
+    assert.deepEqual(events, ["leaveB:1001"]);
+
+    msgEl.remove();
+    assert.deepEqual(events, ["leaveB:1001", "leaveA:1001", "leaveC:1001"]);
+
+    offA();
+    offC();
+});
+
+void test("vue devtools hook emit supports fixed-arity & >4-arg dispatch, once/off snapshot updates, and per-hook counters", () => {
+    const env = createDomSandbox("#/main/message", "MainWindow");
+    const { vue } = env.ctx.clovernt;
+
+    const offApp = vue.onApp(() => {});
+    const hook = env.ctx.__VUE_DEVTOOLS_GLOBAL_HOOK__!;
+    assert.ok(hook && typeof hook.emit === "function");
+
+    const received: unknown[][] = [];
+    const listener = (...args: unknown[]) => {
+        received.push(args);
+    };
+    hook.on!("custom:ev", listener);
+    hook.emit("custom:ev");
+    hook.emit("custom:ev", 1);
+    hook.emit("custom:ev", 1, 2);
+    hook.emit("custom:ev", 1, 2, 3);
+    hook.emit("custom:ev", 1, 2, 3, 4);
+    hook.emit("custom:ev", 1, 2, 3, 4, 5, 6);
+    assert.deepEqual(received, [
+        [],
+        [1],
+        [1, 2],
+        [1, 2, 3],
+        [1, 2, 3, 4],
+        [1, 2, 3, 4, 5, 6],
+    ]);
+
+    let onceHits = 0;
+    (hook as unknown as { once: (ev: string, fn: () => void) => void }).once("custom:once", () => {
+        onceHits++;
+    });
+    hook.emit("custom:once");
+    hook.emit("custom:once");
+    assert.equal(onceHits, 1);
+
+    (hook as unknown as { off: (ev: string, fn: (...args: unknown[]) => void) => void }).off("custom:ev", listener);
+    hook.emit("custom:ev", "after-off");
+    assert.equal(received.length, 6, "off() updates listener snapshot immediately");
+
+    offApp();
+});

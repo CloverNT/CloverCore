@@ -158,10 +158,9 @@ void PluginRuntime::drainPendingExternal() {
             {
                 std::lock_guard lock(mMutex);
                 mExternalUnits.insert_or_assign(item.unit->ownerKey, *item.unit);
-                if (const auto bootIt = mPendingMixed.find(item.name); bootIt != mPendingMixed.end()) {
-                    if (bootIt->second.remainingExternalUnits > 0) {
-                        --bootIt->second.remainingExternalUnits;
-                    }
+                if (const auto bootIt = mPendingMixed.find(item.name);
+                    (bootIt != mPendingMixed.end()) && (bootIt->second.remainingExternalUnits > 0)) {
+                    --bootIt->second.remainingExternalUnits;
                 }
             }
             settlePendingMixedBoot(item.name);
@@ -357,10 +356,8 @@ auto PluginRuntime::loadMixedPlugin(const ApiPlugin::Manifest&   manifest,
             if (!Host::IsHeadless() && spec.rendererEntry) {
                 if (auto validRenderer = ValidateNativeEntry(*spec.rendererEntry, directory); !validRenderer) {
                     return Unexpected(makePluginError(
-                            std::format("{} unit '{}': invalid rendererEntry path: {}",
-                                        name,
-                                        spec.id,
-                                        *spec.rendererEntry),
+                            std::format(
+                                    "{} unit '{}': invalid rendererEntry path: {}", name, spec.id, *spec.rendererEntry),
                             CommonErrorCode::NotFound));
                 }
             }
@@ -532,10 +529,8 @@ auto PluginRuntime::reloadMixedPlugin(std::shared_ptr<ApiPlugin::MixedPlugin> co
             if (!Host::IsHeadless() && spec.rendererEntry) {
                 if (auto validRenderer = ValidateNativeEntry(*spec.rendererEntry, directory); !validRenderer) {
                     return Unexpected(makePluginError(
-                            std::format("{} unit '{}': invalid rendererEntry path: {}",
-                                        name,
-                                        spec.id,
-                                        *spec.rendererEntry),
+                            std::format(
+                                    "{} unit '{}': invalid rendererEntry path: {}", name, spec.id, *spec.rendererEntry),
                             CommonErrorCode::NotFound));
                 }
             }

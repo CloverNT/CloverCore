@@ -49,7 +49,7 @@ std::string PluginLabel(std::string_view name, std::optional<CloverNT::Plugin::V
 }
 
 bool RunsInModuleOf(const void* addressInModule) {
-    const auto module = Utils::System::GetModuleHandleOf(addressInModule);
+    auto* const module = Utils::System::GetModuleHandleOf(addressInModule);
     if (module == nullptr) {
         return false;
     }
@@ -60,7 +60,7 @@ bool RunsInModuleOf(const void* addressInModule) {
 
 auto ValidateNativeEntry(std::string const& relative, std::filesystem::path const& directory)
         -> Expected<std::filesystem::path> {
-    const auto entryPath = (directory / relative).lexically_normal();
+    auto entryPath = (directory / relative).lexically_normal();
     if (std::error_code ec; relative.empty() || std::filesystem::path(relative).is_absolute() ||
                             !CloverNT::Utils::System::IsPathInside(entryPath, directory) ||
                             !std::filesystem::is_regular_file(entryPath, ec) || ec) {
@@ -259,9 +259,8 @@ auto PluginRuntime::resolveManagedPluginDirectory(const std::string_view pluginN
         return Unexpected(
                 makePluginError("builtin core plugin cannot be enabled or disabled", CommonErrorCode::Unsupported));
     }
-    if (pluginName.empty() || pluginName == "." || pluginName == ".." || pluginName.find('/') != std::string::npos ||
-        pluginName.find('\\') != std::string::npos || pluginName.find(':') != std::string::npos ||
-        pluginName.find(kSubUnitSeparator) != std::string::npos) {
+    if (pluginName.empty() || pluginName == "." || pluginName == ".." || pluginName.contains('/') ||
+        pluginName.contains('\\') || pluginName.contains(':') || pluginName.contains(kSubUnitSeparator)) {
         return Unexpected(
                 makePluginError("invalid plugin name: " + std::string(pluginName), CommonErrorCode::InvalidArgument));
     }
@@ -291,7 +290,7 @@ auto PluginRuntime::resolveManagedPluginDirectory(const std::string_view pluginN
                                           CommonErrorCode::InvalidArgument));
     }
     const auto candidateDir    = knownDirectory ? *knownDirectory : (normalizedPluginsDir / pluginName);
-    const auto pluginDirectory = std::filesystem::absolute(candidateDir, ec).lexically_normal();
+    auto       pluginDirectory = std::filesystem::absolute(candidateDir, ec).lexically_normal();
     if (ec || !CloverNT::Utils::System::IsPathInside(pluginDirectory, normalizedPluginsDir) ||
         pluginDirectory == normalizedPluginsDir) {
         return Unexpected(makePluginError(std::string(pluginName) + " resolves outside plugins directory",

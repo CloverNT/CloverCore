@@ -233,7 +233,7 @@ private:
     std::string                                                         mGuildSelfTinyId;
     std::int64_t                                                        mCachedSkeyUin{0};
     std::string                                                         mCachedSkey;
-    std::chrono::steady_clock::time_point                               mCachedSkeyExpiresAt{};
+    std::chrono::steady_clock::time_point                               mCachedSkeyExpiresAt;
     std::list<std::int64_t>                                             mIdentityLru;
     std::unordered_map<std::int64_t, std::list<std::int64_t>::iterator> mIdentityLruPos;
     std::unordered_map<std::string, std::int64_t>                       mUidToUin;

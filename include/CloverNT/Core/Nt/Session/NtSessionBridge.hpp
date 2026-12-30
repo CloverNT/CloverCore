@@ -102,8 +102,8 @@ namespace NtPolicy {
 using NtResultPolicy = std::variant<NtPolicy::Default, NtPolicy::Ignore, NtPolicy::OkCodes, NtPolicy::ExtraCodePaths>;
 
 struct NtCallOptions {
-    NtResultPolicy               policy{};
-    std::optional<std::uint32_t> timeoutMs{};
+    NtResultPolicy               policy;
+    std::optional<std::uint32_t> timeoutMs;
 };
 
 [[nodiscard]] auto CheckNtCallResult(v8::Isolate*           isolate,

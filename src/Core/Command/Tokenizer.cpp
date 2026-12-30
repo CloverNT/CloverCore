@@ -362,8 +362,8 @@ auto CommandOutput::plainText() const -> std::string {
 
 auto CommandOutput::allSegments() const -> std::vector<Nt::MessageSegment> {
     std::vector<Nt::MessageSegment> out;
-    for (std::size_t i = 0; i < mEntries.size(); ++i) {
-        if (mEntries[i].segments.empty()) {
+    for (const auto& mEntrie: mEntries) {
+        if (mEntrie.segments.empty()) {
             continue;
         }
         if (!out.empty()) {
@@ -373,7 +373,7 @@ auto CommandOutput::allSegments() const -> std::vector<Nt::MessageSegment> {
                 out.push_back(Nt::ToSegment(Nt::TextSeg{.text = "\n"}));
             }
         }
-        for (const auto& seg: mEntries[i].segments) {
+        for (const auto& seg: mEntrie.segments) {
             if (const auto* nextText = seg.asIf<Nt::TextSeg>();
                 nextText != nullptr && !out.empty() && out.back().is<Nt::TextSeg>()) {
                 out.back().as<Nt::TextSeg>().text += nextText->text;

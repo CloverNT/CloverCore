@@ -254,7 +254,7 @@ auto MessageService::sendForwardNodes(Peer                     peer,
         } else if (srcPeer->chatType != nodePeer.chatType || srcPeer->peerUid != nodePeer.peerUid) {
             allNativeRefs = false;
         }
-        nativeItems.emplace_back(std::move(resolvedMsgId), senderName);
+        nativeItems.emplace_back(resolvedMsgId, senderName);
     }
 
     if (allNativeRefs && srcPeer && nativeItems.size() == nodes.size()) {

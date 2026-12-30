@@ -100,8 +100,8 @@ namespace {
         std::memset(raw + pageSize, 0, pageSize);
 
 #if defined(CloverNT_ARCH_X64)
-        const std::int32_t disp = static_cast<std::int32_t>(pageSize - 6);
-        std::uint8_t       stub[8]{0xFF, 0x25, 0x00, 0x00, 0x00, 0x00, 0x90, 0x90};
+        const auto   disp = static_cast<std::int32_t>(pageSize - 6);
+        std::uint8_t stub[8]{0xFF, 0x25, 0x00, 0x00, 0x00, 0x00, 0x90, 0x90};
         std::memcpy(&stub[2], &disp, sizeof(disp));
         for (std::size_t i = 0; i < block->slotCount; ++i) {
             std::memcpy(block->codeSlot(i), stub, sizeof(stub));

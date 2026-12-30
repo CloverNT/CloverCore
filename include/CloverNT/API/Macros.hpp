@@ -35,7 +35,7 @@ enum class UnloadReason : std::uint8_t {
 namespace Detail {
 
     template <typename Fn>
-    void InvokeUnload(Fn&& fn, const ModuleHandle handle, const UnloadReason reason) {
+    void InvokeUnload(Fn&& fn, ModuleHandle handle, const UnloadReason reason) {
         if constexpr (requires { fn(handle, reason); }) {
             fn(handle, reason);
         } else if (reason != UnloadReason::ProcessTerminating) {

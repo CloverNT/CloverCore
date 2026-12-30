@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstddef>
 #include <mutex>
+#include <ranges>
 #include <shared_mutex>
 #include <string>
 #include <string_view>
@@ -241,10 +242,10 @@ void CommandRuntime::recordSelfSentMessage(const std::string_view peerUid,
         mSelfSentHistory.pop_front();
     }
     if (!msgId.empty()) {
-        for (auto it = mSelfSentHistory.rbegin(); it != mSelfSentHistory.rend(); ++it) {
-            if (it->msgId.empty() && it->peerUid == peerUid && it->normalizedText == normalizedText) {
-                it->msgId     = std::string(msgId);
-                it->timestamp = now;
+        for (auto& it: std::views::reverse(mSelfSentHistory)) {
+            if (it.msgId.empty() && it.peerUid == peerUid && it.normalizedText == normalizedText) {
+                it.msgId     = std::string(msgId);
+                it.timestamp = now;
                 return;
             }
         }

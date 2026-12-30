@@ -69,26 +69,24 @@ private:
     static void OnGcPrologue(v8::Isolate* isolate, v8::GCType type, v8::GCCallbackFlags flags, void* data);
     static void OnGcEpilogue(v8::Isolate* isolate, v8::GCType type, v8::GCCallbackFlags flags, void* data);
 
-    void               onGcCallback() noexcept;
-    void               rebuildPinnedBloomLocked() noexcept;
-    static void        computePinnedBloomBits(v8::internal::Address sfi,
-                                              std::uint64_t&        outLo,
-                                              std::uint64_t&        outHi) noexcept;
+    void        onGcCallback() noexcept;
+    void        rebuildPinnedBloomLocked() noexcept;
+    static void computePinnedBloomBits(v8::internal::Address sfi, std::uint64_t& outLo, std::uint64_t& outHi) noexcept;
     [[nodiscard]] bool restoreEntryIfStale(const PinnedEntry& entry) const noexcept;
 
-    v8::Isolate*               mIsolate{nullptr};
-    const V8AbiLayout*         mAbi{nullptr};
-    bool                       mAttached{false};
-    mutable std::mutex         mMutex;
-    std::vector<PinnedEntry>   mPinned;
-    std::atomic<std::size_t>   mPinnedCount{0};
-    std::atomic<std::uint64_t>                mPinnedBloomLo{0};
-    std::atomic<std::uint64_t>                mPinnedBloomHi{0};
+    v8::Isolate*                               mIsolate{nullptr};
+    const V8AbiLayout*                         mAbi{nullptr};
+    bool                                       mAttached{false};
+    mutable std::mutex                         mMutex;
+    std::vector<PinnedEntry>                   mPinned;
+    std::atomic<std::size_t>                   mPinnedCount{0};
+    std::atomic<std::uint64_t>                 mPinnedBloomLo{0};
+    std::atomic<std::uint64_t>                 mPinnedBloomHi{0};
     mutable std::vector<v8::internal::Address> mStaleBytecodes;
-    mutable std::atomic<std::size_t>          mStaleBytecodeCount{0};
-    mutable std::atomic<std::int32_t>         mStaleOptIdCutoff{0};
-    mutable std::atomic<std::int64_t>         mStaleWatchUntilNs{0};
-    v8::Global<v8::Private>                   mDrainKey;
+    mutable std::atomic<std::size_t>           mStaleBytecodeCount{0};
+    mutable std::atomic<std::int32_t>          mStaleOptIdCutoff{0};
+    mutable std::atomic<std::int64_t>          mStaleWatchUntilNs{0};
+    v8::Global<v8::Private>                    mDrainKey;
 };
 
 } // namespace CloverNT::Core::JsHook

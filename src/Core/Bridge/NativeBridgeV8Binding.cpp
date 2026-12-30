@@ -273,9 +273,7 @@ namespace {
         }
         return std::visit(
                 [&]<class Alt>(const Alt& alt) -> v8::Local<v8::Value> {
-                    if constexpr (std::same_as<Alt, std::nullptr_t>) {
-                        return v8::Null(isolate);
-                    } else if constexpr (std::same_as<Alt, bool>) {
+                    if constexpr (std::same_as<Alt, bool>) {
                         return v8::Boolean::New(isolate, alt);
                     } else if constexpr (std::same_as<Alt, std::int64_t>) {
                         if (alt >= -9007199254740991LL && alt <= 9007199254740991LL) {
@@ -415,12 +413,11 @@ namespace {
             }
             const auto  total = b->shm->size();
             std::size_t off   = 0;
-            if (info.Length() >= 1 && !info[0]->IsUndefined()) {
-                if (!TryReadSafeSize(c, info[0], off)) {
-                    ThrowError(iso, "SharedMemory read offset must be a non-negative safe integer");
-                    return;
-                }
+            if ((info.Length() >= 1 && !info[0]->IsUndefined()) && (!TryReadSafeSize(c, info[0], off))) {
+                ThrowError(iso, "SharedMemory read offset must be a non-negative safe integer");
+                return;
             }
+
             if (off > total) {
                 ThrowError(iso, "SharedMemory read offset out of bounds");
                 return;
@@ -450,12 +447,11 @@ namespace {
                 return;
             }
             std::size_t off = 0;
-            if (info.Length() >= 2 && !info[1]->IsUndefined()) {
-                if (!TryReadSafeSize(c, info[1], off)) {
-                    ThrowError(iso, "SharedMemory write offset must be a non-negative safe integer");
-                    return;
-                }
+            if ((info.Length() >= 2 && !info[1]->IsUndefined()) && (!TryReadSafeSize(c, info[1], off))) {
+                ThrowError(iso, "SharedMemory write offset must be a non-negative safe integer");
+                return;
             }
+
             const std::size_t total = b->shm->size();
             const auto        src   = info[0];
             if (src->IsArrayBufferView()) {
@@ -500,12 +496,11 @@ namespace {
                 return;
             }
             std::size_t off = 0;
-            if (info.Length() >= 1 && !info[0]->IsUndefined()) {
-                if (!TryReadSafeSize(c, info[0], off)) {
-                    ThrowError(iso, "SharedMemory readInt32 offset must be a non-negative safe integer");
-                    return;
-                }
+            if ((info.Length() >= 1 && !info[0]->IsUndefined()) && (!TryReadSafeSize(c, info[0], off))) {
+                ThrowError(iso, "SharedMemory readInt32 offset must be a non-negative safe integer");
+                return;
             }
+
             const std::size_t total = b->shm->size();
             if (total < 4 || off > total - 4 || (off & 3u) != 0) {
                 ThrowError(iso, "SharedMemory readInt32 offset unaligned or out of bounds");
@@ -966,12 +961,12 @@ auto CreateNativeBridgeV8Object(v8::Isolate*                       isolate,
             return;
         }
         std::size_t byteLen = 0;
-        if (info.Length() >= 3 && !info[2]->IsUndefined() && !info[2]->IsNull()) {
-            if (!TryReadSafeSize(ctx, info[2], byteLen)) {
-                ThrowError(iso, "nativeBridge.openSharedMemory byteLength must be a non-negative safe integer");
-                return;
-            }
+        if ((info.Length() >= 3 && !info[2]->IsUndefined() && !info[2]->IsNull()) &&
+            (!TryReadSafeSize(ctx, info[2], byteLen))) {
+            ThrowError(iso, "nativeBridge.openSharedMemory byteLength must be a non-negative safe integer");
+            return;
         }
+
         const bool create = info.Length() >= 4 && info[3]->BooleanValue(iso);
         auto       res    = b->state->client->openSharedMemory(
                 ToStdString(iso, info[0]), ToStdString(iso, info[1]), byteLen, create);

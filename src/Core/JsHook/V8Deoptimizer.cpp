@@ -257,16 +257,16 @@ void V8Deoptimizer::unpinFunction(const Addr sfi) {
 }
 
 void V8Deoptimizer::computePinnedBloomBits(const Addr sfi, std::uint64_t& outLo, std::uint64_t& outHi) noexcept {
-    std::uint64_t h   = static_cast<std::uint64_t>(sfi >> 3) + 0x9e3779b97f4a7c15ULL;
-    h                 = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9ULL;
-    h                 = (h ^ (h >> 27)) * 0x94d049bb133111ebULL;
-    h                 = h ^ (h >> 31);
-    const unsigned b0 = static_cast<unsigned>(h & 63u);
-    const unsigned b1 = static_cast<unsigned>((h >> 8) & 63u);
-    const unsigned b2 = static_cast<unsigned>((h >> 16) & 63u);
-    const unsigned b3 = static_cast<unsigned>((h >> 24) & 63u);
-    outLo             = (1ULL << b0) | (1ULL << b1);
-    outHi             = (1ULL << b2) | (1ULL << b3);
+    std::uint64_t h = static_cast<std::uint64_t>(sfi >> 3) + 0x9e3779b97f4a7c15ULL;
+    h               = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    h               = (h ^ (h >> 27)) * 0x94d049bb133111ebULL;
+    h               = h ^ (h >> 31);
+    const auto b0   = static_cast<unsigned>(h & 63u);
+    const auto b1   = static_cast<unsigned>((h >> 8) & 63u);
+    const auto b2   = static_cast<unsigned>((h >> 16) & 63u);
+    const auto b3   = static_cast<unsigned>((h >> 24) & 63u);
+    outLo           = (1ULL << b0) | (1ULL << b1);
+    outHi           = (1ULL << b2) | (1ULL << b3);
 }
 
 void V8Deoptimizer::rebuildPinnedBloomLocked() noexcept {
@@ -301,8 +301,7 @@ bool V8Deoptimizer::restoreEntryIfStale(const PinnedEntry& entry) const noexcept
     }
     if (expectedBytecode == 0 && mAbi->sfiTrustedFunctionDataIsIndirect &&
         mAbi->isValidBytecodeTrustedDataRaw(entry.indirectTrustedHandle)) {
-        expectedBytecode =
-                mAbi->resolveTrustedPointerHandle(static_cast<std::uint32_t>(entry.indirectTrustedHandle));
+        expectedBytecode = mAbi->resolveTrustedPointerHandle(static_cast<std::uint32_t>(entry.indirectTrustedHandle));
     }
     if (!V8AbiLayout::isHeapObject(expectedBytecode) ||
         mAbi->readInstanceTypeFast(expectedBytecode) != mAbi->instanceTypeBytecodeArray) {
@@ -321,12 +320,12 @@ bool V8Deoptimizer::restoreEntryIfStale(const PinnedEntry& entry) const noexcept
     const Addr expectedFeedback = V8AbiLayout::readGlobalRaw(entry.feedbackMetadataStrong);
 
     bool restored = false;
-    if (mAbi->readSfiBytecodeArray(sfi) != expectedBytecode && mAbi->isValidBytecodeTrustedDataRaw(expectedRaw)) {
-        if (mAbi->readSfiTrustedDataRaw(sfi) != expectedRaw) {
-            mAbi->writeSfiTrustedDataRaw(sfi, expectedRaw);
-            restored = true;
-        }
+    if ((mAbi->readSfiBytecodeArray(sfi) != expectedBytecode && mAbi->isValidBytecodeTrustedDataRaw(expectedRaw)) &&
+        (mAbi->readSfiTrustedDataRaw(sfi) != expectedRaw)) {
+        mAbi->writeSfiTrustedDataRaw(sfi, expectedRaw);
+        restored = true;
     }
+
     (void) mAbi->pinSfiAgainstBytecodeFlushing(sfi);
     if (V8AbiLayout::isHeapObject(expectedFeedback) && mAbi->sfiOuterScopeOrFeedbackMetadataOffset >= 0 &&
         mAbi->readSfiFeedbackMetadata(sfi) != expectedFeedback) {

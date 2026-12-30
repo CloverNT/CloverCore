@@ -430,9 +430,9 @@ auto PluginRuntime::loadPlugin(std::string_view name) -> Expected<void> {
         return {};
     }
 
-    if (pluginName.empty() || pluginName == "." || pluginName == ".." || pluginName.find('/') != std::string::npos ||
-        pluginName.find('\\') != std::string::npos || pluginName.find(':') != std::string::npos ||
-        pluginName.find(ApiPlugin::Detail::kSubUnitSeparator) != std::string::npos) {
+    if (pluginName.empty() || pluginName == "." || pluginName == ".." || pluginName.contains('/') ||
+        pluginName.contains('\\') || pluginName.contains(':') ||
+        pluginName.contains(ApiPlugin::Detail::kSubUnitSeparator)) {
         return Unexpected(makePluginError("invalid plugin name: " + pluginName, CommonErrorCode::InvalidArgument));
     }
 

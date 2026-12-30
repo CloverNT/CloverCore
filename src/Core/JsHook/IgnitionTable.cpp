@@ -1688,7 +1688,7 @@ auto IgnitionTable::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context>
 
     if (constraints.size() >= 20) {
         for (const auto roSections = GetV8ModuleReadOnlySections(); const auto& [data, size]: roSections) {
-            if (size < 3 * 160) {
+            if (size < std::size_t{3} * 160) {
                 continue;
             }
             const auto first = constraints[0];
@@ -1750,12 +1750,12 @@ auto IgnitionTable::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context>
 
     if (tbl.mHasCompleteSizeTable) {
         std::string pad;
-        pad.reserve(60 * 10);
+        pad.reserve(std::size_t{60} * 10);
         for (int k = 0; k < 60; ++k) {
             pad += "p=(p+1)|0;";
         }
         std::string commaPad;
-        commaPad.reserve(60 * 10);
+        commaPad.reserve(std::size_t{60} * 10);
         for (int k = 0; k < 60; ++k) {
             if (k > 0) {
                 commaPad += ',';

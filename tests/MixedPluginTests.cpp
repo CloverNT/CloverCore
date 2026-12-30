@@ -643,7 +643,7 @@ void testDisabledMarkerInResolveLoadSet() {
     CHECK(selected.contains("OptionalDependent"));
     CHECK(!selected.contains("DisabledBase"));
     CHECK(!selected.contains("HardDependent"));
-    CHECK(log.find("HardDependent skipped because dependency DisabledBase is disabled") != std::string::npos);
+    CHECK(log.contains("HardDependent skipped because dependency DisabledBase is disabled"));
 
     std::filesystem::remove(disabledBaseDir / Resolver::kDisabledMarkerFile);
     CHECK(!Resolver::IsPluginDirectoryDisabled(disabledBaseDir));
@@ -807,9 +807,7 @@ void TestNativeRendererEntryManifestParsing() {
     const auto curPlat = std::string(CloverNT::Utils::System::GetCurrentPlatformName());
 
     {
-        const auto dir = writePluginManifest(temp.path,
-                                             "NativeWithRenderer",
-                                             std::string(R"({
+        const auto dir    = writePluginManifest(temp.path, "NativeWithRenderer", std::string(R"({
             "name":"NativeWithRenderer",
             "type":"native",
             "version":"1.0.0",
@@ -824,15 +822,15 @@ void TestNativeRendererEntryManifestParsing() {
     }
 
     {
-        const auto dir = writePluginManifest(temp.path,
-                                             "MixedNativeRenderer",
-                                             std::string(R"({
+        const auto dir    = writePluginManifest(temp.path,
+                                                "MixedNativeRenderer",
+                                                std::string(R"({
             "name":"MixedNativeRenderer",
             "type":"mixed",
             "version":"1.0.0",
             "plugins":[
                 {"id":"core","type":"native","entry":"Main.dll","rendererEntry":"Renderer.dll","platform":")") +
-                                                     curPlat + R"("}
+                                                        curPlat + R"("}
             ]
         })");
         const auto parsed = Resolver::LoadParsedManifest(dir);

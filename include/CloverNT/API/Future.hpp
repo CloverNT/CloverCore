@@ -73,6 +73,7 @@ namespace Detail {
             F fn;
 
             template <class G>
+                requires(!std::is_same_v<std::remove_cvref_t<G>, Model>) && std::is_constructible_v<F, G&&>
             explicit Model(G&& g) : fn(std::forward<G>(g)) {}
 
             auto call(Args... args) -> R override {

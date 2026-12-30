@@ -2,6 +2,7 @@
 
 #include <CloverNT/API/Reflect/TypeId.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -79,24 +80,20 @@ namespace Detail {
         long long lo = EnumRange<E>::min;
         long long hi = EnumRange<E>::max;
         if constexpr (std::is_unsigned_v<U>) {
-            if (lo < 0) {
-                lo = 0;
-            }
-            if (const auto uMax = static_cast<unsigned long long>((std::numeric_limits<U>::max)());
-                static_cast<unsigned long long>(hi) > uMax) {
+            lo = std::max<long long>(lo, 0);
+            if (const auto uMax = static_cast<unsigned long long>(std::numeric_limits<U>::max());
+                std::cmp_greater(hi, uMax)) {
                 hi = static_cast<long long>(uMax);
             }
         } else {
-            if (lo < static_cast<long long>((std::numeric_limits<U>::min)())) {
-                lo = static_cast<long long>((std::numeric_limits<U>::min)());
+            if (lo < static_cast<long long>(std::numeric_limits<U>::min())) {
+                lo = static_cast<long long>(std::numeric_limits<U>::min());
             }
-            if (hi > static_cast<long long>((std::numeric_limits<U>::max)())) {
-                hi = static_cast<long long>((std::numeric_limits<U>::max)());
+            if (hi > static_cast<long long>(std::numeric_limits<U>::max())) {
+                hi = static_cast<long long>(std::numeric_limits<U>::max());
             }
         }
-        if (hi < lo) {
-            hi = lo;
-        }
+        hi = std::max(hi, lo);
         return {lo, hi};
     }
 

@@ -647,12 +647,12 @@ namespace {
             if (!fn.strings.empty()) {
                 out += " str0='";
                 out += fn.strings.front().substr(0, 24);
-                out += "'";
+                out += '\'';
             }
             if (!fn.calls.empty()) {
                 out += " call0='";
                 out += fn.calls.front().substr(0, 24);
-                out += "'";
+                out += '\'';
             }
         }
         return out;
@@ -754,11 +754,11 @@ struct JsHookRuntime::Impl {
 
     JsHook::V8AbiLayout               abi{};
     JsHook::IgnitionTable             table{};
-    JsHook::ScriptCapture             capture{};
-    JsHook::V8Deoptimizer             deoptimizer{};
-    JsHook::V8RuntimeIntercept        runtimeIntercept{};
-    JsHook::FunctionTrampolineManager trampolineManager{};
-    JsHook::BytecodeRewriter          rewriter{};
+    JsHook::ScriptCapture             capture;
+    JsHook::V8Deoptimizer             deoptimizer;
+    JsHook::V8RuntimeIntercept        runtimeIntercept;
+    JsHook::FunctionTrampolineManager trampolineManager;
+    JsHook::BytecodeRewriter          rewriter;
 
     mutable std::mutex                                               mutex;
     std::atomic<ResourceId>                                          nextResourceId{1};
@@ -864,9 +864,7 @@ struct JsHookRuntime::Impl {
         bool screened = false;
         {
             std::lock_guard lock(mutex);
-            if (!lazyWatchAllScripts.empty()) {
-                inspect = true;
-            } else if (!screenedScriptIds.contains(scriptId)) {
+            if (!lazyWatchAllScripts.empty() || !screenedScriptIds.contains(scriptId)) {
                 inspect = true;
             } else {
                 screened = true;
@@ -1008,7 +1006,7 @@ struct JsHookRuntime::Impl {
         if (watchers.empty() || !runtimeIntercept.isCompileLazyHooked()) {
             return;
         }
-        const auto scripts = capture.snapshotLiveScripts(isolate, ctx);
+        const auto scripts = CloverNT::Core::JsHook::ScriptCapture::snapshotLiveScripts(isolate, ctx);
         for (const Addr sc: scripts) {
             screenScriptForWatchers(sc, watchers, {}, false);
         }
@@ -1123,9 +1121,7 @@ struct JsHookRuntime::Impl {
                         .ToLocal(&interned)) {
                 handles.push_back(interned);
                 needles.push_back(NeedleEntry{JsHook::V8AbiLayout::unwrapLocal(interned), s});
-                if (s.size() > maxNeedleLen) {
-                    maxNeedleLen = s.size();
-                }
+                maxNeedleLen = std::max(s.size(), maxNeedleLen);
             }
         };
 
@@ -1220,16 +1216,14 @@ struct JsHookRuntime::Impl {
         for (const auto& [interned, text]: res.cachedDirectNeedles) {
             if (const Addr a = JsHook::V8AbiLayout::readGlobalRaw(interned); a != 0) {
                 prep.directNeedles.push_back(NeedleEntry{a, text});
-                if (text.size() > prep.maxNeedleLen)
-                    prep.maxNeedleLen = text.size();
+                prep.maxNeedleLen = std::max(text.size(), prep.maxNeedleLen);
             }
         }
         prep.anyNeedles.reserve(res.cachedAnyNeedles.size());
         for (const auto& [interned, text]: res.cachedAnyNeedles) {
             if (const Addr a = JsHook::V8AbiLayout::readGlobalRaw(interned); a != 0) {
                 prep.anyNeedles.push_back(NeedleEntry{a, text});
-                if (text.size() > prep.maxNeedleLen)
-                    prep.maxNeedleLen = text.size();
+                prep.maxNeedleLen = std::max(text.size(), prep.maxNeedleLen);
             }
         }
         prep.relationalChecks.reserve(res.cachedRelationalChecks.size());
@@ -1241,16 +1235,14 @@ struct JsHookRuntime::Impl {
             for (const auto& [interned, text]: directNeedles) {
                 if (const Addr a = JsHook::V8AbiLayout::readGlobalRaw(interned); a != 0) {
                     rc.directNeedles.push_back(NeedleEntry{a, text});
-                    if (text.size() > rc.maxNeedleLen)
-                        rc.maxNeedleLen = text.size();
+                    rc.maxNeedleLen = std::max(text.size(), rc.maxNeedleLen);
                 }
             }
             rc.anyNeedles.reserve(anyNeedles.size());
             for (const auto& [interned, text]: anyNeedles) {
                 if (const Addr a = JsHook::V8AbiLayout::readGlobalRaw(interned); a != 0) {
                     rc.anyNeedles.push_back(NeedleEntry{a, text});
-                    if (text.size() > rc.maxNeedleLen)
-                        rc.maxNeedleLen = text.size();
+                    rc.maxNeedleLen = std::max(text.size(), rc.maxNeedleLen);
                 }
             }
             prep.relationalChecks.push_back(std::move(rc));
@@ -1518,8 +1510,8 @@ struct JsHookRuntime::Impl {
                 if ((raw & 3u) != 1u) {
                     continue;
                 }
-                const Addr          elem    = cageBase + static_cast<Addr>(raw);
-                const std::uint32_t elemMap = JsHook::V8AbiLayout::readRaw<std::uint32_t>(
+                const Addr elem    = cageBase + static_cast<Addr>(raw);
+                const auto elemMap = JsHook::V8AbiLayout::readRaw<std::uint32_t>(
                         elem, v8::internal::Internals::kHeapObjectMapOffset);
                 if (checkBoilerplates && bpMapWord != 0 && elemMap == bpMapWord) {
                     scanBoilerplate(elem);
@@ -1618,12 +1610,8 @@ struct JsHookRuntime::Impl {
                                       std::size_t&               maxDescendants,
                                       const std::size_t          curAnc  = 0,
                                       const std::size_t          curDesc = 0) noexcept {
-        if (curAnc > maxAncestors) {
-            maxAncestors = curAnc;
-        }
-        if (curDesc > maxDescendants) {
-            maxDescendants = curDesc;
-        }
+        maxAncestors   = std::max(curAnc, maxAncestors);
+        maxDescendants = std::max(curDesc, maxDescendants);
         if (q.enclosing) {
             MeasureRelationDepths(*q.enclosing, maxAncestors, maxDescendants, curAnc + 1, curDesc);
         }
@@ -2022,7 +2010,7 @@ struct JsHookRuntime::Impl {
                     continue;
                 }
                 for (const std::size_t pos: hits) {
-                    if (pos >= static_cast<std::size_t>(s) && pos < static_cast<std::size_t>(e)) {
+                    if (std::cmp_greater_equal(pos, s) && std::cmp_less(pos, e)) {
                         if (const auto w = JsHook::V8AbiLayout::wrapAddress(isolate, sfi); !w.IsEmpty()) {
                             toCompile.emplace_back(isolate, w);
                         }
@@ -2159,7 +2147,7 @@ struct JsHookRuntime::Impl {
         for (auto& g: scripts) {
             const Addr sc = JsHook::V8AbiLayout::readGlobalRaw(g);
             if (JsHook::V8AbiLayout::isHeapObject(sc)) {
-                capture.trackScript(isolate, sc, context);
+                CloverNT::Core::JsHook::ScriptCapture::trackScript(isolate, sc, context);
             }
             g.Reset();
         }
@@ -2203,7 +2191,7 @@ struct JsHookRuntime::Impl {
                                    std::vector<std::pair<Addr, Addr>>& outParentMap)
             -> std::vector<JsHook::FunctionIr> {
         ensureInitialScriptsDiscovered(context);
-        const auto                         sfis = capture.collectAllSfis(isolate, abi, context);
+        const auto sfis = CloverNT::Core::JsHook::ScriptCapture::collectAllSfis(isolate, abi, context);
         std::vector<std::pair<Addr, Addr>> originalBytecodes;
         snapshotOriginalBytecodeMap(originalBytecodes);
         std::unordered_map<Addr, Addr> origMap;
@@ -2500,7 +2488,7 @@ struct JsHookRuntime::Impl {
             needsInitialScreen = scriptId >= 0 && !screenedScriptIds.contains(scriptId);
         }
         if (needsInitialScreen) {
-            capture.trackScript(iso, scriptAddr, ctx, false);
+            CloverNT::Core::JsHook::ScriptCapture::trackScript(iso, scriptAddr, ctx, false);
             std::vector<std::shared_ptr<ManagedResource>> allActive;
             {
                 std::lock_guard lock(mutex);
@@ -2812,8 +2800,8 @@ auto JsHookRuntime::ensureAttached(v8::Isolate*                 isolate,
     mImpl->isolate = isolate;
     mImpl->defaultContext.Reset(isolate, context);
     mImpl->defaultContext.SetWeak();
-    mImpl->abi   = std::move(*abiRes);
-    mImpl->table = std::move(*tblRes);
+    mImpl->abi   = *abiRes;
+    mImpl->table = *tblRes;
 
     mImpl->deoptimizer.attach(isolate, &mImpl->abi);
 
@@ -2883,7 +2871,7 @@ void JsHookRuntime::detachIsolate() const noexcept {
     mImpl->runtimeIntercept.detach();
     mImpl->capture.uninstallCompilerHooks();
     if (mImpl->isolate != nullptr) {
-        mImpl->capture.detachIsolate(mImpl->isolate);
+        CloverNT::Core::JsHook::ScriptCapture::detachIsolate(mImpl->isolate);
     }
     {
         std::lock_guard lock(mImpl->mutex);
@@ -2935,7 +2923,7 @@ auto JsHookRuntime::status() const -> JsHookRuntimeStatus {
     st.compilerHooked      = mImpl->capture.isCompilerHooked();
     st.completeSizeTable   = mImpl->table.hasCompleteSizeTable();
     st.calibratedSemantics = mImpl->table.calibratedSemanticCount();
-    st.trackedScripts      = mImpl->capture.snapshotLiveScripts(mImpl->isolate).size();
+    st.trackedScripts      = CloverNT::Core::JsHook::ScriptCapture::snapshotLiveScripts(mImpl->isolate).size();
     st.hookedSfis          = mImpl->trampolineManager.activeHookedFunctionCount();
     st.activeDetours       = mImpl->trampolineManager.totalDetourCount();
     st.activePatches       = mImpl->rewriter.activePatchCount();
@@ -2978,7 +2966,7 @@ auto JsHookRuntime::discoverScripts(const v8::Local<v8::Context> context) const 
     for (auto& g: scripts) {
         const Addr sc = JsHook::V8AbiLayout::readGlobalRaw(g);
         if (JsHook::V8AbiLayout::isHeapObject(sc)) {
-            mImpl->capture.trackScript(mImpl->isolate, sc, ctx);
+            CloverNT::Core::JsHook::ScriptCapture::trackScript(mImpl->isolate, sc, ctx);
             ++count;
         }
         g.Reset();
@@ -2995,7 +2983,7 @@ auto JsHookRuntime::search(const v8::Local<v8::Context> context, const JsHook::T
     const auto            ctx = mImpl->resolveContext(context);
     mImpl->ensureInitialScriptsDiscovered(ctx);
     auto       prep    = mImpl->prepareNeedles(query);
-    const auto scripts = mImpl->capture.snapshotLiveScripts(mImpl->isolate, ctx);
+    const auto scripts = CloverNT::Core::JsHook::ScriptCapture::snapshotLiveScripts(mImpl->isolate, ctx);
     return mImpl->matchQueryInScripts(ctx, scripts, query, prep, false, true);
 }
 
@@ -3010,7 +2998,7 @@ auto JsHookRuntime::inspectFunction(const v8::Local<v8::Context> context, const 
         return Unexpected(sfiRes.error());
     }
     const auto ctx = mImpl->resolveContext(context);
-    mImpl->capture.trackFunction(mImpl->isolate, fn);
+    CloverNT::Core::JsHook::ScriptCapture::trackFunction(mImpl->isolate, fn);
 
     Addr sfi = *sfiRes;
     if (mImpl->abi.readSfiBytecodeArrayFast(sfi) == 0 && !ctx.IsEmpty()) {
@@ -3050,8 +3038,8 @@ auto JsHookRuntime::inspectQuery(const v8::Local<v8::Context> context, const JsH
     const auto            ctx = mImpl->resolveContext(context);
     mImpl->ensureInitialScriptsDiscovered(ctx);
     {
-        const auto                        scripts = mImpl->capture.snapshotLiveScripts(mImpl->isolate, ctx);
-        const auto                        sf      = ExtractSourceFilter(query, true);
+        const auto scripts = CloverNT::Core::JsHook::ScriptCapture::snapshotLiveScripts(mImpl->isolate, ctx);
+        const auto sf      = ExtractSourceFilter(query, true);
         std::vector<v8::Local<v8::Value>> rooted;
         rooted.reserve(scripts.size());
         for (const Addr sc: scripts) {
@@ -3114,7 +3102,7 @@ auto JsHookRuntime::createInlineHook(const v8::Local<v8::Context>  context,
         return Unexpected(sfiRes.error());
     }
     const auto ctx = mImpl->resolveContext(context);
-    mImpl->capture.trackFunction(mImpl->isolate, targetFn);
+    CloverNT::Core::JsHook::ScriptCapture::trackFunction(mImpl->isolate, targetFn);
 
     Addr       sfi     = *sfiRes;
     const bool wasLazy = mImpl->abi.readSfiBytecodeArrayFast(sfi) == 0;
@@ -3151,7 +3139,7 @@ auto JsHookRuntime::createInlineHook(const v8::Local<v8::Context> context,
     const auto            ctx = mImpl->resolveContext(context);
     mImpl->ensureInitialScriptsDiscovered(ctx);
     auto       prep       = mImpl->prepareNeedles(query);
-    const auto scripts    = mImpl->capture.snapshotLiveScripts(mImpl->isolate, ctx);
+    const auto scripts    = CloverNT::Core::JsHook::ScriptCapture::snapshotLiveScripts(mImpl->isolate, ctx);
     const auto matchedIrs = mImpl->matchQueryInScripts(
             ctx, scripts, query, prep, query.policy == JsHook::MatchPolicy::First, !watchFutureScripts);
 
@@ -3277,7 +3265,7 @@ auto JsHookRuntime::createInlineHooksBatch(const v8::Local<v8::Context>         
         preps.push_back(mImpl->prepareNeedles(req.query));
     }
 
-    const auto scripts     = mImpl->capture.snapshotLiveScripts(mImpl->isolate, ctx);
+    const auto scripts     = CloverNT::Core::JsHook::ScriptCapture::snapshotLiveScripts(mImpl->isolate, ctx);
     bool       anyNonWatch = false;
     for (const auto& req: requests) {
         if (!req.watchFutureScripts) {
@@ -3315,10 +3303,10 @@ auto JsHookRuntime::createInlineHooksBatch(const v8::Local<v8::Context>         
         }
     }
 
-    std::vector<std::pair<Addr, Addr>>    originalBytecodes;
-    bool                                  hasOriginalBytecodes = false;
-    const auto                            liveScripts = mImpl->capture.snapshotLiveScripts(mImpl->isolate, ctx);
-    std::vector<Addr>                     sfisBuf;
+    std::vector<std::pair<Addr, Addr>> originalBytecodes;
+    bool                               hasOriginalBytecodes = false;
+    const auto        liveScripts = CloverNT::Core::JsHook::ScriptCapture::snapshotLiveScripts(mImpl->isolate, ctx);
+    std::vector<Addr> sfisBuf;
     std::vector<Impl::ScriptFunctionMeta> metasBuf;
     std::vector<std::size_t>              matchedReqIndices;
     sfisBuf.reserve(256);
@@ -3534,7 +3522,7 @@ auto JsHookRuntime::createBytecodePatch(const v8::Local<v8::Context>  context,
         return Unexpected(sfiRes.error());
     }
     const auto ctx = mImpl->resolveContext(context);
-    mImpl->capture.trackFunction(mImpl->isolate, targetFn);
+    CloverNT::Core::JsHook::ScriptCapture::trackFunction(mImpl->isolate, targetFn);
 
     Addr       sfi     = *sfiRes;
     const bool wasLazy = mImpl->abi.readSfiBytecodeArrayFast(sfi) == 0;
@@ -3571,7 +3559,7 @@ auto JsHookRuntime::createBytecodePatch(const v8::Local<v8::Context> context,
     const auto            ctx = mImpl->resolveContext(context);
     mImpl->ensureInitialScriptsDiscovered(ctx);
     auto       prep       = mImpl->prepareNeedles(query);
-    const auto scripts    = mImpl->capture.snapshotLiveScripts(mImpl->isolate, ctx);
+    const auto scripts    = CloverNT::Core::JsHook::ScriptCapture::snapshotLiveScripts(mImpl->isolate, ctx);
     const auto matchedIrs = mImpl->matchQueryInScripts(
             ctx, scripts, query, prep, query.policy == JsHook::MatchPolicy::First, !watchFutureScripts);
 
@@ -3628,8 +3616,8 @@ auto JsHookRuntime::createBytecodePatch(const v8::Local<v8::Context> context,
 
     const bool stillWatching =
             watchFutureScripts &&
-            !((query.policy == JsHook::MatchPolicy::Unique || query.policy == JsHook::MatchPolicy::First) &&
-              !installedIds.empty());
+            ((query.policy != JsHook::MatchPolicy::Unique && query.policy != JsHook::MatchPolicy::First) ||
+             installedIds.empty());
 
     auto res      = std::make_shared<ManagedResource>();
     res->id       = mImpl->nextResourceId.fetch_add(1, std::memory_order_acq_rel);
@@ -3865,7 +3853,6 @@ void JsHookRuntime::clearContextResources(const v8::Local<v8::Context> context) 
     if (!mImpl || !mImpl->isReady()) {
         return;
     }
-    const Addr rawCtx = context.IsEmpty() ? 0 : JsHook::V8AbiLayout::unwrapData(context);
     std::vector<std::shared_ptr<ManagedResource>> removedRes;
     std::vector<std::uint64_t>                    inlineSubs;
     std::vector<std::uint64_t>                    patchSubs;
@@ -3877,8 +3864,7 @@ void JsHookRuntime::clearContextResources(const v8::Local<v8::Context> context) 
                 ++it;
                 continue;
             }
-            const Addr ownerRaw = JsHook::V8AbiLayout::readGlobalRaw(res->weakOwnerContext);
-            if (ownerRaw == 0 || (rawCtx != 0 && ownerRaw == rawCtx)) {
+            if (res->weakOwnerContext.IsEmpty() || (!context.IsEmpty() && res->weakOwnerContext == context)) {
                 res->enabled  = false;
                 res->removed  = true;
                 res->watching = false;

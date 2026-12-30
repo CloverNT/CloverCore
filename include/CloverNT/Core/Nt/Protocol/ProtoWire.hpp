@@ -27,7 +27,7 @@ struct ProtoFieldView {
     std::uint64_t                 varintValue{};
     std::uint32_t                 fixed32Value{};
     std::uint64_t                 fixed64Value{};
-    std::span<const std::uint8_t> bytesValue{};
+    std::span<const std::uint8_t> bytesValue;
 
     [[nodiscard]] auto asString() const -> std::string {
         return std::string{reinterpret_cast<const char*>(bytesValue.data()), bytesValue.size()};

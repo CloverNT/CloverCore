@@ -6,7 +6,7 @@
 namespace CloverNT::Utils {
 
 template <class Traits>
-concept HandleTraits = requires(typename Traits::HandleType h) {
+concept HandleTraits = requires(Traits::HandleType h) {
     typename Traits::HandleType;
     { Traits::Invalid() } noexcept -> std::same_as<typename Traits::HandleType>;
     { Traits::Close(h) } noexcept;

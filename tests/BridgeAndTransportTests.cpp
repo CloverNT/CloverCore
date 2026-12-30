@@ -25,6 +25,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <numbers>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -233,7 +234,7 @@ void TestCloverWireCodecAndCrossLanguageHash() {
             .name     = "spectrum-frame",
             .rawBytes = Reflect::ByteBuffer::copyOf(std::span<const std::uint8_t>{rawArr}),
             .spectrum = std::move(specRes),
-            .origin   = WireSubPoint{.x = -12, .y = 3.14159},
+            .origin   = WireSubPoint{.x = -12, .y = std::numbers::pi},
             .optCode  = std::nullopt,
             .optLabel = std::string{"present-optional"},
             .samples  = {10.5, 20.25, 30.75},
@@ -254,7 +255,7 @@ void TestCloverWireCodecAndCrossLanguageHash() {
     CHECK(decoded->spectrum.size() == 4);
     CHECK(std::fabs(decoded->spectrum.span()[3] - 8.0f) < 1e-6f);
     CHECK(decoded->origin.x == -12);
-    CHECK(std::fabs(decoded->origin.y - 3.14159) < 1e-9);
+    CHECK(std::fabs(decoded->origin.y - std::numbers::pi) < 1e-9);
     CHECK(!decoded->optCode.has_value());
     CHECK(decoded->optLabel.has_value() && *decoded->optLabel == "present-optional");
     CHECK(decoded->samples.size() == 3);
@@ -271,7 +272,7 @@ void TestCloverWireCodecAndCrossLanguageHash() {
     auto errDecode = Reflect::DecodeWire<WireSubPoint>(errFrame.span());
     CHECK(!errDecode.has_value());
     CHECK(errDecode.error().code == static_cast<std::int32_t>(Reflect::BridgeErrorCode::InvalidArgument));
-    CHECK(errDecode.error().message.find("bad input") != std::string::npos);
+    CHECK(errDecode.error().message.contains("bad input"));
 }
 
 void TestMixedPluginNamespaceVisibilityAndPeer() {
@@ -938,7 +939,7 @@ void TestNativeBridgeIpcFastPath() {
                 std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
         CHECK(okCount.load() == kInFlight);
         std::cout << "[INFO] NativeBridgeIpc: " << kInFlight << " pipelined CloverWire RPCs completed in " << us
-                  << " us (" << (us / static_cast<double>(kInFlight)) << " us/call)\n";
+                  << " us (" << (static_cast<double>(us) / static_cast<double>(kInFlight)) << " us/call)\n";
     }
 
     {

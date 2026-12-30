@@ -27,7 +27,7 @@ namespace {
 
 } // namespace
 
-void Load(const ModuleHandle) {
+static void Load(ModuleHandle) {
     try {
         Host::RegisterHostModule(
                 Utils::System::GetModuleHandleOf(reinterpret_cast<const void*>(&CloverPluginsDirectory)));
@@ -65,7 +65,7 @@ void Load(const ModuleHandle) {
     }
 }
 
-void Unload(const ModuleHandle, const UnloadReason reason) {
+static void Unload(ModuleHandle, const UnloadReason reason) {
     if (reason == UnloadReason::ProcessTerminating) {
         Utils::System::Detail::MarkProcessTerminating();
         Bootstrap::StopNodeBridge();

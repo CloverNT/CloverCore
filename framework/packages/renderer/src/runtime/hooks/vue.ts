@@ -379,7 +379,12 @@ export function createVueHook(): VueHookController {
 
     const componentRules: ComponentRule[] = [];
     let nextRuleId = 1;
+    let beforeCreateRuleCount = 0;
+    let createdRuleCount = 0;
     let beforeRenderRuleCount = 0;
+    let mountedRuleCount = 0;
+    let updatedRuleCount = 0;
+    let unmountedRuleCount = 0;
     let mountedCleanupCount = 0;
     let mountsSincePrune = 0;
 
@@ -477,6 +482,15 @@ export function createVueHook(): VueHookController {
         return true;
     }
 
+    function matchesRawName(raw: RawVueComponentInstance, nameMatcher: string | RegExp): boolean {
+        const name = resolveComponentName(raw);
+        if (typeof nameMatcher === "string") {
+            return name === nameMatcher || name.toLowerCase() === nameMatcher.toLowerCase();
+        }
+        nameMatcher.lastIndex = 0;
+        return nameMatcher.test(name);
+    }
+
     function ensureRenderWrapped(raw: RawVueComponentInstance): void {
         if (raw.__cloverntRenderWrapped || typeof raw.render !== "function") {
             return;
@@ -484,10 +498,17 @@ export function createVueHook(): VueHookController {
         raw.__cloverntRenderWrapped = true;
         const origRender = raw.render;
         raw.render = function(this: unknown, ...args: unknown[]) {
-            if (componentRules.length > 0) {
-                const inst = wrapInstance(raw);
+            if (beforeRenderRuleCount > 0) {
+                let inst: CloverVueInstance | null = null;
                 for (const rule of componentRules) {
-                    if (rule.hooks.beforeRender && matchesComponent(inst, rule.match, true)) {
+                    if (!rule.hooks.beforeRender) {
+                        continue;
+                    }
+                    if (rule.match.name !== undefined && !matchesRawName(raw, rule.match.name)) {
+                        continue;
+                    }
+                    inst ??= wrapInstance(raw);
+                    if (matchesComponent(inst, rule.match, true)) {
                         try {
                             rule.hooks.beforeRender(inst);
                         }
@@ -522,7 +543,7 @@ export function createVueHook(): VueHookController {
     }
 
     function handleBeforeCreate(raw: RawVueComponentInstance): void {
-        if (componentRules.length === 0) {
+        if (beforeCreateRuleCount === 0) {
             return;
         }
         if (!markStageOnce(raw, STAGE_BEFORE_CREATE)) {
@@ -531,9 +552,16 @@ export function createVueHook(): VueHookController {
         if (!raw.isUnmounted) {
             liveComponents.add(raw);
         }
-        const inst = wrapInstance(raw);
+        let inst: CloverVueInstance | null = null;
         for (const rule of componentRules) {
-            if (rule.hooks.beforeCreate && matchesComponent(inst, rule.match, true)) {
+            if (!rule.hooks.beforeCreate) {
+                continue;
+            }
+            if (rule.match.name !== undefined && !matchesRawName(raw, rule.match.name)) {
+                continue;
+            }
+            inst ??= wrapInstance(raw);
+            if (matchesComponent(inst, rule.match, true)) {
                 try {
                     rule.hooks.beforeCreate(inst);
                 }
@@ -545,7 +573,7 @@ export function createVueHook(): VueHookController {
     }
 
     function handleCreated(raw: RawVueComponentInstance): void {
-        if (componentRules.length === 0) {
+        if (createdRuleCount === 0 && beforeRenderRuleCount === 0) {
             return;
         }
         if (!markStageOnce(raw, STAGE_CREATED)) {
@@ -557,9 +585,19 @@ export function createVueHook(): VueHookController {
         if (beforeRenderRuleCount > 0) {
             ensureRenderWrapped(raw);
         }
-        const inst = wrapInstance(raw);
+        if (createdRuleCount === 0) {
+            return;
+        }
+        let inst: CloverVueInstance | null = null;
         for (const rule of componentRules) {
-            if (rule.hooks.created && matchesComponent(inst, rule.match, true)) {
+            if (!rule.hooks.created) {
+                continue;
+            }
+            if (rule.match.name !== undefined && !matchesRawName(raw, rule.match.name)) {
+                continue;
+            }
+            inst ??= wrapInstance(raw);
+            if (matchesComponent(inst, rule.match, true)) {
                 try {
                     rule.hooks.created(inst);
                 }
@@ -601,9 +639,23 @@ export function createVueHook(): VueHookController {
         raw: RawVueComponentInstance,
         trackNewlyMounted = false,
     ): Set<ComponentRule> | undefined {
-        const inst = wrapInstance(raw);
+        if (mountedRuleCount === 0) {
+            return undefined;
+        }
+        let inst: CloverVueInstance | null = null;
         let newlyMounted: Set<ComponentRule> | undefined;
         for (const rule of componentRules) {
+            if (
+                !rule.hooks.mounted
+                || rule.mountedNotified.has(raw)
+                || rule.mountedCleanups.has(raw)
+            ) {
+                continue;
+            }
+            if (rule.match.name !== undefined && !matchesRawName(raw, rule.match.name)) {
+                continue;
+            }
+            inst ??= wrapInstance(raw);
             if (invokeRuleMounted(rule, raw, inst) && trackNewlyMounted) {
                 newlyMounted ??= new Set();
                 newlyMounted.add(rule);
@@ -622,11 +674,14 @@ export function createVueHook(): VueHookController {
             pruneUnmountedCleanups();
         }
         indexInstanceElements(raw);
-        if (componentRules.length === 0) {
+        if (beforeRenderRuleCount === 0 && mountedRuleCount === 0) {
             return;
         }
         if (beforeRenderRuleCount > 0) {
             ensureRenderWrapped(raw);
+        }
+        if (mountedRuleCount === 0) {
+            return;
         }
         if (!markStageOnce(raw, STAGE_MOUNTED)) {
             return;
@@ -638,13 +693,20 @@ export function createVueHook(): VueHookController {
         raw: RawVueComponentInstance,
         skipRules?: ReadonlySet<ComponentRule>,
     ): void {
-        if (componentRules.length === 0) {
+        if (updatedRuleCount === 0) {
             return;
         }
         indexInstanceElements(raw);
-        const inst = wrapInstance(raw);
+        let inst: CloverVueInstance | null = null;
         for (const rule of componentRules) {
-            if (rule.hooks.updated && !skipRules?.has(rule) && matchesComponent(inst, rule.match)) {
+            if (!rule.hooks.updated || skipRules?.has(rule)) {
+                continue;
+            }
+            if (rule.match.name !== undefined && !matchesRawName(raw, rule.match.name)) {
+                continue;
+            }
+            inst ??= wrapInstance(raw);
+            if (matchesComponent(inst, rule.match)) {
                 try {
                     rule.hooks.updated(inst);
                 }
@@ -657,13 +719,13 @@ export function createVueHook(): VueHookController {
 
     function handleUnmounted(raw: RawVueComponentInstance): void {
         liveComponents.delete(raw);
-        if (componentRules.length === 0) {
+        if (unmountedRuleCount === 0 && mountedCleanupCount === 0 && mountedRuleCount === 0) {
             return;
         }
         if (!markStageOnce(raw, STAGE_UNMOUNTED)) {
             return;
         }
-        const inst = wrapInstance(raw);
+        let inst: CloverVueInstance | null = null;
         for (const rule of componentRules) {
             rule.mountedNotified.delete(raw);
             const mountedCleanup = rule.mountedCleanups.get(raw);
@@ -677,12 +739,18 @@ export function createVueHook(): VueHookController {
                     // isolate cleanup error
                 }
             }
-            if (rule.hooks.unmounted && matchesComponent(inst, rule.match, true)) {
-                try {
-                    rule.hooks.unmounted(inst);
+            if (rule.hooks.unmounted) {
+                if (rule.match.name !== undefined && !matchesRawName(raw, rule.match.name)) {
+                    continue;
                 }
-                catch {
-                    // isolate hook error
+                inst ??= wrapInstance(raw);
+                if (matchesComponent(inst, rule.match, true)) {
+                    try {
+                        rule.hooks.unmounted(inst);
+                    }
+                    catch {
+                        // isolate hook error
+                    }
                 }
             }
         }
@@ -964,6 +1032,19 @@ export function createVueHook(): VueHookController {
         }
     }
 
+    function onDevtoolsComponentUpdated(_app: unknown, _uid: unknown, _parentUid: unknown, component: unknown): void {
+        if (component && typeof component === "object") {
+            const comp = component as RawVueComponentInstance;
+            if (componentRules.length === 0 || mixinInitialized.has(comp)) {
+                return;
+            }
+            indexInstanceElements(comp);
+            if (!lifecycleStageSeen.has(comp)) {
+                handleMounted(comp);
+            }
+        }
+    }
+
     function installDevtoolsAndElementHooks(): void {
         if (typeof globalThis === "undefined") {
             return;
@@ -978,6 +1059,16 @@ export function createVueHook(): VueHookController {
 
         const preExisting = g.__VUE_DEVTOOLS_GLOBAL_HOOK__ as DevtoolsHook | undefined;
         const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
+        const listenerSnapshots = new Map<string, Array<(...args: unknown[]) => void>>();
+
+        const syncSnapshot = (event: string, set: Set<(...args: unknown[]) => void> | undefined): void => {
+            if (!set || set.size === 0) {
+                listenerSnapshots.delete(event);
+            }
+            else {
+                listenerSnapshots.set(event, [...set]);
+            }
+        };
 
         const onInternal = (event: string, fn: (...args: unknown[]) => void): void => {
             let set = listeners.get(event);
@@ -986,6 +1077,7 @@ export function createVueHook(): VueHookController {
                 listeners.set(event, set);
             }
             set.add(fn);
+            syncSnapshot(event, set);
         };
 
         onInternal("app:init", (app: unknown) => {
@@ -1001,18 +1093,7 @@ export function createVueHook(): VueHookController {
                 handleMounted(component as RawVueComponentInstance);
             }
         });
-        onInternal("component:updated", (_app: unknown, _uid: unknown, _parentUid: unknown, component: unknown) => {
-            if (component && typeof component === "object") {
-                const comp = component as RawVueComponentInstance;
-                if (componentRules.length === 0 || mixinInitialized.has(comp)) {
-                    return;
-                }
-                indexInstanceElements(comp);
-                if (!lifecycleStageSeen.has(comp)) {
-                    handleMounted(comp);
-                }
-            }
-        });
+        onInternal("component:updated", onDevtoolsComponentUpdated);
         onInternal("component:removed", (_app: unknown, _uid: unknown, _parentUid: unknown, component: unknown) => {
             if (component && typeof component === "object") {
                 handleUnmounted(component as RawVueComponentInstance);
@@ -1055,27 +1136,80 @@ export function createVueHook(): VueHookController {
                     onInternal(event, wrapper);
                 },
                 off(event, fn) {
-                    listeners.get(event)?.delete(fn);
+                    const set = listeners.get(event);
+                    if (set?.delete(fn)) {
+                        syncSnapshot(event, set);
+                    }
                 },
                 cleanupBuffer() {
                     return false;
                 },
-                emit(event, ...args) {
-                    if (event === "app:init" && args[0] && typeof args[0] === "object") {
-                        apps.add(args[0]);
+                // Zero-allocation fixed-arity dispatch avoids per-call `...args` and `[...set]`
+                // allocations on Vue's high-frequency `component:added`/`updated`/`removed`/`emit` events.
+                emit(event: string, a0?: unknown, a1?: unknown, a2?: unknown, a3?: unknown) {
+                    if (event === "app:init") {
+                        if (a0 && typeof a0 === "object") {
+                            apps.add(a0);
+                        }
                     }
-                    else if (event === "app:unmount" && args[0] && typeof args[0] === "object") {
-                        apps.delete(args[0]);
+                    else if (event === "app:unmount" && a0 && typeof a0 === "object") {
+                        apps.delete(a0);
                     }
-                    const set = listeners.get(event);
-                    if (set) {
-                        for (const fn of [...set]) {
+                    const fns = listenerSnapshots.get(event);
+                    if (!fns || fns.length === 0) {
+                        return;
+                    }
+                    if (
+                        event === "component:updated"
+                        && fns.length === 1
+                        && fns[0] === onDevtoolsComponentUpdated
+                        && a3
+                        && typeof a3 === "object"
+                        && (componentRules.length === 0 || mixinInitialized.has(a3 as RawVueComponentInstance))
+                    ) {
+                        return;
+                    }
+
+                    const argc = arguments.length - 1;
+                    if (argc <= 4) {
+                        for (const fn of fns) {
                             try {
-                                fn(...args);
+                                switch (argc) {
+                                    case 0:
+                                        fn();
+                                        break;
+                                    case 1:
+                                        fn(a0);
+                                        break;
+                                    case 2:
+                                        fn(a0, a1);
+                                        break;
+                                    case 3:
+                                        fn(a0, a1, a2);
+                                        break;
+                                    default:
+                                        fn(a0, a1, a2, a3);
+                                        break;
+                                }
                             }
                             catch {
                                 // ignore listener failure
                             }
+                        }
+                        return;
+                    }
+                    const extra: unknown[] = [];
+
+                    for (let j = 1; j < arguments.length; j++) {
+                        // eslint-disable-next-line prefer-rest-params
+                        extra.push(arguments[j]);
+                    }
+                    for (const fn of fns) {
+                        try {
+                            fn(...extra);
+                        }
+                        catch {
+                            // ignore listener failure
                         }
                     }
                 },
@@ -1290,8 +1424,23 @@ export function createVueHook(): VueHookController {
                 mountedNotified: new WeakSet(),
             };
             componentRules.push(rule);
+            if (hooks.beforeCreate) {
+                beforeCreateRuleCount++;
+            }
+            if (hooks.created) {
+                createdRuleCount++;
+            }
             if (hooks.beforeRender) {
                 beforeRenderRuleCount++;
+            }
+            if (hooks.mounted) {
+                mountedRuleCount++;
+            }
+            if (hooks.updated) {
+                updatedRuleCount++;
+            }
+            if (hooks.unmounted) {
+                unmountedRuleCount++;
             }
 
             pruneUnmountedCleanups();
@@ -1333,8 +1482,23 @@ export function createVueHook(): VueHookController {
                 const idx = componentRules.indexOf(rule);
                 if (idx >= 0) {
                     componentRules.splice(idx, 1);
+                    if (rule.hooks.beforeCreate) {
+                        beforeCreateRuleCount--;
+                    }
+                    if (rule.hooks.created) {
+                        createdRuleCount--;
+                    }
                     if (rule.hooks.beforeRender) {
                         beforeRenderRuleCount--;
+                    }
+                    if (rule.hooks.mounted) {
+                        mountedRuleCount--;
+                    }
+                    if (rule.hooks.updated) {
+                        updatedRuleCount--;
+                    }
+                    if (rule.hooks.unmounted) {
+                        unmountedRuleCount--;
                     }
                 }
                 const pendingCleanups = [

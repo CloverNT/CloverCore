@@ -183,7 +183,9 @@ struct V8AbiLayout {
             return 0;
         }
         const v8::internal::Address* slot = nullptr;
-        std::memcpy(&slot, &handle, sizeof(slot));
+        std::memcpy(static_cast<void*>(&slot),
+                    static_cast<const void*>(std::addressof(handle)), // NOLINT(bugprone-undefined-memory-manipulation)
+                    sizeof(slot));
         return slot != nullptr ? *slot : 0;
     }
 

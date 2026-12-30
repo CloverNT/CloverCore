@@ -122,8 +122,8 @@ auto InspectImage(const std::span<const std::uint8_t> data) -> ImageInspection {
             }
             if (std::memcmp(data.data() + pos, "VP8 ", 4) == 0 && chunkLen >= 10 && cp[3] == 0x9Du && cp[4] == 0x01u &&
                 cp[5] == 0x2Au) {
-                info.width  = ReadLe16(cp + 6) & 0x3FFFu;
-                info.height = ReadLe16(cp + 8) & 0x3FFFu;
+                info.width  = static_cast<std::int32_t>(ReadLe16(cp + 6) & 0x3FFFu);
+                info.height = static_cast<std::int32_t>(ReadLe16(cp + 8) & 0x3FFFu);
                 info.valid  = info.width > 0 && info.height > 0;
                 break;
             }
@@ -233,7 +233,7 @@ auto InspectImage(const std::span<const std::uint8_t> data) -> ImageInspection {
 }
 
 auto InspectImageFile(const std::filesystem::path& path) -> ImageInspection {
-    if (const auto bytes = ReadFileBytes(path, 256 * 1024); bytes) {
+    if (const auto bytes = ReadFileBytes(path, std::size_t{256} * 1024); bytes) {
         return InspectImage(*bytes);
     }
     return ImageInspection{};
@@ -608,7 +608,7 @@ auto InspectVideoFile(const std::filesystem::path& path) -> VideoInspection {
         if (boxSize < hdrSize || pos + boxSize > totalSize) {
             break;
         }
-        if (std::memcmp(hdr + 4, "moov", 4) == 0 && boxSize <= 64u * 1024u * 1024u) {
+        if (std::memcmp(hdr + 4, "moov", 4) == 0 && boxSize <= std::uint64_t{64} * 1024u * 1024u) {
             std::vector<std::uint8_t> moovBuf(boxSize);
             ifs.seekg(static_cast<std::streamoff>(pos), std::ios::beg);
             if (ifs.read(reinterpret_cast<char*>(moovBuf.data()), static_cast<std::streamsize>(moovBuf.size()))) {

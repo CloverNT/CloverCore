@@ -428,7 +428,7 @@ auto GroupService::searchMembers(const std::int64_t groupId, std::string keyword
     };
     const auto needle     = toLowerAscii(keyword);
     const auto matchField = [&](const std::string_view field) -> bool {
-        return !field.empty() && toLowerAscii(field).find(needle) != std::string::npos;
+        return !field.empty() && toLowerAscii(field).contains(needle);
     };
 
     std::vector<GroupMemberInfo> filtered;

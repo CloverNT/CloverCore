@@ -31,7 +31,9 @@ auto PluginManager::currentPlugin() -> std::shared_ptr<Plugin> {
 }
 } // namespace CloverNT::Plugin
 
+namespace {
 struct FailingBridgeOperand {};
+} // namespace
 
 template <>
 struct CloverNT::Reflect::DisableAggregate<FailingBridgeOperand> : std::true_type {};
@@ -83,7 +85,7 @@ void RunUnifiedBackendContractSuite(const CloverNT::Storage::StorageBackend back
     using namespace CloverNT::Storage;
 
     TempDir                temp(backend == StorageBackend::Sqlite ? "clover-storage-sqlite" : "clover-storage-json");
-    const auto             ext = backend == StorageBackend::Sqlite ? "storage.db" : "storage.json";
+    const auto* const      ext = backend == StorageBackend::Sqlite ? "storage.db" : "storage.json";
     Storage::PluginStorage store{"ContractPlugin",
                                  StorageOptions{
                                          .backend     = backend,
@@ -569,7 +571,7 @@ void TestDirectSqlStructQueryAndTypedStorageGet() {
 
     auto dbRes = SqliteDatabase::open(temp.path / "direct.db");
     CHECK(dbRes.has_value());
-    auto db = *dbRes;
+    const auto& db = *dbRes;
 
     CHECK(db->exec("CREATE TABLE items ("
                    "id INTEGER PRIMARY KEY, title TEXT NOT NULL, score REAL NOT NULL, "

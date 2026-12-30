@@ -29,7 +29,7 @@ namespace {
     constexpr std::string_view kTrustedSchemePrefix = "clover://";
 
     constexpr std::size_t kMaxLogScopeBytes   = 64;
-    constexpr std::size_t kMaxLogMessageBytes = 8 * 1024;
+    constexpr std::size_t kMaxLogMessageBytes = std::size_t{8} * 1024;
 
     [[nodiscard]] bool IsTrustedSender(const v8::Local<v8::Context> context, const v8::Local<v8::Value> event) {
         if (event.IsEmpty() || !event->IsObject()) {

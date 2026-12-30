@@ -322,7 +322,7 @@ namespace {
                         } else if (busiId == 2401 && hydrated.chatType == 2) { // Group essence gray tip
                             std::vector<std::int64_t> uins;
                             std::int64_t              essSeq = 0;
-                            bool                      added  = jStr.find("移出") == std::string::npos;
+                            bool                      added  = !jStr.contains("移出");
                             for (const auto& it: parsed["items"]) {
                                 if (!it.is_object())
                                     continue;
@@ -358,7 +358,7 @@ namespace {
                                     uins.push_back(extractQqItemUin(it));
                                 }
                             }
-                            if (uins.size() >= 2 && jStr.find("运气王") != std::string::npos) {
+                            if (uins.size() >= 2 && jStr.contains("运气王")) {
                                 (void) EmitNtEvent<Event::Events::GroupLuckyKing>(Event::GroupLuckyKingEvent{
                                         .groupId   = hydrated.groupId,
                                         .senderUin = uins[1],

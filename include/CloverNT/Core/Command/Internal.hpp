@@ -61,7 +61,7 @@ NamesEqual(const std::string_view a, const std::string_view b, const bool caseSe
     if (entryOwner == targetOwner) {
         return true;
     }
-    if (targetOwner.find(Plugin::Detail::kSubUnitSeparator) == std::string_view::npos) {
+    if (!targetOwner.contains(Plugin::Detail::kSubUnitSeparator)) {
         return Plugin::Detail::LogicalNameOf(entryOwner) == targetOwner;
     }
     return false;

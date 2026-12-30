@@ -1114,7 +1114,7 @@ auto Canonicalize(const std::string_view symbolOrSignature) -> std::string {
     return Core::Shim::NormalizeSignatureString(decoded);
 }
 
-auto BindModule(const ModuleHandle module, BindOptions const& options) -> Expected<BindReport> {
+auto BindModule(ModuleHandle module, BindOptions const& options) -> Expected<BindReport> {
     Initialize();
     return Core::Shim::BindPlatformModule(module, options);
 }

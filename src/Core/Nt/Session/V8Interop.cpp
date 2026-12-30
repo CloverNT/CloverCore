@@ -163,14 +163,14 @@ namespace {
         }
         auto&           reg = LivePromiseHandles();
         std::lock_guard lock(reg.mutex);
-        if (const auto it = reg.byIsolate.find(handle->isolate); it != reg.byIsolate.end()) {
-            if (it->second.erase(handle) > 0) {
-                if (it->second.empty()) {
-                    reg.byIsolate.erase(it);
-                }
-                return std::unique_ptr<PromiseContinuationHandle>{handle};
+        if (const auto it = reg.byIsolate.find(handle->isolate);
+            (it != reg.byIsolate.end()) && (it->second.erase(handle) > 0)) {
+            if (it->second.empty()) {
+                reg.byIsolate.erase(it);
             }
+            return std::unique_ptr<PromiseContinuationHandle>{handle};
         }
+
         return nullptr;
     }
 
@@ -324,10 +324,10 @@ auto ToUtf8(v8::Isolate* isolate, const v8::Local<v8::Value> val) -> std::string
         return {};
     }
     const v8::String::Utf8Value utf8(isolate, val);
-    return *utf8 != nullptr ? std::string{*utf8, (utf8.length())} : std::string{};
+    return *utf8 != nullptr ? std::string{*utf8, utf8.length()} : std::string{};
 }
 
-auto ToInt64(const v8::Local<v8::Context> ctx, const v8::Local<v8::Value> val, const std::int64_t fallback)
+auto ToInt64(const v8::Local<v8::Context>, const v8::Local<v8::Value> val, const std::int64_t fallback)
         -> std::int64_t {
     if (val.IsEmpty() || val->IsUndefined() || val->IsNull()) {
         return fallback;

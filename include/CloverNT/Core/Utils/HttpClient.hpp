@@ -15,9 +15,9 @@ namespace CloverNT::Core::Utils {
 
 struct HttpRequestOptions {
     std::string_view                                     method{"GET"};
-    std::span<const std::pair<std::string, std::string>> headers{};
-    std::string_view                                     body{};
-    std::string_view                                     userAgent{};
+    std::span<const std::pair<std::string, std::string>> headers;
+    std::string_view                                     body;
+    std::string_view                                     userAgent;
     std::uint32_t                                        connectTimeoutMs{15000};
     std::uint32_t                                        timeoutMs{30000};
     std::size_t                                          maxResponseBytes{64ULL * 1024ULL * 1024ULL};

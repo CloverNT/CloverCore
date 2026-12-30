@@ -237,7 +237,7 @@ template <class ArgsTuple>
                 }(),
                 ...);
     }(std::make_index_sequence<kArity>{});
-    out += ")";
+    out += ')';
     return out;
 }
 
@@ -269,7 +269,6 @@ void ensureReflectedTypesEmitted(Alka::TsNameRegistry&                reg,
         ensureReflectedTypesEmitted<typename Clean::element_type>(reg, emitted, extraDecls);
     } else if constexpr (std::is_pointer_v<Clean>) {
         ensureReflectedTypesEmitted<std::remove_pointer_t<Clean>>(reg, emitted, extraDecls);
-    } else if constexpr (requires { typename CloverNT::Reflect::Proxy<Clean>; } && false) {
     } else if constexpr (
             requires(const Clean& p) { p.object(); } && requires { ensureReflectedTypesEmitted<Clean>; } &&
             !Alka::BoundClass<Clean> && !Alka::BoundRecord<Clean> && !CloverNT::Reflect::ReflectedClassType<Clean> &&

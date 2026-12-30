@@ -56,8 +56,8 @@ enum class TransactionMode : std::uint8_t {
 };
 
 struct StorageOptions {
-    std::optional<StorageBackend> backend{};
-    std::filesystem::path         filePath{};
+    std::optional<StorageBackend> backend;
+    std::filesystem::path         filePath;
     bool                          autoMigrate{true};
 };
 
@@ -67,8 +67,8 @@ struct SortField {
 };
 
 struct FindOptions {
-    std::vector<SortField>     sort{};
-    std::optional<std::size_t> limit{};
+    std::vector<SortField>     sort;
+    std::optional<std::size_t> limit;
     std::size_t                offset{0};
 };
 
@@ -155,7 +155,7 @@ using SqlNamedParams      = std::map<std::string, SqlValue, std::less<>>;
 struct SqlParams {
     using Storage = std::variant<std::monostate, SqlPositionalParams, SqlNamedParams>;
 
-    Storage data{};
+    Storage data;
 
     SqlParams() = default;
     // ReSharper disable once CppNonExplicitConvertingConstructor

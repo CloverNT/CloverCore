@@ -211,7 +211,7 @@ namespace {
         void insertCache(const std::uintptr_t start, const std::uintptr_t end) noexcept {
             const std::size_t moveCount = mCacheCount < mCache.size() ? mCacheCount : mCache.size() - 1;
             if (moveCount > 0) {
-                std::memmove(&mCache[1], &mCache[0], moveCount * sizeof(Range));
+                std::memmove(&mCache[1], mCache.data(), moveCount * sizeof(Range));
             }
             mCache[0] = Range{start, end};
             if (mCacheCount < mCache.size()) {
@@ -570,21 +570,20 @@ namespace {
                        x86.op_count == 1) {
                 if (x86.operands[0].type == X86_OP_IMM) {
                     if (const auto tgt = static_cast<std::uintptr_t>(x86.operands[0].imm);
-                        tgt != builtinStart && (alwaysFollowHops || tgt < builtinStart || tgt >= builtinStart + 768) &&
-                        IsSameModule(tgt, refModAddr) && IsExecutableAddress(tgt)) {
-                        if (std::ranges::find(hopTargets, tgt) == hopTargets.end()) {
-                            hopTargets.push_back(tgt);
-                        }
+                        (tgt != builtinStart && (alwaysFollowHops || tgt < builtinStart || tgt >= builtinStart + 768) &&
+                         IsSameModule(tgt, refModAddr) && IsExecutableAddress(tgt)) &&
+                        (std::ranges::find(hopTargets, tgt) == hopTargets.end())) {
+                        hopTargets.push_back(tgt);
                     }
+
                 } else if (x86.operands[0].type == X86_OP_MEM && x86.operands[0].mem.base == X86_REG_R13 &&
                            x86.operands[0].mem.index == X86_REG_INVALID) {
                     const auto slot = static_cast<std::uintptr_t>(static_cast<std::intptr_t>(rootAddr) +
                                                                   static_cast<std::intptr_t>(x86.operands[0].mem.disp));
-                    if (std::uintptr_t tgt = 0; mem.readPtr(slot, tgt) && tgt != builtinStart &&
-                                                IsSameModule(tgt, refModAddr) && IsExecutableAddress(tgt)) {
-                        if (std::ranges::find(hopTargets, tgt) == hopTargets.end()) {
-                            hopTargets.push_back(tgt);
-                        }
+                    if (std::uintptr_t tgt = 0; (mem.readPtr(slot, tgt) && tgt != builtinStart &&
+                                                 IsSameModule(tgt, refModAddr) && IsExecutableAddress(tgt)) &&
+                                                (std::ranges::find(hopTargets, tgt) == hopTargets.end())) {
+                        hopTargets.push_back(tgt);
                     }
                 }
             }
@@ -1541,14 +1540,14 @@ auto V8RuntimeIntercept::attach(v8::Isolate*                 isolate,
                 if (cand == skipA || cand == skipB || cand == skipC || cand == skipD) {
                     continue;
                 }
-                if (TestRuntimeCandidate(cand, [&]() {
-                        isolate->RequestInterrupt([](v8::Isolate*, void*) {}, nullptr);
-                        (void) fn->Call(context, v8::Undefined(isolate), argc, argv);
-                    })) {
-                    if (!TestRuntimeCandidate(
-                                cand, [&]() { (void) fn->Call(context, v8::Undefined(isolate), argc, argv); })) {
-                        return cand;
-                    }
+                if (TestRuntimeCandidate(cand,
+                                         [&]() {
+                                             isolate->RequestInterrupt([](v8::Isolate*, void*) {}, nullptr);
+                                             (void) fn->Call(context, v8::Undefined(isolate), argc, argv);
+                                         }) &&
+                    !TestRuntimeCandidate(cand,
+                                          [&]() { (void) fn->Call(context, v8::Undefined(isolate), argc, argv); })) {
+                    return cand;
                 }
             }
             return {};

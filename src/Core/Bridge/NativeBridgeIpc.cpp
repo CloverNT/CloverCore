@@ -54,7 +54,7 @@ namespace {
     constexpr std::uint32_t kProtocolVersion      = 1u;
     constexpr std::uint32_t kMaxFrameBytes        = 64u * 1024u * 1024u;
     constexpr std::size_t   kMaxCodecDepth        = 64u;
-    constexpr std::size_t   kMaxSharedMemoryBytes = 256u * 1024u * 1024u;
+    constexpr std::size_t   kMaxSharedMemoryBytes = std::size_t{256} * 1024u * 1024u;
 
     enum class MsgType : std::uint8_t {
         PingReq              = 0x01,
@@ -139,7 +139,7 @@ namespace {
         }
         return std::visit(
                 [&]<class Alt>(const Alt& alt) -> Expected<void> {
-                    if constexpr (std::same_as<Alt, std::nullptr_t>) {
+                    if constexpr (std::same_as<Alt, std::nullptr_t> || std::same_as<Alt, Reflect::BridgeCallable>) {
                         w.writeU8(static_cast<std::uint8_t>(ValueTag::Null));
                         return {};
                     } else if constexpr (std::same_as<Alt, bool>) {
@@ -227,9 +227,6 @@ namespace {
                                 return r;
                             }
                         }
-                        return {};
-                    } else if constexpr (std::same_as<Alt, Reflect::BridgeCallable>) {
-                        w.writeU8(static_cast<std::uint8_t>(ValueTag::Null));
                         return {};
                     } else {
                         return Unexpected(MakeIpcError(std::format(
@@ -602,7 +599,7 @@ auto NativeSharedMemory::create(const std::string_view osName, const std::size_t
     SandboxSecurityAttr sa;
     const auto          wideName = Utf8ToWide(osName);
     const auto          size64   = static_cast<std::uint64_t>(byteLength);
-    const HANDLE        h        = CreateFileMappingW(INVALID_HANDLE_VALUE,
+    HANDLE              h        = CreateFileMappingW(INVALID_HANDLE_VALUE,
                                                       sa.ptr(),
                                                       PAGE_READWRITE,
                                                       static_cast<DWORD>(size64 >> 32u),
@@ -709,8 +706,8 @@ auto CurrentProcessId() noexcept -> std::uint32_t {
 
 auto ParentProcessId() noexcept -> std::uint32_t {
 #if defined(_WIN32)
-    const DWORD  self = GetCurrentProcessId();
-    const HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    const DWORD self = GetCurrentProcessId();
+    HANDLE      snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snap == INVALID_HANDLE_VALUE) {
         return 0;
     }
@@ -1312,14 +1309,14 @@ struct NativeBridgeServer::Impl {
             return;
         }
         while (running.load(std::memory_order_acquire)) {
-            const auto pipe = CreateNamedPipeW(wideEp.c_str(),
-                                               PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
-                                               PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-                                               PIPE_UNLIMITED_INSTANCES,
-                                               256u * 1024u,
-                                               256u * 1024u,
-                                               0,
-                                               sa.ptr());
+            auto* const pipe = CreateNamedPipeW(wideEp.c_str(),
+                                                PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+                                                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                                                PIPE_UNLIMITED_INSTANCES,
+                                                256u * 1024u,
+                                                256u * 1024u,
+                                                0,
+                                                sa.ptr());
             if (pipe == INVALID_HANDLE_VALUE) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
                 continue;

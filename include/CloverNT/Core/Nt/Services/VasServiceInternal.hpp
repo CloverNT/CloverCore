@@ -202,7 +202,7 @@ inline void PruneVasCacheDirIfNeeded(const std::filesystem::path& rootDir) noexc
 }
 
 [[nodiscard]] inline auto ReadBinaryFileBytes(const std::filesystem::path& p,
-                                              const std::size_t            maxBytes = 16 * 1024 * 1024)
+                                              const std::size_t            maxBytes = std::size_t{16} * 1024 * 1024)
         -> std::vector<std::uint8_t> {
     std::error_code ec;
     if (!std::filesystem::is_regular_file(p, ec) || ec) {
@@ -284,7 +284,8 @@ inline void PruneVasCacheDirIfNeeded(const std::filesystem::path& rootDir) noexc
     if (!std::filesystem::is_regular_file(candidate, ec) || ec) {
         return {};
     }
-    if (const auto sz = std::filesystem::file_size(candidate, ec); ec || sz == 0 || sz > 2 * 1024 * 1024) {
+    if (const auto sz = std::filesystem::file_size(candidate, ec);
+        ec || sz == 0 || sz > std::uintmax_t{2} * 1024 * 1024) {
         return {};
     }
     std::ifstream ifs(candidate, std::ios::binary);

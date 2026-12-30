@@ -11,6 +11,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #ifndef CLOVER_FAMILY_PATCHGUARD
@@ -313,7 +314,7 @@ namespace Detail {
         if (count <= 0) {
             return 0u;
         }
-        if (count >= static_cast<std::chrono::milliseconds::rep>(UINT32_MAX)) {
+        if (std::cmp_greater_equal(count, UINT32_MAX)) {
             return UINT32_MAX;
         }
         return static_cast<std::uint32_t>(count);

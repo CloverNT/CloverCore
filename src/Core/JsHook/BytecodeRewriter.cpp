@@ -504,7 +504,7 @@ auto BytecodeVerifier::verify(const IgnitionTable&             table,
         if (IsDirectRelativeJump(insn.semantic)) {
             std::uint32_t target = 0;
             if (insn.semantic == SemanticOpcode::JumpLoop) {
-                if (insn.operands[0] < 0 || static_cast<std::uint64_t>(insn.operands[0]) > insn.offset) {
+                if (insn.operands[0] < 0 || std::cmp_greater(insn.operands[0], insn.offset)) {
                     res.error = std::format("BytecodeVerifier: JumpLoop underflow at offset {}", insn.offset);
                     return res;
                 }
@@ -526,29 +526,29 @@ auto BytecodeVerifier::verify(const IgnitionTable&             table,
             }
         }
 
-        if (insn.semantic == SemanticOpcode::LdaConstant || insn.semantic == SemanticOpcode::LdaGlobal ||
-            insn.semantic == SemanticOpcode::StaGlobal || insn.semantic == SemanticOpcode::CreateClosure ||
-            insn.semantic == SemanticOpcode::CreateObjectLiteral ||
-            insn.semantic == SemanticOpcode::CreateArrayLiteral ||
-            insn.semantic == SemanticOpcode::CreateRegExpLiteral || insn.isConstantJump()) {
-            if (insn.operands[0] < 0 || insn.operands[0] >= constantPoolLen) {
-                res.error = std::format("BytecodeVerifier: constant pool index {} out of bounds [0,{}) at offset {}",
-                                        insn.operands[0],
-                                        constantPoolLen,
-                                        insn.offset);
-                return res;
-            }
+        if ((insn.semantic == SemanticOpcode::LdaConstant || insn.semantic == SemanticOpcode::LdaGlobal ||
+             insn.semantic == SemanticOpcode::StaGlobal || insn.semantic == SemanticOpcode::CreateClosure ||
+             insn.semantic == SemanticOpcode::CreateObjectLiteral ||
+             insn.semantic == SemanticOpcode::CreateArrayLiteral ||
+             insn.semantic == SemanticOpcode::CreateRegExpLiteral || insn.isConstantJump()) &&
+            (insn.operands[0] < 0 || insn.operands[0] >= constantPoolLen)) {
+            res.error = std::format("BytecodeVerifier: constant pool index {} out of bounds [0,{}) at offset {}",
+                                    insn.operands[0],
+                                    constantPoolLen,
+                                    insn.offset);
+            return res;
         }
-        if (insn.semantic == SemanticOpcode::GetNamedProperty || insn.semantic == SemanticOpcode::SetNamedProperty ||
-            insn.semantic == SemanticOpcode::DefineNamedOwnProperty) {
-            if (insn.operands[1] < 0 || insn.operands[1] >= constantPoolLen) {
-                res.error = std::format("BytecodeVerifier: property name CP index {} out of bounds [0,{}) at offset {}",
-                                        insn.operands[1],
-                                        constantPoolLen,
-                                        insn.offset);
-                return res;
-            }
+
+        if ((insn.semantic == SemanticOpcode::GetNamedProperty || insn.semantic == SemanticOpcode::SetNamedProperty ||
+             insn.semantic == SemanticOpcode::DefineNamedOwnProperty) &&
+            (insn.operands[1] < 0 || insn.operands[1] >= constantPoolLen)) {
+            res.error = std::format("BytecodeVerifier: property name CP index {} out of bounds [0,{}) at offset {}",
+                                    insn.operands[1],
+                                    constantPoolLen,
+                                    insn.offset);
+            return res;
         }
+
 
         if (insn.semantic != SemanticOpcode::Unknown && frameRegs > 0) {
             auto regOk = [&](const std::int64_t r) noexcept -> bool { return r >= minLocal && r <= maxParam; };
@@ -733,6 +733,7 @@ struct BytecodeRewriter::Impl {
     bool                               initialized{false};
     mutable bool                       dispatchTenured{false};
     std::shared_ptr<std::atomic<bool>> aliveFlag{std::make_shared<std::atomic<bool>>(false)};
+    v8::Global<v8::Context>            helperContext;
     v8::Global<v8::Context>            initContext;
 
     v8::Global<v8::Function> callSiteDispatchFn;
@@ -757,11 +758,50 @@ struct BytecodeRewriter::Impl {
             if (const auto cur = isolate->GetCurrentContext(); !cur.IsEmpty()) {
                 return cur;
             }
+            if (!helperContext.IsEmpty()) {
+                return helperContext.Get(isolate);
+            }
             if (!initContext.IsEmpty()) {
                 return initContext.Get(isolate);
             }
         }
         return {};
+    }
+
+    [[nodiscard]] auto resolveHelperContext(const v8::Local<v8::Context> fallback) const -> v8::Local<v8::Context> {
+        if (isolate != nullptr && !helperContext.IsEmpty()) {
+            return helperContext.Get(isolate);
+        }
+        return resolveContext(fallback);
+    }
+
+    void reclaimEmptyStateIfUnused(const std::shared_ptr<PatchedFunctionState>& state) {
+        if (!state) {
+            return;
+        }
+        {
+            std::lock_guard lock(mutex);
+            std::lock_guard stateLock(state->stateMutex);
+            if (!state->patches.empty() || state->activeCarrier.has_value()) {
+                return;
+            }
+            const auto erased = std::erase(functionStates, state);
+            if (erased == 0) {
+                return;
+            }
+            if (stateCount.load(std::memory_order_acquire) >= erased) {
+                stateCount.fetch_sub(erased, std::memory_order_release);
+            } else {
+                stateCount.store(0, std::memory_order_release);
+            }
+        }
+        std::lock_guard stateLock(state->stateMutex);
+        state->targetSfiStrong.Reset();
+        state->origBytecodeStrong.Reset();
+        state->origAnchorFn.Reset();
+        state->origFeedbackMetadataStrong.Reset();
+        state->activeCarrier.reset();
+        state->pinnedConstants.clear();
     }
 
     [[nodiscard]] auto findSiteById(const std::int32_t siteId) const -> std::shared_ptr<StoredPatchOp> {
@@ -970,7 +1010,7 @@ struct BytecodeRewriter::Impl {
             } else {
                 std::vector<v8::Local<v8::Value>> jsArgs;
                 jsArgs.reserve(static_cast<std::size_t>(argCount) + 1);
-                jsArgs.push_back(origFn);
+                jsArgs.emplace_back(origFn);
                 for (int i = 0; i < argCount; ++i) {
                     jsArgs.push_back(argPtr[i]);
                 }
@@ -1237,7 +1277,7 @@ struct BytecodeRewriter::Impl {
             origHt != 0 && origHtLen >= 16) {
             const auto* htPtr           = abi->readHandlerTableData(origHt);
             auto        findOffsetLabel = [&](const std::uint32_t off) -> std::int32_t {
-                if (off == static_cast<std::uint32_t>(origBcLen)) {
+                if (std::cmp_equal(off, origBcLen)) {
                     return kEndOfStreamLabel;
                 }
                 if (const auto it = offsetToLabel.find(off); it != offsetToLabel.end()) {
@@ -1473,11 +1513,9 @@ struct BytecodeRewriter::Impl {
                         }
                     }
                     for (auto& insn: insns) {
-                        if (insn.semantic == SemanticOpcode::LdaZero && std::abs(op->matchNum) <= 1e-9) {
-                            replaceNumberInsn(insn);
-                            replaced = true;
-                        } else if (insn.semantic == SemanticOpcode::LdaSmi &&
-                                   std::abs(static_cast<double>(insn.operands[0]) - op->matchNum) <= 1e-9) {
+                        if ((insn.semantic == SemanticOpcode::LdaZero && std::abs(op->matchNum) <= 1e-9) ||
+                            (insn.semantic == SemanticOpcode::LdaSmi &&
+                             std::abs(static_cast<double>(insn.operands[0]) - op->matchNum) <= 1e-9)) {
                             replaceNumberInsn(insn);
                             replaced = true;
                         }
@@ -1508,11 +1546,9 @@ struct BytecodeRewriter::Impl {
                 } else {
                     std::size_t seen = 0;
                     for (std::size_t i = 0; i < insns.size(); ++i) {
-                        if (IsConditionalBranchSemantic(insns[i].semantic)) {
-                            if (seen++ == op->occurrence) {
-                                targetIdx = i;
-                                break;
-                            }
+                        if (IsConditionalBranchSemantic(insns[i].semantic) && seen++ == op->occurrence) {
+                            targetIdx = i;
+                            break;
                         }
                     }
                 }
@@ -1587,11 +1623,10 @@ struct BytecodeRewriter::Impl {
                 } else {
                     std::size_t seen = 0;
                     for (auto& insn: insns) {
-                        if (insn.semantic == SemanticOpcode::LdaTrue || insn.semantic == SemanticOpcode::LdaFalse) {
-                            if (seen++ == op->occurrence) {
-                                flipped = flipAt(insn);
-                                break;
-                            }
+                        if ((insn.semantic == SemanticOpcode::LdaTrue || insn.semantic == SemanticOpcode::LdaFalse) &&
+                            (seen++ == op->occurrence)) {
+                            flipped = flipAt(insn);
+                            break;
                         }
                     }
                 }
@@ -1638,23 +1673,20 @@ struct BytecodeRewriter::Impl {
                 } else if (!op->matchStr.empty()) {
                     std::size_t seen = 0;
                     for (std::size_t i = 0; i < insns.size(); ++i) {
-                        if (ExtractCallInfo(insns[i]).valid && origIr.has_value() && insns[i].origOpIndex >= 0 &&
-                            static_cast<std::size_t>(insns[i].origOpIndex) < origIr->ops.size() &&
-                            origIr->ops[static_cast<std::size_t>(insns[i].origOpIndex)].strArg == op->matchStr) {
-                            if (seen++ == op->occurrence) {
-                                callIdx = i;
-                                break;
-                            }
+                        if ((ExtractCallInfo(insns[i]).valid && origIr.has_value() && insns[i].origOpIndex >= 0 &&
+                             static_cast<std::size_t>(insns[i].origOpIndex) < origIr->ops.size() &&
+                             origIr->ops[static_cast<std::size_t>(insns[i].origOpIndex)].strArg == op->matchStr) &&
+                            (seen++ == op->occurrence)) {
+                            callIdx = i;
+                            break;
                         }
                     }
                 } else {
                     std::size_t seen = 0;
                     for (std::size_t i = 0; i < insns.size(); ++i) {
-                        if (ExtractCallInfo(insns[i]).valid) {
-                            if (seen++ == op->occurrence) {
-                                callIdx = i;
-                                break;
-                            }
+                        if (ExtractCallInfo(insns[i]).valid && seen++ == op->occurrence) {
+                            callIdx = i;
+                            break;
                         }
                     }
                 }
@@ -1904,13 +1936,18 @@ struct BytecodeRewriter::Impl {
         if (paramCount >= 1) {
             arity = static_cast<std::uint16_t>(paramCount - 1);
         }
-        auto carrierRes = AllocateCarrierBytecode(isolate,
-                                                  context,
-                                                  *abi,
-                                                  arity,
-                                                  static_cast<std::int32_t>(finalBytes.size()),
-                                                  static_cast<std::int32_t>(newCpSpecs.size()),
-                                                  static_cast<std::int32_t>(remappedHandlers.size() * 4));
+        const auto                  carrierCtx = resolveHelperContext(context);
+        Expected<CarrierAllocation> carrierRes = Unexpected(MakePatchError("uninitialized"));
+        {
+            const v8::Context::Scope carrierScope(carrierCtx);
+            carrierRes = AllocateCarrierBytecode(isolate,
+                                                 carrierCtx,
+                                                 *abi,
+                                                 arity,
+                                                 static_cast<std::int32_t>(finalBytes.size()),
+                                                 static_cast<std::int32_t>(newCpSpecs.size()),
+                                                 static_cast<std::int32_t>(remappedHandlers.size() * 4));
+        }
         if (!carrierRes) {
             return Unexpected(carrierRes.error());
         }
@@ -1972,7 +2009,7 @@ struct BytecodeRewriter::Impl {
             }
             abi->writeConstantPoolElement(carrierCp, static_cast<std::int32_t>(i), val);
         }
-        for (std::int32_t i = static_cast<std::int32_t>(newCpSpecs.size()); i < carrierRes->allocatedCpLen; ++i) {
+        for (auto i = static_cast<std::int32_t>(newCpSpecs.size()); i < carrierRes->allocatedCpLen; ++i) {
             abi->writeConstantPoolElement(carrierCp, i, V8AbiLayout::intToSmi(0));
         }
 
@@ -2063,8 +2100,17 @@ auto BytecodeRewriter::initialize(v8::Isolate*                 isolate,
         return {};
     }
 
-    const v8::HandleScope    scope(isolate);
-    const v8::Context::Scope ctxScope(context);
+    const v8::HandleScope scope(isolate);
+
+    v8::Local<v8::Context> helperCtx;
+    {
+        const ScriptCapture::SuppressScope suppress;
+        helperCtx = v8::Context::New(isolate);
+    }
+    if (helperCtx.IsEmpty()) {
+        helperCtx = context;
+    }
+    const v8::Context::Scope ctxScope(helperCtx);
 
     mImpl->isolate           = isolate;
     mImpl->abi               = abi;
@@ -2072,6 +2118,7 @@ auto BytecodeRewriter::initialize(v8::Isolate*                 isolate,
     mImpl->deoptimizer       = deoptimizer;
     mImpl->trampolineManager = trampolineManager;
     mImpl->aliveFlag         = std::make_shared<std::atomic<bool>>(false);
+    mImpl->helperContext.Reset(isolate, helperCtx);
     mImpl->initContext.Reset(isolate, context);
     mImpl->initContext.SetWeak();
 
@@ -2091,15 +2138,15 @@ auto BytecodeRewriter::initialize(v8::Isolate*                 isolate,
     v8::Local<v8::Function> prFn;
     v8::Local<v8::Function> csOrigBridgeFn;
     v8::Local<v8::Value>    makeWrapperVal;
-    if (!v8::Function::New(context, &Impl::CallSiteDispatchCallback, ext, 3, v8::ConstructorBehavior::kThrow)
+    if (!v8::Function::New(helperCtx, &Impl::CallSiteDispatchCallback, ext, 3, v8::ConstructorBehavior::kThrow)
                  .ToLocal(&csFn) ||
-        !v8::Function::New(context, &Impl::ProbeDispatchCallback, ext, 2, v8::ConstructorBehavior::kThrow)
+        !v8::Function::New(helperCtx, &Impl::ProbeDispatchCallback, ext, 2, v8::ConstructorBehavior::kThrow)
                  .ToLocal(&prFn) ||
-        !v8::Function::New(context, &Impl::JsCallSiteOrigCallback, ext, 3, v8::ConstructorBehavior::kThrow)
+        !v8::Function::New(helperCtx, &Impl::JsCallSiteOrigCallback, ext, 3, v8::ConstructorBehavior::kThrow)
                  .ToLocal(&csOrigBridgeFn) ||
         !EvalEagerScript(
                  isolate,
-                 context,
+                 helperCtx,
                  R"JS((function(bridgeFn, ext){ "use strict"; return function(){ return bridgeFn(ext, this, arguments); }; }))JS")
                  .ToLocal(&makeWrapperVal) ||
         !makeWrapperVal->IsFunction()) {
@@ -2238,6 +2285,7 @@ void BytecodeRewriter::shutdown() noexcept {
             st->pinnedConstants.clear();
         }
     }
+    mImpl->helperContext.Reset();
     mImpl->initContext.Reset();
     mImpl->callSiteDispatchFn.Reset();
     mImpl->probeDispatchFn.Reset();
@@ -2329,8 +2377,13 @@ auto BytecodeRewriter::addPatch(const v8::Local<v8::Context>  context,
             if (const std::int32_t bcParams = mImpl->abi->readBytecodeParameterCount(origBc); bcParams >= 1) {
                 arity = static_cast<std::uint16_t>(bcParams - 1);
             }
-            auto anchorRes =
-                    CreateOriginalBytecodeAnchor(mImpl->isolate, context, *mImpl->abi, arity, origTrustedDataRaw);
+            const auto                         anchorCtx = mImpl->resolveHelperContext(context);
+            Expected<v8::Global<v8::Function>> anchorRes = Unexpected(MakePatchError("uninitialized"));
+            {
+                const v8::Context::Scope anchorScope(anchorCtx);
+                anchorRes =
+                        CreateOriginalBytecodeAnchor(mImpl->isolate, anchorCtx, *mImpl->abi, arity, origTrustedDataRaw);
+            }
             if (!anchorRes) {
                 return Unexpected(anchorRes.error());
             }
@@ -2504,11 +2557,16 @@ auto BytecodeRewriter::removePatch(const v8::Local<v8::Context> context, const s
     rec->enabled.store(false, std::memory_order_release);
     rec->removed.store(true, std::memory_order_release);
     if (state) {
+        bool becameEmpty = false;
         {
             std::lock_guard stateLock(state->stateMutex);
             std::erase(state->patches, rec);
+            becameEmpty = state->patches.empty();
         }
         (void) mImpl->recomposeAndCommit(context, state, {}, true);
+        if (becameEmpty) {
+            mImpl->reclaimEmptyStateIfUnused(state);
+        }
     }
     for (auto& op: rec->ops) {
         if (op) {

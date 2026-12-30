@@ -69,8 +69,6 @@ namespace {
     [[nodiscard]] auto DecodeFileUriToPath(std::string_view uri) -> std::filesystem::path {
         if (uri.starts_with("file://localhost/")) {
             uri.remove_prefix(16);
-        } else if (uri.starts_with("file:///")) {
-            uri.remove_prefix(7);
         } else if (uri.starts_with("file://")) {
             uri.remove_prefix(7);
         }
@@ -311,12 +309,12 @@ auto ResolveMediaResource(const std::string_view input, const std::string_view d
             return Unexpected(std::move(decoded).error());
         }
         std::string ext{!mimeExt.empty() ? mimeExt : normDefaultExt};
-        if (const auto img = InspectImage(*decoded); img.valid) {
-            if (normDefaultExt == "jpg" || normDefaultExt == "png" || normDefaultExt == "img" ||
-                normDefaultExt == "bin") {
-                ext = img.extension;
-            }
+        if (const auto img = InspectImage(*decoded);
+            img.valid && (normDefaultExt == "jpg" || normDefaultExt == "png" || normDefaultExt == "img" ||
+                          normDefaultExt == "bin")) {
+            ext = img.extension;
         }
+
         auto tempPath = MakeTempResourcePath(ext);
         {
             std::ofstream ofs(tempPath, std::ios::binary | std::ios::trunc);
@@ -352,10 +350,8 @@ auto ResolveMediaResource(const std::string_view input, const std::string_view d
         std::string ext{normDefaultExt};
         if (!urlFileName.empty()) {
             if (const auto dot = urlFileName.find_last_of('.');
-                dot != std::string::npos && dot + 1 < urlFileName.size()) {
-                if (normDefaultExt == "bin") {
-                    ext = urlFileName.substr(dot + 1);
-                }
+                (dot != std::string::npos && dot + 1 < urlFileName.size()) && (normDefaultExt == "bin")) {
+                ext = urlFileName.substr(dot + 1);
             }
         }
         auto tempPath   = MakeTempResourcePath(ext);

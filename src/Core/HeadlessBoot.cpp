@@ -56,7 +56,7 @@ namespace {
     #define CLOVERCORE_HEADLESS_EXPORT extern "C" __declspec(dllexport)
 #endif
 
-CLOVERCORE_HEADLESS_EXPORT std::int32_t CloverNT_KERNEL_CALL CloverCoreInitialize(void) {
+CLOVERCORE_HEADLESS_EXPORT std::int32_t CloverNT_KERNEL_CALL CloverCoreInitialize() {
     try {
         if (const auto res = CloverNT::Core::Headless::InitializeImpl(); !res) {
             CloverNT::Core::Headless::GetLogger().fatal("CloverCoreInitialize failed: {}", res.error().message);
@@ -130,7 +130,7 @@ CLOVERCORE_HEADLESS_EXPORT std::int32_t CloverNT_KERNEL_CALL CloverCoreAttachNod
     }
 }
 
-CLOVERCORE_HEADLESS_EXPORT std::int32_t CloverNT_KERNEL_CALL CloverCoreStartHeadless(void) {
+CLOVERCORE_HEADLESS_EXPORT std::int32_t CloverNT_KERNEL_CALL CloverCoreStartHeadless() {
     try {
         CloverNT::Host::SetPhase("loading-plugins");
         if (auto pr = CloverNT::Core::Subsystems::SubsystemManager::getInstance()
@@ -152,7 +152,7 @@ CLOVERCORE_HEADLESS_EXPORT std::int32_t CloverNT_KERNEL_CALL CloverCoreStartHead
     }
 }
 
-CLOVERCORE_HEADLESS_EXPORT void CloverNT_KERNEL_CALL CloverCoreDetachNode(void) {
+CLOVERCORE_HEADLESS_EXPORT void CloverNT_KERNEL_CALL CloverCoreDetachNode() {
     try {
         {
             std::lock_guard lock(CloverNT::Core::Headless::gBootMutex);
@@ -183,7 +183,7 @@ CLOVERCORE_HEADLESS_EXPORT void CloverNT_KERNEL_CALL CloverCoreDetachNode(void) 
     }
 }
 
-CLOVERCORE_HEADLESS_EXPORT void CloverNT_KERNEL_CALL CloverCoreShutdown(void) {
+CLOVERCORE_HEADLESS_EXPORT void CloverNT_KERNEL_CALL CloverCoreShutdown() {
     try {
         CloverCoreDetachNode();
         {

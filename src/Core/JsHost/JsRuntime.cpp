@@ -555,10 +555,8 @@ auto JsRuntimeState::awaitHotAsyncLoad(const std::shared_ptr<AsyncHotLoadWaiter>
             return MakeJsError("JS runtime detached while awaiting async ESM plugin load", CommonErrorCode::Inactive);
         }
         tickCallback();
-        if (!waiter->done) {
-            if (runEventLoopOnce() == 0 && !waiter->done) {
-                return MakeJsError("async ESM plugin top-level await never settled", CommonErrorCode::OperationFailed);
-            }
+        if ((!waiter->done) && (runEventLoopOnce() == 0 && !waiter->done)) {
+            return MakeJsError("async ESM plugin top-level await never settled", CommonErrorCode::OperationFailed);
         }
     }
     if (!waiter->ok) {
@@ -992,7 +990,7 @@ void JsRuntimeState::onPluginUnloaded(const std::string_view logicalPluginName) 
     }
 }
 
-void JsRuntimeState::evictNativeModule(const ModuleHandle module) {
+void JsRuntimeState::evictNativeModule(ModuleHandle module) {
     if (module == nullptr || Utils::System::IsProcessShuttingDown()) {
         return;
     }
@@ -1826,7 +1824,7 @@ void JsRuntime::onPluginUnloaded(const std::string_view logicalPluginName) const
     mState->onPluginUnloaded(logicalPluginName);
 }
 
-void JsRuntime::evictNativeModule(const ModuleHandle module) const {
+void JsRuntime::evictNativeModule(ModuleHandle module) const {
     mState->evictNativeModule(module);
 }
 

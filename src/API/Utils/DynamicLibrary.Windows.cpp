@@ -57,8 +57,8 @@ auto DynamicLibrary::load(std::filesystem::path const& path, std::filesystem::pa
         flags |= LOAD_LIBRARY_SEARCH_USER_DIRS;
     }
 
-    const auto handle   = LoadLibraryExW(resolvedPath.wstring().c_str(), nullptr, flags);
-    const auto loadCode = handle == nullptr ? GetLastError() : ERROR_SUCCESS;
+    auto* const handle   = LoadLibraryExW(resolvedPath.wstring().c_str(), nullptr, flags);
+    const auto  loadCode = handle == nullptr ? GetLastError() : ERROR_SUCCESS;
 
     if (cookie != nullptr) {
         RemoveDllDirectory(cookie);

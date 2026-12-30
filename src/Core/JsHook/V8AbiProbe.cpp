@@ -15,6 +15,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #if defined(__x86_64__) || defined(_M_X64)
@@ -302,8 +303,7 @@ namespace {
 
         [[nodiscard]] bool isString(const V8AbiLayout& abi, const Addr candidate) noexcept {
             const auto itype = readInstanceType(abi, candidate);
-            return itype != V8AbiLayout::kInvalidInstanceType &&
-                   itype < static_cast<std::uint16_t>(I::kFirstNonstringType);
+            return itype < static_cast<std::uint16_t>(I::kFirstNonstringType);
         }
 
     private:
@@ -1467,7 +1467,7 @@ bool V8AbiLayout::tryViewFlatString(v8::Isolate* isolate, const Addr strObj, Str
         return false;
     }
     const auto itype = readInstanceTypeFast(strObj);
-    if (itype == kInvalidInstanceType || itype >= static_cast<std::uint16_t>(I::kFirstNonstringType)) {
+    if (itype >= static_cast<std::uint16_t>(I::kFirstNonstringType)) {
         return false;
     }
     const auto repAndEnc = static_cast<int>(itype) & I::kStringRepresentationAndEncodingMask;
@@ -1524,7 +1524,7 @@ bool V8AbiLayout::isStringObject(const Addr obj) const noexcept {
         return false;
     }
     const auto itype = readInstanceTypeFast(obj);
-    return itype != kInvalidInstanceType && itype < static_cast<std::uint16_t>(I::kFirstNonstringType);
+    return itype < static_cast<std::uint16_t>(I::kFirstNonstringType);
 }
 
 auto V8AbiLayout::tryReadString(v8::Isolate* isolate, const Addr obj) const -> std::optional<std::string> {
@@ -1922,7 +1922,7 @@ auto V8AbiProbe::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context> co
             const auto t2 = mem.readInstanceType(abi, a2);
             if (t1 != V8AbiLayout::kInvalidInstanceType && t2 != V8AbiLayout::kInvalidInstanceType &&
                 ((t1 & 0x07) == 0) && ((t2 & 0x07) == 0)) {
-                for (std::int32_t off = static_cast<std::int32_t>(abi.taggedSize); off <= 24; off += 4) {
+                for (auto off = static_cast<std::int32_t>(abi.taggedSize); off <= 24; off += 4) {
                     std::uint32_t l1{}, l2{};
                     if (mem.readObj(a1, off, l1) && mem.readObj(a2, off, l2) && l1 == kSeq1.size() &&
                         l2 == kSeq2.size()) {
@@ -2147,7 +2147,7 @@ auto V8AbiProbe::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context> co
                         }
 
                         std::int32_t paramOff = -1;
-                        for (std::int32_t po = 0; po < static_cast<std::int32_t>(entrySize); po += 2) {
+                        for (std::int32_t po = 0; std::cmp_less(po, entrySize); po += 2) {
                             std::uint16_t p0{}, p1{}, p5{}, p11{};
                             std::memcpy(&p0, reinterpret_cast<const void*>(e0 + po), 2);
                             std::memcpy(&p1, reinterpret_cast<const void*>(e1 + po), 2);
@@ -2186,7 +2186,7 @@ auto V8AbiProbe::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context> co
                             std::memcpy(&w0, reinterpret_cast<const void*>(e0 + pWordOff), 8);
                             std::memcpy(&w5, reinterpret_cast<const void*>(e5 + pWordOff), 8);
                             std::memcpy(&w11, reinterpret_cast<const void*>(e11 + pWordOff), 8);
-                            const std::uint32_t bitShift = static_cast<std::uint32_t>((paramOff - pWordOff) * 8);
+                            const auto          bitShift = static_cast<std::uint32_t>((paramOff - pWordOff) * 8);
                             const std::uint64_t pMask    = bitShift == 0 ? 0x1FFFFULL : (0xFFFFULL << bitShift);
                             const std::uint64_t codeBits = w0 & ~pMask;
                             if (codeBits != 0 && codeBits == (w5 & ~pMask) && codeBits == (w11 & ~pMask)) {
@@ -2771,9 +2771,9 @@ auto V8AbiProbe::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context> co
                 sfiSetter,
         };
         for (const Addr s: innerSfis) {
-            std::uint32_t fl = 0;
-            if (s != 0 && mem.readObj(s, abi.sfiFlagsOffset, fl)) {
-                allInner &= fl;
+            std::uint32_t flags = 0;
+            if (s != 0 && mem.readObj(s, abi.sfiFlagsOffset, flags)) {
+                allInner &= flags;
                 hasInner = true;
             }
         }
@@ -2897,8 +2897,8 @@ auto V8AbiProbe::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context> co
                     if (!mem.readObj(fc1, off, b1) || !mem.readObj(fc2, off, b2)) {
                         continue;
                     }
-                    if ((dh1 != 0 && static_cast<std::uint32_t>(b1) == dh1) ||
-                        (dh2 != 0 && static_cast<std::uint32_t>(b2) == dh2)) {
+                    if ((dh1 != 0 && std::bit_cast<std::uint32_t>(b1) == dh1) ||
+                        (dh2 != 0 && std::bit_cast<std::uint32_t>(b2) == dh2)) {
                         continue;
                     }
                     if (b1 > 0 && b2 >= 0 && b1 > b2 && (b1 - b2) >= 2 && (b1 - b2) <= 256) {
@@ -3290,7 +3290,7 @@ auto V8AbiProbe::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context> co
                         if (const Addr d = readDeoptDataFor(fn); d != 0) {
                             return d;
                         }
-                        const auto           dl  = std::chrono::steady_clock::now() + std::chrono::milliseconds(30);
+                        const auto deadline      = std::chrono::steady_clock::now() + std::chrono::milliseconds(30);
                         v8::Local<v8::Value> arg = v8::Integer::New(isolate, 200);
                         for (int attempt = 0; attempt < 80; ++attempt) {
                             for (int k = 0; k < 64; ++k) {
@@ -3299,7 +3299,7 @@ auto V8AbiProbe::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context> co
                             if (const Addr d = readDeoptDataFor(fn); d != 0) {
                                 return d;
                             }
-                            if (std::chrono::steady_clock::now() >= dl) {
+                            if (std::chrono::steady_clock::now() >= deadline) {
                                 break;
                             }
                             std::this_thread::yield();
@@ -3336,9 +3336,8 @@ auto V8AbiProbe::calibrate(v8::Isolate* isolate, const v8::Local<v8::Context> co
                             if (!mem.isReadable(isoBase + off, 4096)) {
                                 break;
                             }
-                            std::memcpy(snap.data() + off / sizeof(std::int32_t),
-                                        reinterpret_cast<const void*>(isoBase + off),
-                                        4096);
+                            const std::size_t wordOff = off / sizeof(std::int32_t);
+                            std::memcpy(snap.data() + wordOff, reinterpret_cast<const void*>(isoBase + off), 4096);
                         }
                         return snap;
                     };

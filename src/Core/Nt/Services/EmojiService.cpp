@@ -16,7 +16,7 @@ namespace {
             return rawPath;
         }
         const auto size = ifs.tellg();
-        if (size < 8 || size > 32 * 1024 * 1024) {
+        if (size < 8 || size > std::streamoff{32} * 1024 * 1024) {
             return rawPath;
         }
         std::vector<std::uint8_t> buf(size);
@@ -36,7 +36,7 @@ namespace {
         }
         const auto      outDir  = Host::GetDataDirectory() / "temp_media" / "market_face";
         const auto      outName = std::format("{}.{}", SanitizeFileName(std::string{emojiId}, "face"), img.extension);
-        const auto      outPath = outDir / Utf8ToPath(outName);
+        auto            outPath = outDir / Utf8ToPath(outName);
         std::error_code ec;
         std::filesystem::create_directories(outDir, ec);
         std::ofstream ofs(outPath, std::ios::binary | std::ios::trunc);
@@ -148,7 +148,7 @@ auto EmojiService::getFavEmojis(const std::int32_t count) const -> Async::Future
             if (item.resId.empty() || seenResIds.insert(item.resId).second) {
                 all.push_back(std::move(item));
                 ++addedThisPage;
-                if (count > 0 && static_cast<std::int32_t>(all.size()) >= count) {
+                if (count > 0 && std::cmp_greater_equal(all.size(), count)) {
                     co_return all;
                 }
             }
@@ -156,7 +156,7 @@ auto EmojiService::getFavEmojis(const std::int32_t count) const -> Async::Future
         if (addedThisPage == 0 || pageRes->lastResId.empty() || pageRes->lastResId == cursorResId) {
             break;
         }
-        if (pageRes->totalCnt > 0 && static_cast<std::int32_t>(all.size()) >= pageRes->totalCnt) {
+        if (pageRes->totalCnt > 0 && std::cmp_greater_equal(all.size(), pageRes->totalCnt)) {
             break;
         }
         cursorResId = std::move(pageRes->lastResId);

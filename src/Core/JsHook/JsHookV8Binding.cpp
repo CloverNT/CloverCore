@@ -709,7 +709,7 @@ auto ParsePatchPlanFromV8(v8::Isolate*                 isolate,
             if (!idx) {
                 return Unexpected(MakeArgumentError("patch opIndex must be a non-negative integer"));
             }
-            op.opIndex = *idx;
+            op.opIndex = idx;
         }
 
         if (!TryReadProperty(isolate, context, object, "occurrence", prop)) {

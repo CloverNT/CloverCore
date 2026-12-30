@@ -31,6 +31,7 @@
 #include <span>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace CloverNT::Plugin {
@@ -372,20 +373,20 @@ void testNtStoreMediaIndexAndSnapshots() {
     }
     auto resBig = ResolveMediaResource("base64://" + Base64Encode(bigPayload), "bin");
     CHECK(resBig.has_value());
-    CHECK(resBig->fileSize == static_cast<std::int64_t>(bigPayload.size()));
+    CHECK(std::cmp_equal(resBig->fileSize, bigPayload.size()));
     CHECK(resBig->md5Hex == Md5Hex(bigPayload));
     CHECK(resBig->sha1Hex == Sha1Hex(bigPayload));
 }
 
 void testMessageBuilderAndDomainServices() {
-    auto       msg  = Nt::MessageBuilder{}
-                              .reply("7400000042", 88)
-                              .at(100001, "Alice")
-                              .text(" Hello CloverNT! ")
-                              .face(14)
-                              .image("file:///tmp/demo.png", "[Demo]")
-                              .dice(6);
-    const auto segs = msg.segments();
+    auto        msg  = Nt::MessageBuilder{}
+                               .reply("7400000042", 88)
+                               .at(100001, "Alice")
+                               .text(" Hello CloverNT! ")
+                               .face(14)
+                               .image("file:///tmp/demo.png", "[Demo]")
+                               .dice(6);
+    const auto& segs = msg.segments();
     CHECK(segs.size() == 6);
 
     std::vector nodes = {
@@ -493,7 +494,7 @@ void TestMessageSegmentVariantAndProtoCodec() {
     CHECK(decodedBody.segments[0].as<Nt::TextSeg>().text == "proto-hi");
     CHECK(decodedBody.segments[1].is<Nt::FaceSeg>());
     CHECK(decodedBody.segments[1].as<Nt::FaceSeg>().id == 14);
-    CHECK(Protocol::SummarizeProtoMsgBodyPreview(msgBody.bytes()).find("proto-hi") != std::string::npos);
+    CHECK(Protocol::SummarizeProtoMsgBodyPreview(msgBody.bytes()).contains("proto-hi"));
 
     // Core::Utils zip-bomb cap guard & Archive path traversal guard & IoPool
     const std::vector<std::uint8_t> bigPayload(4096, static_cast<std::uint8_t>('A'));

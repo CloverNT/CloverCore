@@ -209,7 +209,7 @@ namespace {
             type == "clovermixed") {
             return false;
         }
-        return type.find(':') == std::string_view::npos && type.find('#') == std::string_view::npos;
+        return !type.contains(':') && !type.contains('#');
     }
 
     [[nodiscard]] auto ValidateRelativeEntryPath(const std::string_view       relPath,
@@ -383,7 +383,11 @@ namespace {
                 }
                 for (auto const& [k, v]: item.at("extraInfo").items()) {
                     if (!v.is_string()) {
-                        return ManifestError(prefix + ".extraInfo." + k + " must be a string");
+                        std::string msg = prefix;
+                        msg += ".extraInfo.";
+                        msg += k;
+                        msg += " must be a string";
+                        return ManifestError(std::move(msg));
                     }
                     spec.extraInfo.emplace(k, v.get<std::string>());
                 }
@@ -483,10 +487,9 @@ bool PluginTouchesView(CloverNT::Plugin::Plugin const& plugin) noexcept {
     }
     if (const auto* mixed = dynamic_cast<CloverNT::Plugin::MixedPlugin const*>(&plugin)) {
         for (const auto& unit: mixed->subPlugins()) {
-            if (const auto* jsUnit = dynamic_cast<CloverNT::Plugin::JsPlugin const*>(unit.get())) {
-                if (jsUnit->preloadEntry().has_value() || jsUnit->rendererEntry().has_value()) {
-                    return true;
-                }
+            if (const auto* jsUnit = dynamic_cast<CloverNT::Plugin::JsPlugin const*>(unit.get());
+                jsUnit && (jsUnit->preloadEntry().has_value() || jsUnit->rendererEntry().has_value())) {
+                return true;
             }
         }
     }
@@ -940,7 +943,10 @@ auto SortJsUnitOrder(const std::span<const JsUnitOrderNode>            units,
             }
             logicalOrder.push_back(name);
             for (auto const& next: edges[name]) {
-                if (!emitted.contains(next) && indegree[next] > 0 && --indegree[next] == 0) {
+                if (emitted.contains(next) || indegree[next] <= 0) {
+                    continue;
+                }
+                if (--indegree[next] == 0) {
                     queue.push(next);
                 }
             }

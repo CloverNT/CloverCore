@@ -215,11 +215,12 @@ void OnGroupNotifiesUpdatedCallback(const v8::FunctionCallbackInfo<v8::Value>& i
     }
 }
 
-[[nodiscard]] auto parseMemberInfoObj(v8::Isolate*                 isolate,
-                                      const v8::Local<v8::Context> ctx,
-                                      const std::int64_t           groupId,
-                                      std::string                  fallbackUid,
-                                      const v8::Local<v8::Object>  o) -> std::optional<CloverNT::Nt::GroupMemberInfo> {
+[[nodiscard]] static auto parseMemberInfoObj(v8::Isolate*                 isolate,
+                                             const v8::Local<v8::Context> ctx,
+                                             const std::int64_t           groupId,
+                                             std::string                  fallbackUid,
+                                             const v8::Local<v8::Object>  o)
+        -> std::optional<CloverNT::Nt::GroupMemberInfo> {
     if (ToBool(isolate, GetProperty(ctx, o, "isDelete"), false)) {
         return std::nullopt;
     }
@@ -431,7 +432,7 @@ void OnSearchMemberChangeCallback(const v8::FunctionCallbackInfo<v8::Value>& inf
             }
         });
     }
-    NtEventRouter::instance().fulfillGroupMemberSearch(sceneId, std::move(out));
+    NtEventRouter::instance().fulfillGroupMemberSearch(sceneId, out);
 }
 
 void OnGroupFileInfoUpdateCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
@@ -689,7 +690,7 @@ void OnGetGroupBulletinListResultCallback(const v8::FunctionCallbackInfo<v8::Val
     }
     if (groupId > 0) {
         NtStore::instance().setGroupAnnouncements(groupId, out);
-        NtEventRouter::instance().fulfillGroupAnnouncements(groupId, std::move(out));
+        NtEventRouter::instance().fulfillGroupAnnouncements(groupId, out);
     }
 }
 
@@ -847,7 +848,7 @@ void OnSearchResultCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
             }
         }
     }
-    NtEventRouter::instance().fulfillStrangerSearch(context, std::move(out));
+    NtEventRouter::instance().fulfillStrangerSearch(context, out);
 }
 
 void OnSearchGroupResultCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {

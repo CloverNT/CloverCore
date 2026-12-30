@@ -18,6 +18,13 @@ interface ObserveRule {
     cleanups: Map<HTMLElement, Cleanup>;
 }
 
+interface RootRuleGroup {
+    bySelector: Map<string, Set<ObserveRule>>;
+    combinedSelector: string | null;
+    combinedDirty: boolean;
+    combinedInvalid: boolean;
+}
+
 function isHtmlElementNode(node: unknown): node is HTMLElement {
     if (!node || typeof node !== "object") {
         return false;
@@ -67,10 +74,90 @@ function shouldEnableStyle(info: CloverPageInfo, options?: CloverStyleOptions): 
     return true;
 }
 
+const NON_CONTAINER_TAGS = new Set([
+    "TEMPLATE",
+    "STYLE",
+    "SCRIPT",
+    "IMG",
+    "BR",
+    "HR",
+    "INPUT",
+    "META",
+    "LINK",
+]);
+
+function canHaveDescendantElements(node: HTMLElement): boolean {
+    if (typeof node.tagName === "string" && NON_CONTAINER_TAGS.has(node.tagName.toUpperCase())) {
+        return false;
+    }
+    if ("firstElementChild" in node) {
+        return node.firstElementChild !== null;
+    }
+    return true;
+}
+
 export function createDomHook(pageController: PageHookController): CloverDomApi {
     const rules = new Set<ObserveRule>();
+    // Group active rules by (root -> selector -> Set<ObserveRule>) and maintain one cached
+    // comma-joined `combinedSelector` per root so a container with K observed selectors only
+    // traverses its DOM subtree ONCE (`node.querySelectorAll(combinedSelector)`) instead of K
+    // separate full-subtree walks per mutation.
+    const rulesByRoot = new Map<ParentNode | null, RootRuleGroup>();
     const trackedByElement = new Map<HTMLElement, Set<ObserveRule>>();
     let sharedObserver: MutationObserver | null = null;
+
+    function addRuleToIndex(rule: ObserveRule): void {
+        let group = rulesByRoot.get(rule.root);
+        if (!group) {
+            group = {
+                bySelector: new Map(),
+                combinedSelector: null,
+                combinedDirty: true,
+                combinedInvalid: false,
+            };
+            rulesByRoot.set(rule.root, group);
+        }
+        let bucket = group.bySelector.get(rule.selector);
+        if (!bucket) {
+            bucket = new Set();
+            group.bySelector.set(rule.selector, bucket);
+            group.combinedDirty = true;
+            group.combinedInvalid = false;
+        }
+        bucket.add(rule);
+    }
+
+    function removeRuleFromIndex(rule: ObserveRule): void {
+        const group = rulesByRoot.get(rule.root);
+        if (!group) {
+            return;
+        }
+        const bucket = group.bySelector.get(rule.selector);
+        if (bucket) {
+            bucket.delete(rule);
+            if (bucket.size === 0) {
+                group.bySelector.delete(rule.selector);
+                group.combinedDirty = true;
+                group.combinedInvalid = false;
+            }
+        }
+        if (group.bySelector.size === 0) {
+            rulesByRoot.delete(rule.root);
+        }
+    }
+
+    function getCombinedSelector(group: RootRuleGroup): string | null {
+        if (group.bySelector.size <= 1 || group.combinedInvalid) {
+            return null;
+        }
+        if (group.combinedDirty) {
+            group.combinedSelector = [
+                ...group.bySelector.keys(),
+            ].join(", ");
+            group.combinedDirty = false;
+        }
+        return group.combinedSelector;
+    }
 
     function enterElement(rule: ObserveRule, el: HTMLElement): void {
         if (rule.tracked.has(el) || !isDescendantOf(el, rule.root)) {
@@ -120,28 +207,84 @@ export function createDomHook(pageController: PageHookController): CloverDomApi 
         }
     }
 
-    function scanAddedNode(node: Node): void {
-        if (!isHtmlElementNode(node)) {
-            return;
-        }
-        for (const rule of rules) {
-            if (!isDescendantOf(node, rule.root)) {
-                continue;
-            }
+    function scanNodePerSelector(
+        node: HTMLElement,
+        canQueryChildren: boolean,
+        bySelector: Map<string, Set<ObserveRule>>,
+    ): void {
+        for (const [selector, bucket] of bySelector) {
             try {
-                if (node.matches(rule.selector)) {
-                    enterElement(rule, node);
+                if (node.matches(selector)) {
+                    for (const rule of bucket) {
+                        enterElement(rule, node);
+                    }
                 }
-                if (typeof node.querySelectorAll === "function") {
-                    for (const child of node.querySelectorAll(rule.selector)) {
-                        if (isHtmlElementNode(child)) {
-                            enterElement(rule, child);
+                if (canQueryChildren) {
+                    const matchedChildren = node.querySelectorAll(selector);
+                    if (matchedChildren.length > 0) {
+                        for (const child of matchedChildren) {
+                            if (isHtmlElementNode(child)) {
+                                for (const rule of bucket) {
+                                    enterElement(rule, child);
+                                }
+                            }
                         }
                     }
                 }
             }
             catch {
                 // ignore invalid selector runtime error
+            }
+        }
+    }
+
+    function scanAddedNode(node: Node): void {
+        if (!isHtmlElementNode(node)) {
+            return;
+        }
+        const canQueryChildren = typeof node.querySelectorAll === "function" && canHaveDescendantElements(node);
+        for (const [root, group] of rulesByRoot) {
+            if (!isDescendantOf(node, root)) {
+                continue;
+            }
+            const combined = getCombinedSelector(group);
+            if (!combined) {
+                scanNodePerSelector(node, canQueryChildren, group.bySelector);
+                continue;
+            }
+            try {
+                if (node.matches(combined)) {
+                    for (const [selector, bucket] of group.bySelector) {
+                        if (node.matches(selector)) {
+                            for (const rule of bucket) {
+                                enterElement(rule, node);
+                            }
+                        }
+                    }
+                }
+                if (canQueryChildren) {
+                    const matchedChildren = node.querySelectorAll(combined);
+                    if (matchedChildren.length > 0) {
+                        for (const child of matchedChildren) {
+                            if (!isHtmlElementNode(child)) {
+                                continue;
+                            }
+                            for (const [selector, bucket] of group.bySelector) {
+                                if (child.matches(selector)) {
+                                    for (const rule of bucket) {
+                                        enterElement(rule, child);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            catch {
+                // One of the registered selectors is invalid; fall back to isolated per-selector scans.
+                group.combinedInvalid = true;
+                group.combinedSelector = null;
+                scanNodePerSelector(node, canQueryChildren, group.bySelector);
             }
         }
     }
@@ -177,11 +320,20 @@ export function createDomHook(pageController: PageHookController): CloverDomApi 
         }
         sharedObserver = new MutationObserver(records => {
             let hasRemovals = false;
+            const seenAdded = records.length > 1
+                ? new Set<Node>()
+                : null;
             for (const rec of records) {
                 if (rec.removedNodes.length > 0) {
                     hasRemovals = true;
                 }
                 for (const added of rec.addedNodes) {
+                    if (seenAdded) {
+                        if (seenAdded.has(added)) {
+                            continue;
+                        }
+                        seenAdded.add(added);
+                    }
                     scanAddedNode(added);
                 }
             }
@@ -223,6 +375,7 @@ export function createDomHook(pageController: PageHookController): CloverDomApi 
                 cleanups: new Map(),
             };
             rules.add(rule);
+            addRuleToIndex(rule);
             ensureObserver();
 
             if ((options?.immediate ?? true) && root && typeof root.querySelectorAll === "function") {
@@ -240,6 +393,7 @@ export function createDomHook(pageController: PageHookController): CloverDomApi 
                 }
                 active = false;
                 rules.delete(rule);
+                removeRuleFromIndex(rule);
                 for (const el of [...rule.tracked].toReversed()) {
                     leaveElement(rule, el);
                 }

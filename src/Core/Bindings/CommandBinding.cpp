@@ -1116,7 +1116,7 @@ auto CommandsApi::listSoftEnums(const Alka::CallInfo& call) const -> JsAny {
     for (const auto& [name, values]: all) {
         JsHost::SetProperty(context, obj, name.c_str(), Alka::toJs(cx, values));
     }
-    return JsAny(cx, obj);
+    return {cx, obj};
 }
 
 auto CommandsApi::use(JsEventCallback middleware, const std::optional<std::int32_t> priority) -> double {

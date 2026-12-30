@@ -68,7 +68,7 @@ struct PluginScanDto {
 
 struct PluginActionResultDto {
     bool                       ok{};
-    std::optional<std::string> error{};
+    std::optional<std::string> error;
     double                     count{};
 };
 
@@ -107,7 +107,7 @@ struct PluginUnitDescriptorDto {
 
 struct PluginLifecycleResultDto {
     bool                       ok{};
-    std::optional<std::string> error{};
+    std::optional<std::string> error;
 };
 
 struct PluginLoaderConfigDto {

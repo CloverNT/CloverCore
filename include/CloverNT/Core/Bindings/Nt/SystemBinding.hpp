@@ -139,30 +139,30 @@ public:
                                           std::optional<Alka::Value> args) const -> Alka::Value;
 
 private:
-    NtAuthApi          mAuth{};
-    NtTicketApi        mTicket{};
-    NtMessageApi       mMessage{};
-    NtRichMediaApi     mRichMedia{};
-    NtGroupApi         mGroup{};
-    NtFriendApi        mFriend{};
-    NtFileApi          mFile{};
-    NtUserApi          mUser{};
-    NtOnlineStatusApi  mOnlineStatus{};
-    NtRecentApi        mRecent{};
-    NtAvatarApi        mAvatar{};
-    NtEmojiApi         mEmoji{};
-    NtOcrApi           mOcr{};
-    NtSearchApi        mSearch{};
-    NtCollectionApi    mCollection{};
-    NtAlbumApi         mAlbum{};
-    NtFileAssistantApi mFileAssistant{};
-    NtFlashTransferApi mFlashTransfer{};
-    NtSettingApi       mSetting{};
-    NtCacheCleanApi    mCache{};
-    NtRobotApi         mRobot{};
-    NtGuildApi         mGuild{};
-    NtVasApi           mVas{};
-    NtSystemApi        mSystem{};
+    NtAuthApi          mAuth;
+    NtTicketApi        mTicket;
+    NtMessageApi       mMessage;
+    NtRichMediaApi     mRichMedia;
+    NtGroupApi         mGroup;
+    NtFriendApi        mFriend;
+    NtFileApi          mFile;
+    NtUserApi          mUser;
+    NtOnlineStatusApi  mOnlineStatus;
+    NtRecentApi        mRecent;
+    NtAvatarApi        mAvatar;
+    NtEmojiApi         mEmoji;
+    NtOcrApi           mOcr;
+    NtSearchApi        mSearch;
+    NtCollectionApi    mCollection;
+    NtAlbumApi         mAlbum;
+    NtFileAssistantApi mFileAssistant;
+    NtFlashTransferApi mFlashTransfer;
+    NtSettingApi       mSetting;
+    NtCacheCleanApi    mCache;
+    NtRobotApi         mRobot;
+    NtGuildApi         mGuild;
+    NtVasApi           mVas;
+    NtSystemApi        mSystem;
 };
 
 } // namespace CloverNT::Core::Bindings

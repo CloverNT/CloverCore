@@ -97,7 +97,7 @@ auto SystemService::getDeviceInfo() const -> DeviceInfo {
             WCHAR szCSDVersion[128];
         };
         using RtlGetVersionFn = LONG(WINAPI*)(NtOsVersionInfoW*);
-        if (const auto ntdll = GetModuleHandleW(L"ntdll.dll")) {
+        if (auto* const ntdll = GetModuleHandleW(L"ntdll.dll")) {
             if (const auto rtlGetVer = reinterpret_cast<RtlGetVersionFn>(GetProcAddress(ntdll, "RtlGetVersion"))) {
                 NtOsVersionInfoW osv{};
                 osv.dwOSVersionInfoSize = sizeof(osv);

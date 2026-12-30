@@ -79,19 +79,25 @@ namespace {
         if (const auto pos = wv.find_last_of(L"\\/"); pos != std::wstring_view::npos) {
             wv.remove_prefix(pos + 1);
         }
-        if (wv.size() == 8) {
-            return _wcsnicmp(wv.data(), L"QQNT.dll", 8) == 0;
-        }
-        if (wv.size() == 4) {
-            return _wcsnicmp(wv.data(), L"QQNT", 4) == 0;
-        }
-        return false;
+        auto equalsAsciiICase = [&](const std::wstring_view target) noexcept -> bool {
+            if (wv.size() != target.size()) {
+                return false;
+            }
+            for (std::size_t i = 0; i < target.size(); ++i) {
+                const wchar_t c = (wv[i] >= L'A' && wv[i] <= L'Z') ? static_cast<wchar_t>(wv[i] - L'A' + L'a') : wv[i];
+                if (c != target[i]) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        return equalsAsciiICase(L"qqnt.dll") || equalsAsciiICase(L"qqnt");
     }
 
     [[nodiscard]] auto ResolveWinProc(const wchar_t* primaryDll, const wchar_t* fallbackDll, const char* name) noexcept
             -> void* {
         for (const wchar_t* dll: {primaryDll, fallbackDll}) {
-            if (const auto mod = GetModuleHandleW(dll); mod != nullptr) {
+            if (auto* const mod = GetModuleHandleW(dll); mod != nullptr) {
                 if (const auto fn = GetProcAddress(mod, name); fn != nullptr) {
                     return reinterpret_cast<void*>(fn);
                 }

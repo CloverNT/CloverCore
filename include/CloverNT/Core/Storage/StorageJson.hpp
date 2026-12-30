@@ -57,11 +57,9 @@ struct StorageSnapshot {
         -> nlohmann::json {
     return std::visit(
             [compactBytesB64]<class Alt>(const Alt& alt) -> nlohmann::json {
-                if constexpr (std::same_as<Alt, std::nullptr_t>) {
-                    return nullptr;
-                } else if constexpr (std::same_as<Alt, bool> || std::same_as<Alt, std::int64_t> ||
-                                     std::same_as<Alt, std::uint64_t> || std::same_as<Alt, double> ||
-                                     std::same_as<Alt, std::string>) {
+                if constexpr (std::same_as<Alt, std::nullptr_t> || std::same_as<Alt, bool> ||
+                              std::same_as<Alt, std::int64_t> || std::same_as<Alt, std::uint64_t> ||
+                              std::same_as<Alt, double> || std::same_as<Alt, std::string>) {
                     return alt;
                 } else if constexpr (std::same_as<Alt, Reflect::BridgeValue::Bytes>) {
                     if (compactBytesB64) {

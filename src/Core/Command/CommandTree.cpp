@@ -114,7 +114,7 @@ bool CommandRuntime::unregisterCommand(const std::string_view nameOrQualified, c
 
     std::unique_lock lock(mMutex);
     const bool       caseSensitive = mConfig.caseSensitive;
-    const bool       hasColon      = nameOrQualified.find(':') != std::string_view::npos;
+    const bool       hasColon      = nameOrQualified.contains(':');
 
     for (auto it = mRootCommands.begin(); it != mRootCommands.end(); ++it) {
         const auto& node = *it;
@@ -638,11 +638,10 @@ auto CommandRuntime::list(const std::optional<Command::CommandOrigin>& filterFor
         if (!root) {
             continue;
         }
-        if (filterForOrigin.has_value()) {
-            if (!checkOriginAccess(*root, *filterForOrigin, cfg, true, false)) {
-                continue;
-            }
+        if (filterForOrigin.has_value() && !checkOriginAccess(*root, *filterForOrigin, cfg, true, false)) {
+            continue;
         }
+
         std::shared_lock lock(mMutex);
         auto             meta = buildNodeMetaLocked(*root);
         if (filterForOrigin.has_value()) {
@@ -684,7 +683,7 @@ auto CommandRuntime::find(const std::string_view                       nameOrQua
         return findCommandNodeForHelp(nameOrQualified, *filterForOrigin);
     }
     std::shared_lock             lock(mMutex);
-    const bool                   hasColon = nameOrQualified.find(':') != std::string_view::npos;
+    const bool                   hasColon = nameOrQualified.contains(':');
     std::shared_ptr<CommandNode> best;
     for (const auto& root: mRootCommands) {
         if (!root) {
@@ -724,7 +723,7 @@ auto CommandRuntime::findCommandNodeForHelp(const std::string_view        nameOr
         roots = mRootCommands;
         cfg   = mConfig;
     }
-    const bool hasColon = nameOrQualified.find(':') != std::string_view::npos;
+    const bool hasColon = nameOrQualified.contains(':');
 
     std::shared_ptr<CommandNode> best;
     for (const auto& root: roots) {
@@ -847,7 +846,7 @@ auto CommandRuntime::complete(const std::string_view           line,
             if (!checkOriginAccess(*root, origin, cfg, true, false)) {
                 continue;
             }
-            if (needle.find(':') != std::string_view::npos) {
+            if (needle.contains(':')) {
                 if (matchesPrefix(root->qualifiedName, needle) && seen.insert(root->qualifiedName).second) {
                     results.push_back(Command::CommandCompletion{
                             .value       = root->qualifiedName,
@@ -884,7 +883,7 @@ auto CommandRuntime::complete(const std::string_view           line,
     // Resolve matched root command.
     std::shared_ptr<CommandNode> current;
     const std::string_view       cmdTok   = parts[0];
-    const bool                   hasColon = cmdTok.find(':') != std::string_view::npos;
+    const bool                   hasColon = cmdTok.contains(':');
     for (const auto& root: roots) {
         if (!root) {
             continue;
@@ -966,7 +965,7 @@ auto CommandRuntime::complete(const std::string_view           line,
     }
 
     // 2. Flag completions if partial starts with '-'.
-    if (partial.starts_with("-")) {
+    if (partial.starts_with('-')) {
         for (const auto& ov: current->overloads) {
             for (const auto& flag: ov.flags) {
                 const std::string longFlag = "--" + flag.name;
@@ -1207,7 +1206,7 @@ auto CommandRuntime::analyzeLine(const std::string_view           line,
 
     std::shared_ptr<CommandNode> current;
     if (!cmdWord.empty()) {
-        const bool hasColon = cmdWord.find(':') != std::string_view::npos;
+        const bool hasColon = cmdWord.contains(':');
         for (const auto& root: roots) {
             if (!root) {
                 continue;
@@ -1360,7 +1359,7 @@ auto CommandRuntime::analyzeLine(const std::string_view           line,
             }
             return tok.quoted ? Command::CommandHighlightKind::String : Command::CommandHighlightKind::Default;
         case Command::CommandParamKind::UserTarget:
-            if (tok.text.starts_with("@")) {
+            if (tok.text.starts_with('@')) {
                 return Command::CommandHighlightKind::Mention;
             }
             if (isIntText(tok.text)) {
@@ -1462,10 +1461,10 @@ auto CommandRuntime::analyzeLine(const std::string_view           line,
             continue;
         }
 
-        if (!stopFlags && !inGreedy && !tok.quoted && tok.text.starts_with("-") && anyFlagsDefined) {
+        if (!stopFlags && !inGreedy && !tok.quoted && tok.text.starts_with('-') && anyFlagsDefined) {
             if (const auto* flag = findFlagSchema(tok.text); flag != nullptr) {
                 analysis.spans.push_back({tok.start, tok.length, Command::CommandHighlightKind::Flag});
-                const bool hasEq = tok.text.starts_with("--") && tok.text.find('=') != std::string::npos;
+                const bool hasEq = tok.text.starts_with("--") && tok.text.contains('=');
                 if (flag->kind != Command::CommandParamKind::Bool && !hasEq && k + 1u < tokens.size()) {
                     ++k;
                     const auto& valTok    = tokens[k];

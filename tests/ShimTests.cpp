@@ -34,9 +34,9 @@ struct NonTrivialHandle {
     std::uintptr_t slot{};
     std::uint64_t  checksum{};
 
-    NonTrivialHandle() noexcept : slot(0), checksum(0xA5A5A5A5ULL) {}
+    NonTrivialHandle() noexcept : checksum(0xA5A5A5A5ULL) {}
     explicit NonTrivialHandle(const std::uintptr_t s) noexcept : slot(s), checksum(s ^ 0x5A5A5A5A5A5A5A5AULL) {}
-    NonTrivialHandle(const NonTrivialHandle& other) noexcept : slot(other.slot), checksum(other.checksum) {}
+    NonTrivialHandle(const NonTrivialHandle& other) noexcept                    = default;
     auto operator=(const NonTrivialHandle& other) noexcept -> NonTrivialHandle& = default;
     ~NonTrivialHandle() {
         slot ^= 0; // non-trivial destructor

@@ -75,7 +75,7 @@ void NodeEnvironment::clear() {
     auto&           h = HolderInstance();
     std::lock_guard lock(h.mutex);
     if (h.requireIsolate != nullptr) {
-        const auto self = uv_thread_self();
+        auto* const self = uv_thread_self();
         if (v8::Isolate::TryGetCurrent() == h.requireIsolate || uv_thread_equal(&self, &h.loopThread) != 0) {
             h.require.Reset();
             h.requireIsolate = nullptr;
@@ -112,7 +112,7 @@ bool NodeEnvironment::current(EnvironmentContext& out) {
     if (!h.present || h.isolate == nullptr) {
         return false;
     }
-    if (const auto self = uv_thread_self(); uv_thread_equal(&self, &h.loopThread) == 0) {
+    if (auto* const self = uv_thread_self(); uv_thread_equal(&self, &h.loopThread) == 0) {
         return false;
     }
     out.env     = h.env;

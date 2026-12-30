@@ -59,7 +59,7 @@ namespace Detail {
             return std::forward<R>(result);
         } else if constexpr (std::same_as<Clean, Expected<void>>) {
             if (!result) {
-                return Async::Future<>::rejected(std::move(result).error());
+                return Async::Future<>::rejected(std::forward<R>(result).error());
             }
             return Async::Future<>::resolved();
         } else {

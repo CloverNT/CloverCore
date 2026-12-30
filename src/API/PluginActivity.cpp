@@ -74,7 +74,7 @@ namespace {
             if (entryKey == targetKey) {
                 return true;
             }
-            if (targetKey.find(Plugin::Detail::kSubUnitSeparator) == std::string_view::npos) {
+            if (!targetKey.contains(Plugin::Detail::kSubUnitSeparator)) {
                 return Plugin::Detail::LogicalNameOf(entryKey) == targetKey;
             }
             return false;
@@ -273,10 +273,9 @@ namespace Plugin {
             if (mPluginName.empty()) {
                 return;
             }
-            if (const auto it = tActiveDispatchPlugins.find(mPluginName); it != tActiveDispatchPlugins.end()) {
-                if (--it->second == 0) {
-                    tActiveDispatchPlugins.erase(it);
-                }
+            if (const auto it = tActiveDispatchPlugins.find(mPluginName);
+                (it != tActiveDispatchPlugins.end()) && (--it->second == 0)) {
+                tActiveDispatchPlugins.erase(it);
             }
         }
 

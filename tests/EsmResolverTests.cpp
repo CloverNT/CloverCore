@@ -42,9 +42,9 @@ void testFileUrlRoundTripAndSecurity() {
 
     const std::string url = EsmResolver::pathToFileUrl(specialFile);
     CHECK(url.starts_with("file:///"));
-    CHECK(url.find('?') == std::string::npos);
-    CHECK(url.find('#') == std::string::npos);
-    CHECK(url.find(' ') == std::string::npos);
+    CHECK(!url.contains('?'));
+    CHECK(!url.contains('#'));
+    CHECK(!url.contains(' '));
 
     const auto roundTrip = EsmResolver::fileUrlToPath(url);
     CHECK(roundTrip.has_value());
@@ -121,7 +121,7 @@ void testSdkBuiltinsAndNodeBuiltins() {
     CHECK(sdkMain.has_value());
     CHECK(sdkMain->kind == EsmResolvedKind::SdkFile);
     CHECK(std::filesystem::equivalent(sdkMain->filePath, sdkDir / "index.js"));
-    CHECK(sdkMain->url.find("?v=") == std::string::npos);
+    CHECK(!sdkMain->url.contains("?v="));
 
     const auto cloverNt = EsmResolver::resolve("clover:nt", opts);
     CHECK(cloverNt.has_value());

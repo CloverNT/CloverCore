@@ -85,9 +85,7 @@ namespace {
                 }
                 if (len > 0) {
                     ++counts[len];
-                    if (len > maxLen) {
-                        maxLen = len;
-                    }
+                    maxLen = std::max<int>(len, maxLen);
                 }
             }
             std::array<int, kMaxBits + 1> offsets{};
@@ -323,24 +321,24 @@ auto DeflateDecompress(const std::span<const std::uint8_t> data, const std::size
                 break;
             } else {
                 const int lenIdx = sym - 257;
-                if (lenIdx < 0 || lenIdx >= static_cast<int>(kLenBase.size())) {
+                if (lenIdx < 0 || std::cmp_greater_equal(lenIdx, kLenBase.size())) {
                     return InflateError("invalid length code in deflate stream");
                 }
                 std::uint32_t extraLen = 0;
                 if (!br.readBits(kLenExtra[lenIdx], extraLen)) {
                     return InflateError("truncated extra length bits");
                 }
-                const auto matchLen = static_cast<std::size_t>(kLenBase[lenIdx] + static_cast<int>(extraLen));
+                const auto matchLen = static_cast<std::size_t>(kLenBase[lenIdx]) + static_cast<std::size_t>(extraLen);
 
                 int distSym = 0;
-                if (!distTree.decode(br, distSym) || distSym < 0 || distSym >= static_cast<int>(kDistBase.size())) {
+                if (!distTree.decode(br, distSym) || distSym < 0 || std::cmp_greater_equal(distSym, kDistBase.size())) {
                     return InflateError("invalid distance code in deflate stream");
                 }
                 std::uint32_t extraDist = 0;
                 if (!br.readBits(kDistExtra[distSym], extraDist)) {
                     return InflateError("truncated extra distance bits");
                 }
-                const auto dist = static_cast<std::size_t>(kDistBase[distSym] + static_cast<int>(extraDist));
+                const auto dist = static_cast<std::size_t>(kDistBase[distSym]) + static_cast<std::size_t>(extraDist);
                 if (dist == 0 || dist > out.size()) {
                     return InflateError("back-reference distance exceeds output buffer");
                 }
