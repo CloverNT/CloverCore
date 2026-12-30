@@ -119,6 +119,93 @@ namespace {
         return {};
     }
 
+    Expected<void> ReadOptionalLoadOrder(nlohmann::json const& json, std::optional<std::string>& out) {
+        if (!json.contains("loadOrder") || json.at("loadOrder").is_null()) {
+            return {};
+        }
+        if (!json.at("loadOrder").is_string()) {
+            return ManifestError("loadOrder must be a string");
+        }
+        const auto val = json.at("loadOrder").get<std::string>();
+        if (val != "first" && val != "normal" && val != "last") {
+            return ManifestError("loadOrder must be 'first', 'normal', or 'last'");
+        }
+        out = val;
+        return {};
+    }
+
+    constexpr std::uint8_t kLoadOrderFirst  = 0;
+    constexpr std::uint8_t kLoadOrderNormal = 1;
+    constexpr std::uint8_t kLoadOrderLast   = 2;
+
+    [[nodiscard]] auto LoadOrderRank(ApiPlugin::Manifest const& manifest) noexcept -> std::uint8_t {
+        if (!manifest.loadOrder) {
+            return kLoadOrderNormal;
+        }
+        if (*manifest.loadOrder == "first") {
+            return kLoadOrderFirst;
+        }
+        if (*manifest.loadOrder == "last") {
+            return kLoadOrderLast;
+        }
+        return kLoadOrderNormal;
+    }
+
+    struct LoadQueueKey {
+        std::uint8_t effectiveRank{kLoadOrderNormal};
+        std::uint8_t ownRank{kLoadOrderNormal};
+        std::string  name;
+
+        [[nodiscard]] bool operator>(LoadQueueKey const& other) const noexcept {
+            if (effectiveRank != other.effectiveRank) {
+                return effectiveRank > other.effectiveRank;
+            }
+            if (ownRank != other.ownRank) {
+                return ownRank > other.ownRank;
+            }
+            return name > other.name;
+        }
+    };
+
+    auto ComputeEffectiveLoadRanks(std::map<std::string, std::uint8_t, std::less<>> const& ownRanks,
+                                   std::map<std::string, NameSet, std::less<>> const&      edges)
+            -> std::map<std::string, std::uint8_t, std::less<>> {
+        auto effective = ownRanks;
+
+        // Pull normal prerequisites of `"first"` plugins ahead of unrelated normal plugins without
+        // overriding explicit `"last"` hints or introducing synthetic edges that could create cycles.
+        std::map<std::string, std::vector<std::string>, std::less<>> reverseEdges;
+        std::vector<std::string>                                     stack;
+        for (auto const& [from, targets]: edges) {
+            for (auto const& to: targets) {
+                reverseEdges[to].push_back(from);
+            }
+        }
+        for (auto const& [name, rank]: effective) {
+            if (rank == kLoadOrderFirst) {
+                stack.push_back(name);
+            }
+        }
+        while (!stack.empty()) {
+            auto cur = std::move(stack.back());
+            stack.pop_back();
+            const auto it = reverseEdges.find(cur);
+            if (it == reverseEdges.end()) {
+                continue;
+            }
+            for (auto const& prereq: it->second) {
+                const auto ownIt = ownRanks.find(prereq);
+                const auto effIt = effective.find(prereq);
+                if (ownIt != ownRanks.end() && effIt != effective.end() && ownIt->second == kLoadOrderNormal &&
+                    effIt->second > kLoadOrderFirst) {
+                    effIt->second = kLoadOrderFirst;
+                    stack.push_back(prereq);
+                }
+            }
+        }
+        return effective;
+    }
+
     Expected<void> ReadRequiredString(nlohmann::json const& json, const std::string_view key, std::string& out) {
         const auto keyName = std::string(key);
         if (!json.contains(keyName) || !json.at(keyName).is_string() || json.at(keyName).get<std::string>().empty()) {
@@ -632,6 +719,9 @@ auto LoadParsedManifest(std::filesystem::path const& directory) -> Expected<Pars
     if (auto result = ReadDependencyMap(json, "loadBefore", manifest.loadBefore); !result) {
         return Unexpected(result.error());
     }
+    if (auto result = ReadOptionalLoadOrder(json, manifest.loadOrder); !result) {
+        return Unexpected(result.error());
+    }
 
     if (json.contains("version")) {
         auto version = ParseVersionValue(json.at("version"));
@@ -792,21 +882,34 @@ auto SortLoadOrder(ManifestMap const& manifests, NameSet const& selected) -> Exp
         }
     }
 
-    std::priority_queue<std::string, std::vector<std::string>, std::greater<>> queue;
+    std::map<std::string, std::uint8_t, std::less<>> ownRanks;
+    for (auto const& name: selected) {
+        ownRanks.emplace(name, LoadOrderRank(manifests.at(name).manifest));
+    }
+    const auto effectiveRanks = ComputeEffectiveLoadRanks(ownRanks, edges);
+    const auto makeQueueKey   = [&](std::string const& name) -> LoadQueueKey {
+        return LoadQueueKey{
+                .effectiveRank = effectiveRanks.at(name),
+                .ownRank       = ownRanks.at(name),
+                .name          = name,
+        };
+    };
+
+    std::priority_queue<LoadQueueKey, std::vector<LoadQueueKey>, std::greater<>> queue;
     for (auto const& [name, degree]: indegree) {
         if (degree == 0) {
-            queue.push(name);
+            queue.push(makeQueueKey(name));
         }
     }
 
     std::vector<std::string> order;
     while (!queue.empty()) {
-        auto name = queue.top();
+        auto key = queue.top();
         queue.pop();
-        order.emplace_back(name);
-        for (auto const& next: edges[name]) {
+        order.emplace_back(key.name);
+        for (auto const& next: edges[key.name]) {
             if (--indegree[next] == 0) {
-                queue.push(next);
+                queue.push(makeQueueKey(next));
             }
         }
     }
@@ -894,10 +997,23 @@ auto SortJsUnitOrder(const std::span<const JsUnitOrderNode>            units,
         }
     }
 
-    std::priority_queue<std::string, std::vector<std::string>, std::greater<>> queue;
+    std::map<std::string, std::uint8_t, std::less<>> ownRanks;
+    for (auto const& [name, manifestPtr]: manifestsByName) {
+        ownRanks.emplace(name, LoadOrderRank(*manifestPtr));
+    }
+    const auto effectiveRanks = ComputeEffectiveLoadRanks(ownRanks, edges);
+    const auto makeQueueKey   = [&](std::string const& name) -> LoadQueueKey {
+        return LoadQueueKey{
+                .effectiveRank = effectiveRanks.at(name),
+                .ownRank       = ownRanks.at(name),
+                .name          = name,
+        };
+    };
+
+    std::priority_queue<LoadQueueKey, std::vector<LoadQueueKey>, std::greater<>> queue;
     for (auto const& [name, degree]: indegree) {
         if (degree == 0) {
-            queue.push(name);
+            queue.push(makeQueueKey(name));
         }
     }
 
@@ -933,15 +1049,15 @@ auto SortJsUnitOrder(const std::span<const JsUnitOrderNode>            units,
 
     while (emitted.size() < manifestsByName.size()) {
         while (!queue.empty()) {
-            auto name = queue.top();
+            auto key = queue.top();
             queue.pop();
-            if (!emitted.insert(name).second) {
+            if (!emitted.insert(key.name).second) {
                 continue;
             }
-            logicalOrder.push_back(name);
-            for (auto const& next: edges[name]) {
+            logicalOrder.push_back(key.name);
+            for (auto const& next: edges[key.name]) {
                 if (!emitted.contains(next) && indegree[next] > 0 && --indegree[next] == 0) {
-                    queue.push(next);
+                    queue.push(makeQueueKey(next));
                 }
             }
         }
@@ -972,7 +1088,7 @@ auto SortJsUnitOrder(const std::span<const JsUnitOrderNode>            units,
         }
         if (best != nullptr) {
             indegree[*best] = 0;
-            queue.push(*best);
+            queue.push(makeQueueKey(*best));
         }
     }
 

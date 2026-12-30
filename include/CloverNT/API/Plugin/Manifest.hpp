@@ -37,6 +37,7 @@ struct Manifest {
     DependencyMap                                   optionalDependencies;
     DependencyMap                                   conflicts;
     DependencyMap                                   loadBefore;
+    std::optional<std::string>                      loadOrder;
 };
 
 } // namespace CloverNT::Plugin
