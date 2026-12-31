@@ -50,6 +50,7 @@ namespace {
     struct UploadedNodeMedia {
         std::string               fileId;
         std::string               md5HexStr;
+        std::string               sha1HexStr;
         std::string               fileName;
         std::int64_t              fileSize{};
         std::int32_t              width{};
@@ -63,9 +64,14 @@ namespace {
                                                  const std::string_view    mediaInput,
                                                  const std::int32_t        bizType,
                                                  const std::string_view    defaultExt)
-            -> Async::Future<std::optional<UploadedNodeMedia>> {
-        if (mediaInput.empty() || !NtSessionBridge::instance().isSessionReady()) {
-            co_return std::nullopt;
+            -> Async::Future<UploadedNodeMedia> {
+        if (mediaInput.empty()) {
+            co_return Unexpected(MakeError(
+                    ErrorCategory::General, CommonErrorCode::InvalidArgument, "forward node media input is empty"));
+        }
+        if (!NtSessionBridge::instance().isSessionReady()) {
+            co_return Unexpected(
+                    MakeError(ErrorCategory::Plugin, CommonErrorCode::InvalidState, "QQNT session is not ready"));
         }
         struct PreparedNodeUpload {
             ResolvedResource  resolved;
@@ -78,9 +84,10 @@ namespace {
                         return Unexpected(std::move(resolved).error());
                     }
                     UploadedNodeMedia meta{};
-                    meta.md5HexStr = resolved->md5Hex;
-                    meta.fileName  = resolved->fileName;
-                    meta.fileSize  = resolved->fileSize;
+                    meta.md5HexStr  = resolved->md5Hex;
+                    meta.sha1HexStr = resolved->sha1Hex;
+                    meta.fileName   = resolved->fileName;
+                    meta.fileSize   = resolved->fileSize;
                     if (ext == "jpg") {
                         const auto img = InspectImageFile(resolved->localPath);
                         meta.width     = img.width;
@@ -102,14 +109,17 @@ namespace {
                     };
                 });
         if (!prepRes) {
-            co_return std::nullopt;
+            co_return Unexpected(prepRes.error());
         }
         auto              resolved = std::move(prepRes->resolved);
         UploadedNodeMedia meta     = std::move(prepRes->meta);
 
         const auto        transferId = nextTransferId();
         const std::string localPath  = PathToUtf8(resolved.localPath);
-        const std::string peerUid    = peer.peerUid;
+        std::string       peerUid    = peer.peerUid;
+        if (peer.chatType != static_cast<std::int32_t>(CloverNT::Nt::ChatType::Group) && peerUid.empty()) {
+            peerUid = NtStore::instance().getSelfAccount().uid;
+        }
 
         auto waitFut = co_await NtSessionBridge::instance().runAsync<Async::Future<UploadedRichMediaResult>>(
                 [transferId, bizType, localPath, peerUid](
@@ -132,22 +142,60 @@ namespace {
                     SetPropertyStr(ctx, req, "peerUid", peerUid);
                     SetPropertyBool(ctx, req, "useNTV2", true);
                     v8::Local<v8::Value> args[1] = {req};
-                    if (auto callRes = CallMethod(ctx, rmSvc, "uploadRMFileWithoutMsg", args); !callRes) {
+                    auto                 callRes = CallMethod(ctx, rmSvc, "uploadRMFileWithoutMsg", args);
+                    if (!callRes) {
                         cancelWait(callRes.error());
                         p.reject(callRes.error());
                         return;
                     }
+                    AttachV8PromiseContinuation(
+                            iso,
+                            ctx,
+                            *callRes,
+                            [iso, cancelWait](const v8::Local<v8::Context> c2, const v8::Local<v8::Value> v) {
+                                if (auto ok = CheckNtCallResult(iso, c2, v, "uploadRMFileWithoutMsg"); !ok) {
+                                    cancelWait(ok.error());
+                                }
+                            },
+                            [cancelWait](const std::string& err) {
+                                cancelWait(MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, err));
+                            });
                     p.resolve(std::move(uploadFut));
                 });
         if (!waitFut) {
-            co_return std::nullopt;
+            co_return Unexpected(waitFut.error());
         }
         auto uploaded = co_await std::move(*waitFut);
-        if (!uploaded || uploaded->errCode != 0) {
-            co_return std::nullopt;
+        if (!uploaded) {
+            co_return Unexpected(uploaded.error());
+        }
+        if (uploaded->errCode != 0) {
+            co_return Unexpected(MakeError(ErrorCategory::General,
+                                           CommonErrorCode::OperationFailed,
+                                           std::format("RichMedia upload failed (code={}): {}",
+                                                       uploaded->errCode,
+                                                       uploaded->errMsg),
+                                           uploaded->errCode));
+        }
+        if (uploaded->fileId.empty() && uploaded->clientMsg.empty()) {
+            co_return Unexpected(MakeError(ErrorCategory::General,
+                                           CommonErrorCode::OperationFailed,
+                                           "RichMedia upload completed without fileId or clientMsg"));
         }
         meta.fileId    = uploaded->fileId;
         meta.clientMsg = std::move(uploaded->clientMsg);
+        if (meta.md5HexStr.empty() && !uploaded->md5.empty()) {
+            meta.md5HexStr = uploaded->md5;
+        }
+        if (meta.sha1HexStr.empty() && !uploaded->sha1.empty()) {
+            meta.sha1HexStr = uploaded->sha1;
+        }
+        if (meta.fileName.empty() && !uploaded->fileName.empty()) {
+            meta.fileName = uploaded->fileName;
+        }
+        if (meta.fileSize <= 0 && uploaded->totalSize > 0) {
+            meta.fileSize = uploaded->totalSize;
+        }
         co_return std::move(meta);
     }
 
@@ -211,8 +259,20 @@ namespace {
                                const CloverNT::Nt::Peer&     peer,
                                const CloverNT::Nt::ImageSeg& seg,
                                const UploadedNodeMedia*      uploaded) {
-        const bool isGroup = peer.chatType == static_cast<std::int32_t>(CloverNT::Nt::ChatType::Group);
-        if (uploaded != nullptr && !uploaded->clientMsg.empty()) {
+        const bool        isGroup = peer.chatType == static_cast<std::int32_t>(CloverNT::Nt::ChatType::Group);
+        const std::string md5Str  = uploaded && !uploaded->md5HexStr.empty() ? uploaded->md5HexStr : seg.md5;
+        const std::string sha1Str = uploaded && !uploaded->sha1HexStr.empty() ? uploaded->sha1HexStr : std::string{};
+        const auto        md5Raw  = HexToBytes(md5Str);
+        const auto        width   = uploaded && uploaded->width > 0 ? uploaded->width : seg.width;
+        const auto        height  = uploaded && uploaded->height > 0 ? uploaded->height : seg.height;
+        const auto        picType =
+                static_cast<std::uint32_t>(uploaded && uploaded->ntPicType > 0 ? uploaded->ntPicType : 1000);
+        const auto size  = uploaded && uploaded->fileSize > 0 ? uploaded->fileSize : seg.size;
+        const auto uuid  = uploaded && !uploaded->fileId.empty() ? uploaded->fileId : seg.fileUuid;
+        const auto fname = uploaded && !uploaded->fileName.empty() ? uploaded->fileName
+                                                                   : (md5Str.empty() ? "image.jpg" : (md5Str + ".jpg"));
+
+        if (uploaded != nullptr && LooksLikeRichMediaMsgInfoProto(uploaded->clientMsg)) {
             ProtoWriter commonElem;
             commonElem.writeVarint(1, 48u);
             commonElem.writeBytes(2, uploaded->clientMsg);
@@ -220,18 +280,30 @@ namespace {
             ProtoWriter elem;
             elem.writeMessage(53, commonElem);
             richText.writeMessage(2, elem);
+        } else if (!uuid.empty()) {
+            const auto msgInfoBytes = EncodeMultiForwardImageMsgInfo(MultiForwardImageMsgInfoInput{
+                    .isGroup   = isGroup,
+                    .fileUuid  = uuid,
+                    .md5Hex    = md5Str,
+                    .sha1Hex   = sha1Str,
+                    .fileName  = fname,
+                    .fileSize  = size,
+                    .width     = width,
+                    .height    = height,
+                    .picFormat = picType,
+                    .subType   = seg.subType,
+                    .summary   = seg.summary,
+            });
+            if (!msgInfoBytes.empty()) {
+                ProtoWriter commonElem;
+                commonElem.writeVarint(1, 48u);
+                commonElem.writeBytes(2, msgInfoBytes);
+                commonElem.writeVarint(3, isGroup ? 20u : 10u);
+                ProtoWriter elem;
+                elem.writeMessage(53, commonElem);
+                richText.writeMessage(2, elem);
+            }
         }
-
-        const std::string md5Str = uploaded && !uploaded->md5HexStr.empty() ? uploaded->md5HexStr : seg.md5;
-        const auto        md5Raw = HexToBytes(md5Str);
-        const auto        width  = uploaded && uploaded->width > 0 ? uploaded->width : seg.width;
-        const auto        height = uploaded && uploaded->height > 0 ? uploaded->height : seg.height;
-        const auto        picType =
-                static_cast<std::uint32_t>(uploaded && uploaded->ntPicType > 0 ? uploaded->ntPicType : 1000);
-        const auto size  = uploaded && uploaded->fileSize > 0 ? uploaded->fileSize : seg.size;
-        const auto uuid  = uploaded && !uploaded->fileId.empty() ? uploaded->fileId : seg.fileUuid;
-        const auto fname = uploaded && !uploaded->fileName.empty() ? uploaded->fileName
-                                                                   : (md5Str.empty() ? "image.jpg" : (md5Str + ".jpg"));
 
         if (isGroup) {
             ProtoWriter customFace;
@@ -924,31 +996,90 @@ namespace {
             std::string previewText;
             for (const auto& seg: node.segments) {
                 if (const auto* img = seg.asIf<CloverNT::Nt::ImageSeg>()) {
-                    const auto& mediaSrc = !img->file.empty() ? img->file : (!img->path.empty() ? img->path : img->url);
-                    // RMFileBizType: 6 = GroupPic, 5 = C2CPic
-                    auto upRes = co_await uploadNodeMediaWithoutMsg(peer, mediaSrc, isGroup ? 6 : 5, "jpg");
-                    const UploadedNodeMedia* upPtr = (upRes && *upRes) ? &(**upRes) : nullptr;
-                    appendImageProtoElems(richText, peer, *img, upPtr);
+                    const auto& mediaSrc =
+                            !img->file.empty() ? img->file : (!img->path.empty() ? img->path : img->url);
+                    const bool hasServerMeta = !img->fileUuid.empty() || !img->md5.empty();
+                    if (!mediaSrc.empty()) {
+                        const auto bizType =
+                                static_cast<std::int32_t>(ResolveRmFileBizType(isGroup, RmFileMediaKind::Image));
+                        auto upRes = co_await uploadNodeMediaWithoutMsg(peer, mediaSrc, bizType, "jpg");
+                        if (upRes) {
+                            appendImageProtoElems(richText, peer, *img, &*upRes);
+                        } else if (hasServerMeta) {
+                            if (const auto log = LoggerRegistry::getInstance().getOrCreate("Protocol")) {
+                                log->warn(
+                                        "Multi-forward image upload failed; falling back to existing metadata: {}",
+                                        upRes.error().message);
+                            }
+                            appendImageProtoElems(richText, peer, *img, nullptr);
+                        } else {
+                            if (const auto log = LoggerRegistry::getInstance().getOrCreate("Protocol")) {
+                                log->error("Multi-forward image upload failed: {}", upRes.error().message);
+                            }
+                            co_return Unexpected(upRes.error());
+                        }
+                    } else if (hasServerMeta) {
+                        appendImageProtoElems(richText, peer, *img, nullptr);
+                    } else {
+                        co_return Unexpected(MakeError(ErrorCategory::General,
+                                                       CommonErrorCode::InvalidArgument,
+                                                       "forward image node has no media source or server metadata"));
+                    }
                     previewText += img->summary.empty() ? "[图片]" : img->summary;
                 } else if (const auto* vid = seg.asIf<CloverNT::Nt::VideoSeg>()) {
-                    const auto& mediaSrc = !vid->file.empty() ? vid->file : (!vid->path.empty() ? vid->path : vid->url);
-                    // RMFileBizType: 9 = GroupVideo, 8 = C2CVideo
-                    auto upRes = co_await uploadNodeMediaWithoutMsg(peer, mediaSrc, isGroup ? 9 : 8, "mp4");
-                    const UploadedNodeMedia* upPtr = upRes && *upRes ? &**upRes : nullptr;
-                    appendVideoProtoElem(richText, peer, *vid, upPtr);
+                    const auto& mediaSrc =
+                            !vid->file.empty() ? vid->file : (!vid->path.empty() ? vid->path : vid->url);
+                    const bool hasServerMeta = !vid->fileUuid.empty() || !vid->md5.empty();
+                    if (!mediaSrc.empty()) {
+                        const auto bizType =
+                                static_cast<std::int32_t>(ResolveRmFileBizType(isGroup, RmFileMediaKind::Video));
+                        auto upRes = co_await uploadNodeMediaWithoutMsg(peer, mediaSrc, bizType, "mp4");
+                        if (upRes) {
+                            appendVideoProtoElem(richText, peer, *vid, &*upRes);
+                        } else if (hasServerMeta) {
+                            if (const auto log = LoggerRegistry::getInstance().getOrCreate("Protocol")) {
+                                log->warn(
+                                        "Multi-forward video upload failed; falling back to existing metadata: {}",
+                                        upRes.error().message);
+                            }
+                            appendVideoProtoElem(richText, peer, *vid, nullptr);
+                        } else {
+                            if (const auto log = LoggerRegistry::getInstance().getOrCreate("Protocol")) {
+                                log->error("Multi-forward video upload failed: {}", upRes.error().message);
+                            }
+                            co_return Unexpected(upRes.error());
+                        }
+                    } else if (hasServerMeta) {
+                        appendVideoProtoElem(richText, peer, *vid, nullptr);
+                    } else {
+                        co_return Unexpected(MakeError(ErrorCategory::General,
+                                                       CommonErrorCode::InvalidArgument,
+                                                       "forward video node has no media source or server metadata"));
+                    }
                     previewText += "[视频]";
                 } else if (const auto* rec = seg.asIf<CloverNT::Nt::VoiceSeg>()) {
                     const auto& mediaSrc = !rec->file.empty() ? rec->file : (!rec->path.empty() ? rec->path : rec->url);
-                    // RMFileBizType: 11 = GroupPtt, 10 = C2CPtt
-                    if (auto upRes = co_await uploadNodeMediaWithoutMsg(peer, mediaSrc, isGroup ? 11 : 10, "silk");
-                        upRes && *upRes && !(*upRes)->clientMsg.empty()) {
-                        ProtoWriter commonElem;
-                        commonElem.writeVarint(1, 48u);
-                        commonElem.writeBytes(2, (*upRes)->clientMsg);
-                        commonElem.writeVarint(3, isGroup ? 22u : 12u);
-                        ProtoWriter elem;
-                        elem.writeMessage(53, commonElem);
-                        richText.writeMessage(2, elem);
+                    if (!mediaSrc.empty()) {
+                        const auto bizType =
+                                static_cast<std::int32_t>(ResolveRmFileBizType(isGroup, RmFileMediaKind::Voice));
+                        auto upRes = co_await uploadNodeMediaWithoutMsg(peer, mediaSrc, bizType, "silk");
+                        if (!upRes) {
+                            if (const auto log = LoggerRegistry::getInstance().getOrCreate("Protocol")) {
+                                log->error("Multi-forward voice upload failed: {}", upRes.error().message);
+                            }
+                            co_return Unexpected(upRes.error());
+                        }
+                        if (!upRes->clientMsg.empty()) {
+                            ProtoWriter commonElem;
+                            commonElem.writeVarint(1, 48u);
+                            commonElem.writeBytes(2, upRes->clientMsg);
+                            commonElem.writeVarint(3, isGroup ? 22u : 12u);
+                            ProtoWriter elem;
+                            elem.writeMessage(53, commonElem);
+                            richText.writeMessage(2, elem);
+                        } else {
+                            appendNonMediaElem(richText, peer, seg);
+                        }
                     } else {
                         appendNonMediaElem(richText, peer, seg);
                     }

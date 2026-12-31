@@ -1,6 +1,7 @@
 #include <CloverNT/Core/Nt/Protocol/OidbClient.hpp>
 #include <CloverNT/Core/Nt/Protocol/ProtoMessageCodec.hpp>
 #include <CloverNT/Core/Nt/Protocol/ProtoWire.hpp>
+#include <CloverNT/Core/Nt/Protocol/SsoPacketRpc.hpp>
 
 #include <nlohmann/json.hpp>
 
@@ -492,6 +493,99 @@ auto RemapFetchedMultiMsgTransmit(const std::span<const std::uint8_t>     rawTra
         seenFileNames.insert(key);
     }
     return true;
+}
+
+auto LooksLikeRichMediaMsgInfoProto(const std::span<const std::uint8_t> data) noexcept -> bool {
+    if (data.empty()) {
+        return false;
+    }
+    ProtoReader    reader(data);
+    ProtoFieldView field{};
+    bool           hasInfoBodyIndex = false;
+    while (!reader.eof()) {
+        if (!reader.next(field)) {
+            return false;
+        }
+        if (field.fieldNumber == 1u && field.wireType == WireType::LengthDelimited && !field.bytesValue.empty()) {
+            if (const auto idx = ProtoReader::findBytes(field.bytesValue, 1u); idx && !idx->empty()) {
+                hasInfoBodyIndex = true;
+            }
+        }
+    }
+    return hasInfoBodyIndex;
+}
+
+auto EncodeMultiForwardImageMsgInfo(const MultiForwardImageMsgInfoInput& input) -> std::vector<std::uint8_t> {
+    if (input.fileUuid.empty()) {
+        return {};
+    }
+
+    ProtoWriter fileType;
+    fileType.writeVarint(1, 1u); // FILE_CLASS_PICTURE
+    fileType.writeVarint(2, input.picFormat > 0u ? input.picFormat : 1000u);
+
+    ProtoWriter fileInfo;
+    if (input.fileSize > 0) {
+        fileInfo.writeVarint(1, static_cast<std::uint64_t>(input.fileSize));
+    }
+    if (!input.md5Hex.empty()) {
+        fileInfo.writeString(2, input.md5Hex);
+    }
+    if (!input.sha1Hex.empty()) {
+        fileInfo.writeString(3, input.sha1Hex);
+    }
+    fileInfo.writeString(4, !input.fileName.empty() ? input.fileName : std::string_view{"image.jpg"});
+    fileInfo.writeMessage(5, fileType);
+    if (input.width > 0) {
+        fileInfo.writeVarint(6, static_cast<std::uint64_t>(input.width));
+    }
+    if (input.height > 0) {
+        fileInfo.writeVarint(7, static_cast<std::uint64_t>(input.height));
+    }
+    fileInfo.writeVarint(8, 0u);
+    fileInfo.writeVarint(9, 1u);
+
+    ProtoWriter indexNode;
+    indexNode.writeMessage(1, fileInfo);
+    indexNode.writeString(2, input.fileUuid);
+    indexNode.writeVarint(3, 1u);                                    // store_id
+    indexNode.writeVarint(5, input.isGroup ? 2678400u : 157680000u); // ttl
+
+    ProtoWriter urlExt;
+    urlExt.writeString(1, "&spec=0");
+    urlExt.writeString(2, "&spec=720");
+    urlExt.writeString(3, "&spec=198");
+
+    ProtoWriter picInfo;
+    picInfo.writeString(1, std::format("/download?appid={}&fileid={}", input.isGroup ? 1407 : 1406, input.fileUuid));
+    picInfo.writeMessage(2, urlExt);
+    picInfo.writeString(3, "multimedia.nt.qq.com.cn");
+
+    ProtoWriter infoBody;
+    infoBody.writeMessage(1, indexNode);
+    infoBody.writeMessage(2, picInfo);
+    infoBody.writeBool(5, true);
+
+    const auto  subType = static_cast<std::uint64_t>(input.subType > 0 ? input.subType : 0);
+    ProtoWriter picExt;
+    picExt.writeVarint(1, subType);
+    if (!input.summary.empty()) {
+        picExt.writeString(2, input.summary);
+    }
+    picExt.writeVarint(1001, input.isGroup ? 2u : 1u);
+    picExt.writeVarint(1002, input.isGroup ? 2u : 1u);
+    if (input.isGroup) {
+        picExt.writeVarint(1003, 574859779u);
+    }
+
+    ProtoWriter extBiz;
+    extBiz.writeMessage(1, picExt);
+    extBiz.writeVarint(10, subType);
+
+    ProtoWriter msgInfo;
+    msgInfo.writeMessage(1, infoBody);
+    msgInfo.writeMessage(2, extBiz);
+    return std::move(msgInfo).finish();
 }
 
 } // namespace CloverNT::Core::Nt::Protocol

@@ -826,13 +826,28 @@ namespace {
     [[nodiscard]] auto CollectRichMediaUploadKeys(v8::Isolate*                 isolate,
                                                   const v8::Local<v8::Context> ctx,
                                                   const v8::Local<v8::Object>  obj) -> std::vector<std::string> {
-        static constexpr std::array kFields = {"fileModelId", "msgElementId", "msgId", "fileId", "filePath"};
+        static constexpr std::array kFields = {
+                "fileModelId", "msgElementId", "msgId", "fileId", "filePath", "saveAsPath"};
         std::vector<std::string>    keys;
-        keys.reserve(kFields.size());
-        for (const char* k: kFields) {
-            if (auto s = ToUtf8(isolate, GetProperty(ctx, obj, k)); !s.empty() && s != "0") {
-                keys.push_back(std::move(s));
+        keys.reserve(kFields.size() + 2);
+        auto appendUnique = [&keys](std::string key) {
+            if (key.empty() || key == "0") {
+                return;
             }
+            for (const auto& existing: keys) {
+                if (existing == key) {
+                    return;
+                }
+            }
+            keys.push_back(std::move(key));
+        };
+        for (const char* k: kFields) {
+            appendUnique(ToUtf8(isolate, GetProperty(ctx, obj, k)));
+        }
+        if (const auto cfi = GetProperty(ctx, obj, "commonFileInfo"); !cfi.IsEmpty() && cfi->IsObject()) {
+            const auto cfiObj = cfi.As<v8::Object>();
+            appendUnique(ToUtf8(isolate, GetProperty(ctx, cfiObj, "uuid")));
+            appendUnique(ToUtf8(isolate, GetProperty(ctx, cfiObj, "fileModelId")));
         }
         return keys;
     }
@@ -919,10 +934,17 @@ void OnRichMediaUploadCompleteCallback(const v8::FunctionCallbackInfo<v8::Value>
             }
         }
     }
-    if (res.fileId.empty()) {
-        if (const auto cfi = GetProperty(ctx, obj, "commonFileInfo"); cfi->IsObject()) {
-            res.fileId = ToUtf8(isolate, GetProperty(ctx, cfi.As<v8::Object>(), "uuid"));
+    if (const auto cfi = GetProperty(ctx, obj, "commonFileInfo"); !cfi.IsEmpty() && cfi->IsObject()) {
+        const auto cfiObj = cfi.As<v8::Object>();
+        if (res.fileId.empty()) {
+            res.fileId = ToUtf8(isolate, GetProperty(ctx, cfiObj, "uuid"));
         }
+        if (res.totalSize <= 0) {
+            res.totalSize = ToInt64(ctx, GetProperty(ctx, cfiObj, "fileSize"), 0);
+        }
+        res.md5      = ToUtf8(isolate, GetProperty(ctx, cfiObj, "md5"));
+        res.sha1     = ToUtf8(isolate, GetProperty(ctx, cfiObj, "sha"));
+        res.fileName = ToUtf8(isolate, GetProperty(ctx, cfiObj, "fileName"));
     }
 
     const auto keys = CollectRichMediaUploadKeys(isolate, ctx, obj);

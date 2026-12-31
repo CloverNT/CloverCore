@@ -7,6 +7,7 @@
 #include <CloverNT/Core/Nt/Protocol/OutboundMediaPrep.hpp>
 #include <CloverNT/Core/Nt/Protocol/ProtoMessageCodec.hpp>
 #include <CloverNT/Core/Nt/Protocol/ProtoWire.hpp>
+#include <CloverNT/Core/Nt/Protocol/SsoPacketRpc.hpp>
 #include <CloverNT/Core/Nt/Session/KernelCallbackCorrelator.hpp>
 #include <CloverNT/Core/Nt/Store/NtStore.hpp>
 #include <CloverNT/Core/Nt/Store/ResourceResolver.hpp>
@@ -1503,6 +1504,110 @@ void TestNtStoreAndCorrelatorLeakRegressions() {
     store.reset();
 }
 
+void testRmFileBizTypesAndMultiForwardImageMsgInfo() {
+    CHECK(static_cast<std::int32_t>(Protocol::ResolveRmFileBizType(false, Protocol::RmFileMediaKind::File)) == 1);
+    CHECK(static_cast<std::int32_t>(Protocol::ResolveRmFileBizType(true, Protocol::RmFileMediaKind::File)) == 2);
+    CHECK(static_cast<std::int32_t>(Protocol::ResolveRmFileBizType(false, Protocol::RmFileMediaKind::Image)) == 3);
+    CHECK(static_cast<std::int32_t>(Protocol::ResolveRmFileBizType(true, Protocol::RmFileMediaKind::Image)) == 4);
+    CHECK(static_cast<std::int32_t>(Protocol::ResolveRmFileBizType(false, Protocol::RmFileMediaKind::Video)) == 6);
+    CHECK(static_cast<std::int32_t>(Protocol::ResolveRmFileBizType(true, Protocol::RmFileMediaKind::Video)) == 7);
+    CHECK(static_cast<std::int32_t>(Protocol::ResolveRmFileBizType(false, Protocol::RmFileMediaKind::Voice)) == 8);
+    CHECK(static_cast<std::int32_t>(Protocol::ResolveRmFileBizType(true, Protocol::RmFileMediaKind::Voice)) == 9);
+
+    CHECK(Protocol::EncodeMultiForwardImageMsgInfo(Protocol::MultiForwardImageMsgInfoInput{}).empty());
+    CHECK(!Protocol::LooksLikeRichMediaMsgInfoProto({}));
+    const std::string asciiOk = "ok";
+    CHECK(!Protocol::LooksLikeRichMediaMsgInfoProto(
+            std::span<const std::uint8_t>{reinterpret_cast<const std::uint8_t*>(asciiOk.data()), asciiOk.size()}));
+    const std::string asciiSuccess = "success";
+    CHECK(!Protocol::LooksLikeRichMediaMsgInfoProto(std::span<const std::uint8_t>{
+            reinterpret_cast<const std::uint8_t*>(asciiSuccess.data()), asciiSuccess.size()}));
+    const std::array<std::uint8_t, 3> malformed{0x0Au, 0x10u, 0x01u};
+    CHECK(!Protocol::LooksLikeRichMediaMsgInfoProto(malformed));
+
+    const auto grpEncoded = Protocol::EncodeMultiForwardImageMsgInfo(Protocol::MultiForwardImageMsgInfoInput{
+            .isGroup   = true,
+            .fileUuid  = "grp-uuid-1",
+            .md5Hex    = "0123456789abcdef0123456789abcdef",
+            .sha1Hex   = "0123456789abcdef0123456789abcdef01234567",
+            .fileName  = "card.png",
+            .fileSize  = 123456,
+            .width     = 1200,
+            .height    = 2400,
+            .picFormat = 1001,
+            .subType   = 0,
+            .summary   = "[卡片]",
+    });
+    CHECK(Protocol::LooksLikeRichMediaMsgInfoProto(grpEncoded));
+    const auto grpBody = ProtoReader::findBytes(grpEncoded, 1);
+    CHECK(grpBody.has_value());
+    const auto grpIdx = ProtoReader::findBytes(*grpBody, 1);
+    CHECK(grpIdx.has_value());
+    CHECK(ProtoReader::findString(*grpIdx, 2) == "grp-uuid-1");
+    CHECK(ProtoReader::findVarint(*grpIdx, 3) == 1u);
+    CHECK(ProtoReader::findVarint(*grpIdx, 5) == 2678400u);
+    const auto grpInfo = ProtoReader::findBytes(*grpIdx, 1);
+    CHECK(grpInfo.has_value());
+    CHECK(ProtoReader::findVarint(*grpInfo, 1) == 123456u);
+    CHECK(ProtoReader::findString(*grpInfo, 2) == "0123456789abcdef0123456789abcdef");
+    CHECK(ProtoReader::findString(*grpInfo, 3) == "0123456789abcdef0123456789abcdef01234567");
+    CHECK(ProtoReader::findString(*grpInfo, 4) == "card.png");
+    const auto grpType = ProtoReader::findBytes(*grpInfo, 5);
+    CHECK(grpType.has_value());
+    CHECK(ProtoReader::findVarint(*grpType, 1) == 1u);
+    CHECK(ProtoReader::findVarint(*grpType, 2) == 1001u);
+    CHECK(ProtoReader::findVarint(*grpInfo, 6) == 1200u);
+    CHECK(ProtoReader::findVarint(*grpInfo, 7) == 2400u);
+    CHECK(ProtoReader::findVarint(*grpInfo, 9) == 1u);
+    const auto grpPic = ProtoReader::findBytes(*grpBody, 2);
+    CHECK(grpPic.has_value());
+    CHECK(ProtoReader::findString(*grpPic, 1) == "/download?appid=1407&fileid=grp-uuid-1");
+    CHECK(ProtoReader::findString(*grpPic, 3) == "multimedia.nt.qq.com.cn");
+    CHECK(ProtoReader::findVarint(*grpBody, 5) == 1u);
+    const auto grpExtBiz = ProtoReader::findBytes(grpEncoded, 2);
+    CHECK(grpExtBiz.has_value());
+    CHECK(ProtoReader::findVarint(*grpExtBiz, 10) == 0u);
+    const auto grpPicExt = ProtoReader::findBytes(*grpExtBiz, 1);
+    CHECK(grpPicExt.has_value());
+    CHECK(ProtoReader::findVarint(*grpPicExt, 1) == 0u);
+    CHECK(ProtoReader::findString(*grpPicExt, 2) == "[卡片]");
+    CHECK(ProtoReader::findVarint(*grpPicExt, 1001) == 2u);
+    CHECK(ProtoReader::findVarint(*grpPicExt, 1002) == 2u);
+    CHECK(ProtoReader::findVarint(*grpPicExt, 1003) == 574859779u);
+
+    const auto c2cEncoded = Protocol::EncodeMultiForwardImageMsgInfo(Protocol::MultiForwardImageMsgInfoInput{
+            .isGroup   = false,
+            .fileUuid  = "c2c-uuid-1",
+            .md5Hex    = "abcdefabcdefabcdefabcdefabcdefab",
+            .sha1Hex   = "abcdefabcdefabcdefabcdefabcdefabcdefabcd",
+            .fileName  = "photo.jpg",
+            .fileSize  = 65432,
+            .width     = 800,
+            .height    = 600,
+            .picFormat = 1000,
+            .subType   = 1,
+            .summary   = "",
+    });
+    CHECK(Protocol::LooksLikeRichMediaMsgInfoProto(c2cEncoded));
+    const auto c2cBody = ProtoReader::findBytes(c2cEncoded, 1);
+    CHECK(c2cBody.has_value());
+    const auto c2cIdx = ProtoReader::findBytes(*c2cBody, 1);
+    CHECK(c2cIdx.has_value());
+    CHECK(ProtoReader::findVarint(*c2cIdx, 5) == 157680000u);
+    const auto c2cPic = ProtoReader::findBytes(*c2cBody, 2);
+    CHECK(c2cPic.has_value());
+    CHECK(ProtoReader::findString(*c2cPic, 1) == "/download?appid=1406&fileid=c2c-uuid-1");
+    const auto c2cExtBiz = ProtoReader::findBytes(c2cEncoded, 2);
+    CHECK(c2cExtBiz.has_value());
+    CHECK(ProtoReader::findVarint(*c2cExtBiz, 10) == 1u);
+    const auto c2cPicExt = ProtoReader::findBytes(*c2cExtBiz, 1);
+    CHECK(c2cPicExt.has_value());
+    CHECK(ProtoReader::findVarint(*c2cPicExt, 1) == 1u);
+    CHECK(ProtoReader::findVarint(*c2cPicExt, 1001) == 1u);
+    CHECK(ProtoReader::findVarint(*c2cPicExt, 1002) == 1u);
+    CHECK(!ProtoReader::findVarint(*c2cPicExt, 1003).has_value());
+}
+
 } // namespace
 
 int main() {
@@ -1516,5 +1621,6 @@ int main() {
         testVasProtocolCodecsAndHelpers();
         TestNtStoreSkeyAndCorrelator();
         TestNtStoreAndCorrelatorLeakRegressions();
+        testRmFileBizTypesAndMultiForwardImageMsgInfo();
     });
 }

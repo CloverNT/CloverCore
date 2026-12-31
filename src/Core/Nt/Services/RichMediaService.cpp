@@ -1,3 +1,4 @@
+#include <CloverNT/Core/Nt/Protocol/SsoPacketRpc.hpp>
 #include <CloverNT/Core/Nt/Services/FileMediaInternal.hpp>
 
 namespace CloverNT::Nt {
@@ -144,13 +145,17 @@ auto RichMediaService::uploadFileWithoutMsg(Peer peer, std::string filePath, con
                 std::int32_t actualBiz = bizType;
                 if (actualBiz <= 0) {
                     if (InspectImageFile(resolved->localPath).valid) {
-                        actualBiz = isGroup ? 6 : 5; // RMFileBizType::GroupPic / C2CPic
+                        actualBiz = static_cast<std::int32_t>(
+                                Protocol::ResolveRmFileBizType(isGroup, Protocol::RmFileMediaKind::Image));
                     } else if (InspectVideoFile(resolved->localPath).valid) {
-                        actualBiz = isGroup ? 9 : 8; // RMFileBizType::GroupVideo / C2CVideo
+                        actualBiz = static_cast<std::int32_t>(
+                                Protocol::ResolveRmFileBizType(isGroup, Protocol::RmFileMediaKind::Video));
                     } else if (InspectAudioFile(resolved->localPath).valid) {
-                        actualBiz = isGroup ? 11 : 10; // RMFileBizType::GroupPtt / C2CPtt
+                        actualBiz = static_cast<std::int32_t>(
+                                Protocol::ResolveRmFileBizType(isGroup, Protocol::RmFileMediaKind::Voice));
                     } else {
-                        actualBiz = isGroup ? 3 : 2; // RMFileBizType::GroupFile / C2CFile
+                        actualBiz = static_cast<std::int32_t>(
+                                Protocol::ResolveRmFileBizType(isGroup, Protocol::RmFileMediaKind::File));
                     }
                 }
                 return PreparedUpload{.resolved = std::move(*resolved), .actualBiz = actualBiz};
@@ -162,7 +167,10 @@ auto RichMediaService::uploadFileWithoutMsg(Peer peer, std::string filePath, con
     const auto        actualBiz  = prepRes->actualBiz;
     const auto&       resolved   = prepRes->resolved;
     const std::string localPath  = PathToUtf8(resolved.localPath);
-    const std::string peerUid    = peer.peerUid;
+    std::string       peerUid    = peer.peerUid;
+    if (!isGroup && peerUid.empty()) {
+        peerUid = NtStore::instance().getSelfAccount().uid;
+    }
 
     MediaResourceInfo out{};
     out.path     = localPath;
@@ -190,11 +198,24 @@ auto RichMediaService::uploadFileWithoutMsg(Peer peer, std::string filePath, con
                 SetPropertyStr(ctx, params, "peerUid", peerUid);
                 SetPropertyBool(ctx, params, "useNTV2", true);
                 v8::Local<v8::Value> args[1] = {params};
-                if (auto res = CallMethod(ctx, rmSvc, "uploadRMFileWithoutMsg", args); !res) {
+                auto                 res     = CallMethod(ctx, rmSvc, "uploadRMFileWithoutMsg", args);
+                if (!res) {
                     cancelWait(res.error());
                     p.reject(res.error());
                     return;
                 }
+                AttachV8PromiseContinuation(
+                        iso,
+                        ctx,
+                        *res,
+                        [iso, cancelWait](const v8::Local<v8::Context> c2, const v8::Local<v8::Value> v) {
+                            if (auto ok = CheckNtCallResult(iso, c2, v, "uploadRMFileWithoutMsg"); !ok) {
+                                cancelWait(ok.error());
+                            }
+                        },
+                        [cancelWait](const std::string& err) {
+                            cancelWait(MakeError(ErrorCategory::General, CommonErrorCode::OperationFailed, err));
+                        });
                 p.resolve(std::move(doneFut));
             });
     if (!waitFut) {

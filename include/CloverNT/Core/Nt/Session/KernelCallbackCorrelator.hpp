@@ -32,6 +32,9 @@ struct UploadedRichMediaResult {
     std::string               fileId;
     std::string               filePath;
     std::int64_t              totalSize{};
+    std::string               md5;
+    std::string               sha1;
+    std::string               fileName;
     std::vector<std::uint8_t> clientMsg;
 };
 
