@@ -1,4 +1,5 @@
 #include <CloverNT/Core/Nt/Session/NtEventRouterInternal.hpp>
+#include <CloverNT/Nt/Services/NtClient.hpp>
 
 namespace CloverNT::Core::Nt::RouterDetail {
 
@@ -616,6 +617,10 @@ void OnBuddyReqChangeCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     const auto                                   reqs = reqsVal.As<v8::Array>();
     std::vector<CloverNT::Nt::FriendRequestInfo> allReqs;
     std::vector<CloverNT::Nt::FriendRequestInfo> pendingOut;
+    std::vector<CloverNT::Nt::FriendRequestInfo> syncEmitReqs;
+    std::vector<CloverNT::Nt::FriendRequestInfo> asyncEmitReqs;
+    std::vector<std::string>                     missingUids;
+    std::unordered_set<std::string>              missingSet;
     std::unordered_set<std::string>              pendingFlags;
     allReqs.reserve(reqs->Length());
     for (std::uint32_t i = 0; i < reqs->Length(); ++i) {
@@ -634,10 +639,19 @@ void OnBuddyReqChangeCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
         if (source.empty()) {
             source = ToUtf8(isolate, GetProperty(ctx, r, "nameMore"));
         }
+        auto initiatorUin = ToInt64(ctx, GetProperty(ctx, r, "friendUin"), 0);
+        if (initiatorUin <= 0) {
+            initiatorUin = ToInt64(ctx, GetProperty(ctx, r, "uin"), 0);
+        }
+        if (initiatorUin > 0) {
+            NtStore::instance().recordUidUin(friendUid, initiatorUin);
+        } else {
+            initiatorUin = ResolveUinFromKernelSync(isolate, ctx, friendUid);
+        }
         CloverNT::Nt::FriendRequestInfo req{
                 .flag          = std::format("friend:{}:{}", friendUid, reqTime),
                 .initiatorUid  = friendUid,
-                .initiatorUin  = ResolveUinFromKernelSync(isolate, ctx, friendUid),
+                .initiatorUin  = initiatorUin,
                 .initiatorName = ToUtf8(isolate, GetProperty(ctx, r, "friendNick")),
                 .comment       = ToUtf8(isolate, GetProperty(ctx, r, "extWords")),
                 .source        = std::move(source),
@@ -648,13 +662,50 @@ void OnBuddyReqChangeCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
             pendingFlags.insert(req.flag);
             pendingOut.push_back(req);
             if (MarkFriendReqSeen(req.flag)) {
-                (void) EmitNtEvent<Event::Events::FriendRequest>(req);
+                if (req.initiatorUin > 0 || req.initiatorUid.empty()) {
+                    syncEmitReqs.push_back(req);
+                } else {
+                    if (missingSet.insert(req.initiatorUid).second) {
+                        missingUids.push_back(req.initiatorUid);
+                    }
+                    asyncEmitReqs.push_back(req);
+                }
             }
         }
         allReqs.push_back(std::move(req));
     }
     NtStore::instance().replaceFriendRequests(std::move(allReqs), std::move(pendingFlags));
     NtEventRouter::instance().fulfillBuddyReqChange(pendingOut);
+    for (const auto& req: syncEmitReqs) {
+        (void) EmitNtEvent<Event::Events::FriendRequest>(req);
+    }
+    if (!asyncEmitReqs.empty()) {
+        CloverNT::Nt::Client()
+                .user()
+                .resolveUins(std::move(missingUids))
+                .then([asyncEmitReqs =
+                               std::move(asyncEmitReqs)](Expected<std::map<std::string, std::int64_t>> uinRes) mutable {
+                    if (!NtSessionBridge::instance().isSessionReady()) {
+                        return;
+                    }
+                    for (auto& req: asyncEmitReqs) {
+                        std::int64_t resolvedUin = 0;
+                        if (uinRes) {
+                            if (const auto it = uinRes->find(req.initiatorUid); it != uinRes->end() && it->second > 0) {
+                                resolvedUin = it->second;
+                            }
+                        }
+                        if (resolvedUin <= 0) {
+                            resolvedUin = NtStore::instance().getUin(req.initiatorUid);
+                        }
+                        if (resolvedUin > 0) {
+                            req.initiatorUin = resolvedUin;
+                            (void) NtStore::instance().patchFriendRequestUin(req.flag, resolvedUin);
+                        }
+                        (void) EmitNtEvent<Event::Events::FriendRequest>(req);
+                    }
+                });
+    }
 }
 
 void OnDoubtBuddyReqChangeCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
@@ -828,7 +879,7 @@ namespace {
                                                   const v8::Local<v8::Object>  obj) -> std::vector<std::string> {
         static constexpr std::array kFields = {
                 "fileModelId", "msgElementId", "msgId", "fileId", "filePath", "saveAsPath"};
-        std::vector<std::string>    keys;
+        std::vector<std::string> keys;
         keys.reserve(kFields.size() + 2);
         auto appendUnique = [&keys](std::string key) {
             if (key.empty() || key == "0") {

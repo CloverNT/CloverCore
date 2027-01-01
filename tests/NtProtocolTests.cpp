@@ -1608,6 +1608,82 @@ void testRmFileBizTypesAndMultiForwardImageMsgInfo() {
     CHECK(!ProtoReader::findVarint(*c2cPicExt, 1003).has_value());
 }
 
+void testNtStoreRequestUinPatching() {
+    auto& store = NtStore::instance();
+    store.reset();
+
+    constexpr std::string_view kGroupFlag = "group:684302733:123:7:0";
+    store.upsertGroupRequest(CloverNT::Nt::GroupRequestInfo{
+            .flag         = std::string{kGroupFlag},
+            .seq          = "123",
+            .groupId      = 684302733,
+            .subType      = "add",
+            .initiatorUid = "u_stranger_1",
+            .initiatorUin = 0,
+            .invitorUid   = "u_invitor_1",
+            .invitorUin   = 0,
+            .actorUin     = 0,
+            .state        = 1,
+    });
+    CHECK(store.patchGroupRequestUins(kGroupFlag, 123456, 0, 0));
+    auto groupReq = store.getGroupRequest(kGroupFlag);
+    CHECK(groupReq.has_value());
+    CHECK(groupReq->initiatorUin == 123456);
+    CHECK(groupReq->invitorUin == 0);
+    CHECK(groupReq->actorUin == 0);
+    CHECK(groupReq->state == 1);
+
+    CHECK(store.patchGroupRequestUins(kGroupFlag, 999999, 654321, 777777));
+    groupReq = store.getGroupRequest(kGroupFlag);
+    CHECK(groupReq.has_value());
+    CHECK(groupReq->initiatorUin == 123456);
+    CHECK(groupReq->invitorUin == 654321);
+    CHECK(groupReq->actorUin == 777777);
+
+    CHECK(!store.patchGroupRequestUins(kGroupFlag, 888888, 888888, 888888));
+    store.removeGroupRequest(kGroupFlag);
+    CHECK(!store.patchGroupRequestUins(kGroupFlag, 111111, 222222, 333333));
+    CHECK(!store.getGroupRequest(kGroupFlag).has_value());
+
+    constexpr std::string_view kPendingFriendFlag    = "friend:u_friend_pending:100";
+    constexpr std::string_view kNonPendingFriendFlag = "friend:u_friend_done:101";
+    store.upsertFriendRequest(
+            CloverNT::Nt::FriendRequestInfo{
+                    .flag         = std::string{kPendingFriendFlag},
+                    .initiatorUid = "u_friend_pending",
+                    .initiatorUin = 0,
+                    .state        = 1,
+            },
+            true);
+    store.upsertFriendRequest(
+            CloverNT::Nt::FriendRequestInfo{
+                    .flag         = std::string{kNonPendingFriendFlag},
+                    .initiatorUid = "u_friend_done",
+                    .initiatorUin = 0,
+                    .state        = 2,
+            },
+            false);
+
+    CHECK(store.patchFriendRequestUin(kPendingFriendFlag, 234567));
+    CHECK(store.patchFriendRequestUin(kNonPendingFriendFlag, 345678));
+    CHECK(!store.patchFriendRequestUin(kPendingFriendFlag, 999999));
+
+    const auto pending = store.listPendingFriendRequests();
+    CHECK(pending.size() == 1u);
+    CHECK(pending[0].flag == kPendingFriendFlag);
+    CHECK(pending[0].initiatorUin == 234567);
+
+    const auto nonPending = store.getFriendRequest(kNonPendingFriendFlag);
+    CHECK(nonPending.has_value());
+    CHECK(nonPending->initiatorUin == 345678);
+
+    store.removeFriendRequest(kPendingFriendFlag);
+    CHECK(!store.patchFriendRequestUin(kPendingFriendFlag, 444444));
+    CHECK(!store.getFriendRequest(kPendingFriendFlag).has_value());
+
+    store.reset();
+}
+
 } // namespace
 
 int main() {
@@ -1621,6 +1697,7 @@ int main() {
         testVasProtocolCodecsAndHelpers();
         TestNtStoreSkeyAndCorrelator();
         TestNtStoreAndCorrelatorLeakRegressions();
+        testNtStoreRequestUinPatching();
         testRmFileBizTypesAndMultiForwardImageMsgInfo();
     });
 }
