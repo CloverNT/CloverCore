@@ -170,12 +170,11 @@ namespace {
             co_return Unexpected(uploaded.error());
         }
         if (uploaded->errCode != 0) {
-            co_return Unexpected(MakeError(ErrorCategory::General,
-                                           CommonErrorCode::OperationFailed,
-                                           std::format("RichMedia upload failed (code={}): {}",
-                                                       uploaded->errCode,
-                                                       uploaded->errMsg),
-                                           uploaded->errCode));
+            co_return Unexpected(
+                    MakeError(ErrorCategory::General,
+                              CommonErrorCode::OperationFailed,
+                              std::format("RichMedia upload failed (code={}): {}", uploaded->errCode, uploaded->errMsg),
+                              uploaded->errCode));
         }
         if (uploaded->fileId.empty() && uploaded->clientMsg.empty()) {
             co_return Unexpected(MakeError(ErrorCategory::General,
@@ -996,9 +995,8 @@ namespace {
             std::string previewText;
             for (const auto& seg: node.segments) {
                 if (const auto* img = seg.asIf<CloverNT::Nt::ImageSeg>()) {
-                    const auto& mediaSrc =
-                            !img->file.empty() ? img->file : (!img->path.empty() ? img->path : img->url);
-                    const bool hasServerMeta = !img->fileUuid.empty() || !img->md5.empty();
+                    const auto& mediaSrc = !img->file.empty() ? img->file : (!img->path.empty() ? img->path : img->url);
+                    const bool  hasServerMeta = !img->fileUuid.empty() || !img->md5.empty();
                     if (!mediaSrc.empty()) {
                         const auto bizType =
                                 static_cast<std::int32_t>(ResolveRmFileBizType(isGroup, RmFileMediaKind::Image));
@@ -1007,9 +1005,8 @@ namespace {
                             appendImageProtoElems(richText, peer, *img, &*upRes);
                         } else if (hasServerMeta) {
                             if (const auto log = LoggerRegistry::getInstance().getOrCreate("Protocol")) {
-                                log->warn(
-                                        "Multi-forward image upload failed; falling back to existing metadata: {}",
-                                        upRes.error().message);
+                                log->warn("Multi-forward image upload failed; falling back to existing metadata: {}",
+                                          upRes.error().message);
                             }
                             appendImageProtoElems(richText, peer, *img, nullptr);
                         } else {
@@ -1027,9 +1024,8 @@ namespace {
                     }
                     previewText += img->summary.empty() ? "[图片]" : img->summary;
                 } else if (const auto* vid = seg.asIf<CloverNT::Nt::VideoSeg>()) {
-                    const auto& mediaSrc =
-                            !vid->file.empty() ? vid->file : (!vid->path.empty() ? vid->path : vid->url);
-                    const bool hasServerMeta = !vid->fileUuid.empty() || !vid->md5.empty();
+                    const auto& mediaSrc = !vid->file.empty() ? vid->file : (!vid->path.empty() ? vid->path : vid->url);
+                    const bool  hasServerMeta = !vid->fileUuid.empty() || !vid->md5.empty();
                     if (!mediaSrc.empty()) {
                         const auto bizType =
                                 static_cast<std::int32_t>(ResolveRmFileBizType(isGroup, RmFileMediaKind::Video));
@@ -1038,9 +1034,8 @@ namespace {
                             appendVideoProtoElem(richText, peer, *vid, &*upRes);
                         } else if (hasServerMeta) {
                             if (const auto log = LoggerRegistry::getInstance().getOrCreate("Protocol")) {
-                                log->warn(
-                                        "Multi-forward video upload failed; falling back to existing metadata: {}",
-                                        upRes.error().message);
+                                log->warn("Multi-forward video upload failed; falling back to existing metadata: {}",
+                                          upRes.error().message);
                             }
                             appendVideoProtoElem(richText, peer, *vid, nullptr);
                         } else {
