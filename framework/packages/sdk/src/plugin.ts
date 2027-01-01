@@ -278,6 +278,7 @@ export function definePreloadPlugin(plugin: PreloadPluginDefinition): PreloadPlu
 export interface CloverRendererContext extends RendererCloverApi {
     readonly name: string;
     readonly logger: CloverLogger;
+    readonly native?: Readonly<Record<string, unknown>>;
 
     onUnload: (fn: () => unknown) => Cleanup;
 }

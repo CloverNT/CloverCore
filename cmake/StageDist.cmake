@@ -28,7 +28,12 @@ add_custom_command(TARGET CloverCore POST_BUILD
         COMMENT "Staging CloverCore distribution into ${CLOVERCORE_DIST}"
         VERBATIM)
 
-install(TARGETS CloverCore CloverCompileOptions
+set(_clover_install_targets CloverCore CloverCompileOptions)
+if (TARGET CloverRenderer)
+    list(APPEND _clover_install_targets CloverRenderer)
+endif ()
+
+install(TARGETS ${_clover_install_targets}
         EXPORT CloverCoreTargets
         RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
         LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"

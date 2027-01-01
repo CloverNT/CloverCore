@@ -44,15 +44,15 @@ public:
         std::vector<InspectSharedMemory> sharedMemories;
     };
 
-    BridgeRuntime();
-    ~BridgeRuntime() override;
+    CloverNT_API BridgeRuntime();
+    CloverNT_API ~BridgeRuntime() override;
     BridgeRuntime(const BridgeRuntime&)            = delete;
     BridgeRuntime& operator=(const BridgeRuntime&) = delete;
 
-    [[nodiscard]] auto onLoad() -> Expected<void> override;
-    [[nodiscard]] auto onUnload() -> Expected<void> override;
-    [[nodiscard]] auto onEnable() -> Expected<void> override;
-    [[nodiscard]] auto onDisable() -> Expected<void> override;
+    [[nodiscard]] CloverNT_API auto onLoad() -> Expected<void> override;
+    [[nodiscard]] CloverNT_API auto onUnload() -> Expected<void> override;
+    [[nodiscard]] CloverNT_API auto onEnable() -> Expected<void> override;
+    [[nodiscard]] CloverNT_API auto onDisable() -> Expected<void> override;
 
     void               setJsThreadDispatcher(JsThreadPoster poster, IsOnJsThreadFn isOnJsThread);
     void               clearJsThreadDispatcher() noexcept;
@@ -162,16 +162,18 @@ public:
 
     bool unsubscribeFromRenderer(Bridge::BridgeHandleId id) noexcept;
 
-    [[nodiscard]] auto startNativeIpcServer(std::string_view endpointOverride = {}) -> Expected<void>;
-    void               stopNativeIpcServer() noexcept;
-    [[nodiscard]] bool isNativeIpcServerRunning() const noexcept;
-    [[nodiscard]] auto nativeIpcEndpoint() const -> std::string;
+    [[nodiscard]] CloverNT_API auto startNativeIpcServer(std::string_view endpointOverride = {}) -> Expected<void>;
+    CloverNT_API void               stopNativeIpcServer() noexcept;
+    [[nodiscard]] CloverNT_API bool isNativeIpcServerRunning() const noexcept;
+    [[nodiscard]] CloverNT_API auto nativeIpcEndpoint() const -> std::string;
 
-    [[nodiscard]] auto openCrossProcessSharedMemory(std::string_view plugin,
-                                                    std::string_view name,
-                                                    std::size_t      byteLength,
-                                                    bool             create = true)
+    [[nodiscard]] CloverNT_API auto openCrossProcessSharedMemory(std::string_view plugin,
+                                                                 std::string_view name,
+                                                                 std::size_t      byteLength,
+                                                                 bool             create = true)
             -> Expected<std::shared_ptr<BridgeIpc::NativeSharedMemory>>;
+
+    CloverNT_API void broadcastRendererPluginSync(std::uint64_t generation) const;
 
     [[nodiscard]] auto inspect() const -> std::vector<InspectPluginNamespace>;
 

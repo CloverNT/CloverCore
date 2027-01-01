@@ -16,7 +16,7 @@
 
 namespace CloverNT::Core::Subsystems {
 
-class HookRuntime final : public ISubsystem {
+class CloverNT_API HookRuntime final : public ISubsystem {
 public:
     class RuntimeResource;
 

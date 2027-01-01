@@ -299,7 +299,7 @@ auto PluginRuntime::reloadPlugin(const std::string_view name) -> Expected<void> 
                         CommonErrorCode::InvalidState));
             }
         }
-        if (native && !native->hasUnloadHandler()) {
+        if (native && !native->isUnloadable()) {
             return Unexpected(
                     makePluginError(pluginName + " does not support hot reload because it defines no unload()",
                                     CommonErrorCode::Unsupported));
@@ -594,8 +594,7 @@ auto PluginRuntime::disablePlugin(const std::string_view name) -> Expected<void>
         }
     }
     if (const auto loadedPlugin = getPlugin(pluginName); loadedPlugin != nullptr) {
-        const auto native       = std::dynamic_pointer_cast<ApiPlugin::NativePlugin>(loadedPlugin);
-        const bool canHotUnload = native ? native->hasUnloadHandler() : loadedPlugin->isUnloadable();
+        const bool canHotUnload = loadedPlugin->isUnloadable();
         if (!canHotUnload) {
             LogInfo(pluginName + " disabled (.disabled created; takes effect on next launch)");
             return {};

@@ -1,19 +1,27 @@
+#include <CloverNT/API/HostEnv.hpp>
+#include <CloverNT/API/Plugin/PluginActivity.hpp>
 #include <CloverNT/API/Plugin/PluginManager.hpp>
 #include <CloverNT/Core/Plugin/PluginOwner.hpp>
 #include <CloverNT/Core/Subsystems/HookRuntime.hpp>
 #include <CloverNT/Core/Utils/System.hpp>
 #include <CloverNT/Runtime/Kernel.h>
 
+#include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <ranges>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
+#include <Mortis/Detail/HookBackend.hpp>
+#include <Mortis/Detail/ImportHookImpl.hpp>
 #include <Mortis/Process.hpp>
 
 namespace CloverNT::Core::Subsystems {
@@ -165,6 +173,157 @@ private:
 
 namespace {
 
+    using CloverHookInlineFn = CloverHook(CloverNT_KERNEL_CALL*)(CloverAddress, void*, std::int32_t, void**);
+    using CloverHookImportFn =
+            CloverHook(CloverNT_KERNEL_CALL*)(const char*, const char*, const char*, void*, std::int32_t, void**);
+    using CloverHookRemoveFn = CloverBool(CloverNT_KERNEL_CALL*)(CloverHook);
+
+    [[nodiscard]] auto ResolveLoaderInlineFn() noexcept -> CloverHookInlineFn {
+        return reinterpret_cast<CloverHookInlineFn>(Host::ResolveHostSymbol("CloverHookInline"));
+    }
+
+    [[nodiscard]] auto ResolveLoaderImportFn() noexcept -> CloverHookImportFn {
+        return reinterpret_cast<CloverHookImportFn>(Host::ResolveHostSymbol("CloverHookImport"));
+    }
+
+    [[nodiscard]] auto ResolveLoaderRemoveFn() noexcept -> CloverHookRemoveFn {
+        return reinterpret_cast<CloverHookRemoveFn>(Host::ResolveHostSymbol("CloverHookRemove"));
+    }
+
+    class MortisImportChainTable final {
+    public:
+        static auto instance() -> MortisImportChainTable& {
+            static MortisImportChainTable table;
+            return table;
+        }
+
+        [[nodiscard]] auto install(const std::string& moduleName,
+                                   const std::string& importModule,
+                                   const std::string& functionName,
+                                   void*              detour,
+                                   const int          priority,
+                                   void**             originalSlot) -> Expected<std::uint64_t> {
+            std::lock_guard lock(mMutex);
+            const auto      key   = Key{moduleName, importModule, functionName};
+            auto&           entry = mEntries[key];
+            const auto      seq   = ++mNextSeq;
+
+            if (entry.nodes.empty()) {
+                void* realOriginal = nullptr;
+                if (const auto res = Mortis::ImportHookImpl::PatchImportEntry(
+                            moduleName, importModule, functionName, detour, &realOriginal);
+                    !res) {
+                    mEntries.erase(key);
+                    return Unexpected(Memory::MakeMemoryError(ToErrorCode(res.code()), res.error()));
+                }
+                entry.realOriginal  = realOriginal;
+                entry.currentHeadFn = detour;
+                entry.nodes.push_back(Node{
+                        .seq          = seq,
+                        .priority     = priority,
+                        .detour       = detour,
+                        .originalSlot = originalSlot,
+                });
+                if (originalSlot != nullptr) {
+                    std::atomic_ref<void*>(*originalSlot).store(realOriginal, std::memory_order_release);
+                }
+                return seq;
+            }
+
+            entry.nodes.push_back(Node{
+                    .seq          = seq,
+                    .priority     = priority,
+                    .detour       = detour,
+                    .originalSlot = originalSlot,
+            });
+            sortAndRewire(entry);
+
+            if (entry.nodes.front().detour != entry.currentHeadFn) {
+                void* prev = nullptr;
+                if (const auto res = Mortis::ImportHookImpl::PatchImportEntry(
+                            moduleName, importModule, functionName, entry.nodes.front().detour, &prev);
+                    !res) {
+                    std::erase_if(entry.nodes, [seq](const Node& n) { return n.seq == seq; });
+                    sortAndRewire(entry);
+                    return Unexpected(Memory::MakeMemoryError(ToErrorCode(res.code()), res.error()));
+                }
+                entry.currentHeadFn = entry.nodes.front().detour;
+            }
+            return seq;
+        }
+
+        [[nodiscard]] auto remove(const std::string&  moduleName,
+                                  const std::string&  importModule,
+                                  const std::string&  functionName,
+                                  const std::uint64_t seq) -> Expected<void> {
+            std::lock_guard lock(mMutex);
+            const auto      key = Key{moduleName, importModule, functionName};
+            const auto      it  = mEntries.find(key);
+            if (it == mEntries.end()) {
+                return {};
+            }
+            auto& entry = it->second;
+            std::erase_if(entry.nodes, [seq](const Node& n) { return n.seq == seq; });
+
+            if (entry.nodes.empty()) {
+                const auto res = Mortis::ImportHookImpl::UnpatchImportEntry(
+                        moduleName, importModule, functionName, entry.realOriginal);
+                if (!res) {
+                    return Unexpected(Memory::MakeMemoryError(ToErrorCode(res.code()), res.error()));
+                }
+                mEntries.erase(it);
+                return {};
+            }
+
+            sortAndRewire(entry);
+            if (entry.nodes.front().detour != entry.currentHeadFn) {
+                void* prev = nullptr;
+                if (const auto res = Mortis::ImportHookImpl::PatchImportEntry(
+                            moduleName, importModule, functionName, entry.nodes.front().detour, &prev);
+                    !res) {
+                    return Unexpected(Memory::MakeMemoryError(ToErrorCode(res.code()), res.error()));
+                }
+                entry.currentHeadFn = entry.nodes.front().detour;
+            }
+            return {};
+        }
+
+    private:
+        using Key = std::tuple<std::string, std::string, std::string>;
+
+        struct Node {
+            std::uint64_t seq{};
+            int           priority{};
+            void*         detour{};
+            void**        originalSlot{};
+        };
+
+        struct ChainEntry {
+            void*             realOriginal{};
+            void*             currentHeadFn{};
+            std::vector<Node> nodes;
+        };
+
+        static void sortAndRewire(ChainEntry& entry) noexcept {
+            std::ranges::sort(entry.nodes, [](const Node& lhs, const Node& rhs) noexcept {
+                if (lhs.priority != rhs.priority) {
+                    return lhs.priority < rhs.priority;
+                }
+                return lhs.seq < rhs.seq;
+            });
+            for (std::size_t i = 0; i < entry.nodes.size(); ++i) {
+                void* const nextTarget = (i + 1 < entry.nodes.size()) ? entry.nodes[i + 1].detour : entry.realOriginal;
+                if (entry.nodes[i].originalSlot != nullptr) {
+                    std::atomic_ref(*entry.nodes[i].originalSlot).store(nextTarget, std::memory_order_release);
+                }
+            }
+        }
+
+        std::mutex                mMutex;
+        std::map<Key, ChainEntry> mEntries;
+        std::uint64_t             mNextSeq{0};
+    };
+
     class InlineHookResource final : public HookRuntime::RuntimeResource {
     public:
         InlineHookResource(std::string                                      owner,
@@ -175,27 +334,50 @@ namespace {
                            void**                                           originalSlot)
             : RuntimeResource(std::move(owner), std::move(payload)),
               mTarget(reinterpret_cast<void*>(target)),
+              mMortisTarget(reinterpret_cast<void*>(target)),
               mDetour(reinterpret_cast<void*>(detour)),
               mPriority(priority),
               mOriginalSlot(originalSlot) {}
 
     private:
         auto enableImpl() -> Expected<void> override {
-            const CloverHook handle =
-                    CloverHookInline(reinterpret_cast<CloverAddress>(mTarget), mDetour, mPriority, mOriginalSlot);
-            if (handle == 0) {
-                return Unexpected(
-                        Memory::MakeMemoryError(Memory::ErrorCode::HookInstallFailed, "Inline hook install failed"));
+            const auto loaderInline = ResolveLoaderInlineFn();
+            const auto loaderRemove = ResolveLoaderRemoveFn();
+            if (loaderInline != nullptr && loaderRemove != nullptr) {
+                const CloverHook handle =
+                        loaderInline(reinterpret_cast<CloverAddress>(mTarget), mDetour, mPriority, mOriginalSlot);
+                if (handle == 0) {
+                    return Unexpected(Memory::MakeMemoryError(Memory::ErrorCode::HookInstallFailed,
+                                                              "Inline hook install failed"));
+                }
+                mHandle      = handle;
+                mUsingMortis = false;
+                return {};
             }
-            mHandle = handle;
+
+            mMortisTarget = mTarget;
+            if (const auto res =
+                        Mortis::HookBackendImpl::Install(mMortisTarget, mDetour, mPriority, mOriginalSlot, nullptr, 0);
+                !res) {
+                return Unexpected(Memory::MakeMemoryError(ToErrorCode(res.code()), res.error()));
+            }
+            mUsingMortis = true;
             return {};
         }
 
         auto disableImpl() -> Expected<void> override {
+            if (mUsingMortis) {
+                if (const auto res = Mortis::HookBackendImpl::Remove(mMortisTarget, mDetour); !res) {
+                    return Unexpected(Memory::MakeMemoryError(ToErrorCode(res.code()), res.error()));
+                }
+                mUsingMortis = false;
+                return {};
+            }
             if (mHandle == 0) {
                 return {};
             }
-            if (CloverHookRemove(mHandle) == 0) {
+            const auto loaderRemove = ResolveLoaderRemoveFn();
+            if (loaderRemove == nullptr || loaderRemove(mHandle) == 0) {
                 return Unexpected(
                         Memory::MakeMemoryError(Memory::ErrorCode::HookRemoveFailed, "Inline hook remove failed"));
             }
@@ -204,10 +386,12 @@ namespace {
         }
 
         void*      mTarget{};
+        void*      mMortisTarget{};
         void*      mDetour{};
         int        mPriority{};
         void**     mOriginalSlot{};
         CloverHook mHandle{0};
+        bool       mUsingMortis{false};
     };
 
     class ImportHookResource final : public HookRuntime::RuntimeResource {
@@ -230,25 +414,50 @@ namespace {
 
     private:
         auto enableImpl() -> Expected<void> override {
-            const CloverHook handle = CloverHookImport(mModuleName.c_str(),
+            const auto loaderImport = ResolveLoaderImportFn();
+            const auto loaderRemove = ResolveLoaderRemoveFn();
+            if (loaderImport != nullptr && loaderRemove != nullptr) {
+                const CloverHook handle = loaderImport(mModuleName.c_str(),
                                                        mImportModule.c_str(),
                                                        mFunctionName.c_str(),
                                                        mDetour,
                                                        mPriority,
                                                        mOriginalSlot);
-            if (handle == 0) {
-                return Unexpected(
-                        Memory::MakeMemoryError(Memory::ErrorCode::HookInstallFailed, "Import hook install failed"));
+                if (handle == 0) {
+                    return Unexpected(Memory::MakeMemoryError(Memory::ErrorCode::HookInstallFailed,
+                                                              "Import hook install failed"));
+                }
+                mHandle      = handle;
+                mUsingMortis = false;
+                return {};
             }
-            mHandle = handle;
+
+            auto installed = MortisImportChainTable::instance().install(
+                    mModuleName, mImportModule, mFunctionName, mDetour, mPriority, mOriginalSlot);
+            if (!installed) {
+                return Unexpected(installed.error());
+            }
+            mMortisSeq   = *installed;
+            mUsingMortis = true;
             return {};
         }
 
         auto disableImpl() -> Expected<void> override {
+            if (mUsingMortis) {
+                auto removed = MortisImportChainTable::instance().remove(
+                        mModuleName, mImportModule, mFunctionName, mMortisSeq);
+                if (!removed) {
+                    return removed;
+                }
+                mMortisSeq   = 0;
+                mUsingMortis = false;
+                return {};
+            }
             if (mHandle == 0) {
                 return {};
             }
-            if (CloverHookRemove(mHandle) == 0) {
+            const auto loaderRemove = ResolveLoaderRemoveFn();
+            if (loaderRemove == nullptr || loaderRemove(mHandle) == 0) {
                 return Unexpected(
                         Memory::MakeMemoryError(Memory::ErrorCode::HookRemoveFailed, "Import hook remove failed"));
             }
@@ -256,13 +465,15 @@ namespace {
             return {};
         }
 
-        std::string mModuleName;
-        std::string mImportModule;
-        std::string mFunctionName;
-        void*       mDetour{};
-        int         mPriority{};
-        void**      mOriginalSlot{};
-        CloverHook  mHandle{0};
+        std::string   mModuleName;
+        std::string   mImportModule;
+        std::string   mFunctionName;
+        void*         mDetour{};
+        int           mPriority{};
+        void**        mOriginalSlot{};
+        CloverHook    mHandle{0};
+        std::uint64_t mMortisSeq{0};
+        bool          mUsingMortis{false};
     };
 
     class PatchResource final : public HookRuntime::RuntimeResource {
@@ -416,11 +627,13 @@ auto HookRuntime::resolveOwner(const std::weak_ptr<CloverNT::Plugin::Plugin>& ow
     if (!plugin) {
         plugin = CloverNT::Plugin::PluginManager::currentPlugin();
     }
-    if (!plugin) {
-        return Unexpected(
-                Memory::MakeMemoryError(Memory::ErrorCode::PluginUnavailable, "No current plugin is available"));
+    if (plugin) {
+        return Plugin::OwnerKeyOf(*plugin);
     }
-    return Core::Plugin::OwnerKeyOf(*plugin);
+    if (auto scoped = CloverNT::Plugin::ActiveScopedOwnerPluginName(); scoped && !scoped->empty()) {
+        return std::move(*scoped);
+    }
+    return Unexpected(Memory::MakeMemoryError(Memory::ErrorCode::PluginUnavailable, "No current plugin is available"));
 }
 
 auto HookRuntime::addResource(std::unique_ptr<RuntimeResource> resource) -> Expected<Memory::ResourceId> {

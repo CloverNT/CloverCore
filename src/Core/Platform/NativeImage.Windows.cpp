@@ -24,6 +24,8 @@
 #include <vector>
 
 #include <Windows.h>
+#include <aclapi.h>
+#include <sddl.h>
 
 namespace CloverNT::Core::Platform {
 namespace {
@@ -77,6 +79,80 @@ namespace {
             return ImageError("cannot locate the temp directory: " + failure.message());
         }
         return root;
+    }
+
+    [[nodiscard]] auto RendererImageRoot() -> Expected<std::filesystem::path> {
+        static std::once_flag        once;
+        static std::filesystem::path root;
+        static std::error_code       failure;
+        std::call_once(once, [] {
+            const auto temp = std::filesystem::temp_directory_path(failure);
+            if (failure) {
+                return;
+            }
+            const auto      base = temp / "CloverNT" / "renderer-images";
+            std::error_code ec;
+            for (std::filesystem::directory_iterator it(base, ec), end; !ec && it != end; it.increment(ec)) {
+                if (!OwnedByRunningProcess(it->path())) {
+                    std::error_code removeEc;
+                    std::filesystem::remove_all(it->path(), removeEc);
+                }
+            }
+            root = base / std::to_string(GetCurrentProcessId());
+        });
+        if (failure) {
+            return ImageError("cannot locate the temp directory: " + failure.message());
+        }
+        return root;
+    }
+
+    [[nodiscard]] auto CurrentUserSidString() -> std::wstring {
+        HANDLE tok = nullptr;
+        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) {
+            return {};
+        }
+        DWORD needed = 0;
+        GetTokenInformation(tok, TokenUser, nullptr, 0, &needed);
+        std::wstring out;
+        if (needed > 0) {
+            std::vector<std::uint8_t> buf(needed);
+            if (GetTokenInformation(tok, TokenUser, buf.data(), needed, &needed)) {
+                const auto* tu     = reinterpret_cast<const TOKEN_USER*>(buf.data());
+                LPWSTR      sidStr = nullptr;
+                if (tu != nullptr && tu->User.Sid != nullptr && ConvertSidToStringSidW(tu->User.Sid, &sidStr)) {
+                    out = sidStr;
+                    LocalFree(sidStr);
+                }
+            }
+        }
+        CloseHandle(tok);
+        return out;
+    }
+
+    void ApplySandboxReadExecAcl(std::filesystem::path const& targetPath) noexcept {
+        try {
+            const std::wstring userSid = CurrentUserSidString();
+            std::wstring       sddl    = L"D:";
+            if (!userSid.empty()) {
+                sddl += L"(A;OICI;GA;;;" + userSid + L")";
+            }
+            sddl += L"(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)(A;OICI;GRGX;;;RC)(A;OICI;GRGX;;;AC)(A;OICI;GRGX;;;S-1-15-2-1)"
+                    L"(A;OICI;GRGX;;;AU)";
+
+            PSECURITY_DESCRIPTOR sd = nullptr;
+            if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &sd, nullptr)) {
+                return;
+            }
+            BOOL daclPresent   = FALSE;
+            BOOL daclDefaulted = FALSE;
+            PACL dacl          = nullptr;
+            if (GetSecurityDescriptorDacl(sd, &daclPresent, &dacl, &daclDefaulted) && daclPresent && dacl != nullptr) {
+                std::wstring widePath = targetPath.wstring();
+                (void) SetNamedSecurityInfoW(
+                        widePath.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, dacl, nullptr);
+            }
+            LocalFree(sd);
+        } catch (...) {}
     }
 
     [[nodiscard]] auto ReadImage(std::filesystem::path const& path) -> Expected<std::vector<char>> {
@@ -253,6 +329,66 @@ void DiscardNativeImage(std::filesystem::path const& imageDirectory) noexcept {
             return;
         }
         std::error_code ec;
+        std::filesystem::remove(imageDirectory.parent_path(), ec);
+    } catch (...) {}
+}
+
+auto StageRendererNativeImage(const std::string_view       pluginName,
+                              std::filesystem::path const& rendererEntryPath,
+                              std::filesystem::path const& pluginDirectory) -> Expected<StagedRendererImage> {
+    auto root = RendererImageRoot();
+    if (!root) {
+        return Unexpected(root.error());
+    }
+    static std::atomic<std::uint64_t> sequence{0};
+    const auto                        safeName  = Utils::SanitizePathComponent(pluginName, "renderer");
+    auto                              directory = *root / (safeName + "-" + std::to_string(++sequence));
+
+    std::error_code ec;
+    std::filesystem::create_directories(directory, ec);
+    if (ec) {
+        return ImageError("cannot create " + directory.string() + ": " + ec.message());
+    }
+
+    const auto fail = [&](const Error& error) -> std::unexpected<Error> {
+        DiscardRendererNativeImage(directory);
+        return Unexpected(error);
+    };
+
+    auto bytes = ReadImage(rendererEntryPath);
+    if (!bytes) {
+        return fail(bytes.error());
+    }
+    const auto stagedEntry = directory / rendererEntryPath.filename();
+    if (auto written = WriteImage(stagedEntry, *bytes); !written) {
+        return fail(written.error());
+    }
+    if (auto staged = StageSiblingImports(
+                ImportedModules(*bytes), rendererEntryPath.parent_path(), pluginDirectory, directory);
+        !staged) {
+        return fail(staged.error());
+    }
+
+    ApplySandboxReadExecAcl(root->parent_path());
+    ApplySandboxReadExecAcl(*root);
+    ApplySandboxReadExecAcl(directory);
+    for (std::filesystem::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec)) {
+        ApplySandboxReadExecAcl(it->path());
+    }
+
+    return StagedRendererImage{
+            .entryPath      = stagedEntry,
+            .imageDirectory = std::move(directory),
+    };
+}
+
+void DiscardRendererNativeImage(std::filesystem::path const& imageDirectory) noexcept {
+    if (imageDirectory.empty()) {
+        return;
+    }
+    try {
+        std::error_code ec;
+        std::filesystem::remove_all(imageDirectory, ec);
         std::filesystem::remove(imageDirectory.parent_path(), ec);
     } catch (...) {}
 }

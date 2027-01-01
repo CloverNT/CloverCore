@@ -2,6 +2,7 @@
 
 #include <CloverNT/API/Bridge.hpp>
 #include <CloverNT/API/Expected.hpp>
+#include <CloverNT/API/Logger.hpp>
 #include <CloverNT/API/Reflect/BridgeValue.hpp>
 
 #include <atomic>
@@ -20,7 +21,7 @@ class BridgeRuntime;
 
 namespace CloverNT::Core::BridgeIpc {
 
-class NativeSharedMemory final {
+class CloverNT_API NativeSharedMemory final {
 public:
     NativeSharedMemory() = default;
     ~NativeSharedMemory() noexcept;
@@ -66,17 +67,20 @@ private:
 #endif
 };
 
-[[nodiscard]] auto EncodeBridgeValue(const Reflect::BridgeValue& value) -> Expected<std::vector<std::uint8_t>>;
-[[nodiscard]] auto DecodeBridgeValue(std::span<const std::uint8_t> bytes) -> Expected<Reflect::BridgeValue>;
+[[nodiscard]] CloverNT_API auto EncodeBridgeValue(const Reflect::BridgeValue& value)
+        -> Expected<std::vector<std::uint8_t>>;
+[[nodiscard]] CloverNT_API auto DecodeBridgeValue(std::span<const std::uint8_t> bytes)
+        -> Expected<Reflect::BridgeValue>;
 
-[[nodiscard]] auto DefaultEndpointForPid(std::uint32_t mainPid) -> std::string;
-[[nodiscard]] auto CurrentProcessId() noexcept -> std::uint32_t;
-[[nodiscard]] auto ParentProcessId() noexcept -> std::uint32_t;
+[[nodiscard]] CloverNT_API auto DefaultEndpointForPid(std::uint32_t mainPid) -> std::string;
+[[nodiscard]] CloverNT_API auto CurrentProcessId() noexcept -> std::uint32_t;
+[[nodiscard]] CloverNT_API auto ParentProcessId() noexcept -> std::uint32_t;
+[[nodiscard]] CloverNT_API auto AncestorProcessIds(std::size_t maxDepth = 4) -> std::vector<std::uint32_t>;
 
 struct NativeBridgeStats {
     bool          connected{false};
     std::uint32_t mainPid{0};
-    std::uint32_t protocolVersion{1};
+    std::uint32_t protocolVersion{2};
     std::uint64_t callsCompleted{0};
     std::uint64_t wireCallsCompleted{0};
     std::uint64_t bytesSent{0};
@@ -86,7 +90,7 @@ struct NativeBridgeStats {
     std::string   endpoint;
 };
 
-class NativeBridgeServer final {
+class CloverNT_API NativeBridgeServer final {
 public:
     explicit NativeBridgeServer(Subsystems::BridgeRuntime* runtime);
     ~NativeBridgeServer() noexcept;
@@ -105,17 +109,20 @@ public:
             -> Expected<std::shared_ptr<NativeSharedMemory>>;
 
     void clearPluginSharedMemory(std::string_view ownerKey) const;
+    void broadcastRendererPluginSync(std::uint64_t generation) const;
 
 private:
     struct Impl;
     std::unique_ptr<Impl> mImpl;
 };
 
-class NativeBridgeClient final {
+class CloverNT_API NativeBridgeClient final {
 public:
-    using WireCallback        = std::function<void(Expected<std::vector<std::uint8_t>>)>;
-    using ValueCallback       = std::function<void(Expected<Reflect::BridgeValue>)>;
-    using StreamBatchCallback = std::function<void(std::vector<Reflect::BridgeValue>)>;
+    using WireCallback               = std::function<void(Expected<std::vector<std::uint8_t>>)>;
+    using ValueCallback              = std::function<void(Expected<Reflect::BridgeValue>)>;
+    using StreamBatchCallback        = std::function<void(std::vector<Reflect::BridgeValue>)>;
+    using RendererPluginSyncCallback = std::function<void(std::uint64_t)>;
+    using ConnectionStateCallback    = std::function<void(bool)>;
 
     NativeBridgeClient();
     ~NativeBridgeClient() noexcept;
@@ -128,7 +135,11 @@ public:
     void disconnect() noexcept;
 
     [[nodiscard]] bool isConnected() const noexcept;
+    [[nodiscard]] auto mainPid() const noexcept -> std::uint32_t;
     [[nodiscard]] auto stats() const -> NativeBridgeStats;
+
+    void setRendererPluginSyncCallback(RendererPluginSyncCallback callback);
+    void setConnectionStateCallback(ConnectionStateCallback callback);
 
     [[nodiscard]] auto ping() const -> Expected<std::uint32_t>;
 
@@ -149,6 +160,21 @@ public:
                         std::string_view                      name,
                         std::span<const Reflect::BridgeValue> args,
                         ValueCallback                         onComplete) const;
+
+    [[nodiscard]] auto getValueSync(std::string_view callerOwnerKey,
+                                    std::string_view targetPlugin,
+                                    std::string_view name) const -> Expected<Reflect::BridgeValue>;
+
+    void getValueAsync(std::string_view callerOwnerKey,
+                       std::string_view targetPlugin,
+                       std::string_view name,
+                       ValueCallback    onComplete) const;
+
+    [[nodiscard]] auto hasValueSync(std::string_view callerOwnerKey,
+                                    std::string_view targetPlugin,
+                                    std::string_view name) const -> Expected<bool>;
+
+    [[nodiscard]] bool sendLog(LogLevel level, std::string_view title, std::string_view text) const;
 
     [[nodiscard]] auto subscribeStream(std::string_view    targetPlugin,
                                        std::string_view    name,

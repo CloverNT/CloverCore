@@ -15,6 +15,17 @@ export type ManifestModuleFormat = "esm" | "cjs";
 /** Default persistent storage backend for `PluginStorage` (defaults to `"sqlite"`). */
 export type ManifestStorageBackend = "sqlite" | "json";
 
+/** Advisory load-order hint relative to other plugins (`"normal"` by default). */
+export type ManifestRendererLoadStage = "early" | "ready";
+
+/** Configuration for a native plugin's `rendererEntry` library. */
+export interface ManifestRendererOptions {
+    /** When to load the renderer library: `"early"` (before page scripts) or `"ready"` (first main-world context, default). */
+    loadStage?: ManifestRendererLoadStage;
+    /** Whether to automatically run `CloverNT::Shim::BindModule` before invoking the entrypoint (default `true`). */
+    bindShim?: boolean;
+}
+
 /**
  * Advisory load-order hint relative to other plugins (`"normal"` by default).
  *
@@ -68,15 +79,18 @@ export interface RawManifest extends BaseManifest {
     main: string;
 }
 
-export interface NativeManifest extends BaseManifest {
+/** A native plugin must declare at least one of `entry` (main process) or `rendererEntry` (renderer process). */
+export type NativeEntryPoints =
+    | { entry: string; rendererEntry?: string }
+    | { entry?: string; rendererEntry: string };
+
+export type NativeManifest = BaseManifest & NativeEntryPoints & {
     type: "native";
-    /** Relative path to an existing regular file inside the plugin directory. */
-    entry: string;
+    rendererOptions?: ManifestRendererOptions;
     format?: never;
     preloadEntry?: never;
-    rendererEntry?: never;
     plugins?: never;
-}
+};
 
 /**
  * A JS plugin must declare **at least one** of `entry`, `preloadEntry` and
@@ -111,6 +125,7 @@ export interface SubPluginManifest {
     entry?: string;
     preloadEntry?: string;
     rendererEntry?: string;
+    rendererOptions?: ManifestRendererOptions;
     format?: ManifestModuleFormat;
     platform?: ManifestPlatform;
     environments?: ManifestEnvironments;

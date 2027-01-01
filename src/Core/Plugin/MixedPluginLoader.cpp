@@ -318,6 +318,13 @@ auto PluginRuntime::teardownMixedPlugin(std::shared_ptr<ApiPlugin::MixedPlugin> 
                                errors.empty() ? ApiPlugin::PluginState::Unloaded : ApiPlugin::PluginState::Failed);
         syncRendererNativeLibsLocked();
     }
+    for (auto const& unit: subPlugins) {
+        if (const auto nativeUnit = std::dynamic_pointer_cast<ApiPlugin::NativePlugin>(unit)) {
+            auto& rendererImgDir = PluginAccess::rendererImageDirectory(*nativeUnit);
+            Platform::DiscardRendererNativeImage(rendererImgDir);
+            rendererImgDir.clear();
+        }
+    }
     notifyPluginUnloaded(name);
 
     if (!errors.empty()) {
@@ -348,10 +355,12 @@ auto PluginRuntime::loadMixedPlugin(const ApiPlugin::Manifest&   manifest,
 
     for (auto const& spec: activeSpecs) {
         if (spec.type == "native") {
-            if (auto validEntry = ValidateNativeEntry(spec.entry, directory); !validEntry) {
-                return Unexpected(
-                        makePluginError(std::format("{} unit '{}': {}", name, spec.id, validEntry.error().message),
-                                        CommonErrorCode::NotFound));
+            if (!spec.entry.empty()) {
+                if (auto validEntry = ValidateNativeEntry(spec.entry, directory); !validEntry) {
+                    return Unexpected(
+                            makePluginError(std::format("{} unit '{}': {}", name, spec.id, validEntry.error().message),
+                                            CommonErrorCode::NotFound));
+                }
             }
             if (!Host::IsHeadless() && spec.rendererEntry) {
                 if (auto validRenderer = ValidateNativeEntry(*spec.rendererEntry, directory); !validRenderer) {
@@ -360,6 +369,11 @@ auto PluginRuntime::loadMixedPlugin(const ApiPlugin::Manifest&   manifest,
                                     "{} unit '{}': invalid rendererEntry path: {}", name, spec.id, *spec.rendererEntry),
                             CommonErrorCode::NotFound));
                 }
+            }
+            if (spec.entry.empty() && (Host::IsHeadless() || !spec.rendererEntry)) {
+                return Unexpected(
+                        makePluginError(std::format("{} unit '{}': native unit has no loadable entry", name, spec.id),
+                                        CommonErrorCode::Unsupported));
             }
         } else if (spec.type == "js") {
             if (!Platform::NodeEnvironment::isRunnable() || !mJs->isReady()) {
@@ -438,7 +452,7 @@ auto PluginRuntime::loadMixedPlugin(const ApiPlugin::Manifest&   manifest,
                                 CommonErrorCode::CallbackFailed);
             }
             PluginAccess::setState(*loaded.value(), ApiPlugin::PluginState::Loaded);
-            unloadable = unloadable && loaded.value()->hasUnloadHandler();
+            unloadable = unloadable && loaded.value()->isUnloadable();
             PluginAccess::subPlugins(*mixed).push_back(loaded.value());
         } else if (spec.type == "js") {
             auto jsUnit = preparedJsById.at(spec.id);
@@ -521,10 +535,12 @@ auto PluginRuntime::reloadMixedPlugin(std::shared_ptr<ApiPlugin::MixedPlugin> co
     }
     for (auto const& spec: activeSpecs) {
         if (spec.type == "native") {
-            if (auto validEntry = ValidateNativeEntry(spec.entry, directory); !validEntry) {
-                return Unexpected(
-                        makePluginError(std::format("{} unit '{}': {}", name, spec.id, validEntry.error().message),
-                                        CommonErrorCode::NotFound));
+            if (!spec.entry.empty()) {
+                if (auto validEntry = ValidateNativeEntry(spec.entry, directory); !validEntry) {
+                    return Unexpected(
+                            makePluginError(std::format("{} unit '{}': {}", name, spec.id, validEntry.error().message),
+                                            CommonErrorCode::NotFound));
+                }
             }
             if (!Host::IsHeadless() && spec.rendererEntry) {
                 if (auto validRenderer = ValidateNativeEntry(*spec.rendererEntry, directory); !validRenderer) {
@@ -533,6 +549,11 @@ auto PluginRuntime::reloadMixedPlugin(std::shared_ptr<ApiPlugin::MixedPlugin> co
                                     "{} unit '{}': invalid rendererEntry path: {}", name, spec.id, *spec.rendererEntry),
                             CommonErrorCode::NotFound));
                 }
+            }
+            if (spec.entry.empty() && (Host::IsHeadless() || !spec.rendererEntry)) {
+                return Unexpected(
+                        makePluginError(std::format("{} unit '{}': native unit has no loadable entry", name, spec.id),
+                                        CommonErrorCode::Unsupported));
             }
         } else if (spec.type == "js") {
             if (!Platform::NodeEnvironment::isRunnable() || !mJs->isReady()) {

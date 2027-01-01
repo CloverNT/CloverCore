@@ -144,9 +144,8 @@ auto PluginManagerApi::scan() const -> std::vector<PluginScanDto> {
             const auto bare =
                     colon == std::string::npos ? std::string_view{name} : std::string_view{name}.substr(colon + 1);
             if (const auto plugin = Plugin::PluginManager::getPlugin(bare)) {
-                const auto native = std::dynamic_pointer_cast<Plugin::NativePlugin>(plugin);
-                dto.unloadable    = native ? native->hasUnloadHandler() : plugin->isUnloadable();
-                dto.builtin       = plugin->isBuiltin();
+                dto.unloadable = plugin->isUnloadable();
+                dto.builtin    = plugin->isBuiltin();
             }
         }
         out.push_back(std::move(dto));

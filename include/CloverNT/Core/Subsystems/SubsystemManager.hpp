@@ -46,7 +46,7 @@ private:
     std::shared_ptr<T> mPtr;
 };
 
-class SubsystemManager {
+class CloverNT_API SubsystemManager {
 public:
     SubsystemManager();
     ~SubsystemManager();
@@ -194,7 +194,7 @@ public:
     [[nodiscard]] auto subsystemInfo(std::string_view name) const -> std::optional<SubsystemStatus>;
 
 private:
-    struct SubsystemEntry final {
+    struct CloverNT_API SubsystemEntry final {
         SubsystemFactory             factory;
         std::string                  subsystemName;
         std::string                  subsystemDescription;

@@ -990,10 +990,83 @@ void TestNativeBridgeIpcFastPath() {
 
     const auto st = client.stats();
     CHECK(st.connected);
+    CHECK(st.protocolVersion == 2u);
     CHECK(st.callsCompleted >= 1);
     CHECK(st.wireCallsCompleted >= 201);
     CHECK(st.streamBatchesReceived >= 1);
     CHECK(st.shmSegmentsMapped >= 1);
+
+    // Protocol v2: GetValue / HasValue respecting visibility
+    CHECK(Bridge::Bridge::expose(
+                  "publicVal", std::string{"hello_v2"}, Bridge::ExposeOptions{.visibility = Bridge::Visibility::Public})
+                  .has_value());
+    CHECK(Bridge::Bridge::expose(
+                  "privateVal", std::int64_t{99}, Bridge::ExposeOptions{.visibility = Bridge::Visibility::Private})
+                  .has_value());
+
+    const auto hasPub = client.hasValueSync("OtherPlugin", "NativeFastPlugin", "publicVal");
+    CHECK(hasPub.has_value() && *hasPub);
+    const auto gotPub = client.getValueSync("OtherPlugin", "NativeFastPlugin", "publicVal");
+    CHECK(gotPub.has_value() && std::get<std::string>(gotPub->data) == "hello_v2");
+
+    const auto hasPrivOther = client.hasValueSync("OtherPlugin", "NativeFastPlugin", "privateVal");
+    CHECK(hasPrivOther.has_value() && !*hasPrivOther);
+    const auto gotPrivOther = client.getValueSync("OtherPlugin", "NativeFastPlugin", "privateVal");
+    CHECK(!gotPrivOther.has_value());
+
+    const auto gotPrivSelf = client.getValueSync("NativeFastPlugin#renderer", "NativeFastPlugin", "privateVal");
+    CHECK(gotPrivSelf.has_value() && std::get<std::int64_t>(gotPrivSelf->data) == 99);
+
+    {
+        struct CaptureConsumer final : LogConsumer {
+            std::mutex              mtx;
+            std::condition_variable cv;
+            bool                    got{false};
+            std::string             title;
+            std::string             text;
+            LogLevel                level{LogLevel::Debug};
+
+            void consume(LogMessage const& msg, std::string_view, std::string_view) override {
+                if (msg.title == "RendererIpcTestTitle") {
+                    std::lock_guard lock(mtx);
+                    got   = true;
+                    title = msg.title;
+                    text  = msg.text;
+                    level = msg.level;
+                    cv.notify_all();
+                }
+            }
+        };
+        auto consumer   = std::make_shared<CaptureConsumer>();
+        auto consumerId = LoggerRegistry::getInstance().addGlobalConsumer(consumer);
+        CHECK(consumerId.has_value());
+
+        CHECK(client.sendLog(LogLevel::Warning, "RendererIpcTestTitle", "ipc log payload ok"));
+        {
+            std::unique_lock lock(consumer->mtx);
+            CHECK(consumer->cv.wait_for(lock, std::chrono::seconds(2), [&] { return consumer->got; }));
+        }
+        CHECK(consumer->level == LogLevel::Warning);
+        CHECK(consumer->text == "ipc log payload ok");
+        CHECK(LoggerRegistry::getInstance().removeGlobalConsumer(*consumerId).has_value());
+    }
+
+    {
+        std::mutex              syncMtx;
+        std::condition_variable syncCv;
+        std::uint64_t           receivedGen{0};
+        client.setRendererPluginSyncCallback([&](const std::uint64_t gen) {
+            std::lock_guard lock(syncMtx);
+            receivedGen = gen;
+            syncCv.notify_all();
+        });
+        bridgeRt->broadcastRendererPluginSync(777u);
+        {
+            std::unique_lock lock(syncMtx);
+            CHECK(syncCv.wait_for(lock, std::chrono::seconds(2), [&] { return receivedGen == 777u; }));
+        }
+        client.setRendererPluginSyncCallback({});
+    }
 
     client.disconnect();
     bridgeRt->stopNativeIpcServer();
@@ -1004,29 +1077,100 @@ void TestRendererNativeLibsSharedManifest() {
     using namespace CloverNT::Core::Renderer;
     const auto selfPid = Core::BridgeIpc::CurrentProcessId();
 
-    const std::vector initial{
-            std::filesystem::path("C:/Plugins/Alpha/AlphaRenderer.dll"),
-            std::filesystem::path("C:/Plugins/Beta/BetaRenderer.dll"),
-            std::filesystem::path("C:/Plugins/Alpha/AlphaRenderer.dll"), // duplicate should be deduped
+    const auto ancestors = Core::BridgeIpc::AncestorProcessIds(4);
+    CHECK(!ancestors.empty());
+    CHECK(ancestors.front() == Core::BridgeIpc::ParentProcessId());
+
+    RendererNativeManifest initial{};
+    initial.host = RendererHostSnapshot{
+            .mainPid    = selfPid,
+            .mode       = "desktop",
+            .platform   = "windows",
+            .arch       = "x64",
+            .qqVersion  = "9.9.18",
+            .coreDir    = "C:/CloverCore",
+            .pluginsDir = "C:/Plugins",
+            .configDir  = "C:/Config",
+            .dataDir    = "C:/Data",
+            .logsDir    = "C:/Logs",
     };
-    PublishRendererNativeLibs(initial);
-
-    const auto read1 = ReadRendererNativeLibs(selfPid);
-    CHECK(read1.size() == 2);
-    CHECK(read1[0] == initial[0]);
-    CHECK(read1[1] == initial[1]);
-
-    const std::vector updated{
-            std::filesystem::path("C:/Plugins/Gamma/GammaRenderer.dll"),
+    initial.plugins = {
+            RendererPluginRecord{
+                    .name       = "Alpha",
+                    .ownerKey   = "Alpha",
+                    .version    = "1.2.3",
+                    .entryPath  = "C:/Plugins/Alpha/AlphaRenderer.dll",
+                    .stagedPath = "C:/Temp/AlphaRenderer.dll",
+                    .pluginDir  = "C:/Plugins/Alpha",
+                    .loadStage  = RendererLoadStage::Early,
+                    .flags      = kRendererPluginFlagBindShim,
+                    .generation = 1u,
+            },
+            RendererPluginRecord{
+                    .name       = "Beta",
+                    .ownerKey   = "Beta#ui",
+                    .version    = "2.0.0",
+                    .entryPath  = "C:/Plugins/Beta/BetaRenderer.dll",
+                    .stagedPath = "C:/Temp/BetaRenderer.dll",
+                    .pluginDir  = "C:/Plugins/Beta",
+                    .loadStage  = RendererLoadStage::Ready,
+                    .flags      = 0u,
+                    .generation = 2u,
+            },
+            RendererPluginRecord{
+                    .name       = "Alpha",
+                    .ownerKey   = "Alpha", // duplicate ownerKey should be deduped
+                    .version    = "1.2.3",
+                    .entryPath  = "C:/Plugins/Alpha/AlphaRenderer.dll",
+                    .stagedPath = "C:/Temp/AlphaRenderer.dll",
+                    .pluginDir  = "C:/Plugins/Alpha",
+                    .loadStage  = RendererLoadStage::Early,
+                    .flags      = kRendererPluginFlagBindShim,
+                    .generation = 1u,
+            },
     };
-    PublishRendererNativeLibs(updated);
-    const auto read2 = ReadRendererNativeLibs(selfPid);
-    CHECK(read2.size() == 1);
-    CHECK(read2[0] == updated[0]);
+    const auto gen1 = PublishRendererNativeManifest(initial);
+    CHECK(gen1 >= 1u);
 
-    ClearRendererNativeLibs();
-    const auto read3 = ReadRendererNativeLibs(selfPid);
-    CHECK(read3.empty());
+    const auto read1 = ReadRendererNativeManifest(selfPid);
+    CHECK(read1.has_value());
+    CHECK(read1->generation == gen1);
+    CHECK(read1->host.mainPid == selfPid);
+    CHECK(read1->host.qqVersion == "9.9.18");
+    CHECK(read1->plugins.size() == 2);
+    CHECK(read1->plugins[0].name == "Alpha");
+    CHECK(read1->plugins[0].loadStage == RendererLoadStage::Early);
+    CHECK(read1->plugins[0].stagedPath == std::filesystem::path("C:/Temp/AlphaRenderer.dll"));
+    CHECK(read1->plugins[1].ownerKey == "Beta#ui");
+    CHECK(read1->plugins[1].loadStage == RendererLoadStage::Ready);
+    CHECK(read1->plugins[1].flags == 0u);
+
+    RendererNativeManifest updated = initial;
+    updated.plugins                = {
+            RendererPluginRecord{
+                    .name       = "Gamma",
+                    .ownerKey   = "Gamma",
+                    .version    = "0.1.0",
+                    .entryPath  = "C:/Plugins/Gamma/GammaRenderer.dll",
+                    .stagedPath = "C:/Plugins/Gamma/GammaRenderer.dll",
+                    .pluginDir  = "C:/Plugins/Gamma",
+                    .loadStage  = RendererLoadStage::Ready,
+                    .flags      = kRendererPluginFlagBindShim,
+                    .generation = 3u,
+            },
+    };
+    const auto gen2 = PublishRendererNativeManifest(updated);
+    CHECK(gen2 > gen1);
+    const auto read2 = ReadRendererNativeManifest(selfPid);
+    CHECK(read2.has_value());
+    CHECK(read2->generation == gen2);
+    CHECK(read2->plugins.size() == 1);
+    CHECK(read2->plugins[0].name == "Gamma");
+    CHECK(read2->plugins[0].generation == 3u);
+
+    ClearRendererNativeManifest();
+    const auto read3 = ReadRendererNativeManifest(selfPid);
+    CHECK(!read3.has_value() || read3->plugins.empty());
 }
 
 } // namespace

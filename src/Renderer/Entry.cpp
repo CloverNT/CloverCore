@@ -1,13 +1,6 @@
 #include <CloverNT/API/LibraryEntrypoint.hpp>
-#include <CloverNT/API/Plugin/PluginManager.hpp>
 #include <CloverNT/Core/Renderer/RendererAgent.hpp>
 #include <CloverNT/Core/Utils/System.hpp>
-
-namespace CloverNT::Plugin {
-auto PluginManager::currentPlugin() -> std::shared_ptr<Plugin> {
-    return nullptr;
-}
-} // namespace CloverNT::Plugin
 
 namespace CloverNT::Core::Renderer {
 

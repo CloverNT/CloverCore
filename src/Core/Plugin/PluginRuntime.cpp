@@ -1,5 +1,8 @@
+#include <CloverNT/API/Utils/String.hpp>
+#include <CloverNT/Core/Bridge/NativeBridgeIpc.hpp>
 #include <CloverNT/Core/Plugin/PluginRuntimeInternal.hpp>
 #include <CloverNT/Core/Renderer/RendererNativeLibs.hpp>
+#include <CloverNT/Core/Subsystems/BridgeRuntime.hpp>
 
 namespace CloverNT::Core::Plugin {
 
@@ -22,8 +25,39 @@ void PluginRuntime::syncRendererNativeLibsLocked() const {
         return;
     }
 
-    std::vector<std::filesystem::path> libs;
-    auto                               appendValidated = [&](std::string const& rel, std::filesystem::path const& dir) {
+    const auto                       envInfo = Host::GetEnvironment(::CloverNT::Utils::PathToUtf8(mCoreDirectory));
+    Renderer::RendererNativeManifest manifest{};
+    manifest.host = Renderer::RendererHostSnapshot{
+            .mainPid    = BridgeIpc::CurrentProcessId(),
+            .mode       = envInfo.mode,
+            .platform   = envInfo.platform,
+            .arch       = envInfo.arch,
+            .qqVersion  = envInfo.qqVersion,
+            .buildId    = envInfo.buildId,
+            .appId      = envInfo.appId,
+            .qua        = envInfo.qua,
+            .coreDir    = envInfo.coreDir,
+            .pluginsDir = envInfo.pluginsDir,
+            .configDir  = envInfo.configDir,
+            .dataDir    = envInfo.dataDir,
+            .logsDir    = envInfo.logsDir,
+            .appDir     = envInfo.appDir,
+    };
+
+    auto optionsToStage = [](const std::optional<ApiPlugin::RendererOptions>& opts) noexcept {
+        return (opts && opts->loadStage == "early") ? Renderer::RendererLoadStage::Early
+                                                    : Renderer::RendererLoadStage::Ready;
+    };
+    auto optionsToFlags = [](const std::optional<ApiPlugin::RendererOptions>& opts) noexcept -> std::uint32_t {
+        return (!opts || opts->bindShim) ? Renderer::kRendererPluginFlagBindShim : 0u;
+    };
+
+    auto appendFromManifest = [&](const std::string&                               name,
+                                  const std::string&                               ownerKey,
+                                  const std::optional<ApiPlugin::Version>&         version,
+                                  const std::string&                               rel,
+                                  const std::filesystem::path&                     dir,
+                                  const std::optional<ApiPlugin::RendererOptions>& opts) {
         std::error_code ec;
         const auto      absDir = std::filesystem::absolute(dir, ec).lexically_normal();
         if (ec) {
@@ -31,8 +65,38 @@ void PluginRuntime::syncRendererNativeLibsLocked() const {
         }
         if (auto validated = ValidateNativeEntry(rel, absDir); validated) {
             auto canonical = std::filesystem::weakly_canonical(*validated, ec);
-            libs.push_back(!ec && !canonical.empty() ? std::move(canonical) : std::move(*validated));
+            auto entry     = !ec && !canonical.empty() ? std::move(canonical) : std::move(*validated);
+            manifest.plugins.push_back(Renderer::RendererPluginRecord{
+                    .name       = name,
+                    .ownerKey   = ownerKey,
+                    .version    = version ? version->toString() : std::string{},
+                    .entryPath  = entry,
+                    .stagedPath = entry,
+                    .pluginDir  = absDir,
+                    .loadStage  = optionsToStage(opts),
+                    .flags      = optionsToFlags(opts),
+                    .generation = 1u,
+            });
         }
+    };
+
+    auto appendFromNative = [&](ApiPlugin::NativePlugin const& native) {
+        if (!native.rendererEntryPath()) {
+            return;
+        }
+        const auto& m      = native.manifest();
+        const auto& staged = native.rendererStagedPath() ? *native.rendererStagedPath() : *native.rendererEntryPath();
+        manifest.plugins.push_back(Renderer::RendererPluginRecord{
+                .name       = std::string(native.name()),
+                .ownerKey   = OwnerKeyOf(native),
+                .version    = m.version ? m.version->toString() : std::string{},
+                .entryPath  = *native.rendererEntryPath(),
+                .stagedPath = staged,
+                .pluginDir  = native.directory(),
+                .loadStage  = optionsToStage(m.rendererOptions),
+                .flags      = optionsToFlags(m.rendererOptions),
+                .generation = native.rendererGeneration() != 0 ? native.rendererGeneration() : 1u,
+        });
     };
 
     if (!mConfiguredPluginsLoaded) {
@@ -46,52 +110,55 @@ void PluginRuntime::syncRendererNativeLibsLocked() const {
                 if (it == mManifests.end() || Resolver::IsPluginDirectoryDisabled(it->second.directory)) {
                     continue;
                 }
-                if (const auto& [manifest, directory, subPlugins] = it->second;
-                    manifest.type == "native" && manifest.rendererEntry) {
-                    appendValidated(*manifest.rendererEntry, directory);
-                } else if (manifest.type == "mixed") {
+                if (const auto& [m, directory, subPlugins] = it->second; m.type == "native" && m.rendererEntry) {
+                    appendFromManifest(m.name, m.name, m.version, *m.rendererEntry, directory, m.rendererOptions);
+                } else if (m.type == "mixed") {
                     for (const auto& spec: ActivePlatformUnits(subPlugins)) {
                         if (spec.type == "native" && spec.rendererEntry) {
-                            appendValidated(*spec.rendererEntry, directory);
+                            appendFromManifest(m.name,
+                                               MakeUnitOwnerKey(m.name, spec.id),
+                                               m.version,
+                                               *spec.rendererEntry,
+                                               directory,
+                                               spec.rendererOptions);
                         }
                     }
                 }
             }
         }
-        Renderer::PublishRendererNativeLibs(libs);
-        return;
+    } else {
+        for (const auto& name: mLoadOrder) {
+            const auto it = mLoadedPlugins.find(name);
+            if (it == mLoadedPlugins.end() || !it->second) {
+                continue;
+            }
+            if (const auto st = it->second->state();
+                st != ApiPlugin::PluginState::Loaded && st != ApiPlugin::PluginState::Loading) {
+                continue;
+            }
+            if (const auto* native = dynamic_cast<ApiPlugin::NativePlugin const*>(it->second.get())) {
+                appendFromNative(*native);
+            } else if (const auto* mixed = dynamic_cast<ApiPlugin::MixedPlugin const*>(it->second.get())) {
+                for (const auto& unit: mixed->subPlugins()) {
+                    if (!unit) {
+                        continue;
+                    }
+                    if (const auto ust = unit->state();
+                        ust != ApiPlugin::PluginState::Loaded && ust != ApiPlugin::PluginState::Loading) {
+                        continue;
+                    }
+                    if (const auto* nativeUnit = dynamic_cast<ApiPlugin::NativePlugin const*>(unit.get())) {
+                        appendFromNative(*nativeUnit);
+                    }
+                }
+            }
+        }
     }
 
-    for (const auto& name: mLoadOrder) {
-        const auto it = mLoadedPlugins.find(name);
-        if (it == mLoadedPlugins.end() || !it->second) {
-            continue;
-        }
-        if (const auto st = it->second->state();
-            st != ApiPlugin::PluginState::Loaded && st != ApiPlugin::PluginState::Loading) {
-            continue;
-        }
-        if (const auto* native = dynamic_cast<ApiPlugin::NativePlugin const*>(it->second.get())) {
-            if (native->rendererEntryPath()) {
-                libs.push_back(*native->rendererEntryPath());
-            }
-        } else if (const auto* mixed = dynamic_cast<ApiPlugin::MixedPlugin const*>(it->second.get())) {
-            for (const auto& unit: mixed->subPlugins()) {
-                if (!unit) {
-                    continue;
-                }
-                if (const auto ust = unit->state();
-                    ust != ApiPlugin::PluginState::Loaded && ust != ApiPlugin::PluginState::Loading) {
-                    continue;
-                }
-                if (const auto* nativeUnit = dynamic_cast<ApiPlugin::NativePlugin const*>(unit.get());
-                    nativeUnit != nullptr && nativeUnit->rendererEntryPath()) {
-                    libs.push_back(*nativeUnit->rendererEntryPath());
-                }
-            }
-        }
+    const auto gen = Renderer::PublishRendererNativeManifest(manifest);
+    if (auto bridgeRt = Subsystems::SubsystemManager::getInstance().getSubsystem<Subsystems::BridgeRuntime>()) {
+        bridgeRt->broadcastRendererPluginSync(gen);
     }
-    Renderer::PublishRendererNativeLibs(libs);
 }
 
 void PluginRuntime::syncRendererNativeLibs() const {
@@ -244,6 +311,31 @@ auto PluginRuntime::onUnload() -> Expected<void> {
 }
 
 auto PluginRuntime::onEnable() -> Expected<void> {
+    if (!Host::IsHeadless() && mRendererConfigRpcId == 0) {
+        const Reflect::ScopedOwnerPlugin coreOwner{"CloverCore"};
+        if (auto h = Bridge::Bridge::handle(
+                    "renderer.getPluginConfig",
+                    [](const std::string& pluginName) -> Expected<Reflect::BridgeValue> {
+                        if (pluginName.empty()) {
+                            return Unexpected(MakeError(
+                                    ErrorCategory::Storage, CommonErrorCode::InvalidArgument, "pluginName is empty"));
+                        }
+                        const auto cfg = CloverNT::Storage::RawPluginConfig::forPlugin(pluginName);
+                        if (!cfg) {
+                            return Reflect::BridgeValue{Reflect::BridgeValue::Object{}};
+                        }
+                        (void) cfg->reload();
+                        return cfg->getAll();
+                    },
+                    Bridge::HandleOptions{
+                            .visibility = Bridge::Visibility::Public,
+                            .exposure   = Bridge::Exposure::Renderer,
+                            .overwrite  = true,
+                    });
+            h) {
+            mRendererConfigRpcId = h->release();
+        }
+    }
     if (Platform::EnvironmentContext environment; Platform::NodeEnvironment::current(environment)) {
         mJs->attach(environment);
     }
@@ -251,6 +343,9 @@ auto PluginRuntime::onEnable() -> Expected<void> {
 }
 
 auto PluginRuntime::onDisable() -> Expected<void> {
+    if (mRendererConfigRpcId != 0) {
+        (void) Bridge::Bridge::unhandle(std::exchange(mRendererConfigRpcId, 0u));
+    }
     const bool shuttingDown = Utils::System::IsProcessShuttingDown();
     auto       result       = shuttingDown ? unloadForProcessExit() : unloadLoadedPlugins();
     mJs->detach();
@@ -571,9 +666,11 @@ auto PluginRuntime::loadConfiguredPlugins() -> Expected<void> {
             std::string                                                              prepError;
             for (auto const& spec: activeSpecs) {
                 if (spec.type == "native") {
-                    if (auto validEntry = ValidateNativeEntry(spec.entry, pluginDirectory); !validEntry) {
-                        prepError = std::format("unit '{}': {}", spec.id, validEntry.error().message);
-                        break;
+                    if (!spec.entry.empty()) {
+                        if (auto validEntry = ValidateNativeEntry(spec.entry, pluginDirectory); !validEntry) {
+                            prepError = std::format("unit '{}': {}", spec.id, validEntry.error().message);
+                            break;
+                        }
                     }
                     if (!Host::IsHeadless() && spec.rendererEntry) {
                         if (auto validRenderer = ValidateNativeEntry(*spec.rendererEntry, pluginDirectory);
@@ -583,14 +680,18 @@ auto PluginRuntime::loadConfiguredPlugins() -> Expected<void> {
                             break;
                         }
                     }
+                    if (spec.entry.empty() && (Host::IsHeadless() || !spec.rendererEntry)) {
+                        prepError = std::format("unit '{}': native unit has no loadable entry", spec.id);
+                        break;
+                    }
                 } else if (spec.type == "js") {
                     auto built = MakeJsPlugin(MakeUnitManifest(manifest, spec), pluginDirectory);
                     if (!built) {
                         prepError = std::format("unit '{}': {}", spec.id, built.error().message);
                         break;
                     }
-                    const auto ownerKey = ApiPlugin::Detail::MakeUnitOwnerKey(name, spec.id);
-                    Core::Plugin::SetOwnerKey(built.value().get(), ownerKey);
+                    const auto ownerKey = MakeUnitOwnerKey(name, spec.id);
+                    SetOwnerKey(built.value().get(), ownerKey);
                     preparedJsById.emplace(spec.id, std::move(built.value()));
                 }
             }
@@ -616,7 +717,7 @@ auto PluginRuntime::loadConfiguredPlugins() -> Expected<void> {
                     break;
                 }
                 PluginAccess::setState(*loaded.value(), ApiPlugin::PluginState::Loaded);
-                unloadable = unloadable && loaded.value()->hasUnloadHandler();
+                unloadable = unloadable && loaded.value()->isUnloadable();
                 PluginAccess::subPlugins(*mixed).push_back(loaded.value());
             }
             if (!unitLoadFailure.empty()) {
@@ -842,10 +943,13 @@ auto PluginRuntime::clearState() -> Expected<void> {
         mHasFailedUnload         = false;
         mInitialized             = false;
     }
+    if (mRendererConfigRpcId != 0) {
+        (void) Bridge::Bridge::unhandle(std::exchange(mRendererConfigRpcId, 0u));
+    }
     CloverNT::Storage::PluginStorage::closeAll();
     CloverNT::Storage::PluginStorage::clearManifestDefaultBackends();
     CloverNT::Storage::RawPluginConfig::clearAll();
-    Renderer::ClearRendererNativeLibs();
+    Renderer::ClearRendererNativeManifest();
     return unloadResult;
 }
 

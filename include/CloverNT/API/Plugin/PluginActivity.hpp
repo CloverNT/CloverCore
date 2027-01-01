@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -102,8 +103,9 @@ private:
     std::condition_variable    mWaitCv;
 };
 
-CloverNT_API auto CurrentOwnerPluginName() -> std::string;
-CloverNT_API auto AcquirePluginActivity(std::string_view pluginName) -> std::shared_ptr<PluginActivity>;
+CloverNT_API auto               CurrentOwnerPluginName() -> std::string;
+[[nodiscard]] CloverNT_API auto ActiveScopedOwnerPluginName() -> std::optional<std::string>;
+CloverNT_API auto               AcquirePluginActivity(std::string_view pluginName) -> std::shared_ptr<PluginActivity>;
 
 class CloverNT_API ScopedOwnerPlugin final {
 public:

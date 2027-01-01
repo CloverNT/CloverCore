@@ -134,6 +134,37 @@ namespace {
         return {};
     }
 
+    Expected<void> ReadOptionalRendererOptions(nlohmann::json const&                      json,
+                                               const std::string_view                     prefix,
+                                               std::optional<ApiPlugin::RendererOptions>& out) {
+        if (!json.contains("rendererOptions") || json.at("rendererOptions").is_null()) {
+            return {};
+        }
+        const auto& obj = json.at("rendererOptions");
+        if (!obj.is_object()) {
+            return ManifestError(std::string(prefix) + "rendererOptions must be an object");
+        }
+        ApiPlugin::RendererOptions opts{};
+        if (obj.contains("loadStage") && !obj.at("loadStage").is_null()) {
+            if (!obj.at("loadStage").is_string()) {
+                return ManifestError(std::string(prefix) + "rendererOptions.loadStage must be a string");
+            }
+            const auto stage = obj.at("loadStage").get<std::string>();
+            if (stage != "early" && stage != "ready") {
+                return ManifestError(std::string(prefix) + "rendererOptions.loadStage must be 'early' or 'ready'");
+            }
+            opts.loadStage = stage;
+        }
+        if (obj.contains("bindShim") && !obj.at("bindShim").is_null()) {
+            if (!obj.at("bindShim").is_boolean()) {
+                return ManifestError(std::string(prefix) + "rendererOptions.bindShim must be a boolean");
+            }
+            opts.bindShim = obj.at("bindShim").get<bool>();
+        }
+        out = std::move(opts);
+        return {};
+    }
+
     constexpr std::uint8_t kLoadOrderFirst  = 0;
     constexpr std::uint8_t kLoadOrderNormal = 1;
     constexpr std::uint8_t kLoadOrderLast   = 2;
@@ -371,14 +402,16 @@ namespace {
                 if (item.contains("format")) {
                     return ManifestError(prefix + ": native sub-plugin cannot declare format");
                 }
-                if (auto res = ReadRequiredString(item, "entry", spec.entry); !res) {
-                    return ManifestError(prefix + "." + res.error().message);
-                }
                 if (item.contains("preloadEntry")) {
                     return ManifestError(prefix + ": native sub-plugin cannot declare preloadEntry");
                 }
-                if (auto res = ValidateRelativeEntryPath(spec.entry, directory, prefix + ".entry"); !res) {
-                    return Unexpected(res.error());
+                if (item.contains("entry")) {
+                    if (auto res = ReadRequiredString(item, "entry", spec.entry); !res) {
+                        return ManifestError(prefix + "." + res.error().message);
+                    }
+                    if (auto res = ValidateRelativeEntryPath(spec.entry, directory, prefix + ".entry"); !res) {
+                        return Unexpected(res.error());
+                    }
                 }
                 if (auto res = ReadOptionalString(item, "rendererEntry", spec.rendererEntry); !res) {
                     return ManifestError(prefix + "." + res.error().message);
@@ -391,6 +424,13 @@ namespace {
                         !res) {
                         return Unexpected(res.error());
                     }
+                }
+                if (auto res = ReadOptionalRendererOptions(item, prefix + ".", spec.rendererOptions); !res) {
+                    return Unexpected(res.error());
+                }
+                if (spec.entry.empty() && !spec.rendererEntry) {
+                    return ManifestError(prefix +
+                                         ": native sub-plugin must declare at least one of entry/rendererEntry");
                 }
             } else if (spec.type == "js") {
                 if (auto res = ReadOptionalFormat(item, prefix + ".", spec.format); !res) {
@@ -481,7 +521,8 @@ namespace {
             }
             for (auto const& [k, v]: item.items()) {
                 if (k == "id" || k == "type" || k == "entry" || k == "preloadEntry" || k == "rendererEntry" ||
-                    k == "format" || k == "platform" || k == "environments" || k == "extraInfo") {
+                    k == "rendererOptions" || k == "format" || k == "platform" || k == "environments" ||
+                    k == "extraInfo") {
                     continue;
                 }
                 if (v.is_string()) {
@@ -548,7 +589,7 @@ bool SupportsCurrentRuntime(PluginRuntime::SubPluginSpec const& spec) {
     if (!SupportsPlatform(spec.platform) || !SupportsEnvironment(spec.environments)) {
         return false;
     }
-    if (Host::IsHeadless() && spec.type == "js" && spec.entry.empty()) {
+    if (Host::IsHeadless() && (spec.type == "js" || spec.type == "native") && spec.entry.empty()) {
         return false;
     }
     return true;
@@ -558,7 +599,7 @@ bool SupportsCurrentRuntime(CloverNT::Plugin::Manifest const& manifest) {
     if (!SupportsPlatform(manifest) || !SupportsEnvironment(manifest)) {
         return false;
     }
-    if (Host::IsHeadless() && manifest.type == "js" && manifest.entry.empty()) {
+    if (Host::IsHeadless() && (manifest.type == "js" || manifest.type == "native") && manifest.entry.empty()) {
         return false;
     }
     return true;
@@ -629,8 +670,10 @@ auto LoadParsedManifest(std::filesystem::path const& directory) -> Expected<Pars
         if (json.contains("preloadEntry")) {
             return ManifestError("native plugin cannot declare preloadEntry");
         }
-        if (auto result = ReadRequiredString(json, "entry", manifest.entry); !result) {
-            return Unexpected(result.error());
+        if (json.contains("entry")) {
+            if (auto result = ReadRequiredString(json, "entry", manifest.entry); !result) {
+                return Unexpected(result.error());
+            }
         }
         if (auto result = ReadOptionalString(json, "rendererEntry", manifest.rendererEntry); !result) {
             return Unexpected(result.error());
@@ -642,6 +685,12 @@ auto LoadParsedManifest(std::filesystem::path const& directory) -> Expected<Pars
             if (auto res = ValidateRelativeEntryPath(*manifest.rendererEntry, directory, "rendererEntry"); !res) {
                 return Unexpected(res.error());
             }
+        }
+        if (auto result = ReadOptionalRendererOptions(json, "", manifest.rendererOptions); !result) {
+            return Unexpected(result.error());
+        }
+        if (manifest.entry.empty() && !manifest.rendererEntry) {
+            return ManifestError("native plugin must declare at least one of entry/rendererEntry");
         }
     } else if (manifest.type == "js") {
         if (json.contains("plugins")) {

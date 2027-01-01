@@ -246,6 +246,13 @@ namespace Plugin {
         return "CloverCore";
     }
 
+    auto ActiveScopedOwnerPluginName() -> std::optional<std::string> {
+        if (tScopedOwnerPlugin.active && !tScopedOwnerPlugin.name.empty()) {
+            return tScopedOwnerPlugin.name;
+        }
+        return std::nullopt;
+    }
+
     auto AcquirePluginActivity(const std::string_view pluginName) -> std::shared_ptr<PluginActivity> {
         return PluginActivityRegistry::instance().acquireActivity(pluginName);
     }

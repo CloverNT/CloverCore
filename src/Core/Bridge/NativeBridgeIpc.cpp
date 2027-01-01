@@ -37,11 +37,15 @@
     #include <tlhelp32.h>
 #else
     #include <cerrno>
+    #include <cstdlib>
     #include <fcntl.h>
     #include <poll.h>
     #include <sys/mman.h>
     #include <sys/socket.h>
     #include <sys/stat.h>
+    #if defined(__APPLE__)
+        #include <sys/sysctl.h>
+    #endif
     #include <sys/un.h>
     #include <unistd.h>
 #endif
@@ -51,7 +55,7 @@ namespace CloverNT::Core::BridgeIpc {
 namespace {
 
     constexpr std::uint32_t kFrameMagic           = 0x43424E31u;
-    constexpr std::uint32_t kProtocolVersion      = 1u;
+    constexpr std::uint32_t kProtocolVersion      = 2u;
     constexpr std::uint32_t kMaxFrameBytes        = 64u * 1024u * 1024u;
     constexpr std::size_t   kMaxCodecDepth        = 64u;
     constexpr std::size_t   kMaxSharedMemoryBytes = std::size_t{256} * 1024u * 1024u;
@@ -63,6 +67,8 @@ namespace {
         SubscribeStreamReq   = 0x04,
         UnsubscribeStreamReq = 0x05,
         OpenSharedMemoryReq  = 0x06,
+        GetValueReq          = 0x07,
+        LogPush              = 0x08,
 
         PingResp              = 0x81,
         CallWireResp          = 0x82,
@@ -70,8 +76,10 @@ namespace {
         SubscribeStreamResp   = 0x84,
         UnsubscribeStreamResp = 0x85,
         OpenSharedMemoryResp  = 0x86,
+        GetValueResp          = 0x87,
 
-        StreamBatchPush = 0x90,
+        StreamBatchPush        = 0x90,
+        RendererPluginSyncPush = 0x91,
     };
 
     enum class ValueTag : std::uint8_t {
@@ -704,25 +712,117 @@ auto CurrentProcessId() noexcept -> std::uint32_t {
 #endif
 }
 
-auto ParentProcessId() noexcept -> std::uint32_t {
-#if defined(_WIN32)
-    const DWORD self = GetCurrentProcessId();
-    HANDLE      snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap == INVALID_HANDLE_VALUE) {
-        return 0;
+auto AncestorProcessIds(const std::size_t maxDepth) -> std::vector<std::uint32_t> {
+    std::vector<std::uint32_t> ancestors;
+    if (maxDepth == 0) {
+        return ancestors;
     }
-    PROCESSENTRY32W entry{.dwSize = sizeof(entry)};
-    std::uint32_t   ppid = 0;
+    const std::uint32_t selfPid = CurrentProcessId();
+    if (selfPid == 0) {
+        return ancestors;
+    }
+
+#if defined(_WIN32)
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) {
+        return ancestors;
+    }
+    std::unordered_map<std::uint32_t, std::uint32_t> parentOf;
+    PROCESSENTRY32W                                  entry{.dwSize = sizeof(entry)};
     if (Process32FirstW(snap, &entry)) {
         do {
-            if (entry.th32ProcessID == self) {
-                ppid = static_cast<std::uint32_t>(entry.th32ParentProcessID);
-                break;
-            }
+            parentOf.emplace(static_cast<std::uint32_t>(entry.th32ProcessID),
+                             static_cast<std::uint32_t>(entry.th32ParentProcessID));
         } while (Process32NextW(snap, &entry));
     }
     CloseHandle(snap);
-    return ppid;
+
+    std::uint32_t cur = selfPid;
+    for (std::size_t depth = 0; depth < maxDepth; ++depth) {
+        const auto it = parentOf.find(cur);
+        if (it == parentOf.end()) {
+            break;
+        }
+        const std::uint32_t ppid = it->second;
+        if (ppid == 0 || ppid == cur || ppid == selfPid || std::ranges::contains(ancestors, ppid)) {
+            break;
+        }
+        ancestors.push_back(ppid);
+        cur = ppid;
+    }
+#elif defined(__APPLE__)
+    auto queryParent = [](const std::uint32_t pid) noexcept -> std::uint32_t {
+        int               mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, static_cast<int>(pid)};
+        struct kinfo_proc info{};
+        std::size_t       len = sizeof(info);
+        if (::sysctl(mib, 4, &info, &len, nullptr, 0) != 0 || len < sizeof(info)) {
+            return 0;
+        }
+        return info.kp_eproc.e_ppid > 0 ? static_cast<std::uint32_t>(info.kp_eproc.e_ppid) : 0u;
+    };
+    std::uint32_t cur = selfPid;
+    for (std::size_t depth = 0; depth < maxDepth; ++depth) {
+        const std::uint32_t ppid = (depth == 0) ? static_cast<std::uint32_t>(::getppid()) : queryParent(cur);
+        if (ppid <= 1 || ppid == cur || ppid == selfPid || std::ranges::contains(ancestors, ppid)) {
+            break;
+        }
+        ancestors.push_back(ppid);
+        cur = ppid;
+    }
+#else
+    auto queryParent = [](const std::uint32_t pid) noexcept -> std::uint32_t {
+        const std::string path = std::format("/proc/{}/stat", pid);
+        const int         fd   = ::open(path.c_str(), O_RDONLY);
+        if (fd < 0) {
+            return 0;
+        }
+        char          buf[1024]{};
+        const ssize_t n = ::read(fd, buf, sizeof(buf) - 1);
+        ::close(fd);
+        if (n <= 0) {
+            return 0;
+        }
+        buf[n]             = '\0';
+        const char* rparen = std::strrchr(buf, ')');
+        if (rparen == nullptr) {
+            return 0;
+        }
+        const char* p = rparen + 1;
+        while (*p == ' ') {
+            ++p;
+        }
+        if (*p == '\0') {
+            return 0;
+        }
+        ++p; // skip process state char
+        while (*p == ' ') {
+            ++p;
+        }
+        char*               end  = nullptr;
+        const unsigned long ppid = std::strtoul(p, &end, 10);
+        return (end != p && ppid > 0) ? static_cast<std::uint32_t>(ppid) : 0u;
+    };
+    std::uint32_t cur = selfPid;
+    for (std::size_t depth = 0; depth < maxDepth; ++depth) {
+        const std::uint32_t ppid = (depth == 0) ? static_cast<std::uint32_t>(::getppid()) : queryParent(cur);
+        if (ppid <= 1 || ppid == cur || ppid == selfPid || std::ranges::contains(ancestors, ppid)) {
+            break;
+        }
+        ancestors.push_back(ppid);
+        cur = ppid;
+    }
+#endif
+    return ancestors;
+}
+
+auto ParentProcessId() noexcept -> std::uint32_t {
+#if defined(_WIN32)
+    try {
+        const auto ancestors = AncestorProcessIds(1);
+        return ancestors.empty() ? 0u : ancestors.front();
+    } catch (...) {
+        return 0u;
+    }
 #else
     return static_cast<std::uint32_t>(::getppid());
 #endif
@@ -1217,6 +1317,86 @@ struct NativeBridgeServer::Impl {
             (void) sess->writeFrame(reqId, w.span());
             break;
         }
+        case MsgType::GetValueReq: {
+            auto caller    = r.readString();
+            auto plugin    = r.readString();
+            auto name      = r.readString();
+            auto checkOnly = r.readU8();
+            if (!caller || !plugin || !name || !checkOnly) {
+                Reflect::WireWriter w(64);
+                w.writeU8(static_cast<std::uint8_t>(MsgType::GetValueResp));
+                w.writeU8(0u);
+                w.writeString("Malformed GetValueReq");
+                (void) sess->writeFrame(reqId, w.span());
+                return;
+            }
+            const std::string_view effectiveCaller = caller->empty() ? std::string_view{"renderer"} : *caller;
+            if (*checkOnly != 0u) {
+                const bool          exists = runtime->hasValue(effectiveCaller, *plugin, *name);
+                Reflect::WireWriter w(16);
+                w.writeU8(static_cast<std::uint8_t>(MsgType::GetValueResp));
+                w.writeU8(1u);
+                w.writeU8(exists ? 1u : 0u);
+                (void) sess->writeFrame(reqId, w.span());
+                break;
+            }
+            auto val       = runtime->getValue(effectiveCaller, *plugin, *name);
+            auto sendReply = [weakSess = std::weak_ptr(sess), reqId](const Expected<Reflect::BridgeValue>& outcome) {
+                const auto s = weakSess.lock();
+                if (!s || !s->alive.load(std::memory_order_acquire)) {
+                    return;
+                }
+                Reflect::WireWriter w(128);
+                w.writeU8(static_cast<std::uint8_t>(MsgType::GetValueResp));
+                if (!outcome) {
+                    w.writeU8(0u);
+                    w.writeString(outcome.error().message);
+                } else {
+                    Reflect::WireWriter valW(128);
+                    if (auto enc = EncodeValueInto(valW, *outcome, 0); !enc) {
+                        w.writeU8(0u);
+                        w.writeString(enc.error().message);
+                    } else {
+                        w.writeU8(1u);
+                        const auto sp = valW.span();
+                        w.writeBytes(sp.data(), sp.size());
+                    }
+                }
+                (void) s->writeFrame(reqId, w.span());
+            };
+            if (val && NeedsJsThreadToEncode(*val) && runtime != nullptr) {
+                auto box = std::make_shared<Expected<Reflect::BridgeValue>>(std::move(val));
+                if (runtime->postToJsThread([sendReply, box]() { sendReply(*box); })) {
+                    break;
+                }
+                sendReply(*box);
+                break;
+            }
+            sendReply(val);
+            break;
+        }
+        case MsgType::LogPush: {
+            auto rawLevel = r.readU8();
+            auto title    = r.readString();
+            auto text     = r.readString();
+            if (!rawLevel || !title || !text) {
+                break;
+            }
+            const auto  clamped   = std::min<std::uint8_t>(*rawLevel, static_cast<std::uint8_t>(LogLevel::Fatal));
+            const auto  level     = static_cast<LogLevel>(clamped);
+            std::string safeTitle = title->empty() ? std::string{"Renderer"} : std::move(*title);
+            if (safeTitle.size() > 128u) {
+                safeTitle.resize(128u);
+            }
+            std::string safeText = std::move(*text);
+            if (safeText.size() > 32768u) {
+                safeText.resize(32768u);
+            }
+            if (auto logger = LoggerRegistry::getInstance().getOrCreate(safeTitle)) {
+                logger->logString(level, std::move(safeText));
+            }
+            break;
+        }
         default:
             break;
         }
@@ -1612,9 +1792,31 @@ void NativeBridgeServer::clearPluginSharedMemory(const std::string_view ownerKey
     }
 }
 
+void NativeBridgeServer::broadcastRendererPluginSync(const std::uint64_t generation) const {
+    if (!mImpl || !mImpl->running.load(std::memory_order_acquire)) {
+        return;
+    }
+    Reflect::WireWriter w(16);
+    w.writeU8(static_cast<std::uint8_t>(MsgType::RendererPluginSyncPush));
+    w.writePod<std::uint64_t>(generation);
+    const auto frameSpan = w.span();
+
+    std::vector<std::shared_ptr<Impl::ClientSession>> snapshot;
+    {
+        std::lock_guard lock(mImpl->sessionsMutex);
+        snapshot = mImpl->sessions;
+    }
+    for (const auto& sess: snapshot) {
+        if (sess && sess->alive.load(std::memory_order_acquire)) {
+            (void) sess->writeFrame(0, frameSpan);
+        }
+    }
+}
+
 struct NativeBridgeClient::Impl {
     std::string                endpoint;
     std::atomic<bool>          connected{false};
+    std::atomic<bool>          connectionNotified{false};
     std::atomic<std::uint64_t> nextReqId{1};
     std::atomic<std::uint32_t> mainPid{0};
     std::atomic<std::uint64_t> callsCompleted{0};
@@ -1631,6 +1833,9 @@ struct NativeBridgeClient::Impl {
     std::unordered_map<std::uint64_t, RawResponseHandler>  pending;
     std::mutex                                             streamMutex;
     std::unordered_map<std::uint64_t, StreamBatchCallback> streams;
+    std::mutex                                             callbacksMutex;
+    RendererPluginSyncCallback                             rendererSyncCallback;
+    ConnectionStateCallback                                connectionStateCallback;
     std::thread                                            readerThread;
 
 #if defined(_WIN32)
@@ -1689,6 +1894,51 @@ struct NativeBridgeClient::Impl {
                 cb(Unexpected(MakeIpcError(reason)));
             }
         }
+    }
+
+    void notifyConnectionState(const bool isConnected) {
+        if (bool expected = !isConnected;
+            !connectionNotified.compare_exchange_strong(expected, isConnected, std::memory_order_acq_rel)) {
+            return;
+        }
+        ConnectionStateCallback cb;
+        {
+            std::lock_guard lock(callbacksMutex);
+            cb = connectionStateCallback;
+        }
+        if (cb) {
+            try {
+                cb(isConnected);
+            } catch (...) {}
+        }
+    }
+
+    bool sendOneWay(const std::span<const std::byte> body) {
+        if (!connected.load(std::memory_order_acquire) || body.size() > kMaxFrameBytes) {
+            return false;
+        }
+        FrameHeader hdr;
+        hdr.magic     = kFrameMagic;
+        hdr.bodyBytes = static_cast<std::uint32_t>(body.size());
+        hdr.requestId = 0;
+
+        bool ok = false;
+        {
+            std::lock_guard lock(writeMutex);
+            if (connected.load(std::memory_order_acquire)) {
+#if defined(_WIN32)
+                ok = WriteExactOverlapped(pipe, &hdr, sizeof(hdr), writeEvent, stopEvent) &&
+                     (body.empty() || WriteExactOverlapped(pipe, body.data(), body.size(), writeEvent, stopEvent));
+#else
+                ok = WriteExactFd(fd, &hdr, sizeof(hdr)) &&
+                     (body.empty() || WriteExactFd(fd, body.data(), body.size()));
+#endif
+            }
+        }
+        if (ok) {
+            bytesSent.fetch_add(sizeof(hdr) + body.size(), std::memory_order_relaxed);
+        }
+        return ok;
     }
 
     bool sendRequest(const std::span<const std::byte> body, RawResponseHandler handler) {
@@ -1778,31 +2028,48 @@ struct NativeBridgeClient::Impl {
 
             if (hdr.requestId == 0) {
                 Reflect::WireReader r(body);
-                if (auto t = r.readU8(); !t || static_cast<MsgType>(*t) != MsgType::StreamBatchPush) {
+                const auto          t = r.readU8();
+                if (!t) {
                     continue;
                 }
-                auto subId = r.readPod<std::uint64_t>();
-                auto count = r.readVarUint();
-                if (!subId || !count) {
-                    continue;
-                }
-                std::vector<Reflect::BridgeValue> batch;
-                batch.reserve(std::min<std::size_t>(*count, 4096u));
-                for (std::size_t i = 0; i < *count; ++i) {
-                    if (auto v = DecodeValueFrom(r, 0)) {
-                        batch.push_back(std::move(*v));
+                const auto msgType = static_cast<MsgType>(*t);
+                if (msgType == MsgType::StreamBatchPush) {
+                    auto subId = r.readPod<std::uint64_t>();
+                    auto count = r.readVarUint();
+                    if (!subId || !count) {
+                        continue;
                     }
-                }
-                StreamBatchCallback cb;
-                {
-                    std::lock_guard lock(streamMutex);
-                    if (const auto it = streams.find(*subId); it != streams.end()) {
-                        cb = it->second;
+                    std::vector<Reflect::BridgeValue> batch;
+                    batch.reserve(std::min<std::size_t>(*count, 4096u));
+                    for (std::size_t i = 0; i < *count; ++i) {
+                        if (auto v = DecodeValueFrom(r, 0)) {
+                            batch.push_back(std::move(*v));
+                        }
                     }
-                }
-                if (cb && !batch.empty()) {
-                    streamBatchesReceived.fetch_add(1, std::memory_order_relaxed);
-                    cb(std::move(batch));
+                    StreamBatchCallback cb;
+                    {
+                        std::lock_guard lock(streamMutex);
+                        if (const auto it = streams.find(*subId); it != streams.end()) {
+                            cb = it->second;
+                        }
+                    }
+                    if (cb && !batch.empty()) {
+                        streamBatchesReceived.fetch_add(1, std::memory_order_relaxed);
+                        cb(std::move(batch));
+                    }
+                } else if (msgType == MsgType::RendererPluginSyncPush) {
+                    if (const auto gen = r.readPod<std::uint64_t>(); gen) {
+                        RendererPluginSyncCallback cb;
+                        {
+                            std::lock_guard lock(callbacksMutex);
+                            cb = rendererSyncCallback;
+                        }
+                        if (cb) {
+                            try {
+                                cb(*gen);
+                            } catch (...) {}
+                        }
+                    }
                 }
             } else {
                 RawResponseHandler handler;
@@ -1820,6 +2087,7 @@ struct NativeBridgeClient::Impl {
         }
         connected.store(false, std::memory_order_release);
         failAllPending("NativeBridge pipe disconnected");
+        notifyConnectionState(false);
     }
 };
 
@@ -1841,51 +2109,58 @@ auto NativeBridgeClient::connect(const std::string_view endpointOverride, const 
         return {};
     }
 
-    std::string ep;
+    std::vector<std::string> candidateEndpoints;
     if (!endpointOverride.empty()) {
-        ep = std::string(endpointOverride);
+        candidateEndpoints.emplace_back(endpointOverride);
     } else {
-        std::uint32_t targetPid = 0;
-#if defined(_WIN32)
-        char envBuf[32]{};
-        if (GetEnvironmentVariableA("CLOVERNT_MAIN_PID", envBuf, sizeof(envBuf)) > 0 && envBuf[0] != '\0') {
-            targetPid = static_cast<std::uint32_t>(std::strtoul(envBuf, nullptr, 10));
+        const auto ancestors = AncestorProcessIds(4);
+        for (const auto pid: ancestors) {
+            candidateEndpoints.push_back(DefaultEndpointForPid(pid));
         }
-#else
-        if (const char* envPid = std::getenv("CLOVERNT_MAIN_PID"); envPid != nullptr && envPid[0] != '\0') {
-            targetPid = static_cast<std::uint32_t>(std::strtoul(envPid, nullptr, 10));
+        if (candidateEndpoints.empty()) {
+            return Unexpected(MakeIpcError("Unable to determine ancestor process PID for NativeBridge connection"));
         }
-#endif
-        if (targetPid == 0) {
-            targetPid = ParentProcessId();
-        }
-        if (targetPid == 0) {
-            return Unexpected(MakeIpcError("Unable to determine main process PID for NativeBridge connection"));
-        }
-        ep = DefaultEndpointForPid(targetPid);
     }
-    mImpl->endpoint = ep;
+
+    const auto  deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    std::string connectedEp;
 
 #if defined(_WIN32)
-    const auto wideEp   = Utf8ToWide(ep);
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
-    HANDLE     h;
+    HANDLE h       = INVALID_HANDLE_VALUE;
+    DWORD  lastErr = ERROR_FILE_NOT_FOUND;
     for (;;) {
-        h = CreateFileW(
-                wideEp.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+        bool anyBusy = false;
+        for (const auto& ep: candidateEndpoints) {
+            const auto wideEp = Utf8ToWide(ep);
+            h                 = CreateFileW(wideEp.c_str(),
+                                            GENERIC_READ | GENERIC_WRITE,
+                                            0,
+                                            nullptr,
+                                            OPEN_EXISTING,
+                                            FILE_FLAG_OVERLAPPED,
+                                            nullptr);
+            if (h != INVALID_HANDLE_VALUE) {
+                connectedEp = ep;
+                break;
+            }
+            lastErr = GetLastError();
+            if (lastErr == ERROR_PIPE_BUSY) {
+                anyBusy = true;
+                (void) WaitNamedPipeW(wideEp.c_str(), 50);
+            }
+        }
         if (h != INVALID_HANDLE_VALUE) {
             break;
         }
-        const DWORD err = GetLastError();
         if (std::chrono::steady_clock::now() >= deadline) {
-            return Unexpected(MakeIpcError(std::format("Failed to connect NativeBridge pipe '{}' ({})", ep, err)));
+            return Unexpected(MakeIpcError(
+                    std::format("Failed to connect NativeBridge pipe '{}' ({})", candidateEndpoints.front(), lastErr)));
         }
-        if (err == ERROR_PIPE_BUSY) {
-            (void) WaitNamedPipeW(wideEp.c_str(), 100);
-        } else {
+        if (!anyBusy) {
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
     }
+    mImpl->endpoint   = connectedEp;
     mImpl->pipe       = h;
     mImpl->readEvent  = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     mImpl->writeEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -1894,27 +2169,32 @@ auto NativeBridgeClient::connect(const std::string_view endpointOverride, const 
     if (::pipe(mImpl->stopPipe) != 0) {
         return Unexpected(MakeIpcError("pipe() failed for NativeBridgeClient"));
     }
-    const auto  deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
-    int         sfd      = -1;
-    sockaddr_un addr{};
-    addr.sun_family = AF_UNIX;
-    if (ep.size() >= sizeof(addr.sun_path)) {
-        mImpl->closeHandles();
-        return Unexpected(MakeIpcError("Unix socket path too long"));
-    }
-    std::memcpy(addr.sun_path, ep.c_str(), ep.size() + 1);
+    int sfd = -1;
     for (;;) {
-        sfd = ::socket(AF_UNIX, SOCK_STREAM, 0);
-        if (sfd >= 0 && ::connect(sfd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0) {
-            break;
+        for (const auto& ep: candidateEndpoints) {
+            sockaddr_un addr{};
+            addr.sun_family = AF_UNIX;
+            if (ep.size() >= sizeof(addr.sun_path)) {
+                continue;
+            }
+            std::memcpy(addr.sun_path, ep.c_str(), ep.size() + 1);
+            const int candidateFd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+            if (candidateFd >= 0 && ::connect(candidateFd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0) {
+                sfd         = candidateFd;
+                connectedEp = ep;
+                break;
+            }
+            if (candidateFd >= 0) {
+                ::close(candidateFd);
+            }
         }
         if (sfd >= 0) {
-            ::close(sfd);
-            sfd = -1;
+            break;
         }
         if (std::chrono::steady_clock::now() >= deadline) {
             mImpl->closeHandles();
-            return Unexpected(MakeIpcError(std::format("Failed to connect Unix socket '{}'", ep)));
+            return Unexpected(
+                    MakeIpcError(std::format("Failed to connect Unix socket '{}'", candidateEndpoints.front())));
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
@@ -1924,7 +2204,8 @@ auto NativeBridgeClient::connect(const std::string_view endpointOverride, const 
         (void) ::setsockopt(sfd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
     }
     #endif
-    mImpl->fd = sfd;
+    mImpl->endpoint = connectedEp;
+    mImpl->fd       = sfd;
 #endif
 
     mImpl->connected.store(true, std::memory_order_release);
@@ -1936,6 +2217,7 @@ auto NativeBridgeClient::connect(const std::string_view endpointOverride, const 
         return Unexpected(pingRes.error());
     }
     mImpl->mainPid.store(*pingRes, std::memory_order_release);
+    mImpl->notifyConnectionState(true);
     return {};
 }
 
@@ -1965,12 +2247,35 @@ void NativeBridgeClient::disconnect() noexcept {
     }
     mImpl->closeHandles();
     mImpl->failAllPending("NativeBridgeClient disconnected");
-    std::lock_guard lock(mImpl->streamMutex);
-    mImpl->streams.clear();
+    {
+        std::lock_guard lock(mImpl->streamMutex);
+        mImpl->streams.clear();
+    }
+    mImpl->notifyConnectionState(false);
 }
 
 bool NativeBridgeClient::isConnected() const noexcept {
     return mImpl && mImpl->connected.load(std::memory_order_acquire);
+}
+
+auto NativeBridgeClient::mainPid() const noexcept -> std::uint32_t {
+    return mImpl ? mImpl->mainPid.load(std::memory_order_acquire) : 0u;
+}
+
+void NativeBridgeClient::setRendererPluginSyncCallback(RendererPluginSyncCallback callback) {
+    if (!mImpl) {
+        return;
+    }
+    std::lock_guard lock(mImpl->callbacksMutex);
+    mImpl->rendererSyncCallback = std::move(callback);
+}
+
+void NativeBridgeClient::setConnectionStateCallback(ConnectionStateCallback callback) {
+    if (!mImpl) {
+        return;
+    }
+    std::lock_guard lock(mImpl->callbacksMutex);
+    mImpl->connectionStateCallback = std::move(callback);
 }
 
 auto NativeBridgeClient::stats() const -> NativeBridgeStats {
@@ -2123,6 +2428,104 @@ void NativeBridgeClient::callValueAsync(const std::string_view                  
                            impl->callsCompleted.fetch_add(1, std::memory_order_relaxed);
                            cb(std::move(*val));
                        });
+}
+
+auto NativeBridgeClient::getValueSync(const std::string_view callerOwnerKey,
+                                      const std::string_view targetPlugin,
+                                      const std::string_view name) const -> Expected<Reflect::BridgeValue> {
+    auto prom = std::make_shared<std::promise<Expected<Reflect::BridgeValue>>>();
+    auto fut  = prom->get_future();
+    getValueAsync(callerOwnerKey, targetPlugin, name, [prom](Expected<Reflect::BridgeValue> r) {
+        prom->set_value(std::move(r));
+    });
+    return fut.get();
+}
+
+void NativeBridgeClient::getValueAsync(const std::string_view callerOwnerKey,
+                                       const std::string_view targetPlugin,
+                                       const std::string_view name,
+                                       ValueCallback          onComplete) const {
+    Reflect::WireWriter w(96);
+    w.writeU8(static_cast<std::uint8_t>(MsgType::GetValueReq));
+    w.writeString(callerOwnerKey);
+    w.writeString(targetPlugin);
+    w.writeString(name);
+    w.writeU8(0u);
+
+    mImpl->sendRequest(w.span(),
+                       [impl = mImpl.get(), cb = std::move(onComplete)](Expected<std::vector<std::byte>> resp) {
+                           if (!cb) {
+                               return;
+                           }
+                           if (!resp) {
+                               cb(Unexpected(resp.error()));
+                               return;
+                           }
+                           Reflect::WireReader r(*resp);
+                           auto                t  = r.readU8();
+                           auto                ok = r.readU8();
+                           if (!t || static_cast<MsgType>(*t) != MsgType::GetValueResp || !ok) {
+                               cb(Unexpected(MakeIpcError("Malformed GetValueResp")));
+                               return;
+                           }
+                           if (*ok == 0u) {
+                               auto msg = r.readString();
+                               cb(Unexpected(MakeIpcError(msg ? *msg : "Remote getValue error")));
+                               return;
+                           }
+                           auto val = DecodeValueFrom(r, 0);
+                           if (!val) {
+                               cb(Unexpected(val.error()));
+                               return;
+                           }
+                           impl->callsCompleted.fetch_add(1, std::memory_order_relaxed);
+                           cb(std::move(*val));
+                       });
+}
+
+auto NativeBridgeClient::hasValueSync(const std::string_view callerOwnerKey,
+                                      const std::string_view targetPlugin,
+                                      const std::string_view name) const -> Expected<bool> {
+    Reflect::WireWriter w(96);
+    w.writeU8(static_cast<std::uint8_t>(MsgType::GetValueReq));
+    w.writeString(callerOwnerKey);
+    w.writeString(targetPlugin);
+    w.writeString(name);
+    w.writeU8(1u);
+
+    auto resp = mImpl->sendRequestSync(w.span());
+    if (!resp) {
+        return Unexpected(resp.error());
+    }
+    Reflect::WireReader r(*resp);
+    auto                t  = r.readU8();
+    auto                ok = r.readU8();
+    if (!t || static_cast<MsgType>(*t) != MsgType::GetValueResp || !ok) {
+        return Unexpected(MakeIpcError("Malformed GetValueResp"));
+    }
+    if (*ok == 0u) {
+        auto msg = r.readString();
+        return Unexpected(MakeIpcError(msg ? *msg : "Remote hasValue error"));
+    }
+    auto exists = r.readU8();
+    if (!exists) {
+        return Unexpected(MakeIpcError("Truncated hasValue response"));
+    }
+    return *exists != 0u;
+}
+
+bool NativeBridgeClient::sendLog(const LogLevel         level,
+                                 const std::string_view title,
+                                 const std::string_view text) const {
+    if (!mImpl || !mImpl->connected.load(std::memory_order_acquire)) {
+        return false;
+    }
+    Reflect::WireWriter w(32 + title.size() + text.size());
+    w.writeU8(static_cast<std::uint8_t>(MsgType::LogPush));
+    w.writeU8(static_cast<std::uint8_t>(level));
+    w.writeString(title);
+    w.writeString(text);
+    return mImpl->sendOneWay(w.span());
 }
 
 auto NativeBridgeClient::subscribeStream(const std::string_view targetPlugin,

@@ -293,9 +293,16 @@ public:
     NativePlugin(Manifest manifest, std::filesystem::path directory, std::filesystem::path entryPath);
     ~NativePlugin() override;
 
-    [[nodiscard]] auto  directory() const noexcept -> std::filesystem::path const&;
-    [[nodiscard]] auto  entryPath() const noexcept -> std::filesystem::path const&;
-    [[nodiscard]] auto  rendererEntryPath() const noexcept -> std::optional<std::filesystem::path> const&;
+    [[nodiscard]] auto directory() const noexcept -> std::filesystem::path const&;
+    [[nodiscard]] auto entryPath() const noexcept -> std::filesystem::path const&;
+    [[nodiscard]] bool hasMainEntry() const noexcept {
+        return !mEntryPath.empty();
+    }
+    [[nodiscard]] auto rendererEntryPath() const noexcept -> std::optional<std::filesystem::path> const&;
+    [[nodiscard]] auto rendererStagedPath() const noexcept -> std::optional<std::filesystem::path> const&;
+    [[nodiscard]] auto rendererGeneration() const noexcept -> std::uint64_t {
+        return mRendererGeneration;
+    }
     [[nodiscard]] void* nativeHandle() const noexcept;
 
     [[nodiscard]] auto ownerKey() const -> std::string;
@@ -342,6 +349,9 @@ private:
     std::filesystem::path                mDirectory;
     std::filesystem::path                mEntryPath;
     std::optional<std::filesystem::path> mRendererEntryPath;
+    std::optional<std::filesystem::path> mRendererStagedPath;
+    std::filesystem::path                mRendererImageDirectory;
+    std::uint64_t                        mRendererGeneration{0};
     Utils::DynamicLibrary                mLibrary;
     Callback                             mLoadCallback{};
     UnloadFn                             mUnloadFn{};

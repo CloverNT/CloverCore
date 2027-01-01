@@ -155,6 +155,9 @@ if (CLOVER_RUNTIME_MODE STREQUAL "desktop")
     clover_add_module(CloverRendererAgent
             SOURCES
             Renderer/RendererAgent.cpp
+            Renderer/RendererIpcLogger.cpp
+            Renderer/RendererPlugin.cpp
+            Renderer/RendererPluginManager.cpp
             PUBLIC_DEPS
             CloverFoundation
             CloverEvent
@@ -464,10 +467,13 @@ if (CLOVER_RUNTIME_MODE STREQUAL "desktop")
     clover_configure_target_visibility(CloverRenderer)
     set_target_properties(CloverRenderer PROPERTIES PREFIX "")
     target_compile_definitions(CloverRenderer PRIVATE CloverNT_EXPORTS CloverNT_CORE_BUILD)
-    target_include_directories(CloverRenderer PRIVATE "${PROJECT_SOURCE_DIR}/include")
+    target_include_directories(CloverRenderer PUBLIC
+            $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
+            $<INSTALL_INTERFACE:include>)
     target_link_libraries(CloverRenderer
-            PRIVATE
+            PUBLIC
             CloverNT::CompileOptions
+            PRIVATE
             CloverNT::Libcxx
             libhat
             Mortis
@@ -483,12 +489,16 @@ if (CLOVER_RUNTIME_MODE STREQUAL "desktop")
     endif ()
     clovernt_target_enable_shim(CloverRenderer)
     if (APPLE)
-        set_target_properties(CloverRenderer PROPERTIES BUILD_RPATH "@loader_path" INSTALL_RPATH "@loader_path")
+        set_target_properties(CloverRenderer PROPERTIES
+                INSTALL_NAME_DIR "@rpath"
+                BUILD_RPATH "@loader_path"
+                INSTALL_RPATH "@loader_path")
         target_link_options(CloverRenderer PRIVATE
                 "LINKER:-undefined,dynamic_lookup"
                 $<$<NOT:$<CONFIG:Debug>>:LINKER:-dead_strip>)
     elseif (NOT WIN32)
         target_link_options(CloverRenderer PRIVATE
+                "LINKER:-soname,CloverRenderer.so"
                 "LINKER:--exclude-libs,libc++.a:libc++abi.a:libhat.a:libMortis.a")
     endif ()
 endif ()

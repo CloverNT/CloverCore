@@ -18,6 +18,13 @@ struct Dependency {
 
 using DependencyMap = std::map<std::string, std::optional<Version>, std::less<>>;
 
+struct RendererOptions {
+    std::string loadStage{"ready"}; // "early" | "ready"
+    bool        bindShim{true};
+
+    [[nodiscard]] bool operator==(RendererOptions const&) const = default;
+};
+
 struct Manifest {
     std::string                                     name;
     std::optional<Version>                          version;
@@ -25,6 +32,7 @@ struct Manifest {
     std::string                                     entry;
     std::optional<std::string>                      preloadEntry;
     std::optional<std::string>                      rendererEntry;
+    std::optional<RendererOptions>                  rendererOptions;
     std::optional<std::string>                      format;
     std::optional<std::string>                      storage;
     std::optional<std::string>                      platform;

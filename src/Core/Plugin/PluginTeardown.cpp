@@ -20,7 +20,9 @@ auto PluginRuntime::teardownUnit(std::shared_ptr<ApiPlugin::Plugin> const& unit,
     const auto        native = std::dynamic_pointer_cast<ApiPlugin::NativePlugin>(unit);
     const auto        js     = std::dynamic_pointer_cast<ApiPlugin::JsPlugin>(unit);
 
-    if (native && !finalShutdown &&
+    const bool nativeHasMain = native && native->hasMainEntry() && PluginAccess::library(*native).isLoaded();
+
+    if (nativeHasMain && !finalShutdown &&
         RunsInModuleOf(reinterpret_cast<const void*>(PluginAccess::loadCallback(*native)))) {
         return Unexpected(makePluginError(ownerStr + " cannot be unloaded while the calling thread is running its code",
                                           CommonErrorCode::InvalidState));
@@ -42,14 +44,14 @@ auto PluginRuntime::teardownUnit(std::shared_ptr<ApiPlugin::Plugin> const& unit,
     PluginAccess::setState(*unit, ApiPlugin::PluginState::Unloading);
 
     auto runtime = RequireHookRuntime();
-    if (native && !runtime && recoverable) {
+    if (nativeHasMain && !runtime && recoverable) {
         std::lock_guard lock(mMutex);
         PluginAccess::setState(*unit, previousState);
         return Unexpected(runtime.error());
     }
 
     bool suspended = true;
-    if (native && runtime) {
+    if (nativeHasMain && runtime) {
         if (auto result = runtime->get().suspendPluginResources(ownerStr); !result) {
             suspended = false;
             if (recoverable) {
@@ -63,7 +65,7 @@ auto PluginRuntime::teardownUnit(std::shared_ptr<ApiPlugin::Plugin> const& unit,
 
     bool        callbackOk = true;
     std::string callbackError;
-    if (native) {
+    if (nativeHasMain) {
         if (native->hasUnloadHandler() && suspended) {
             try {
                 CurrentPluginScope currentPlugin(native);
@@ -81,6 +83,9 @@ auto PluginRuntime::teardownUnit(std::shared_ptr<ApiPlugin::Plugin> const& unit,
             callbackOk    = false;
             callbackError = ownerStr + " unload callback skipped because resources could not be suspended";
         }
+    } else if (native) {
+        // Pure renderer-entry native plugin: no main-process unload handler.
+        callbackOk = true;
     } else if (isExternalCat) {
         if (!externalLoader) {
             if (recoverable) {
@@ -105,7 +110,7 @@ auto PluginRuntime::teardownUnit(std::shared_ptr<ApiPlugin::Plugin> const& unit,
     if (!callbackOk && recoverable) {
         std::string resumeError;
         auto        restored = previousState;
-        if (native && runtime && suspended) {
+        if (nativeHasMain && runtime && suspended) {
             if (auto resumed = runtime->get().resumePluginResources(ownerStr); !resumed) {
                 resumeError = " and resource resume failed: " + resumed.error().message;
                 restored    = ApiPlugin::PluginState::Failed;
@@ -131,7 +136,7 @@ auto PluginRuntime::teardownUnit(std::shared_ptr<ApiPlugin::Plugin> const& unit,
     }
 
     bool cleanupOk = callbackOk;
-    if (native) {
+    if (nativeHasMain) {
         if (runtime) {
             if (auto cleared = runtime->get().clearPluginResources(ownerStr); !cleared) {
                 AppendError(errors, ownerStr + " failed to clear plugin resources: " + cleared.error().message);
@@ -171,27 +176,30 @@ auto PluginRuntime::teardownUnit(std::shared_ptr<ApiPlugin::Plugin> const& unit,
     }
 
     if (native) {
-        auto& lib      = PluginAccess::library(*native);
-        auto& imageDir = PluginAccess::imageDirectory(*native);
-        if (mode == TeardownMode::ProcessExit || (!cleanupOk && finalShutdown)) {
-            DynamicLibraryAccess::releaseWithoutClose(lib);
-        } else if (cleanupOk) {
-            const auto* probe = reinterpret_cast<const void*>(PluginAccess::loadCallback(*native));
-            if (auto* const probeMod = Utils::System::GetModuleHandleOf(probe); probeMod != nullptr && mJs) {
-                mJs->evictNativeModule(probeMod);
-            }
-            if (auto closed = lib.close(); !closed) {
-                AppendError(errors, ownerStr + " failed to free library: " + closed.error().message);
-            } else if (Utils::System::GetModuleHandleOf(probe) != nullptr) {
-                AppendError(errors,
-                            ownerStr + " library stays loaded after being freed; something else still references it");
+        if (nativeHasMain) {
+            auto& lib      = PluginAccess::library(*native);
+            auto& imageDir = PluginAccess::imageDirectory(*native);
+            if (mode == TeardownMode::ProcessExit || (!cleanupOk && finalShutdown)) {
+                DynamicLibraryAccess::releaseWithoutClose(lib);
+            } else if (cleanupOk) {
+                const auto* probe = reinterpret_cast<const void*>(PluginAccess::loadCallback(*native));
+                if (auto* const probeMod = Utils::System::GetModuleHandleOf(probe); probeMod != nullptr && mJs) {
+                    mJs->evictNativeModule(probeMod);
+                }
+                if (auto closed = lib.close(); !closed) {
+                    AppendError(errors, ownerStr + " failed to free library: " + closed.error().message);
+                } else if (Utils::System::GetModuleHandleOf(probe) != nullptr) {
+                    AppendError(errors,
+                                ownerStr +
+                                        " library stays loaded after being freed; something else still references it");
+                } else {
+                    Platform::DiscardNativeImage(imageDir);
+                    imageDir.clear();
+                }
             } else {
-                Platform::DiscardNativeImage(imageDir);
-                imageDir.clear();
+                DynamicLibraryAccess::releaseWithoutClose(lib);
+                AppendError(errors, ownerStr + " library close skipped because plugin cleanup was incomplete");
             }
-        } else {
-            DynamicLibraryAccess::releaseWithoutClose(lib);
-            AppendError(errors, ownerStr + " library close skipped because plugin cleanup was incomplete");
         }
     } else if (isExternalCat) {
         std::lock_guard lock(mMutex);
@@ -233,6 +241,11 @@ auto PluginRuntime::teardownPlugin(std::shared_ptr<ApiPlugin::Plugin> const& plu
         mLoadedPlugins.erase(name);
         std::erase(mLoadOrder, name);
         syncRendererNativeLibsLocked();
+    }
+    if (native) {
+        auto& rendererImgDir = PluginAccess::rendererImageDirectory(*native);
+        Platform::DiscardRendererNativeImage(rendererImgDir);
+        rendererImgDir.clear();
     }
     notifyPluginUnloaded(name);
 
@@ -354,7 +367,7 @@ auto PluginRuntime::unloadPlugin(const std::string_view name) -> Expected<void> 
         const auto native = std::dynamic_pointer_cast<ApiPlugin::NativePlugin>(pluginIt->second);
         const auto js     = std::dynamic_pointer_cast<ApiPlugin::JsPlugin>(pluginIt->second);
         const auto mixed  = std::dynamic_pointer_cast<ApiPlugin::MixedPlugin>(pluginIt->second);
-        if (native && !native->hasUnloadHandler()) {
+        if (native && !native->isUnloadable()) {
             return Unexpected(
                     makePluginError(pluginName + " does not support hot unload", CommonErrorCode::Unsupported));
         }

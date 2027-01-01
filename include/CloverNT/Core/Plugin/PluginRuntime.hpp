@@ -6,7 +6,9 @@
 #include <CloverNT/API/Plugin/PluginManager.hpp>
 #include <CloverNT/Core/Subsystems/ISubsystem.hpp>
 
+#include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -37,15 +39,16 @@ namespace CloverNT::Core::Plugin {
 class PluginRuntime final : public Subsystems::ISubsystem {
 public:
     struct SubPluginSpec {
-        std::string                                     id;
-        std::string                                     type;
-        std::string                                     entry;
-        std::optional<std::string>                      preloadEntry;
-        std::optional<std::string>                      rendererEntry;
-        std::optional<std::string>                      format;
-        std::optional<std::string>                      platform;
-        std::vector<std::string>                        environments;
-        std::map<std::string, std::string, std::less<>> extraInfo;
+        std::string                                      id;
+        std::string                                      type;
+        std::string                                      entry;
+        std::optional<std::string>                       preloadEntry;
+        std::optional<std::string>                       rendererEntry;
+        std::optional<CloverNT::Plugin::RendererOptions> rendererOptions;
+        std::optional<std::string>                       format;
+        std::optional<std::string>                       platform;
+        std::vector<std::string>                         environments;
+        std::map<std::string, std::string, std::less<>>  extraInfo;
     };
 
     struct ManifestEntry {
@@ -220,6 +223,8 @@ private:
     std::map<std::string, std::string, std::less<>>                            mPendingMixedJsUnits;
     std::map<std::string, CloverNT::Plugin::PluginUnitDescriptor, std::less<>> mExternalUnits;
     std::vector<std::shared_ptr<CloverNT::Plugin::PluginLoader>>               mLoaders;
+    std::atomic<std::uint64_t>                                                 mNextRendererGeneration{1};
+    std::uint64_t                                                              mRendererConfigRpcId{0};
 };
 
 } // namespace CloverNT::Core::Plugin

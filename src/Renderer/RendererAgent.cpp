@@ -1,11 +1,20 @@
+#include <CloverNT/API/Events/EventBus.hpp>
+#include <CloverNT/API/Logger.hpp>
+#include <CloverNT/API/Renderer/RendererEvents.hpp>
 #include <CloverNT/API/Shim/Shim.hpp>
 #include <CloverNT/API/Utils/String.hpp>
 #include <CloverNT/Core/Bridge/NativeBridgeIpc.hpp>
 #include <CloverNT/Core/Bridge/NativeBridgeV8Binding.hpp>
 #include <CloverNT/Core/JsHook/JsHookV8Binding.hpp>
 #include <CloverNT/Core/Renderer/RendererAgent.hpp>
+#include <CloverNT/Core/Renderer/RendererIpcLogger.hpp>
 #include <CloverNT/Core/Renderer/RendererNativeLibs.hpp>
+#include <CloverNT/Core/Renderer/RendererPluginManager.hpp>
+#include <CloverNT/Core/Subsystems/EventRuntime.hpp>
+#include <CloverNT/Core/Subsystems/HookRuntime.hpp>
 #include <CloverNT/Core/Subsystems/JsHookRuntime.hpp>
+#include <CloverNT/Core/Subsystems/KernelPublishAccess.hpp>
+#include <CloverNT/Core/Subsystems/SubsystemManager.hpp>
 #include <CloverNT/Core/Utils/System.hpp>
 
 #include <Mortis/InlineHook.hpp>
@@ -17,11 +26,13 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #if defined(CloverNT_SYSTEM_WINDOWS)
@@ -298,23 +309,51 @@ namespace {
         return ContextTrust::UntrustedWindow;
     }
 
+    struct FnV8Task final : v8::Task {
+        std::function<void()> fn;
+        explicit FnV8Task(std::function<void()> f) noexcept : fn(std::move(f)) {}
+        void Run() override {
+            if (fn) {
+                fn();
+            }
+        }
+    };
+
+    void OnJsNotifyPageUnload(const v8::FunctionCallbackInfo<v8::Value>& info) {
+        const auto data = info.Data();
+        if (data.IsEmpty() || !data->IsBigInt()) {
+            return;
+        }
+        bool                lossless = false;
+        const std::uint64_t ctxId    = data.As<v8::BigInt>()->Uint64Value(&lossless);
+        if (ctxId != 0) {
+            RendererPluginManager::Instance().notifyContextUnload(ctxId);
+        }
+    }
+
     std::atomic<RendererAgent*> gAgentInstance{nullptr};
 
 } // namespace
 
 struct RendererAgent::Impl {
-    std::atomic<bool>                  started{false};
-    std::atomic<bool>                  hostHooked{false};
-    std::atomic<bool>                  moduleBound{false};
-    std::atomic<bool>                  bridgeRetryAttempted{false};
-    std::atomic<bool>                  nativeRendererLibsLoaded{false};
-    std::atomic<v8::Platform*>         v8Platform{nullptr};
-    std::atomic<v8::Isolate*>          attachedIsolate{nullptr};
-    std::shared_ptr<std::atomic<bool>> bridgeClientAlive{std::make_shared<std::atomic<bool>>(true)};
-    BridgeIpc::NativeBridgeClient      bridgeClient;
-    Subsystems::JsHookRuntime          jsHookRuntime;
-    std::atomic<bool>                  jsHookAttachAttempted{false};
-    std::shared_ptr<v8::TaskRunner>    foregroundTaskRunner;
+    std::atomic<bool>                       started{false};
+    std::atomic<bool>                       hostHooked{false};
+    std::atomic<bool>                       moduleBound{false};
+    std::atomic<bool>                       bridgeRetryAttempted{false};
+    std::atomic<bool>                       earlyPluginsLoaded{false};
+    std::atomic<bool>                       readyPluginsLoaded{false};
+    std::atomic<bool>                       subsystemsReady{false};
+    std::atomic<v8::Platform*>              v8Platform{nullptr};
+    std::atomic<v8::Isolate*>               attachedIsolate{nullptr};
+    std::shared_ptr<std::atomic<bool>>      bridgeClientAlive{std::make_shared<std::atomic<bool>>(true)};
+    BridgeIpc::NativeBridgeClient           bridgeClient;
+    std::shared_ptr<RendererIpcLogConsumer> ipcLogConsumer;
+    LogConsumerId                           ipcLogConsumerId{0};
+    std::atomic<bool>                       jsHookAttachAttempted{false};
+    std::mutex                              v8RunnerMutex;
+    std::shared_ptr<v8::TaskRunner>         foregroundTaskRunner;
+    std::thread::id                         v8MainThreadId{};
+    std::atomic<bool>                       hasV8MainThread{false};
 
 #if defined(CloverNT_SYSTEM_LINUX)
     std::atomic<bool>  startedInZygote{false};
@@ -383,54 +422,115 @@ struct RendererAgent::Impl {
             self->attachedIsolate.store(nullptr, std::memory_order_relaxed);
             self->jsHookAttachAttempted.store(false, std::memory_order_relaxed);
             self->bridgeRetryAttempted.store(false, std::memory_order_relaxed);
-            self->nativeRendererLibsLoaded.store(false, std::memory_order_relaxed);
+            self->earlyPluginsLoaded.store(false, std::memory_order_relaxed);
+            self->readyPluginsLoaded.store(false, std::memory_order_relaxed);
+            self->hasV8MainThread.store(false, std::memory_order_relaxed);
             self->seenContextsCursor = 0;
+            RendererPluginManager::Instance().resetForForkChild();
         }
     }
 #endif
 
-    void loadNativeRendererLibs() noexcept {
+    void ensureRendererSubsystems() noexcept {
+        if (subsystemsReady.exchange(true, std::memory_order_acq_rel)) {
+            return;
+        }
+        try {
+            auto& mgr = Subsystems::SubsystemManager::getInstance();
+            if (auto init = mgr.initialize(); init && *init) {
+                (void) mgr.registerSubsystem<Subsystems::EventRuntime>("EventRuntime", "Renderer event bus.");
+                (void) mgr.registerSubsystem<Subsystems::HookRuntime>(
+                        "HookRuntime",
+                        "Renderer memory hooks and patches.",
+                        Subsystems::SubsystemDeps<Subsystems::EventRuntime>());
+                (void) mgr.registerSubsystem<Subsystems::JsHookRuntime>(
+                        "JsHookRuntime",
+                        "Renderer V8 Ignition bytecode hooking and patching.",
+                        Subsystems::SubsystemDeps<Subsystems::EventRuntime, Subsystems::HookRuntime>());
+            }
+            (void) mgr.loadAll();
+            (void) mgr.enableAll();
+
+            ipcLogConsumer = std::make_shared<RendererIpcLogConsumer>(&bridgeClient);
+            if (auto id = LoggerRegistry::getInstance().addGlobalConsumer(ipcLogConsumer); id) {
+                ipcLogConsumerId = *id;
+            }
+
+            RendererPluginManager::Instance().bindRuntime(
+                    &bridgeClient,
+                    [this](std::function<void()> task) -> bool {
+                        std::shared_ptr<v8::TaskRunner> runner;
+                        {
+                            std::lock_guard lock(v8RunnerMutex);
+                            runner = foregroundTaskRunner;
+                        }
+                        if (!runner) {
+                            return false;
+                        }
+                        runner->PostTask(std::make_unique<FnV8Task>(std::move(task)));
+                        return true;
+                    },
+                    [this]() noexcept -> bool {
+                        return hasV8MainThread.load(std::memory_order_acquire) &&
+                               std::this_thread::get_id() == v8MainThreadId;
+                    });
+
+            bridgeClient.setConnectionStateCallback([this](const bool connected) {
+                if (connected && ipcLogConsumer) {
+                    ipcLogConsumer->flushBuffered();
+                }
+                const CloverNT::Renderer::BridgeStateEvent ev{
+                        .connected = connected,
+                        .mainPid   = bridgeClient.mainPid(),
+                };
+                (void) Event::EventBus::emit<CloverNT::Renderer::Events::BridgeState>(
+                        ev, Event::Detail::KernelPublishAccess::token());
+            });
+
+            bridgeClient.setRendererPluginSyncCallback([this](const std::uint64_t) {
+                const bool posted = RendererPluginManager::Instance().postToV8Thread(
+                        "CloverRenderer", [] { RendererPluginManager::Instance().syncFromSharedMemory(); });
+                if (!posted) {
+                    std::thread([] { RendererPluginManager::Instance().syncFromSharedMemory(); }).detach();
+                }
+            });
+        } catch (...) {}
+    }
+
+    void loadEarlyRendererPlugins() noexcept {
 #if defined(CloverNT_SYSTEM_LINUX)
         if (isInZygoteParent()) {
             return;
         }
 #endif
-        if (nativeRendererLibsLoaded.exchange(true, std::memory_order_acq_rel)) {
+        if (earlyPluginsLoaded.exchange(true, std::memory_order_acq_rel)) {
             return;
         }
         try {
-            const auto libs = ReadRendererNativeLibs();
-            for (const auto& libPath: libs) {
-                if (libPath.empty()) {
-                    continue;
-                }
-                using OptionalEntryFn = void (*)();
-#if defined(CloverNT_SYSTEM_WINDOWS)
-                const auto wide = libPath.wstring();
-                HMODULE    mod  = LoadLibraryExW(wide.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-                if (mod == nullptr) {
-                    mod = LoadLibraryW(wide.c_str());
-                }
-                if (mod != nullptr) {
-                    if (auto* fn = reinterpret_cast<OptionalEntryFn>(GetProcAddress(mod, "clovernt_renderer_load"));
-                        fn != nullptr) {
-                        try {
-                            fn();
-                        } catch (...) {}
-                    }
-                }
-#else
-                const auto rawPath = libPath.string();
-                void*      handle  = ::dlopen(rawPath.c_str(), RTLD_NOW | RTLD_LOCAL);
-                if (handle != nullptr) {
-                    if (auto* fn = reinterpret_cast<OptionalEntryFn>(::dlsym(handle, "clovernt_renderer_load"));
-                        fn != nullptr) {
-                        try {
-                            fn();
-                        } catch (...) {}
-                    }
-                }
+            ensureRendererSubsystems();
+            tryConnectBridgeNonBlocking();
+            if (const auto manifest = ReadRendererNativeManifest(bridgeClient.mainPid())) {
+                RendererPluginManager::Instance().loadFromManifest(*manifest, RendererLoadStage::Early);
+            }
+        } catch (...) {}
+    }
+
+    void loadReadyRendererPlugins() noexcept {
+#if defined(CloverNT_SYSTEM_LINUX)
+        if (isInZygoteParent()) {
+            return;
+        }
 #endif
+        if (readyPluginsLoaded.exchange(true, std::memory_order_acq_rel)) {
+            return;
+        }
+        try {
+            ensureRendererSubsystems();
+            if (!bridgeClient.isConnected()) {
+                tryConnectBridgeNonBlocking();
+            }
+            if (const auto manifest = ReadRendererNativeManifest(bridgeClient.mainPid())) {
+                RendererPluginManager::Instance().loadFromManifest(*manifest, RendererLoadStage::Ready);
             }
         } catch (...) {}
     }
@@ -500,8 +600,8 @@ struct RendererAgent::Impl {
             if (platform != nullptr) {
                 self->v8Platform.store(platform, std::memory_order_release);
             }
-            if (!self->nativeRendererLibsLoaded.load(std::memory_order_acquire)) {
-                self->loadNativeRendererLibs();
+            if (!self->earlyPluginsLoaded.load(std::memory_order_acquire)) {
+                self->loadEarlyRendererPlugins();
             }
         }
         orig(platform);
@@ -516,8 +616,8 @@ struct RendererAgent::Impl {
             return;
         }
 #endif
-        if (!nativeRendererLibsLoaded.load(std::memory_order_acquire)) {
-            loadNativeRendererLibs();
+        if (!earlyPluginsLoaded.load(std::memory_order_acquire)) {
+            loadEarlyRendererPlugins();
         }
         if (!moduleBound.load(std::memory_order_acquire)) {
             bindShim();
@@ -571,6 +671,13 @@ struct RendererAgent::Impl {
             return;
         }
 
+        if (!hasV8MainThread.load(std::memory_order_acquire)) {
+            v8MainThreadId = std::this_thread::get_id();
+            hasV8MainThread.store(true, std::memory_order_release);
+        }
+
+        ensureRendererSubsystems();
+
         const v8::Context::Scope cs(ctx);
         const v8::TryCatch       tc(isolate);
 
@@ -582,37 +689,83 @@ struct RendererAgent::Impl {
         bool jsHookInstalled = global->HasOwnProperty(ctx, jhKey).FromMaybe(false);
         bool bridgeInstalled = global->HasOwnProperty(ctx, bridgeKey).FromMaybe(false);
 
-        if (!jsHookInstalled) {
+        auto* const jsHookRt = Subsystems::JsHookRuntime::Current();
+        if (!jsHookInstalled && jsHookRt != nullptr) {
             if (!jsHookAttachAttempted.exchange(true, std::memory_order_acq_rel)) {
-                (void) jsHookRuntime.ensureAttached(isolate, ctx, true);
+                (void) jsHookRt->ensureAttached(isolate, ctx, true);
             }
-            if (jsHookRuntime.isReady()) {
+            if (jsHookRt->isReady()) {
                 if (v8::Local<v8::Object> jhObj;
-                    JsHook::CreateJsHookV8Object(isolate, ctx, &jsHookRuntime, "renderer").ToLocal(&jhObj)) {
+                    JsHook::CreateJsHookV8Object(isolate, ctx, jsHookRt, "renderer").ToLocal(&jhObj)) {
                     v8::PropertyDescriptor desc(jhObj, false);
                     jsHookInstalled = global->DefineProperty(ctx, jhKey, desc).FromMaybe(false);
                 }
             }
         }
 
-        if (!bridgeInstalled) {
+        std::shared_ptr<v8::TaskRunner> runner;
+        {
+            std::lock_guard lock(v8RunnerMutex);
             if (!foregroundTaskRunner) {
                 if (auto* plat = v8Platform.load(std::memory_order_acquire); plat != nullptr) {
                     foregroundTaskRunner = plat->GetForegroundTaskRunner(isolate);
                 }
             }
+            runner = foregroundTaskRunner;
+        }
+
+        if (!bridgeInstalled) {
             if (!bridgeClient.isConnected() && !bridgeRetryAttempted.exchange(true, std::memory_order_acq_rel)) {
                 tryConnectBridgeNonBlocking();
             }
-            if (foregroundTaskRunner) {
+            if (runner) {
                 if (v8::Local<v8::Object> brObj;
-                    BridgeIpc::CreateNativeBridgeV8Object(
-                            isolate, ctx, &bridgeClient, foregroundTaskRunner, bridgeClientAlive)
+                    BridgeIpc::CreateNativeBridgeV8Object(isolate, ctx, &bridgeClient, runner, bridgeClientAlive)
                             .ToLocal(&brObj)) {
                     v8::PropertyDescriptor desc(brObj, false);
                     bridgeInstalled = global->DefineProperty(ctx, bridgeKey, desc).FromMaybe(false);
                 }
             }
+        }
+
+        if (!readyPluginsLoaded.load(std::memory_order_acquire)) {
+            loadReadyRendererPlugins();
+        }
+
+        const auto unloadHookKey = v8::String::NewFromUtf8Literal(
+                isolate, "__cloverntNotifyPageUnload__", v8::NewStringType::kInternalized);
+        if (!global->HasOwnProperty(ctx, unloadHookKey).FromMaybe(false)) {
+            std::string originStr;
+            std::string urlStr;
+            if (v8::Local<v8::Value> locVal;
+                global->Get(ctx, v8::String::NewFromUtf8Literal(isolate, "location", v8::NewStringType::kInternalized))
+                        .ToLocal(&locVal) &&
+                locVal->IsObject()) {
+                auto locObj = locVal.As<v8::Object>();
+                if (v8::Local<v8::Value> origVal;
+                    locObj->Get(ctx,
+                                v8::String::NewFromUtf8Literal(isolate, "origin", v8::NewStringType::kInternalized))
+                            .ToLocal(&origVal)) {
+                    originStr = ToStdString(isolate, origVal);
+                }
+                if (v8::Local<v8::Value> hrefVal;
+                    locObj->Get(ctx, v8::String::NewFromUtf8Literal(isolate, "href", v8::NewStringType::kInternalized))
+                            .ToLocal(&hrefVal)) {
+                    urlStr = ToStdString(isolate, hrefVal);
+                }
+            }
+
+            RendererPluginManager::Instance().mountV8BindingsIntoContext(isolate, ctx, global);
+
+            const auto ctxId = RendererPluginManager::Instance().registerContext(
+                    isolate, ctx, std::move(originStr), std::move(urlStr), /*isMainWorld=*/true);
+            if (v8::Local<v8::Function> notifyFn;
+                v8::Function::New(ctx, &OnJsNotifyPageUnload, v8::BigInt::NewFromUnsigned(isolate, ctxId))
+                        .ToLocal(&notifyFn)) {
+                v8::PropertyDescriptor desc(notifyFn, false);
+                (void) global->DefineProperty(ctx, unloadHookKey, desc);
+            }
+            RendererPluginManager::Instance().notifyContextReady(ctxId);
         }
 
         if (jsHookInstalled && (bridgeInstalled || v8Platform.load(std::memory_order_acquire) == nullptr)) {
@@ -764,8 +917,8 @@ struct RendererAgent::Impl {
     }
 
     void onHostRuntimeLoaded(const bool inDllMain = false) {
-        if (!inDllMain && !nativeRendererLibsLoaded.load(std::memory_order_acquire)) {
-            loadNativeRendererLibs();
+        if (!inDllMain && !earlyPluginsLoaded.load(std::memory_order_acquire)) {
+            loadEarlyRendererPlugins();
         }
         if (hostHooked.load(std::memory_order_acquire)) {
             return;
@@ -939,6 +1092,15 @@ void RendererAgent::start() {
         mImpl->bridgeClientAlive->store(true, std::memory_order_release);
     }
 #if defined(CloverNT_SYSTEM_LINUX)
+    // Promote CloverRenderer.so exported C++ API symbols to global scope so renderer plugins
+    // linking against CloverRenderer.so resolve symbols even when CloverLoader used RTLD_LOCAL.
+    {
+        Dl_info selfInfo{};
+        if (::dladdr(reinterpret_cast<const void*>(&RendererAgent::Instance), &selfInfo) != 0 &&
+            selfInfo.dli_fname != nullptr && selfInfo.dli_fname[0] != '\0') {
+            (void) ::dlopen(selfInfo.dli_fname, RTLD_NOW | RTLD_NOLOAD | RTLD_GLOBAL);
+        }
+    }
     mImpl->startedInZygote.store(IsZygoteProcess(), std::memory_order_release);
     mImpl->startPid.store(::getpid(), std::memory_order_release);
     static std::once_flag sAtForkRegistered;
@@ -958,10 +1120,18 @@ void RendererAgent::stop(const UnloadReason reason) noexcept {
     auto* expected = mImpl.get();
     Impl::sSelf.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
 
+    mImpl->bridgeClient.setRendererPluginSyncCallback({});
+    mImpl->bridgeClient.setConnectionStateCallback({});
+
+    RendererPluginManager::Instance().unloadAll(reason);
+    RendererPluginManager::Instance().unbindRuntime();
+
     const bool fastShutdown = reason == UnloadReason::ProcessTerminating || reason == UnloadReason::ProcessExit ||
                               Utils::System::IsProcessShuttingDown();
     if (fastShutdown) {
-        mImpl->jsHookRuntime.detachIsolate();
+        if (auto* const jsHookRt = Subsystems::JsHookRuntime::Current(); jsHookRt != nullptr) {
+            jsHookRt->detachIsolate();
+        }
         mImpl->attachedIsolate.store(nullptr, std::memory_order_release);
         mImpl->bridgeClient.disconnect();
         return;
@@ -984,14 +1154,33 @@ void RendererAgent::stop(const UnloadReason reason) noexcept {
     mImpl->hostHooked.store(false, std::memory_order_release);
     mImpl->jsHookAttachAttempted.store(false, std::memory_order_release);
     mImpl->bridgeRetryAttempted.store(false, std::memory_order_release);
-    mImpl->jsHookRuntime.detachIsolate();
+    mImpl->earlyPluginsLoaded.store(false, std::memory_order_release);
+    mImpl->readyPluginsLoaded.store(false, std::memory_order_release);
+    mImpl->hasV8MainThread.store(false, std::memory_order_release);
+    if (auto* const jsHookRt = Subsystems::JsHookRuntime::Current(); jsHookRt != nullptr) {
+        jsHookRt->detachIsolate();
+    }
     mImpl->attachedIsolate.store(nullptr, std::memory_order_release);
     for (auto& g: mImpl->seenContexts) {
         g.Reset();
     }
     mImpl->seenContextsCursor = 0;
+    if (mImpl->ipcLogConsumerId != 0) {
+        (void) LoggerRegistry::getInstance().removeGlobalConsumer(mImpl->ipcLogConsumerId);
+        mImpl->ipcLogConsumerId = 0;
+    }
+    if (mImpl->ipcLogConsumer) {
+        mImpl->ipcLogConsumer->setClient(nullptr);
+        mImpl->ipcLogConsumer.reset();
+    }
     mImpl->bridgeClient.disconnect();
-    mImpl->foregroundTaskRunner.reset();
+    {
+        std::lock_guard lock(mImpl->v8RunnerMutex);
+        mImpl->foregroundTaskRunner.reset();
+    }
+    if (mImpl->subsystemsReady.exchange(false, std::memory_order_acq_rel)) {
+        (void) Subsystems::SubsystemManager::getInstance().destroy();
+    }
 }
 
 } // namespace CloverNT::Core::Renderer

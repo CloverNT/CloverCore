@@ -85,4 +85,28 @@ if (CLOVER_RUNTIME_MODE STREQUAL "desktop")
             $<TARGET_PROPERTY:QQNT::QQNT,INTERFACE_INCLUDE_DIRECTORIES>)
     target_compile_definitions(CloverShimTests PRIVATE
             $<TARGET_PROPERTY:QQNT::QQNT,INTERFACE_COMPILE_DEFINITIONS>)
+
+    add_library(TestRendererPluginFixture SHARED TestRendererPluginFixture.cpp)
+    clover_configure_target_visibility(TestRendererPluginFixture)
+    set_target_properties(TestRendererPluginFixture PROPERTIES PREFIX "")
+    target_link_libraries(TestRendererPluginFixture PRIVATE CloverNT::Renderer CloverNT::Libcxx)
+
+    add_executable(CloverRendererPluginTests RendererPluginTests.cpp)
+    clover_configure_target_visibility(CloverRendererPluginTests)
+    target_include_directories(CloverRendererPluginTests PRIVATE
+            "${PROJECT_SOURCE_DIR}/include"
+            "${PROJECT_SOURCE_DIR}/tests"
+            $<TARGET_PROPERTY:${CLOVER_NODE_TARGET},INTERFACE_INCLUDE_DIRECTORIES>)
+    target_compile_definitions(CloverRendererPluginTests PRIVATE
+            $<TARGET_PROPERTY:${CLOVER_NODE_TARGET},INTERFACE_COMPILE_DEFINITIONS>)
+    target_link_libraries(CloverRendererPluginTests PRIVATE CloverNT::Renderer CloverNT::Libcxx)
+    add_dependencies(CloverRendererPluginTests TestRendererPluginFixture)
+    if (WIN32)
+        add_custom_command(TARGET CloverRendererPluginTests POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:CloverRenderer>"
+                "$<TARGET_FILE_DIR:CloverRendererPluginTests>"
+                VERBATIM)
+    endif ()
+    add_test(NAME CloverRendererPluginTests COMMAND CloverRendererPluginTests)
 endif ()

@@ -113,6 +113,7 @@ auto MakeUnitManifest(CloverNT::Plugin::Manifest const& rootManifest, PluginRunt
     unit.entry                      = spec.entry;
     unit.preloadEntry               = spec.preloadEntry;
     unit.rendererEntry              = spec.rendererEntry;
+    unit.rendererOptions            = spec.rendererOptions;
     unit.format                     = spec.format ? spec.format : rootManifest.format;
     unit.platform                   = spec.platform;
     unit.environments               = spec.environments;

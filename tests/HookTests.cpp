@@ -1,30 +1,16 @@
 #include "TestHarness.hpp"
 
 #include <CloverNT/API/Memory/Hook.hpp>
+#include <CloverNT/API/Plugin/PluginActivity.hpp>
 #include <CloverNT/API/Plugin/PluginManager.hpp>
 #include <CloverNT/Core/Hook/HookTrampolinePool.hpp>
 #include <CloverNT/Core/Subsystems/EventRuntime.hpp>
 #include <CloverNT/Core/Subsystems/HookRuntime.hpp>
 #include <CloverNT/Core/Subsystems/SubsystemManager.hpp>
-#include <CloverNT/Runtime/Kernel.h>
 
 #include <array>
 #include <cstdint>
 #include <memory>
-
-#if !defined(CloverNT_SYSTEM_WINDOWS)
-extern "C" {
-__attribute__((weak)) CloverHook CloverHookInline(CloverAddress, void*, std::int32_t, void**) {
-    return 0;
-}
-__attribute__((weak)) CloverHook CloverHookImport(const char*, const char*, const char*, void*, std::int32_t, void**) {
-    return 0;
-}
-__attribute__((weak)) CloverBool CloverHookRemove(CloverHook) {
-    return 0;
-}
-}
-#endif
 
 namespace CloverNT::Plugin {
 auto PluginManager::currentPlugin() -> std::shared_ptr<Plugin> {
@@ -34,8 +20,14 @@ auto PluginManager::currentPlugin() -> std::shared_ptr<Plugin> {
 
 namespace {
 
-int TargetAdd(const int a, const int b) noexcept {
-    return a + b;
+#if defined(_MSC_VER)
+__declspec(noinline) int TargetAdd(const int a, const int b) noexcept {
+#else
+__attribute__((noinline)) int TargetAdd(const int a, const int b) noexcept {
+#endif
+    volatile int x = a;
+    volatile int y = b;
+    return x + y;
 }
 
 int TargetMul(const int a, const int b) noexcept {
@@ -122,6 +114,61 @@ void TestHookRuntimeSubsystemLifecycle() {
     CHECK(mgr.destroy().has_value());
 }
 
+void TestHookRuntimeMortisFallbackAndOwnerCleanup() {
+    using namespace CloverNT;
+    using namespace CloverNT::Core::Subsystems;
+
+    auto& mgr = SubsystemManager::getInstance();
+    CHECK(mgr.initialize().has_value());
+    (void) mgr.registerSubsystem<EventRuntime>("EventRuntime", "Events");
+    (void) mgr.registerSubsystem<HookRuntime>("HookRuntime", "Hooks", SubsystemDeps<EventRuntime>());
+    CHECK(mgr.loadAll().has_value());
+    CHECK(mgr.enableAll().has_value());
+
+    CHECK(TargetAdd(3, 4) == 7);
+
+    {
+        auto noOwner = Memory::Hook::Inline::Create<int(int, int)>(
+                reinterpret_cast<Memory::Address>(&TargetAdd),
+                [](const Memory::Hook::OriginalFunction<int(int, int)>& orig, int a, int b) { return orig(a, b) + 1; });
+        CHECK(!noOwner.has_value());
+    }
+
+    {
+        const Plugin::ScopedOwnerPlugin ownerScope{"MortisTestPlugin"};
+        auto                            h1 = Memory::Hook::Inline::Create<int(int, int)>(
+                reinterpret_cast<Memory::Address>(&TargetAdd),
+                [](Memory::Hook::OriginalFunction<int(int, int)>& orig, const int a, const int b) {
+                    return orig(a, b) * 10;
+                },
+                Memory::Hook::Options{.priority = 10});
+        CHECK(h1.has_value());
+        CHECK(TargetAdd(3, 4) == 70);
+
+        auto h2 = Memory::Hook::Inline::Create<int(int, int)>(
+                reinterpret_cast<Memory::Address>(&TargetAdd),
+                [](Memory::Hook::OriginalFunction<int(int, int)>& orig, const int a, const int b) {
+                    return orig(a, b) + 5;
+                },
+                Memory::Hook::Options{.priority = 1});
+        CHECK(h2.has_value());
+        CHECK(TargetAdd(3, 4) == 75);
+
+        CHECK(h2->disable().has_value());
+        CHECK(TargetAdd(3, 4) == 70);
+
+        CHECK(h2->enable().has_value());
+        CHECK(TargetAdd(3, 4) == 75);
+
+        auto hookRt = mgr.getSubsystem<HookRuntime>();
+        CHECK(hookRt != nullptr);
+        CHECK(hookRt->clearPluginResources("MortisTestPlugin").has_value());
+        CHECK(TargetAdd(3, 4) == 7);
+    }
+
+    CHECK(mgr.destroy().has_value());
+}
+
 } // namespace
 
 int main() {
@@ -129,5 +176,6 @@ int main() {
         TestHookTrampolinePoolWxRelayLifecycle();
         TestDirectHookStateRelayAndQuiesce();
         TestHookRuntimeSubsystemLifecycle();
+        TestHookRuntimeMortisFallbackAndOwnerCleanup();
     });
 }

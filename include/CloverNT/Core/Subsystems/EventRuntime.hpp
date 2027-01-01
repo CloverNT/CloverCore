@@ -15,7 +15,7 @@
 
 namespace CloverNT::Core::Subsystems {
 
-class EventRuntime final : public ISubsystem {
+class CloverNT_API EventRuntime final : public ISubsystem {
 public:
     [[nodiscard]] auto onLoad() -> Expected<void> override;
     [[nodiscard]] auto onUnload() -> Expected<void> override;

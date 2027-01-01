@@ -268,6 +268,8 @@ function trackCleanup<T extends Cleanup | CloverStyleHandle>(fn: T, boundOwner?:
 const win = window as unknown as {
     __clovernt_ipc__?: PreloadIpcBridge;
     __cloverntNativeJsHook__?: CloverJsHook & { clearOwner?: (owner: string) => void; clearContext?: () => void };
+    __cloverntNativePlugins__?: Record<string, Readonly<Record<string, unknown>>>;
+    __cloverntNotifyPageUnload__?: () => void;
     clovernt?: PreloadIpcBridge & Record<string, unknown>;
     __cloverntLoadRendererEntries__?: (entries: RendererEntry[]) => Promise<void>;
     __cloverntApplyRendererUpdate__?: (update: RendererPluginUpdateEvent) => Promise<void>;
@@ -617,6 +619,9 @@ async function runSingleRendererEntry(entry: RendererEntry): Promise<void> {
                 ...createOwnerScopedClovernt(entry.name),
                 name: entry.name,
                 logger: ipc.log(entry.name),
+                get native() {
+                    return win.__cloverntNativePlugins__?.[entry.name];
+                },
                 onUnload: registerOnUnload,
             };
 
@@ -771,6 +776,10 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
                 catch {}
             }
         }
+        try {
+            win.__cloverntNotifyPageUnload__?.();
+        }
+        catch {}
         try {
             win.__cloverntNativeJsHook__?.clearContext?.();
         }

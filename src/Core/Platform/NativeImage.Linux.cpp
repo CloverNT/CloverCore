@@ -17,4 +17,17 @@ auto LoadNativeImage(Utils::DynamicLibrary& library,
 
 void DiscardNativeImage(std::filesystem::path const&) noexcept {}
 
+auto StageRendererNativeImage(std::string_view,
+                              std::filesystem::path const& rendererEntryPath,
+                              std::filesystem::path const&) -> Expected<StagedRendererImage> {
+    std::error_code ec;
+    auto            canonical = std::filesystem::weakly_canonical(rendererEntryPath, ec);
+    return StagedRendererImage{
+            .entryPath      = !ec && !canonical.empty() ? std::move(canonical) : rendererEntryPath,
+            .imageDirectory = {},
+    };
+}
+
+void DiscardRendererNativeImage(std::filesystem::path const&) noexcept {}
+
 } // namespace CloverNT::Core::Platform

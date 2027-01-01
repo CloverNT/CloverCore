@@ -10,11 +10,14 @@ auto PluginRuntime::loadNativeUnit(ApiPlugin::Manifest          manifest,
                                    std::filesystem::path const& directory,
                                    const std::string_view       ownerKey)
         -> Expected<std::shared_ptr<ApiPlugin::NativePlugin>> {
-    auto validatedEntry = ValidateNativeEntry(manifest.entry, directory);
-    if (!validatedEntry) {
-        return Unexpected(validatedEntry.error());
+    std::filesystem::path entryPath;
+    if (!manifest.entry.empty()) {
+        auto validatedEntry = ValidateNativeEntry(manifest.entry, directory);
+        if (!validatedEntry) {
+            return Unexpected(validatedEntry.error());
+        }
+        entryPath = std::move(validatedEntry.value());
     }
-    const auto entryPath = std::move(validatedEntry.value());
 
     std::optional<std::filesystem::path> rendererEntryPath;
     if (!Host::IsHeadless() && manifest.rendererEntry) {
@@ -29,16 +32,38 @@ auto PluginRuntime::loadNativeUnit(ApiPlugin::Manifest          manifest,
         rendererEntryPath = !ec && !absRenderer.empty() ? std::move(absRenderer) : std::move(*validatedRenderer);
     }
 
+    if (entryPath.empty() && !rendererEntryPath) {
+        return Unexpected(MakeError(ErrorCategory::Plugin,
+                                    Host::IsHeadless() ? CommonErrorCode::Unsupported : CommonErrorCode::NotFound,
+                                    "native plugin has no loadable entry for the current runtime mode"));
+    }
+
     const std::string name     = manifest.name;
     const std::string ownerStr = std::string(ownerKey);
     auto              plugin   = std::make_shared<ApiPlugin::NativePlugin>(std::move(manifest), directory, entryPath);
-    if (rendererEntryPath) {
-        PluginAccess::rendererEntryPath(*plugin) = std::move(*rendererEntryPath);
-    }
     if (ownerStr != name) {
         SetOwnerKey(plugin.get(), ownerStr);
     }
     PluginAccess::setState(*plugin, ApiPlugin::PluginState::Loading);
+
+    if (rendererEntryPath) {
+        auto staged = Platform::StageRendererNativeImage(ownerStr, *rendererEntryPath, directory);
+        if (!staged) {
+            PluginAccess::setState(*plugin, ApiPlugin::PluginState::Failed);
+            return Unexpected(MakeError(ErrorCategory::Plugin,
+                                        CommonErrorCode::OperationFailed,
+                                        "failed to stage renderer library: " + staged.error().message));
+        }
+        PluginAccess::rendererEntryPath(*plugin)      = std::move(*rendererEntryPath);
+        PluginAccess::rendererStagedPath(*plugin)     = std::move(staged->entryPath);
+        PluginAccess::rendererImageDirectory(*plugin) = std::move(staged->imageDirectory);
+        PluginAccess::rendererGeneration(*plugin)     = mNextRendererGeneration.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    if (entryPath.empty()) {
+        PluginAccess::setUnloadable(*plugin, true);
+        return plugin;
+    }
 
     const auto fail = [&](const std::string& reason, const CommonErrorCode code) -> std::unexpected<Error> {
         auto& lib      = PluginAccess::library(*plugin);
@@ -57,6 +82,10 @@ auto PluginRuntime::loadNativeUnit(ApiPlugin::Manifest          manifest,
             Platform::DiscardNativeImage(imageDir);
             imageDir.clear();
         }
+        auto& rendererImgDir = PluginAccess::rendererImageDirectory(*plugin);
+        Platform::DiscardRendererNativeImage(rendererImgDir);
+        rendererImgDir.clear();
+        PluginAccess::rendererStagedPath(*plugin).reset();
         PluginAccess::setState(*plugin, ApiPlugin::PluginState::Failed);
         return Unexpected(MakeError(ErrorCategory::Plugin, code, reason));
     };

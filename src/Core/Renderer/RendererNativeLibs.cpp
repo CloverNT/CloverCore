@@ -1,28 +1,23 @@
 #include <CloverNT/Core/Renderer/RendererNativeLibs.hpp>
 
+#include <CloverNT/API/Reflect/Wire.hpp>
 #include <CloverNT/API/Utils/String.hpp>
 #include <CloverNT/Core/Bridge/NativeBridgeIpc.hpp>
 
 #include <atomic>
-#include <cstdlib>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <format>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <span>
 #include <string>
-#include <string_view>
 #include <unordered_set>
 #include <vector>
 
-#if defined(_WIN32)
-    #ifndef WIN32_LEAN_AND_MEAN
-        #define WIN32_LEAN_AND_MEAN
-    #endif
-    #ifndef NOMINMAX
-        #define NOMINMAX
-    #endif
-    #include <windows.h>
-#else
+#if !defined(_WIN32)
     #include <unistd.h>
 #endif
 
@@ -30,7 +25,7 @@ namespace CloverNT::Core::Renderer {
 namespace {
 
     constexpr std::uint32_t kHeaderMagic   = 0x43524E4Cu; // 'CRNL'
-    constexpr std::uint32_t kHeaderVersion = 1u;
+    constexpr std::uint32_t kHeaderVersion = 2u;
 
     struct alignas(8) ShmHeader {
         std::uint32_t magic;
@@ -42,18 +37,11 @@ namespace {
 
     constexpr std::size_t kMaxPayloadBytes = kRendererNativeLibsShmSize - sizeof(ShmHeader);
 
-#if defined(_WIN32)
-    constexpr wchar_t kEnvVarWide[] = L"CLOVERNT_RENDERER_NATIVE_LIBS";
-    constexpr char    kEnvSep       = ';';
-#else
-    constexpr char kEnvVar[] = "CLOVERNT_RENDERER_NATIVE_LIBS";
-    constexpr char kEnvSep   = ':';
-#endif
-
     struct PublisherState {
         std::mutex                                     mutex;
         std::shared_ptr<BridgeIpc::NativeSharedMemory> shm;
         std::uint32_t                                  seq{0};
+        std::uint64_t                                  generation{0};
     };
 
     auto GetPublisherState() -> PublisherState& {
@@ -61,121 +49,176 @@ namespace {
         return state;
     }
 
-    [[nodiscard]] auto ResolveMainPid(const std::uint32_t overridePid) noexcept -> std::uint32_t {
-        if (overridePid != 0) {
-            return overridePid;
+    void
+    EncodeManifest(Reflect::WireWriter& w, const RendererNativeManifest& manifest, const std::uint64_t generation) {
+        w.writePod<std::uint64_t>(generation);
+
+        const auto& h = manifest.host;
+        w.writePod<std::uint32_t>(h.mainPid != 0 ? h.mainPid : BridgeIpc::CurrentProcessId());
+        w.writeString(h.mode);
+        w.writeString(h.platform);
+        w.writeString(h.arch);
+        w.writeString(h.qqVersion);
+        w.writeString(h.buildId);
+        w.writeString(h.appId);
+        w.writeString(h.qua);
+        w.writeString(h.coreDir);
+        w.writeString(h.pluginsDir);
+        w.writeString(h.configDir);
+        w.writeString(h.dataDir);
+        w.writeString(h.logsDir);
+        w.writeString(h.appDir);
+
+        std::vector<const RendererPluginRecord*> uniqueRecords;
+        std::unordered_set<std::string>          seenOwners;
+        uniqueRecords.reserve(manifest.plugins.size());
+        for (const auto& rec: manifest.plugins) {
+            if (rec.entryPath.empty() && rec.stagedPath.empty()) {
+                continue;
+            }
+            const std::string key = !rec.ownerKey.empty()
+                                            ? rec.ownerKey
+                                            : (!rec.name.empty() ? rec.name : Utils::PathToUtf8(rec.entryPath));
+            if (key.empty() || !seenOwners.emplace(key).second) {
+                continue;
+            }
+            uniqueRecords.push_back(&rec);
         }
-        std::uint32_t targetPid = 0;
-#if defined(_WIN32)
-        char envBuf[32]{};
-        if (GetEnvironmentVariableA("CLOVERNT_MAIN_PID", envBuf, sizeof(envBuf)) > 0 && envBuf[0] != '\0') {
-            targetPid = static_cast<std::uint32_t>(std::strtoul(envBuf, nullptr, 10));
+
+        w.writeVarUint(uniqueRecords.size());
+        for (const auto* rec: uniqueRecords) {
+            w.writeString(rec->name);
+            w.writeString(rec->ownerKey);
+            w.writeString(rec->version);
+            w.writeString(Utils::PathToUtf8(rec->entryPath));
+            w.writeString(Utils::PathToUtf8(rec->stagedPath.empty() ? rec->entryPath : rec->stagedPath));
+            w.writeString(Utils::PathToUtf8(rec->pluginDir));
+            w.writeU8(static_cast<std::uint8_t>(rec->loadStage));
+            w.writePod<std::uint32_t>(rec->flags);
+            w.writePod<std::uint64_t>(rec->generation);
         }
-#else
-        if (const char* envPid = std::getenv("CLOVERNT_MAIN_PID"); envPid != nullptr && envPid[0] != '\0') {
-            targetPid = static_cast<std::uint32_t>(std::strtoul(envPid, nullptr, 10));
-        }
-#endif
-        if (targetPid == 0) {
-            targetPid = BridgeIpc::ParentProcessId();
-        }
-        return targetPid;
     }
 
-    void SetEnvList(const std::vector<std::string>& utf8Paths) noexcept {
-        try {
-            std::string joined;
-            for (const auto& p: utf8Paths) {
-                if (!joined.empty()) {
-                    joined.push_back(kEnvSep);
-                }
-                joined += p;
-            }
-#if defined(_WIN32)
-            if (joined.empty()) {
-                SetEnvironmentVariableW(kEnvVarWide, nullptr);
-            } else {
-                const int needed =
-                        MultiByteToWideChar(CP_UTF8, 0, joined.data(), static_cast<int>(joined.size()), nullptr, 0);
-                if (needed > 0) {
-                    std::wstring wide(static_cast<std::size_t>(needed), L'\0');
-                    MultiByteToWideChar(
-                            CP_UTF8, 0, joined.data(), static_cast<int>(joined.size()), wide.data(), needed);
-                    SetEnvironmentVariableW(kEnvVarWide, wide.c_str());
-                }
-            }
-#else
-            if (joined.empty()) {
-                (void) ::unsetenv(kEnvVar);
-            } else {
-                (void) ::setenv(kEnvVar, joined.c_str(), 1);
-            }
-#endif
-        } catch (...) {}
-    }
+    [[nodiscard]] auto DecodeManifest(const std::span<const std::byte> payload)
+            -> std::optional<RendererNativeManifest> {
+        Reflect::WireReader    r(payload);
+        RendererNativeManifest out{};
 
-    [[nodiscard]] auto ParseNulPayload(const std::span<const char> payload) -> std::vector<std::filesystem::path> {
-        std::vector<std::filesystem::path> out;
-        std::unordered_set<std::string>    seen;
-        std::size_t                        pos = 0;
-        while (pos < payload.size()) {
-            const void* nul = std::memchr(payload.data() + pos, '\0', payload.size() - pos);
-            const auto  end = nul != nullptr ? static_cast<std::size_t>(static_cast<const char*>(nul) - payload.data())
-                                             : payload.size();
-            if (end > pos) {
-                std::string entry(payload.data() + pos, end - pos);
-                if (seen.emplace(entry).second) {
-                    out.push_back(Utils::Utf8ToPath(entry));
-                }
+        auto gen = r.readPod<std::uint64_t>();
+        if (!gen) {
+            return std::nullopt;
+        }
+        out.generation = *gen;
+
+        auto mainPid    = r.readPod<std::uint32_t>();
+        auto mode       = r.readString();
+        auto platform   = r.readString();
+        auto arch       = r.readString();
+        auto qqVersion  = r.readString();
+        auto buildId    = r.readString();
+        auto appId      = r.readString();
+        auto qua        = r.readString();
+        auto coreDir    = r.readString();
+        auto pluginsDir = r.readString();
+        auto configDir  = r.readString();
+        auto dataDir    = r.readString();
+        auto logsDir    = r.readString();
+        auto appDir     = r.readString();
+        if (!mainPid || !mode || !platform || !arch || !qqVersion || !buildId || !appId || !qua || !coreDir ||
+            !pluginsDir || !configDir || !dataDir || !logsDir || !appDir) {
+            return std::nullopt;
+        }
+        out.host = RendererHostSnapshot{
+                .mainPid    = *mainPid,
+                .mode       = std::move(*mode),
+                .platform   = std::move(*platform),
+                .arch       = std::move(*arch),
+                .qqVersion  = std::move(*qqVersion),
+                .buildId    = std::move(*buildId),
+                .appId      = std::move(*appId),
+                .qua        = std::move(*qua),
+                .coreDir    = std::move(*coreDir),
+                .pluginsDir = std::move(*pluginsDir),
+                .configDir  = std::move(*configDir),
+                .dataDir    = std::move(*dataDir),
+                .logsDir    = std::move(*logsDir),
+                .appDir     = std::move(*appDir),
+        };
+
+        auto count = r.readVarUint();
+        if (!count || *count > 4096u) {
+            return std::nullopt;
+        }
+        out.plugins.reserve(*count);
+        for (std::size_t i = 0; i < *count; ++i) {
+            auto name       = r.readString();
+            auto ownerKey   = r.readString();
+            auto version    = r.readString();
+            auto entryUtf8  = r.readString();
+            auto stagedUtf8 = r.readString();
+            auto dirUtf8    = r.readString();
+            auto stageByte  = r.readU8();
+            auto flags      = r.readPod<std::uint32_t>();
+            auto recGen     = r.readPod<std::uint64_t>();
+            if (!name || !ownerKey || !version || !entryUtf8 || !stagedUtf8 || !dirUtf8 || !stageByte || !flags ||
+                !recGen) {
+                return std::nullopt;
             }
-            pos = end + 1u;
+            const auto stage = *stageByte == static_cast<std::uint8_t>(RendererLoadStage::Early)
+                                       ? RendererLoadStage::Early
+                                       : RendererLoadStage::Ready;
+            out.plugins.push_back(RendererPluginRecord{
+                    .name       = std::move(*name),
+                    .ownerKey   = std::move(*ownerKey),
+                    .version    = std::move(*version),
+                    .entryPath  = Utils::Utf8ToPath(*entryUtf8),
+                    .stagedPath = Utils::Utf8ToPath(*stagedUtf8),
+                    .pluginDir  = Utils::Utf8ToPath(*dirUtf8),
+                    .loadStage  = stage,
+                    .flags      = *flags,
+                    .generation = *recGen,
+            });
         }
         return out;
     }
 
-    [[nodiscard]] auto ReadEnvFallback() -> std::vector<std::filesystem::path> {
-        std::vector<std::filesystem::path> out;
-        std::unordered_set<std::string>    seen;
-        std::string                        raw;
-#if defined(_WIN32)
-        const DWORD len = GetEnvironmentVariableW(kEnvVarWide, nullptr, 0);
-        if (len <= 1) {
-            return out;
+    [[nodiscard]] auto ReadFromPid(const std::uint32_t pid) -> std::optional<RendererNativeManifest> {
+        if (pid == 0) {
+            return std::nullopt;
         }
-        std::wstring wide(len, L'\0');
-        const DWORD  got = GetEnvironmentVariableW(kEnvVarWide, wide.data(), len);
-        if (got == 0) {
-            return out;
+        const auto osName = RendererNativeLibsShmName(pid);
+        const auto opened = BridgeIpc::NativeSharedMemory::open(osName, kRendererNativeLibsShmSize);
+        if (!opened || !(*opened)->valid()) {
+            return std::nullopt;
         }
-        wide.resize(got);
-        const int utf8Len = WideCharToMultiByte(
-                CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
-        if (utf8Len <= 0) {
-            return out;
-        }
-        raw.resize(static_cast<std::size_t>(utf8Len));
-        WideCharToMultiByte(
-                CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), raw.data(), utf8Len, nullptr, nullptr);
-#else
-        const char* envVal = std::getenv(kEnvVar);
-        if (envVal == nullptr || envVal[0] == '\0') {
-            return out;
-        }
-        raw.assign(envVal);
-#endif
-        std::size_t pos = 0;
-        while (pos < raw.size()) {
-            const auto sep = raw.find(kEnvSep, pos);
-            const auto end = sep == std::string::npos ? raw.size() : sep;
-            if (end > pos) {
-                std::string entry = raw.substr(pos, end - pos);
-                if (seen.emplace(entry).second) {
-                    out.push_back(Utils::Utf8ToPath(entry));
-                }
+        auto* const       hdr = reinterpret_cast<ShmHeader*>((*opened)->data());
+        const auto* const src = reinterpret_cast<const std::byte*>((*opened)->data() + sizeof(ShmHeader));
+
+        std::vector<std::byte> copy;
+        for (int attempt = 0; attempt < 8; ++attempt) {
+            const std::uint32_t seq1 = std::atomic_ref(hdr->seq).load(std::memory_order_acquire);
+            if ((seq1 & 1u) != 0u) {
+                continue;
             }
-            pos = sep == std::string::npos ? raw.size() : sep + 1u;
+            const std::uint32_t magic   = hdr->magic;
+            const std::uint32_t version = hdr->version;
+            const std::uint32_t bytes   = hdr->payloadBytes;
+            if (magic != kHeaderMagic || version != kHeaderVersion || bytes > kMaxPayloadBytes) {
+                return std::nullopt;
+            }
+            copy.resize(bytes);
+            if (bytes > 0) {
+                std::memcpy(copy.data(), src, bytes);
+            }
+            std::atomic_thread_fence(std::memory_order_acquire);
+            if (const std::uint32_t seq2 = std::atomic_ref(hdr->seq).load(std::memory_order_acquire); seq1 == seq2) {
+                if (bytes == 0) {
+                    return RendererNativeManifest{};
+                }
+                return DecodeManifest(copy);
+            }
         }
-        return out;
+        return std::nullopt;
     }
 
 } // namespace
@@ -188,48 +231,34 @@ auto RendererNativeLibsShmName(const std::uint32_t mainPid) -> std::string {
 #endif
 }
 
-void PublishRendererNativeLibs(const std::span<const std::filesystem::path> paths) {
-    std::vector<std::string>        uniqueUtf8;
-    std::unordered_set<std::string> seen;
-    uniqueUtf8.reserve(paths.size());
-    for (const auto& p: paths) {
-        if (p.empty()) {
-            continue;
-        }
-        std::string u8 = Utils::PathToUtf8(p);
-        if (!u8.empty() && seen.emplace(u8).second) {
-            uniqueUtf8.push_back(std::move(u8));
-        }
-    }
-
-    std::vector<char> payload;
-    for (const auto& entry: uniqueUtf8) {
-        if (payload.size() + entry.size() + 1u > kMaxPayloadBytes) {
-            break;
-        }
-        payload.insert(payload.end(), entry.begin(), entry.end());
-        payload.push_back('\0');
-    }
-
-    auto& [mutex, shm, seq] = GetPublisherState();
+auto PublishRendererNativeManifest(const RendererNativeManifest& manifest) -> std::uint64_t {
+    auto& [mutex, shm, seq, generation] = GetPublisherState();
     std::lock_guard lock(mutex);
 
-    SetEnvList(uniqueUtf8);
+    const std::uint64_t nextGen = manifest.generation > generation ? manifest.generation : (generation + 1u);
+    generation                  = nextGen;
+
+    Reflect::WireWriter w(512);
+    EncodeManifest(w, manifest, nextGen);
+    const auto payload = w.span();
+    if (payload.size() > kMaxPayloadBytes) {
+        return generation;
+    }
 
     if (!shm) {
         const auto osName  = RendererNativeLibsShmName(BridgeIpc::CurrentProcessId());
         auto       created = BridgeIpc::NativeSharedMemory::create(osName, kRendererNativeLibsShmSize);
         if (!created) {
-            return;
+            return generation;
         }
         shm = std::move(*created);
         std::memset(shm->data(), 0, sizeof(ShmHeader));
     }
 
     auto* const hdr = reinterpret_cast<ShmHeader*>(shm->data());
-    auto* const dst = reinterpret_cast<char*>(shm->data() + sizeof(ShmHeader));
+    auto* const dst = shm->data() + sizeof(ShmHeader);
 
-    seq = seq + 1u | 1u; // odd = write in progress
+    seq = (seq + 1u) | 1u; // odd = write in progress
     std::atomic_ref(hdr->seq).store(seq, std::memory_order_release);
     std::atomic_thread_fence(std::memory_order_acq_rel);
 
@@ -243,13 +272,13 @@ void PublishRendererNativeLibs(const std::span<const std::filesystem::path> path
     std::atomic_thread_fence(std::memory_order_release);
     ++seq; // even = consistent
     std::atomic_ref(hdr->seq).store(seq, std::memory_order_release);
+    return generation;
 }
 
-void ClearRendererNativeLibs() noexcept {
+void ClearRendererNativeManifest() noexcept {
     try {
-        auto& [mutex, shm, seq] = GetPublisherState();
+        auto& [mutex, shm, seq, generation] = GetPublisherState();
         std::lock_guard lock(mutex);
-        SetEnvList({});
         if (shm && shm->valid()) {
             auto* const hdr = reinterpret_cast<ShmHeader*>(shm->data());
             seq             = (seq + 1u) | 1u;
@@ -261,42 +290,20 @@ void ClearRendererNativeLibs() noexcept {
             std::atomic_ref(hdr->seq).store(seq, std::memory_order_release);
         }
         shm.reset();
+        generation = 0;
     } catch (...) {}
 }
 
-auto ReadRendererNativeLibs(const std::uint32_t mainPidOverride) -> std::vector<std::filesystem::path> {
-    if (const std::uint32_t mainPid = ResolveMainPid(mainPidOverride); mainPid != 0) {
-        const auto osName = RendererNativeLibsShmName(mainPid);
-        if (const auto opened = BridgeIpc::NativeSharedMemory::open(osName, kRendererNativeLibsShmSize);
-            opened && (*opened)->valid()) {
-            auto* const       hdr = reinterpret_cast<ShmHeader*>((*opened)->data());
-            const auto* const src = reinterpret_cast<const char*>((*opened)->data() + sizeof(ShmHeader));
-
-            std::vector<char> copy;
-            for (int attempt = 0; attempt < 8; ++attempt) {
-                const std::uint32_t seq1 = std::atomic_ref(hdr->seq).load(std::memory_order_acquire);
-                if ((seq1 & 1u) != 0u) {
-                    continue;
-                }
-                const std::uint32_t magic   = hdr->magic;
-                const std::uint32_t version = hdr->version;
-                const std::uint32_t bytes   = hdr->payloadBytes;
-                if (magic != kHeaderMagic || version != kHeaderVersion || bytes > kMaxPayloadBytes) {
-                    break;
-                }
-                copy.resize(bytes);
-                if (bytes > 0) {
-                    std::memcpy(copy.data(), src, bytes);
-                }
-                std::atomic_thread_fence(std::memory_order_acquire);
-                if (const std::uint32_t seq2 = std::atomic_ref(hdr->seq).load(std::memory_order_acquire);
-                    seq1 == seq2) {
-                    return ParseNulPayload(copy);
-                }
-            }
+auto ReadRendererNativeManifest(const std::uint32_t mainPidOverride) -> std::optional<RendererNativeManifest> {
+    if (mainPidOverride != 0) {
+        return ReadFromPid(mainPidOverride);
+    }
+    for (const auto pid: BridgeIpc::AncestorProcessIds(4)) {
+        if (auto manifest = ReadFromPid(pid)) {
+            return manifest;
         }
     }
-    return ReadEnvFallback();
+    return std::nullopt;
 }
 
 } // namespace CloverNT::Core::Renderer

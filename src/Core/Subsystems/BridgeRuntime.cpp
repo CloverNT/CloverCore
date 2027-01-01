@@ -294,6 +294,12 @@ auto BridgeRuntime::openCrossProcessSharedMemory(const std::string_view plugin,
     return mNativeIpcServer->openSharedMemory(plugin, name, byteLength, create);
 }
 
+void BridgeRuntime::broadcastRendererPluginSync(const std::uint64_t generation) const {
+    if (mNativeIpcServer && mNativeIpcServer->isRunning()) {
+        mNativeIpcServer->broadcastRendererPluginSync(generation);
+    }
+}
+
 auto BridgeRuntime::clearPlugin(const std::string_view ownerKey) -> Expected<void> {
     if (ownerKey.empty()) {
         return {};

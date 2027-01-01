@@ -807,7 +807,6 @@ void testManifestLoadOrderAdvisory() {
 
     TempDir temp("clover-load-order");
 
-    // 1. Manifest parsing & validation for loadOrder
     {
         for (const std::string_view valid: {"first", "normal", "last"}) {
             const auto name   = std::string("ValidOrder_") + std::string(valid);
@@ -852,7 +851,6 @@ void testManifestLoadOrderAdvisory() {
                     PluginRuntime::ManifestEntry{.manifest = std::move(m), .directory = {}, .subPlugins = {}});
     };
 
-    // 2. Independent plugins group cleanly into first -> normal -> last, alphabetical within each tier
     {
         Resolver::ManifestMap manifests;
         Resolver::NameSet     selected;
@@ -869,8 +867,6 @@ void testManifestLoadOrderAdvisory() {
                                  "GammaFirst", "ZetaFirst", "BetaNormal", "MidNormal", "AlphaLast", "DeltaLast"}));
     }
 
-    // 3. A "first" plugin pulls its normal prerequisite ahead of unrelated normal plugins without
-    //    overtaking true dependency-free "first" plugins
     {
         Resolver::ManifestMap manifests;
         Resolver::NameSet     selected;
@@ -888,7 +884,6 @@ void testManifestLoadOrderAdvisory() {
                std::vector<std::string>{"RealFirst", "ZetaBase", "EarlyConsumer", "AlphaNormal", "AlphaLast"}));
     }
 
-    // 4. Hard dependencies & loadBefore always win over advisory loadOrder without creating false cycles
     {
         Resolver::ManifestMap manifests;
         Resolver::NameSet     selected;
@@ -922,7 +917,6 @@ void testManifestLoadOrderAdvisory() {
         CHECK((*order == std::vector<std::string>{"OtherNormal", "LastPlugin", "NormalTarget"}));
     }
 
-    // 5. SortJsUnitOrder applies the same advisory loadOrder to preload/renderer units
     {
         auto alphaLast = makeManifest("AlphaSlim", "last");
         auto midNormal = makeManifest("MidCore");
@@ -1007,6 +1001,87 @@ void TestNativeRendererEntryManifestParsing() {
             "type":"native",
             "entry":"Main.dll",
             "preloadEntry":"preload.js"
+        })");
+        CHECK(!Resolver::LoadParsedManifest(dir).has_value());
+    }
+
+    {
+        const auto dir    = writePluginManifest(temp.path,
+                                                "PureRendererNative",
+                                                R"({
+            "name":"PureRendererNative",
+            "type":"native",
+            "version":"1.0.0",
+            "rendererEntry":"bin/RendererOnly.dll",
+            "rendererOptions":{"loadStage":"early","bindShim":false}
+        })");
+        const auto parsed = Resolver::LoadParsedManifest(dir);
+        CHECK(parsed.has_value());
+        CHECK(parsed->manifest.entry.empty());
+        CHECK(parsed->manifest.rendererEntry == std::optional<std::string>{"bin/RendererOnly.dll"});
+        CHECK(parsed->manifest.rendererOptions.has_value());
+        CHECK(parsed->manifest.rendererOptions->loadStage == "early");
+        CHECK(!parsed->manifest.rendererOptions->bindShim);
+        if (CloverNT::Host::IsHeadless()) {
+            CHECK(!Resolver::SupportsCurrentRuntime(parsed->manifest));
+        } else {
+            CHECK(Resolver::SupportsCurrentRuntime(parsed->manifest));
+        }
+    }
+
+    {
+        const auto dir    = writePluginManifest(temp.path,
+                                                "MixedPureRendererNative",
+                                                std::string(R"({
+            "name":"MixedPureRendererNative",
+            "type":"mixed",
+            "version":"1.0.0",
+            "plugins":[
+                {"id":"ui-native","type":"native","rendererEntry":"RendererOnly.dll","rendererOptions":{"loadStage":"ready","bindShim":true},"platform":")") +
+                                                        curPlat + R"("}
+            ]
+        })");
+        const auto parsed = Resolver::LoadParsedManifest(dir);
+        CHECK(parsed.has_value());
+        if (CloverNT::Host::IsHeadless()) {
+            CHECK(parsed->subPlugins.empty());
+        } else {
+            CHECK(parsed->subPlugins.size() == 1);
+            CHECK(parsed->subPlugins[0].entry.empty());
+            CHECK(parsed->subPlugins[0].rendererEntry == std::optional<std::string>{"RendererOnly.dll"});
+            CHECK(parsed->subPlugins[0].rendererOptions.has_value());
+            CHECK(parsed->subPlugins[0].rendererOptions->loadStage == "ready");
+            CHECK(parsed->subPlugins[0].rendererOptions->bindShim);
+        }
+    }
+    {
+        const auto dir = writePluginManifest(temp.path,
+                                             "BadRendererStage",
+                                             R"({
+            "name":"BadRendererStage",
+            "type":"native",
+            "rendererEntry":"Renderer.dll",
+            "rendererOptions":{"loadStage":"invalid"}
+        })");
+        CHECK(!Resolver::LoadParsedManifest(dir).has_value());
+    }
+    {
+        const auto dir = writePluginManifest(temp.path,
+                                             "BadRendererBindShim",
+                                             R"({
+            "name":"BadRendererBindShim",
+            "type":"native",
+            "rendererEntry":"Renderer.dll",
+            "rendererOptions":{"bindShim":"yes"}
+        })");
+        CHECK(!Resolver::LoadParsedManifest(dir).has_value());
+    }
+    {
+        const auto dir = writePluginManifest(temp.path,
+                                             "NativeNeitherEntry",
+                                             R"({
+            "name":"NativeNeitherEntry",
+            "type":"native"
         })");
         CHECK(!Resolver::LoadParsedManifest(dir).has_value());
     }
