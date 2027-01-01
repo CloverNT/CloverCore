@@ -172,6 +172,7 @@ public:
     void               upsertFriendRequest(CloverNT::Nt::FriendRequestInfo req, bool isPendingIncoming = true);
     void               replaceFriendRequests(std::vector<CloverNT::Nt::FriendRequestInfo> allReqs,
                                              std::unordered_set<std::string>              pendingFlags);
+    [[nodiscard]] bool patchFriendRequestUin(std::string_view flag, std::int64_t initiatorUin);
     void               removeFriendRequest(std::string_view flag);
     [[nodiscard]] auto getFriendRequest(std::string_view flag) const -> std::optional<CloverNT::Nt::FriendRequestInfo>;
     [[nodiscard]] auto listFriendRequests() const -> std::vector<CloverNT::Nt::FriendRequestInfo>;
@@ -185,6 +186,10 @@ public:
     [[nodiscard]] auto listDoubtFriendRequests() const -> std::vector<CloverNT::Nt::FriendRequestInfo>;
 
     void               upsertGroupRequest(CloverNT::Nt::GroupRequestInfo req);
+    [[nodiscard]] bool patchGroupRequestUins(std::string_view flag,
+                                             std::int64_t     initiatorUin,
+                                             std::int64_t     invitorUin,
+                                             std::int64_t     actorUin);
     void               removeGroupRequest(std::string_view flag);
     [[nodiscard]] auto getGroupRequest(std::string_view flag) const -> std::optional<CloverNT::Nt::GroupRequestInfo>;
     [[nodiscard]] auto listGroupRequests() const -> std::vector<CloverNT::Nt::GroupRequestInfo>;
