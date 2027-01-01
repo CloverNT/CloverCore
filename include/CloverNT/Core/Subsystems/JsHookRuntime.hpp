@@ -33,7 +33,7 @@ struct JsHookRuntimeStatus {
     std::string abiSummary;
 };
 
-class JsHookRuntime final : public ISubsystem {
+class CloverNT_TYPE_VISIBLE JsHookRuntime final : public ISubsystem {
 public:
     using ResourceId = std::uint64_t;
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <CloverNT/API/Expected.hpp>
+#include <CloverNT/API/Macros.hpp>
 
 #include <atomic>
 
@@ -14,7 +15,7 @@ enum class SubsystemState {
     Disabling,
 };
 
-class ISubsystem {
+class CloverNT_TYPE_VISIBLE ISubsystem {
 public:
     friend class SubsystemManager;
 

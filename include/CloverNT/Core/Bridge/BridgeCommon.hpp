@@ -1,6 +1,7 @@
 #pragma once
 
 #include <CloverNT/API/Bridge.hpp>
+#include <CloverNT/API/Macros.hpp>
 #include <CloverNT/API/Plugin/PluginId.hpp>
 
 #include <functional>
@@ -14,7 +15,7 @@ using JsThreadPoster     = std::function<bool(std::function<void()>)>;
 using IsOnJsThreadFn     = std::function<bool()>;
 using RendererStreamSink = std::function<void(Bridge::BridgeHandleId, std::span<const Bridge::Detail::StreamItemPtr>)>;
 
-class IBridgeTransport {
+class CloverNT_TYPE_VISIBLE IBridgeTransport {
 public:
     virtual ~IBridgeTransport() = default;
 
@@ -64,8 +65,8 @@ public:
     if (entryOwnerKey == clearKey) {
         return true;
     }
-    if (!clearKey.contains(CloverNT::Plugin::Detail::kSubUnitSeparator)) {
-        return CloverNT::Plugin::Detail::LogicalNameOf(entryOwnerKey) == clearKey;
+    if (!clearKey.contains(Plugin::Detail::kSubUnitSeparator)) {
+        return Plugin::Detail::LogicalNameOf(entryOwnerKey) == clearKey;
     }
     return false;
 }

@@ -23,7 +23,7 @@
 
 namespace CloverNT::Core::Subsystems {
 
-class BridgeRuntime final : public ISubsystem, public IBridgeTransport {
+class CloverNT_TYPE_VISIBLE BridgeRuntime final : public ISubsystem, public IBridgeTransport {
 public:
     using JsThreadPoster     = JsThreadPoster;
     using IsOnJsThreadFn     = IsOnJsThreadFn;

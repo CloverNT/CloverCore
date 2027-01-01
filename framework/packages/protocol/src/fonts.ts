@@ -85,7 +85,6 @@ const QQ_MONO = [
 
 const QQ_STACK: Record<FontKind, (families: string[]) => string[]> = {
     ui: families => [
-        "\"Color Emoji\"",
         ...families,
         "system-ui",
         "\"PingFang SC\"",
@@ -99,6 +98,7 @@ const QQ_STACK: Record<FontKind, (families: string[]) => string[]> = {
         "sans-serif",
         "\"Apple Braille\"",
         "\"Color Emoji Fix\"",
+        "\"Color Emoji\"",
     ],
     mono: families => families.length > 0
         ? [
