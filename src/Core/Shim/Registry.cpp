@@ -505,8 +505,6 @@ namespace {
     struct ExportRecord {
         void*       address{};
         std::string rawSymbol;
-        std::string canonical;
-        std::string readable;
     };
 
     struct AdapterEntry {
@@ -525,7 +523,6 @@ namespace {
 
     struct PreparedExport {
         std::string raw;
-        std::string readable;
         std::string canonical;
         void*       address{};
     };
@@ -565,7 +562,6 @@ namespace {
         Utils::StringMap<IndexedModuleStamp>               indexedModules;
         Utils::StringMap<void*>                            rawExports;
         Utils::StringMap<ExportRecord>                     canonicalExports;
-        Utils::StringMap<std::vector<std::string>>         overloadsByQualName;
         Utils::StringMap<void*>                            syntheticRaw;
         Utils::StringMap<ExportRecord>                     syntheticCanonical;
         Utils::StringMap<std::vector<std::string>>         aliasGroups;
@@ -573,7 +569,6 @@ namespace {
         Utils::StringMap<CloverNT::Shim::ResolutionResult> adapterCache;
 
         void commitExportLocked(std::string raw,
-                                std::string readable,
                                 std::string canonical,
                                 void* const address,
                                 const bool  synthetic) {
@@ -583,11 +578,9 @@ namespace {
             if (synthetic) {
                 syntheticRaw[raw] = address;
                 if (!canonical.empty()) {
-                    syntheticCanonical[canonical] = ExportRecord{
+                    syntheticCanonical[std::move(canonical)] = ExportRecord{
                             .address   = address,
                             .rawSymbol = std::move(raw),
-                            .canonical = canonical,
-                            .readable  = std::move(readable),
                     };
                 }
                 adapterCache.clear();
@@ -596,17 +589,11 @@ namespace {
 
             rawExports.insert_or_assign(raw, address);
             if (!canonical.empty()) {
-                const std::string qual{ExtractQualifiedName(canonical)};
-                auto [it, inserted] = canonicalExports.insert_or_assign(canonical,
-                                                                        ExportRecord{
-                                                                                .address   = address,
-                                                                                .rawSymbol = raw,
-                                                                                .canonical = canonical,
-                                                                                .readable  = readable,
-                                                                        });
-                if (inserted && !qual.empty()) {
-                    overloadsByQualName[qual].push_back(readable.empty() ? std::move(raw) : std::move(readable));
-                }
+                canonicalExports.insert_or_assign(std::move(canonical),
+                                                  ExportRecord{
+                                                          .address   = address,
+                                                          .rawSymbol = std::move(raw),
+                                                  });
             }
         }
 
@@ -615,9 +602,8 @@ namespace {
                 return;
             }
             std::string raw(rawSym);
-            std::string readable  = CloverNT::Shim::Demangle(rawSym);
             std::string canonical = CloverNT::Shim::Canonicalize(rawSym);
-            commitExportLocked(std::move(raw), std::move(readable), std::move(canonical), address, synthetic);
+            commitExportLocked(std::move(raw), std::move(canonical), address, synthetic);
         }
 
         void refreshHostExports(const bool onlyIfUnindexed) {
@@ -675,7 +661,6 @@ namespace {
                     if (addr != 0 && IsManagedSymbol(sym)) {
                         entry.exports.push_back(PreparedExport{
                                 .raw       = sym,
-                                .readable  = CloverNT::Shim::Demangle(sym),
                                 .canonical = CloverNT::Shim::Canonicalize(sym),
                                 .address   = reinterpret_cast<void*>(addr),
                         });
@@ -693,8 +678,7 @@ namespace {
                 }
                 indexedModules.insert_or_assign(modExports.key, modExports.stamp);
                 for (auto& exp: modExports.exports) {
-                    commitExportLocked(
-                            std::move(exp.raw), std::move(exp.readable), std::move(exp.canonical), exp.address, false);
+                    commitExportLocked(std::move(exp.raw), std::move(exp.canonical), exp.address, false);
                 }
                 changed = true;
             }
@@ -937,12 +921,13 @@ auto FindOverloadCandidates(const std::string_view demangledOrCanonical, const s
         return {};
     }
     std::vector<std::string> out;
-    if (const auto it = st.overloadsByQualName.find(qual); it != st.overloadsByQualName.end()) {
-        for (const auto& sig: it->second) {
+    for (const auto& [entryCanon, rec]: st.canonicalExports) {
+        if (ExtractQualifiedName(entryCanon) == qual) {
+            std::string readable = CloverNT::Shim::Demangle(rec.rawSymbol);
+            out.push_back(readable.empty() ? rec.rawSymbol : std::move(readable));
             if (out.size() >= maxResults) {
                 break;
             }
-            out.push_back(sig);
         }
     }
     return out;
@@ -989,6 +974,27 @@ void ClearSyntheticExports() {
     st.syntheticRaw.clear();
     st.syntheticCanonical.clear();
     st.adapterCache.clear();
+}
+
+auto LookupSyntheticRaw(const std::string_view symbol) -> void* {
+    if (symbol.empty()) {
+        return nullptr;
+    }
+    auto&           st = Registry();
+    std::lock_guard lock(st.mutex);
+    if (const auto it = st.syntheticRaw.find(symbol); it != st.syntheticRaw.end()) {
+        return it->second;
+    }
+    return nullptr;
+}
+
+void ReleaseExportIndex() {
+    auto&           st = Registry();
+    std::lock_guard lock(st.mutex);
+    Utils::StringMap<IndexedModuleStamp>{}.swap(st.indexedModules);
+    Utils::StringMap<void*>{}.swap(st.rawExports);
+    Utils::StringMap<ExportRecord>{}.swap(st.canonicalExports);
+    st.exportsIndexed = false;
 }
 
 } // namespace CloverNT::Core::Shim
@@ -1115,7 +1121,8 @@ auto Canonicalize(const std::string_view symbolOrSignature) -> std::string {
 }
 
 auto BindModule(ModuleHandle module, BindOptions const& options) -> Expected<BindReport> {
-    Initialize();
+    auto& st = Core::Shim::Registry();
+    std::call_once(st.builtinRulesOnce, [] { Core::Shim::RegisterBuiltinRules(); });
     return Core::Shim::BindPlatformModule(module, options);
 }
 

@@ -14,6 +14,10 @@
 #include <CloverNT/Core/Subsystems/SubsystemManager.hpp>
 #include <CloverNT/Core/Utils/CoreLogger.hpp>
 #include <CloverNT/Core/Utils/System.hpp>
+
+namespace CloverNT::Memory {
+void FlushAndReleaseScanCache() noexcept;
+}
 #include <CloverNT/Nt/Services.hpp>
 
 namespace CloverNT::Core::Bootstrap {
@@ -142,6 +146,7 @@ auto InitializeCoreRuntime() -> Expected<void> {
         return r;
     }
 
+    Memory::FlushAndReleaseScanCache();
     Platform::StartDllEventSource();
     return {};
 }

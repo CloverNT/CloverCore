@@ -97,6 +97,7 @@ const QQ_STACK: Record<FontKind, (families: string[]) => string[]> = {
         "Helvetica",
         "sans-serif",
         "\"Apple Braille\"",
+        "\"Segoe UI Emoji\"",
         "\"Color Emoji Fix\"",
         "\"Color Emoji\"",
     ],
@@ -114,10 +115,9 @@ const QQ_STACK: Record<FontKind, (families: string[]) => string[]> = {
 const ALIAS: Record<FontKind, string> = { ui: "CloverNT UI", mono: "CloverNT Mono" };
 
 const CODE = "code, kbd, samp, pre, tt, .CodeMirror";
-const MATH = ".katex, math";
 
 const SELECTOR: Record<FontKind, string> = {
-    ui: `:not(${CODE}, ${MATH}, :is(${CODE}, ${MATH}) *)`,
+    ui: "html, body, button, input, textarea, select",
     mono: `:is(${CODE}), :is(${CODE}) *`,
 };
 
@@ -146,9 +146,13 @@ export function cssFamily(name: string): string {
         : cssString(name);
 }
 
+function shouldUseAliasFaces(choice: FontChoice): boolean {
+    return choice.faces.length > 0 && (choice.regular.length > 0 || choice.bold.length > 0);
+}
+
 export function fontStack(choice: FontChoice, kind: FontKind, alias: string = ALIAS[kind]): string {
     const families = parseFamilies(choice.family).map(cssFamily);
-    return QQ_STACK[kind](choice.faces.length > 0
+    return QQ_STACK[kind](shouldUseAliasFaces(choice)
         ? [
                 cssString(alias),
                 ...families,
@@ -157,6 +161,9 @@ export function fontStack(choice: FontChoice, kind: FontKind, alias: string = AL
 }
 
 function fontFaces(choice: FontChoice, alias: string): string[] {
+    if (!shouldUseAliasFaces(choice)) {
+        return [];
+    }
     return choice.faces.map(({ src, weight, italic }) => `@font-face { font-family: ${cssString(alias)}; src: ${src.map(name => `local(${cssString(name)})`).join(", ")}; `
         + `font-weight: ${weight[0]} ${weight[1]}; font-style: ${italic ? "italic" : "normal"}; }`);
 }

@@ -30,5 +30,7 @@ void SetTripwireHandler(TripwireHandler handler) noexcept;
 
 void RegisterSyntheticExport(std::string_view symbol, void* address, std::string_view moduleName = "mock");
 void ClearSyntheticExports();
+[[nodiscard]] auto LookupSyntheticRaw(std::string_view symbol) -> void*;
+void               ReleaseExportIndex();
 
 } // namespace CloverNT::Core::Shim

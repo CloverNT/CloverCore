@@ -144,7 +144,7 @@ namespace {
 
 std::atomic<NtSubsystem*> NtSubsystem::sActive{nullptr};
 
-NtSubsystem::NtSubsystem() : mIoPool(4), mEventRouter(mCorrelator), mSessionBridge(this) {}
+NtSubsystem::NtSubsystem() : mIoPool(2), mEventRouter(mCorrelator), mSessionBridge(this) {}
 
 NtSubsystem::~NtSubsystem() noexcept {
     if (mMessageEventDecoratorId != 0) {

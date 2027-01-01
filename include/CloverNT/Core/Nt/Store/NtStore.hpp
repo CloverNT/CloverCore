@@ -213,16 +213,16 @@ public:
     [[nodiscard]] auto uptimeMs() const noexcept -> std::int64_t;
 
 private:
-    static constexpr std::size_t kMaxMessageCache        = 4096;
-    static constexpr std::size_t kMaxForwardResIdCache   = 4096;
-    static constexpr std::size_t kMaxMediaIndex          = 8192;
-    static constexpr std::size_t kMaxIdentityCache       = 65536;
-    static constexpr std::size_t kMaxGroupMemberCaches   = 128;
-    static constexpr std::size_t kMaxAnnouncementCaches  = 256;
-    static constexpr std::size_t kMaxPinnedContactCaches = 2048;
-    static constexpr std::size_t kMaxFriendRequests      = 1024;
-    static constexpr std::size_t kMaxDoubtFriendRequests = 1024;
-    static constexpr std::size_t kMaxGroupRequests       = 1024;
+    static constexpr std::size_t kMaxMessageCache        = 512;
+    static constexpr std::size_t kMaxForwardResIdCache   = 512;
+    static constexpr std::size_t kMaxMediaIndex          = 1024;
+    static constexpr std::size_t kMaxIdentityCache       = 4096;
+    static constexpr std::size_t kMaxGroupMemberCaches   = 8;
+    static constexpr std::size_t kMaxAnnouncementCaches  = 32;
+    static constexpr std::size_t kMaxPinnedContactCaches = 256;
+    static constexpr std::size_t kMaxFriendRequests      = 128;
+    static constexpr std::size_t kMaxDoubtFriendRequests = 128;
+    static constexpr std::size_t kMaxGroupRequests       = 128;
 
     void evictOldestMessageLocked();
     void recordIdentityLocked(const std::string& uid, std::int64_t uin);

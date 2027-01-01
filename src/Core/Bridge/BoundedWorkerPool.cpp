@@ -22,13 +22,7 @@ void BoundedWorkerPool::start() {
     if (mPool->running) {
         return;
     }
-    mPool->running       = true;
-    const unsigned hc    = std::thread::hardware_concurrency();
-    const unsigned count = std::clamp(hc > 0 ? hc / 2 : 2u, 2u, 8u);
-    mWorkers.reserve(count);
-    for (unsigned i = 0; i < count; ++i) {
-        mWorkers.emplace_back([pool = mPool] { workerLoop(pool); });
-    }
+    mPool->running = true;
 }
 
 void BoundedWorkerPool::stop() noexcept {
@@ -91,16 +85,18 @@ bool BoundedWorkerPool::post(std::function<void()> task) {
     {
         std::lock_guard lifecycleLock(mLifecycleMutex);
         pool = mPool;
-    }
-    if (!pool) {
-        return false;
-    }
-    {
+        if (!pool) {
+            return false;
+        }
         std::lock_guard poolLock(pool->mutex);
         if (!pool->running || pool->tasks.size() >= kMaxWorkerQueueTasks) {
             return false;
         }
         pool->tasks.push_back(std::move(task));
+        constexpr std::size_t kMaxWorkers = 2u;
+        if (mWorkers.size() < kMaxWorkers && (mWorkers.empty() || pool->tasks.size() > 1u)) {
+            mWorkers.emplace_back([p = pool] { workerLoop(p); });
+        }
     }
     pool->cv.notify_one();
     return true;

@@ -429,19 +429,19 @@ void test("no font names means no stylesheet", () => {
     }), "");
 });
 
-void test("without faces the typed fonts come before QQ's, leaving code and math alone", () => {
+void test("without faces the typed fonts come before QQ's, keeping emoji fonts as fallback", () => {
     const css = fonts.fontCss({
         ui: choice({ family: "HarmonyOS Sans SC" }),
         mono: choice({}),
     });
-    assert.ok(css.startsWith(":not(code, kbd, samp, pre, tt, .CodeMirror, .katex, math, :is(code, kbd, samp, pre, tt, .CodeMirror, .katex, math) *) { font-family: "));
-    assert.ok(css.includes("font-family: \"Color Emoji\", \"HarmonyOS Sans SC\", system-ui, "));
-    assert.ok(css.endsWith(" sans-serif, \"Apple Braille\", \"Color Emoji Fix\" !important; }"));
+    assert.ok(css.startsWith("html, body, button, input, textarea, select { font-family: "));
+    assert.ok(css.includes("font-family: \"HarmonyOS Sans SC\", system-ui, "));
+    assert.ok(css.endsWith(" sans-serif, \"Apple Braille\", \"Segoe UI Emoji\", \"Color Emoji Fix\", \"Color Emoji\" !important; }"));
 });
 
-void test("faces become an alias family; a bold face turns fake bold off, and features are set", () => {
+void test("explicit faces become an alias family; auto faces skip alias, bold turns fake bold off, and features are set", () => {
     const faces = fonts.resolveFaces(fonts.faceOptions(family("Test Mono")), "", "");
-    const css = fonts.fontCss({
+    const autoCss = fonts.fontCss({
         ui: choice({}),
         mono: choice({
             family: "Test Mono, Cascadia Code",
@@ -449,7 +449,22 @@ void test("faces become an alias family; a bold face turns fake bold off, and fe
             features: { calt: false, ss01: true },
         }),
     });
-    assert.equal(css, [
+    assert.equal(autoCss, [
+        ":is(code, kbd, samp, pre, tt, .CodeMirror), :is(code, kbd, samp, pre, tt, .CodeMirror) * { ",
+        "font-family: \"Test Mono\", \"Cascadia Code\", Consolas, Monaco, \"Andale Mono\", \"Ubuntu Mono\", \"PingFang SC\", \"Microsoft YaHei\", monospace !important; ",
+        "font-feature-settings: \"calt\" 0, \"ss01\" 1 !important; font-synthesis-weight: none !important; }",
+    ].join(""));
+
+    const explicitCss = fonts.fontCss({
+        ui: choice({}),
+        mono: choice({
+            family: "Test Mono, Cascadia Code",
+            regular: "Test Mono",
+            faces,
+            features: { calt: false, ss01: true },
+        }),
+    });
+    assert.equal(explicitCss, [
         "@font-face { font-family: \"CloverNT Mono\"; src: local(\"Test Mono\"), local(\"TestMono-Regular\"); font-weight: 1 549; font-style: normal; }",
         "@font-face { font-family: \"CloverNT Mono\"; src: local(\"Test Mono Bold\"), local(\"TestMono-Bold\"); font-weight: 550 1000; font-style: normal; }",
         ":is(code, kbd, samp, pre, tt, .CodeMirror), :is(code, kbd, samp, pre, tt, .CodeMirror) * { "
@@ -460,7 +475,9 @@ void test("faces become an alias family; a bold face turns fake bold off, and fe
 
 void test("an empty field previews exactly QQ's own stack", () => {
     assert.equal(fonts.fontStack(choice({}), "mono"), "Consolas, Monaco, \"Andale Mono\", \"Ubuntu Mono\", monospace");
-    assert.ok(fonts.fontStack(choice({ family: " " }), "ui").startsWith("\"Color Emoji\", system-ui, \"PingFang SC\""));
+    const uiStack = fonts.fontStack(choice({ family: " " }), "ui");
+    assert.ok(uiStack.startsWith("system-ui, \"PingFang SC\""));
+    assert.ok(uiStack.endsWith("\"Apple Braille\", \"Segoe UI Emoji\", \"Color Emoji Fix\", \"Color Emoji\""));
 });
 
 void test("saved settings keep only well-formed values, and a plain string is a font list", () => {

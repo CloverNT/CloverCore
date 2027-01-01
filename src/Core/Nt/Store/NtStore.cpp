@@ -727,6 +727,8 @@ void NtStore::upsertGroup(CloverNT::Nt::GroupInfo group, const bool hasExplicitR
             group.isAdmin = it->second.isAdmin;
         }
     }
+    group.avatarUrl.clear();
+    group.avatarUrl.shrink_to_fit();
     mGroups[group.groupId] = std::move(group);
 }
 
@@ -843,7 +845,11 @@ auto NtStore::getGroupFileModelId(const std::int64_t groupId, const std::string_
 auto NtStore::getGroup(const std::int64_t groupId) const -> std::optional<CloverNT::Nt::GroupInfo> {
     std::lock_guard lock(mDomainMutex);
     if (const auto it = mGroups.find(groupId); it != mGroups.end()) {
-        return it->second;
+        auto grp = it->second;
+        if (grp.avatarUrl.empty() && grp.groupId > 0) {
+            grp.avatarUrl = FormatGroupAvatarUrl(grp.groupId);
+        }
+        return grp;
     }
     return std::nullopt;
 }
@@ -853,7 +859,11 @@ auto NtStore::listGroups() const -> std::vector<CloverNT::Nt::GroupInfo> {
     std::vector<CloverNT::Nt::GroupInfo> out;
     out.reserve(mGroups.size());
     for (const auto& grp: mGroups | std::views::values) {
-        out.push_back(grp);
+        auto copy = grp;
+        if (copy.avatarUrl.empty() && copy.groupId > 0) {
+            copy.avatarUrl = FormatGroupAvatarUrl(copy.groupId);
+        }
+        out.push_back(std::move(copy));
     }
     return out;
 }
@@ -866,12 +876,17 @@ auto NtStore::upsertGroupMemberSnapshot(const std::int64_t groupId, CloverNT::Nt
     if (member.uin > 0) {
         recordUidUin(member.uid, member.uin);
     }
+    member.avatarUrl.clear();
+    member.avatarUrl.shrink_to_fit();
     std::lock_guard lock(mDomainMutex);
     touchGroupMembersLruLocked(groupId);
     auto&                                        grpMap = mGroupMembers[groupId];
     std::optional<CloverNT::Nt::GroupMemberInfo> prev;
     if (const auto it = grpMap.find(member.uid); it != grpMap.end()) {
         prev = it->second;
+        if (prev->avatarUrl.empty() && prev->uin > 0) {
+            prev->avatarUrl = FormatUserAvatarUrl(prev->uin);
+        }
     }
     if (member.shutUpTimestamp > 0) {
         mGroupMutedUids[groupId].insert(member.uid);
@@ -920,7 +935,11 @@ auto NtStore::syncGroupShutUpMembers(const std::int64_t                         
         if (!nextSet.contains(oldUid)) {
             if (const auto it = grpMap.find(oldUid); it != grpMap.end()) {
                 it->second.shutUpTimestamp = 0;
-                unmuted.push_back(it->second);
+                auto copy                  = it->second;
+                if (copy.avatarUrl.empty() && copy.uin > 0) {
+                    copy.avatarUrl = FormatUserAvatarUrl(copy.uin);
+                }
+                unmuted.push_back(std::move(copy));
             } else {
                 unmuted.push_back(
                         CloverNT::Nt::GroupMemberInfo{.groupId = groupId, .uid = oldUid, .shutUpTimestamp = 0});
@@ -939,7 +958,11 @@ auto NtStore::getGroupMemberSnapshot(const std::int64_t groupId, const std::stri
     std::lock_guard lock(mDomainMutex);
     if (const auto gIt = mGroupMembers.find(groupId); gIt != mGroupMembers.end()) {
         if (const auto mIt = gIt->second.find(std::string{uid}); mIt != gIt->second.end()) {
-            return mIt->second;
+            auto copy = mIt->second;
+            if (copy.avatarUrl.empty() && copy.uin > 0) {
+                copy.avatarUrl = FormatUserAvatarUrl(copy.uin);
+            }
+            return copy;
         }
     }
     return std::nullopt;

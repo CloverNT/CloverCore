@@ -4,6 +4,10 @@
 #include <CloverNT/Core/Subsystems/KernelPublishAccess.hpp>
 #include <CloverNT/Runtime/Kernel.hpp>
 
+namespace CloverNT::Memory {
+void FlushAndReleaseScanCache() noexcept;
+}
+
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
@@ -36,6 +40,7 @@ namespace {
                     .imageSize   = static_cast<std::uint64_t>(size),
             };
             (void) Event::EventBus::emit<Event::Events::DllLoad>(info, Event::Detail::KernelPublishAccess::token());
+            CloverNT::Memory::FlushAndReleaseScanCache();
         } catch (...) {}
     }
 

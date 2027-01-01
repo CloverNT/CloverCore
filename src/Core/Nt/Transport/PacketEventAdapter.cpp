@@ -69,11 +69,22 @@ namespace {
             if (ev == nullptr) {
                 return;
             }
+            const bool hasListeners = Event::EventBus::listenerCount(Event::Events::PacketSend::topic) > 0;
+            const auto cur          = NtStore::instance().getSelfAccount();
+            const bool needSelf     = cur.uin <= 0 || cur.uid.empty();
+            if (!hasListeners && !needSelf) {
+                return;
+            }
             auto packet = CloverNT::Nt::Codec::DecodePacket(std::span{ev->data, ev->length});
             if (!packet) {
                 return;
             }
-            RecordSelfIdentityFromPacket(*packet);
+            if (needSelf) {
+                RecordSelfIdentityFromPacket(*packet);
+            }
+            if (!hasListeners) {
+                return;
+            }
             const auto originalBody = packet->body;
             const auto cancelled    = Event::EventBus::emit<Event::Events::PacketSend>(
                     *packet, Event::Detail::KernelPublishAccess::token());
@@ -86,11 +97,22 @@ namespace {
             if (ev == nullptr) {
                 return;
             }
+            const bool hasListeners = Event::EventBus::listenerCount(Event::Events::PacketRecv::topic) > 0;
+            const auto cur          = NtStore::instance().getSelfAccount();
+            const bool needSelf     = cur.uin <= 0 || cur.uid.empty();
+            if (!hasListeners && !needSelf) {
+                return;
+            }
             auto packet = CloverNT::Nt::Codec::DecodePacket(std::span{ev->data, ev->length});
             if (!packet) {
                 return;
             }
-            RecordSelfIdentityFromPacket(*packet);
+            if (needSelf) {
+                RecordSelfIdentityFromPacket(*packet);
+            }
+            if (!hasListeners) {
+                return;
+            }
             const auto originalBody = packet->body;
             const auto cancelled    = Event::EventBus::emit<Event::Events::PacketRecv>(
                     *packet, Event::Detail::KernelPublishAccess::token());
@@ -100,7 +122,7 @@ namespace {
 
     void CloverNT_KERNEL_CALL OnO3Send(CloverEvent* const ev, void*) {
         try {
-            if (ev == nullptr) {
+            if (ev == nullptr || Event::EventBus::listenerCount(Event::Events::O3Send::topic) == 0) {
                 return;
             }
             auto packet = CloverNT::Nt::Codec::DecodeO3(std::span{ev->data, ev->length});
@@ -116,7 +138,7 @@ namespace {
 
     void CloverNT_KERNEL_CALL OnO3Recv(CloverEvent* const ev, void*) {
         try {
-            if (ev == nullptr) {
+            if (ev == nullptr || Event::EventBus::listenerCount(Event::Events::O3Recv::topic) == 0) {
                 return;
             }
             auto packet = CloverNT::Nt::Codec::DecodeO3(std::span{ev->data, ev->length});
@@ -132,7 +154,7 @@ namespace {
 
     void CloverNT_KERNEL_CALL OnCredential(CloverEvent* const ev, void*) {
         try {
-            if (ev == nullptr) {
+            if (ev == nullptr || Event::EventBus::listenerCount(Event::Events::Credential::topic) == 0) {
                 return;
             }
             const auto credential = CloverNT::Nt::Codec::DecodeCredential(std::span{ev->data, ev->length});

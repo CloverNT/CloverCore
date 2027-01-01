@@ -280,7 +280,7 @@ namespace {
 } // namespace
 
 struct SqliteDatabase::Impl {
-    static constexpr std::size_t kMaxCachedStmts = 64;
+    static constexpr std::size_t kMaxCachedStmts = 16;
 
     using LruList = std::list<std::pair<std::string, sqlite3_stmt*>>;
 
@@ -455,6 +455,7 @@ auto SqliteDatabase::open(const std::filesystem::path& filePath, const bool read
     }
 
     sqlite3_busy_timeout(rawDb, 10000);
+    (void) sqlite3_db_config(rawDb, SQLITE_DBCONFIG_LOOKASIDE, nullptr, 0, 0);
 
     auto dbObj = std::shared_ptr<SqliteDatabase>(new SqliteDatabase(std::make_unique<Impl>(filePath, readOnly, rawDb)));
 
@@ -465,7 +466,12 @@ auto SqliteDatabase::open(const std::filesystem::path& filePath, const bool read
         (void) dbObj->exec("PRAGMA synchronous = NORMAL; "
                            "PRAGMA foreign_keys = ON; "
                            "PRAGMA temp_store = MEMORY; "
-                           "PRAGMA journal_size_limit = 67108864;");
+                           "PRAGMA cache_size = -64; "
+                           "PRAGMA mmap_size = 0; "
+                           "PRAGMA soft_heap_limit = 1048576; "
+                           "PRAGMA journal_size_limit = 1048576;");
+    } else {
+        (void) dbObj->exec("PRAGMA cache_size = -64; PRAGMA mmap_size = 0; PRAGMA soft_heap_limit = 1048576;");
     }
     return dbObj;
 }

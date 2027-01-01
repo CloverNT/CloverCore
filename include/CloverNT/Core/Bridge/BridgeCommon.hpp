@@ -65,8 +65,8 @@ public:
     if (entryOwnerKey == clearKey) {
         return true;
     }
-    if (!clearKey.contains(Plugin::Detail::kSubUnitSeparator)) {
-        return Plugin::Detail::LogicalNameOf(entryOwnerKey) == clearKey;
+    if (!clearKey.contains(CloverNT::Plugin::Detail::kSubUnitSeparator)) {
+        return CloverNT::Plugin::Detail::LogicalNameOf(entryOwnerKey) == clearKey;
     }
     return false;
 }

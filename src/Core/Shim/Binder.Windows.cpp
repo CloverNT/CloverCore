@@ -88,7 +88,14 @@ auto BindPlatformModule(ModuleHandle module, CloverNT::Shim::BindOptions const& 
                 ErrorCategory::DynamicLibrary, CommonErrorCode::InvalidArgument, "target module handle is null");
     }
 
-    CloverNT::Shim::RefreshExports();
+    bool          didRefreshExports = false;
+    const HMODULE exeMod            = GetModuleHandleW(nullptr);
+    const auto    ensureExports     = [&] {
+        if (!didRefreshExports) {
+            CloverNT::Shim::RefreshExports();
+            didRefreshExports = true;
+        }
+    };
 
     const auto  base = reinterpret_cast<std::uintptr_t>(module);
     const auto* dos  = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
@@ -152,8 +159,30 @@ auto BindPlatformModule(ModuleHandle module, CloverNT::Shim::BindOptions const& 
                     continue;
                 }
                 const std::string_view symName(importByName->Name);
+                void*                  fastAddr = LookupSyntheticRaw(symName);
+                if (fastAddr == nullptr && hostDll != nullptr) {
+                    fastAddr = reinterpret_cast<void*>(GetProcAddress(hostDll, importByName->Name));
+                }
+                if (fastAddr == nullptr && exeMod != nullptr && exeMod != hostDll) {
+                    fastAddr = reinterpret_cast<void*>(GetProcAddress(exeMod, importByName->Name));
+                }
+                if (fastAddr != nullptr) {
+                    if (!WriteSlotPointer(&iatThunk->u1.Function, fastAddr)) {
+                        if (didRefreshExports) {
+                            ReleaseExportIndex();
+                        }
+                        return Unexpected(ErrorCategory::Memory,
+                                          CommonErrorCode::OperationFailed,
+                                          "failed to update delay-import IAT slot for " + std::string(symName));
+                    }
+                    ++report.directCount;
+                    continue;
+                }
+
+                ensureExports();
                 if (const auto res = CloverNT::Shim::Lookup(symName); res) {
                     if (!WriteSlotPointer(&iatThunk->u1.Function, res.address)) {
+                        ReleaseExportIndex();
                         return Unexpected(ErrorCategory::Memory,
                                           CommonErrorCode::OperationFailed,
                                           "failed to update delay-import IAT slot for " + std::string(symName));
@@ -189,6 +218,10 @@ auto BindPlatformModule(ModuleHandle module, CloverNT::Shim::BindOptions const& 
                 }
             }
         }
+    }
+
+    if (didRefreshExports) {
+        ReleaseExportIndex();
     }
 
     if ((options.strict || IsStrictEnvEnabled()) && !report.ok()) {
