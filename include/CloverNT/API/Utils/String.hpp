@@ -122,12 +122,12 @@ using StringSet = std::unordered_set<std::string, TransparentStringHash, std::eq
     static constexpr auto kDecodeTable = [] {
         std::array<int, 256> table{};
         table.fill(-1);
-        for (int i = 0; i < 26; ++i) {
-            table[static_cast<std::size_t>('A' + i)] = i;
-            table[static_cast<std::size_t>('a' + i)] = i + 26;
+        for (std::size_t i = 0; i < 26; ++i) {
+            table[static_cast<std::size_t>('A') + i] = static_cast<int>(i);
+            table[static_cast<std::size_t>('a') + i] = static_cast<int>(i) + 26;
         }
-        for (int i = 0; i < 10; ++i) {
-            table[static_cast<std::size_t>('0' + i)] = i + 52;
+        for (std::size_t i = 0; i < 10; ++i) {
+            table[static_cast<std::size_t>('0') + i] = static_cast<int>(i) + 52;
         }
         table[static_cast<std::size_t>('+')] = 62;
         table[static_cast<std::size_t>('/')] = 63;

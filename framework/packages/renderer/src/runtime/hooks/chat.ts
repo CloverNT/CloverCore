@@ -15,6 +15,16 @@ interface MenuRegistration {
     provider: CloverMenuProvider;
 }
 
+interface MessageHandlerEntry {
+    handler: (ctx: CloverChatMessageContext) => Cleanup | void;
+    active: boolean;
+}
+
+interface TrackedMessageState {
+    ctx: CloverChatMessageContext;
+    cleanups: Map<MessageHandlerEntry, Cleanup>;
+}
+
 const MESSAGE_CONTAINER_SELECTOR = ".message-container";
 const CONTENT_WRAPPER_SELECTOR = ".message-content__wrapper, .msg-content-container, .message-content";
 const CONTEXT_MENU_SELECTOR = ".q-context-menu, .q-popup-menu";
@@ -69,6 +79,9 @@ export function createChatHook(
     stores: CloverStoresApi,
 ): CloverChatApi {
     const menuRegistrations = new Set<MenuRegistration>();
+    const messageHandlers = new Set<MessageHandlerEntry>();
+    const trackedMessages = new Map<HTMLElement, TrackedMessageState>();
+    let messageObserverCleanup: Cleanup | null = null;
     let lastContextTargetRef: WeakRef<HTMLElement> | null = null;
     let lastContextAt = 0;
     let menuObserverCleanup: Cleanup | null = null;
@@ -178,13 +191,95 @@ export function createChatHook(
         ) {
             return true;
         }
+        if (message) {
+            if (message.sendType === 1 || message.sendType === 2 || message.isSelf === true) {
+                return true;
+            }
+            if (typeof message.sendType === "number" || typeof message.isSelf === "boolean") {
+                return false;
+            }
+        }
         if (typeof el.querySelector === "function" && el.querySelector(".message-container--self, .message-container--align-right")) {
             return true;
         }
-        if (message && (message.sendType === 1 || message.sendType === 2 || message.isSelf === true)) {
-            return true;
-        }
         return false;
+    }
+
+    function invokeMessageHandler(entry: MessageHandlerEntry, state: TrackedMessageState): void {
+        if (!entry.active) {
+            return;
+        }
+        try {
+            const cleanup = entry.handler(state.ctx);
+            if (typeof cleanup === "function") {
+                if (entry.active && trackedMessages.get(state.ctx.el) === state) {
+                    state.cleanups.set(entry, cleanup);
+                }
+                else {
+                    try {
+                        cleanup();
+                    }
+                    catch {
+                        // isolate cleanup error
+                    }
+                }
+            }
+        }
+        catch {
+            // isolate message handler error
+        }
+    }
+
+    function ensureMessageObserver(): void {
+        if (messageObserverCleanup || messageHandlers.size === 0) {
+            return;
+        }
+        messageObserverCleanup = dom.observe(MESSAGE_CONTAINER_SELECTOR, el => {
+            const contentEl = typeof el.querySelector === "function"
+                ? el.querySelector<HTMLElement>(CONTENT_WRAPPER_SELECTOR)
+                : null;
+            const message = getMessage(el);
+            const isSelf = detectIsSelf(el, message);
+            const state: TrackedMessageState = {
+                ctx: { el, contentEl, message, isSelf },
+                cleanups: new Map(),
+            };
+            trackedMessages.set(el, state);
+
+            for (const entry of [...messageHandlers]) {
+                if (trackedMessages.get(el) !== state) {
+                    break;
+                }
+                invokeMessageHandler(entry, state);
+            }
+
+            return () => {
+                if (trackedMessages.get(el) === state) {
+                    trackedMessages.delete(el);
+                }
+                const cleanups = [
+                    ...state.cleanups.values(),
+                ];
+                state.cleanups.clear();
+                for (const fn of cleanups) {
+                    try {
+                        fn();
+                    }
+                    catch {
+                        // isolate cleanup error
+                    }
+                }
+            };
+        });
+    }
+
+    function maybeStopMessageObserver(): void {
+        if (messageHandlers.size === 0 && messageObserverCleanup) {
+            const stop = messageObserverCleanup;
+            messageObserverCleanup = null;
+            stop();
+            trackedMessages.clear();
+        }
     }
 
     function buildMenuItemElement(item: CloverMenuItem, menuEl: HTMLElement): HTMLElement {
@@ -393,14 +488,52 @@ export function createChatHook(
             if (typeof handler !== "function") {
                 throw new TypeError("chat.onMessage: handler must be a function");
             }
-            return dom.observe(MESSAGE_CONTAINER_SELECTOR, el => {
-                const contentEl = typeof el.querySelector === "function"
-                    ? el.querySelector<HTMLElement>(CONTENT_WRAPPER_SELECTOR)
-                    : null;
-                const message = getMessage(el);
-                const isSelf = detectIsSelf(el, message);
-                return handler({ el, contentEl, message, isSelf });
-            });
+            const entry: MessageHandlerEntry = {
+                handler,
+                active: true,
+            };
+            const alreadyObserving = messageObserverCleanup !== null;
+            messageHandlers.add(entry);
+
+            if (alreadyObserving) {
+                for (const state of [
+                    ...trackedMessages.values(),
+                ]) {
+                    if (!entry.active) {
+                        break;
+                    }
+                    if (trackedMessages.get(state.ctx.el) !== state || state.ctx.el.isConnected === false) {
+                        continue;
+                    }
+                    invokeMessageHandler(entry, state);
+                }
+            }
+            else {
+                ensureMessageObserver();
+            }
+
+            return () => {
+                if (!entry.active) {
+                    return;
+                }
+                entry.active = false;
+                messageHandlers.delete(entry);
+                for (const state of [
+                    ...trackedMessages.values(),
+                ].toReversed()) {
+                    const cleanup = state.cleanups.get(entry);
+                    if (cleanup) {
+                        state.cleanups.delete(entry);
+                        try {
+                            cleanup();
+                        }
+                        catch {
+                            // isolate cleanup error
+                        }
+                    }
+                }
+                maybeStopMessageObserver();
+            };
         },
 
         registerMenu(scope: CloverMenuScope, provider: CloverMenuProvider): Cleanup {

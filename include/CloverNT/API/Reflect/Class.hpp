@@ -381,12 +381,12 @@ namespace Detail {
                                     using D = std::remove_cvref_t<D0>;
                                     if constexpr (D::kind == MemberDescKind::Field) {
                                         if constexpr (!D::isTransient) {
-                                            visitor(D::name, obj.*(D::pointer));
+                                            visitor(D::name, obj.*D::pointer);
                                         }
                                     } else if constexpr (D::kind == MemberDescKind::Accessor) {
                                         if constexpr (!D::isTransient) {
-                                            if constexpr (requires { (obj.*(D::getter))(); }) {
-                                                visitor(D::name, (obj.*(D::getter))());
+                                            if constexpr (requires { (obj.*D::getter)(); }) {
+                                                visitor(D::name, (obj.*D::getter)());
                                             }
                                         }
                                     }

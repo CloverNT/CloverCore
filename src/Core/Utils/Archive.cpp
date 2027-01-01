@@ -25,7 +25,7 @@ namespace {
         while (!name.empty() && name.front() == '/') {
             name.erase(name.begin());
         }
-        if (name.empty() || name.back() == '/' || name.find('\0') != std::string::npos) {
+        if (name.empty() || name.back() == '/' || name.contains('\0')) {
             return {};
         }
         // Reject parent-directory traversal segments.
@@ -206,13 +206,13 @@ auto ParseTarEntries(const std::span<const std::uint8_t> raw,
         if (dataPos > raw.size() || fileSize > raw.size() - dataPos) {
             break;
         }
-        if (!entryName.empty() && (typeFlag == 0 || typeFlag == '0')) {
-            if (fileSize <= maxTotalBytes && totalDecoded <= maxTotalBytes - fileSize) {
-                totalDecoded += fileSize;
-                const auto span = raw.subspan(dataPos, fileSize);
-                files.emplace(std::move(entryName), std::vector<std::uint8_t>{span.begin(), span.end()});
-            }
+        if ((!entryName.empty() && (typeFlag == 0 || typeFlag == '0')) &&
+            (fileSize <= maxTotalBytes && totalDecoded <= maxTotalBytes - fileSize)) {
+            totalDecoded += fileSize;
+            const auto span = raw.subspan(dataPos, fileSize);
+            files.emplace(std::move(entryName), std::vector<std::uint8_t>{span.begin(), span.end()});
         }
+
         const std::size_t blocks = (fileSize + 511u) / 512u;
         pos                      = dataPos + blocks * 512u;
     }

@@ -48,11 +48,13 @@ auto PluginManager::currentPlugin() -> std::shared_ptr<Plugin> {
 } // namespace CloverNT::Plugin
 
 namespace CloverNT::Core::Event {
-struct PacketBridgeAccess {
-    [[nodiscard]] static constexpr auto token() noexcept -> CloverNT::Event::KernelPublishToken {
-        return CloverNT::Event::Detail::KernelPublishAccess::token();
-    }
-};
+namespace {
+    struct PacketBridgeAccess {
+        [[nodiscard]] static constexpr auto token() noexcept -> CloverNT::Event::KernelPublishToken {
+            return CloverNT::Event::Detail::KernelPublishAccess::token();
+        }
+    };
+} // namespace
 } // namespace CloverNT::Core::Event
 
 namespace {
@@ -117,14 +119,14 @@ public:
         mEnergy = v;
     }
 
-    [[nodiscard]] auto barkOnce() const -> std::string {
+    [[nodiscard]] auto barkOnce() const -> std::string_view {
         return "bark!";
     }
 
     [[nodiscard]] auto barkMany(const int times) const -> std::string {
         std::string out;
         for (int i = 0; i < times; ++i) {
-            out += "w";
+            out += 'w';
         }
         return out;
     }
@@ -779,7 +781,7 @@ void testErrorNormalizationAndNoNesting() {
         Utils::UniqueHandle<TestHandleTraits> h1{7};
         CHECK(h1.valid() && h1.get() == 7);
         Utils::UniqueHandle h2{std::move(h1)};
-        CHECK(!h1.valid() && h2.get() == 7);
+        CHECK(!h1.valid() && h2.get() == 7); // NOLINT(bugprone-use-after-move)
     }
     CHECK(closedCount == 1);
 
@@ -1042,7 +1044,7 @@ void testMixedSubUnitOwnerKeyIsolation() {
     auto nativeSub    = std::make_shared<Plugin::Plugin>(unitManifest, true);
     SetOwnerKey(nativeSub.get(), coreOwner);
     {
-        gCurrentTestPlugin = nativeSub;
+        gCurrentTestPlugin = std::move(nativeSub);
         CHECK(Reflect::CurrentOwnerPluginName() == "Hybrid#core");
         const auto emitted = Event::EventBus::emit("ready");
         gCurrentTestPlugin.reset();
@@ -1294,7 +1296,7 @@ void TestGenericReflectionAndNativeFuture() {
         for (int i = 0; i < 16; ++i) {
             const auto  key = "field_" + std::to_string(i);
             const auto* v   = obj.findField(key);
-            CHECK(v != nullptr && std::get<std::int64_t>(v->data) == i * 10);
+            CHECK(v != nullptr && std::get<std::int64_t>(v->data) == static_cast<std::int64_t>(i) * 10);
         }
         if (auto* f12 = obj.findField("field_12")) {
             *f12 = Reflect::BridgeValue{std::int64_t{12345}};

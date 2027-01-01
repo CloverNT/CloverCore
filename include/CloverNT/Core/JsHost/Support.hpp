@@ -76,7 +76,7 @@ namespace CloverNT::Core::JsHost {
         if (auto text = ToUtf8(isolate, stack); !text.empty()) {
             const auto newline = text.find('\n');
             const auto head    = std::string_view(text).substr(0, newline);
-            const auto clean   = NormalizeErrorMessage(head);
+            auto       clean   = NormalizeErrorMessage(head);
             if (!clean.empty() && head != clean) {
                 if (newline == std::string::npos) {
                     return clean;

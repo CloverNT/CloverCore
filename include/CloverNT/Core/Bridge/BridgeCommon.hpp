@@ -64,7 +64,7 @@ public:
     if (entryOwnerKey == clearKey) {
         return true;
     }
-    if (clearKey.find(CloverNT::Plugin::Detail::kSubUnitSeparator) == std::string_view::npos) {
+    if (!clearKey.contains(CloverNT::Plugin::Detail::kSubUnitSeparator)) {
         return CloverNT::Plugin::Detail::LogicalNameOf(entryOwnerKey) == clearKey;
     }
     return false;

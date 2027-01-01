@@ -45,7 +45,7 @@ namespace {
             error != std::errc{} || end != name.data() + name.size() || pid == GetCurrentProcessId()) {
             return false;
         }
-        const auto process = OpenProcess(SYNCHRONIZE, FALSE, pid);
+        auto* const process = OpenProcess(SYNCHRONIZE, FALSE, pid);
         if (process == nullptr) {
             return GetLastError() == ERROR_ACCESS_DENIED;
         }
@@ -212,7 +212,7 @@ auto LoadNativeImage(Utils::DynamicLibrary&       library,
         return Unexpected(root.error());
     }
     static std::atomic<std::uint64_t> sequence{0};
-    const auto                        directory = *root / (std::string(pluginName) + "-" + std::to_string(++sequence));
+    auto                              directory = *root / (std::string(pluginName) + "-" + std::to_string(++sequence));
 
     std::error_code ec;
     std::filesystem::create_directories(directory, ec);

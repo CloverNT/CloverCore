@@ -118,7 +118,7 @@ private:
 class WireReader final {
 public:
     static constexpr std::size_t kMaxDepth     = 64;
-    static constexpr std::size_t kMaxContainer = 64u * 1024u * 1024u; // 64M elements guard
+    static constexpr std::size_t kMaxContainer = std::size_t{64} * 1024u * 1024u; // 64M elements guard
 
     explicit WireReader(const std::span<const std::byte> bytes) noexcept : mBytes(bytes) {}
 
@@ -717,13 +717,13 @@ struct WireCodec<std::vector<T>> {
             return out;
         } else {
             // Cap initial reservation against remaining frame bytes to prevent OOM DoS on truncated frames!
-            if (*count > r.remaining() && sizeof(T) > 0) {
+            if (*count > r.remaining()) {
                 return BridgeUnexpected(BridgeErrorCode::WireCorrupted,
                                         "CloverWire vector count exceeds remaining frame bytes");
             }
             ++r.depth;
             std::vector<T> out;
-            out.reserve(std::min<std::size_t>(*count, std::min<std::size_t>(r.remaining(), 4096u)));
+            out.reserve(std::min<std::size_t>({*count, r.remaining(), static_cast<unsigned long long>(4096u)}));
             for (std::size_t i = 0; i < *count; ++i) {
                 auto elem = WireCodec<T>::decode(r);
                 if (!elem) {

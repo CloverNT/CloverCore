@@ -241,7 +241,7 @@ auto VasService::getProfileLikeResources(std::vector<std::string> scids) const
         if (s.empty()) {
             continue;
         }
-        if (s.find('.') == std::string::npos) {
+        if (!s.contains('.')) {
             normalized.push_back(std::format("praise.android.{}.config.zip", s));
         } else {
             normalized.push_back(std::move(s));

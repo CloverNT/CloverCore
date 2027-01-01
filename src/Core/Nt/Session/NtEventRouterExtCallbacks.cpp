@@ -1,4 +1,5 @@
 #include <CloverNT/Core/Nt/Session/NtEventRouterInternal.hpp>
+#include <CloverNT/Nt/Services/NtClient.hpp>
 
 namespace CloverNT::Core::Nt::RouterDetail {
 
@@ -110,6 +111,34 @@ void OnGroupNotifiesUpdatedCallback(const v8::FunctionCallbackInfo<v8::Value>& i
     if (notifies.IsEmpty()) {
         return;
     }
+
+    struct PendingGroupRequestEmit {
+        CloverNT::Nt::GroupRequestInfo req;
+        std::string                    actorUid;
+    };
+    struct PendingGroupAdminEmit {
+        Event::GroupAdminChangeEvent ev;
+    };
+    struct PendingGroupDecreaseEmit {
+        Event::GroupMemberDecreaseEvent ev;
+    };
+    struct PendingGroupDisbandEmit {
+        Event::GroupDisbandEvent ev;
+        std::string              operatorUid;
+    };
+
+    std::vector<std::string>              batchMissingUids;
+    std::unordered_set<std::string>       batchMissingSet;
+    std::vector<PendingGroupRequestEmit>  pendingReqs;
+    std::vector<PendingGroupAdminEmit>    pendingAdmins;
+    std::vector<PendingGroupDecreaseEmit> pendingDecreases;
+    std::vector<PendingGroupDisbandEmit>  pendingDisbands;
+    auto                                  addMissingUid = [&](const std::string& uid) {
+        if (!uid.empty() && batchMissingSet.insert(uid).second) {
+            batchMissingUids.push_back(uid);
+        }
+    };
+
     for (std::uint32_t i = 0; i < notifies->Length(); ++i) {
         v8::Local<v8::Value> v;
         if (!notifies->Get(ctx, i).ToLocal(&v) || !v->IsObject())
@@ -130,18 +159,26 @@ void OnGroupNotifiesUpdatedCallback(const v8::FunctionCallbackInfo<v8::Value>& i
         if (!MarkGroupNotifySeen(groupId, seq, type, status)) {
             continue;
         }
-        std::string u1Uid, u1Nick, u2Uid, u2Nick, actUid;
-        if (const auto u1 = GetProperty(ctx, n, "user1"); u1->IsObject()) {
-            u1Uid  = ToUtf8(isolate, GetProperty(ctx, u1.As<v8::Object>(), "uid"));
-            u1Nick = ToUtf8(isolate, GetProperty(ctx, u1.As<v8::Object>(), "nickName"));
-        }
-        if (const auto u2 = GetProperty(ctx, n, "user2"); u2->IsObject()) {
-            u2Uid  = ToUtf8(isolate, GetProperty(ctx, u2.As<v8::Object>(), "uid"));
-            u2Nick = ToUtf8(isolate, GetProperty(ctx, u2.As<v8::Object>(), "nickName"));
-        }
-        if (const auto act = GetProperty(ctx, n, "actionUser"); act->IsObject()) {
-            actUid = ToUtf8(isolate, GetProperty(ctx, act.As<v8::Object>(), "uid"));
-        }
+        std::string  u1Uid, u1Nick, u2Uid, u2Nick, actUid;
+        std::int64_t u1Uin = 0, u2Uin = 0, actUin = 0;
+        auto readNotifyUser = [&](const std::string_view prop, std::string& uid, std::string* nick, std::int64_t& uin) {
+            if (const auto userVal = GetProperty(ctx, n, prop); userVal->IsObject()) {
+                const auto uObj = userVal.As<v8::Object>();
+                uid             = ToUtf8(isolate, GetProperty(ctx, uObj, "uid"));
+                if (nick != nullptr) {
+                    *nick = ToUtf8(isolate, GetProperty(ctx, uObj, "nickName"));
+                }
+                uin = ToInt64(ctx, GetProperty(ctx, uObj, "uin"), 0);
+                if (uin > 0 && !uid.empty()) {
+                    NtStore::instance().recordUidUin(uid, uin);
+                } else if (uin <= 0 && !uid.empty()) {
+                    uin = ResolveUinFromKernelSync(isolate, ctx, uid);
+                }
+            }
+        };
+        readNotifyUser("user1", u1Uid, &u1Nick, u1Uin);
+        readNotifyUser("user2", u2Uid, &u2Nick, u2Uin);
+        readNotifyUser("actionUser", actUid, nullptr, actUin);
         auto ts = ToInt64(ctx, GetProperty(ctx, n, "actionTime"), 0);
         if (ts <= 0 && !seq.empty()) {
             if (std::int64_t seqVal = 0;
@@ -160,66 +197,178 @@ void OnGroupNotifiesUpdatedCallback(const v8::FunctionCallbackInfo<v8::Value>& i
                     .groupName     = groupName,
                     .subType       = type == 7 || type == 17 ? "add" : "invite",
                     .initiatorUid  = u1Uid,
-                    .initiatorUin  = ResolveUinFromKernelSync(isolate, ctx, u1Uid),
+                    .initiatorUin  = u1Uin,
                     .initiatorName = u1Nick,
                     .invitorUid    = u2Uid,
-                    .invitorUin    = ResolveUinFromKernelSync(isolate, ctx, u2Uid),
+                    .invitorUin    = u2Uin,
                     .invitorName   = u2Nick,
-                    .actorUin      = ResolveUinFromKernelSync(isolate, ctx, actUid),
+                    .actorUin      = actUin,
                     .comment       = ToUtf8(isolate, GetProperty(ctx, n, "postscript")),
                     .timestamp     = ts,
                     .state         = status,
             };
             NtStore::instance().upsertGroupRequest(req);
             if (status == 1) {
-                (void) EmitNtEvent<Event::Events::GroupRequest>(req);
+                const bool missingInit  = !req.initiatorUid.empty() && req.initiatorUin <= 0;
+                const bool missingInv   = !req.invitorUid.empty() && req.invitorUin <= 0;
+                const bool missingActor = !actUid.empty() && req.actorUin <= 0;
+                if (missingInit || missingInv || missingActor) {
+                    if (missingInit) {
+                        addMissingUid(req.initiatorUid);
+                    }
+                    if (missingInv) {
+                        addMissingUid(req.invitorUid);
+                    }
+                    if (missingActor) {
+                        addMissingUid(actUid);
+                    }
+                    pendingReqs.push_back(PendingGroupRequestEmit{
+                            .req      = std::move(req),
+                            .actorUid = actUid,
+                    });
+                } else {
+                    (void) EmitNtEvent<Event::Events::GroupRequest>(req);
+                }
             }
         } else if (type == 8 || type == 12 || type == 13) { // SetAdmin / CancelAdminNotify*
             const auto self   = NtStore::instance().getSelfAccount();
             const auto tgtUid = type == 12 && u1Uid.empty() ? self.uid : u1Uid;
-            const auto tgtUin =
-                    tgtUid == self.uid && self.uin > 0 ? self.uin : ResolveUinFromKernelSync(isolate, ctx, tgtUid);
-            (void) EmitNtEvent<Event::Events::GroupAdminChange>(Event::GroupAdminChangeEvent{
+            const auto tgtUin = tgtUid == self.uid && self.uin > 0
+                                        ? self.uin
+                                        : (tgtUid == u1Uid ? u1Uin : ResolveUinFromKernelSync(isolate, ctx, tgtUid));
+            Event::GroupAdminChangeEvent ev{
                     .groupId   = groupId,
                     .userUin   = tgtUin,
                     .userUid   = tgtUid,
                     .enabled   = type == 8,
                     .timestamp = ts > 0 ? ts : NowUnixSeconds(),
-            });
+            };
+            if (ev.userUin <= 0 && !ev.userUid.empty()) {
+                addMissingUid(ev.userUid);
+                pendingAdmins.push_back(PendingGroupAdminEmit{.ev = std::move(ev)});
+            } else {
+                (void) EmitNtEvent<Event::Events::GroupAdminChange>(ev);
+            }
         } else if (type == 9 || type == 10 ||
                    type == 11) { // kickMemberNotifyAdmin / KickMemberNotifyKicked / MemberLeaveNotifyAdmin
             const auto self   = NtStore::instance().getSelfAccount();
             const auto tgtUid = type == 10 && u1Uid.empty() ? self.uid : u1Uid;
-            const auto tgtUin =
-                    tgtUid == self.uid && self.uin > 0 ? self.uin : ResolveUinFromKernelSync(isolate, ctx, tgtUid);
-            const auto opUid = !actUid.empty() ? actUid : u2Uid;
-            (void) EmitNtEvent<Event::Events::GroupMemberDecrease>(Event::GroupMemberDecreaseEvent{
+            const auto tgtUin = tgtUid == self.uid && self.uin > 0
+                                        ? self.uin
+                                        : (tgtUid == u1Uid ? u1Uin : ResolveUinFromKernelSync(isolate, ctx, tgtUid));
+            const bool hasAct = !actUid.empty();
+            const auto opUid  = hasAct ? actUid : u2Uid;
+            const std::int64_t              opUin = type == 11 ? 0 : (hasAct ? actUin : u2Uin);
+            Event::GroupMemberDecreaseEvent ev{
                     .groupId     = groupId,
                     .userUin     = tgtUin,
                     .userUid     = tgtUid,
-                    .operatorUin = type == 11 ? 0 : ResolveUinFromKernelSync(isolate, ctx, opUid),
+                    .operatorUin = opUin,
                     .operatorUid = type == 11 ? std::string{} : opUid,
                     .subType     = type == 10  ? "kick_me"
                                    : type == 9 ? "kick"
                                                : "leave",
                     .timestamp   = ts > 0 ? ts : NowUnixSeconds(),
-            });
+            };
+            const bool missingUser = ev.userUin <= 0 && !ev.userUid.empty();
+            const bool missingOp   = ev.operatorUin <= 0 && !ev.operatorUid.empty();
+            if (missingUser || missingOp) {
+                if (missingUser) {
+                    addMissingUid(ev.userUid);
+                }
+                if (missingOp) {
+                    addMissingUid(ev.operatorUid);
+                }
+                pendingDecreases.push_back(PendingGroupDecreaseEmit{.ev = std::move(ev)});
+            } else {
+                (void) EmitNtEvent<Event::Events::GroupMemberDecrease>(ev);
+            }
         } else if (type == 16) { // DestroyGroupNotifyAll
-            const auto opUid = !actUid.empty() ? actUid : u1Uid;
-            (void) EmitNtEvent<Event::Events::GroupDisband>(Event::GroupDisbandEvent{
+            const bool               hasAct = !actUid.empty();
+            const auto               opUid  = hasAct ? actUid : u1Uid;
+            const std::int64_t       opUin  = hasAct ? actUin : u1Uin;
+            Event::GroupDisbandEvent ev{
                     .groupId     = groupId,
-                    .operatorUin = ResolveUinFromKernelSync(isolate, ctx, opUid),
+                    .operatorUin = opUin,
                     .timestamp   = ts > 0 ? ts : NowUnixSeconds(),
-            });
+            };
+            if (ev.operatorUin <= 0 && !opUid.empty()) {
+                addMissingUid(opUid);
+                pendingDisbands.push_back(PendingGroupDisbandEmit{.ev = ev, .operatorUid = opUid});
+            } else {
+                (void) EmitNtEvent<Event::Events::GroupDisband>(ev);
+            }
         }
+    }
+
+    if (!batchMissingUids.empty()) {
+        CloverNT::Nt::Client()
+                .user()
+                .resolveUins(std::move(batchMissingUids))
+                .then([pendingReqs      = std::move(pendingReqs),
+                       pendingAdmins    = std::move(pendingAdmins),
+                       pendingDecreases = std::move(pendingDecreases),
+                       pendingDisbands  = std::move(pendingDisbands)](
+                              Expected<std::map<std::string, std::int64_t>> uinRes) mutable {
+                    if (!NtSessionBridge::instance().isSessionReady()) {
+                        return;
+                    }
+                    auto lookupUin = [&](const std::string& uid) -> std::int64_t {
+                        if (uid.empty()) {
+                            return 0;
+                        }
+                        if (uinRes) {
+                            if (const auto it = uinRes->find(uid); it != uinRes->end() && it->second > 0) {
+                                return it->second;
+                            }
+                        }
+                        return NtStore::instance().getUin(uid);
+                    };
+                    for (auto& item: pendingReqs) {
+                        if (item.req.initiatorUin <= 0) {
+                            item.req.initiatorUin = lookupUin(item.req.initiatorUid);
+                        }
+                        if (item.req.invitorUin <= 0) {
+                            item.req.invitorUin = lookupUin(item.req.invitorUid);
+                        }
+                        if (item.req.actorUin <= 0) {
+                            item.req.actorUin = lookupUin(item.actorUid);
+                        }
+                        (void) NtStore::instance().patchGroupRequestUins(
+                                item.req.flag, item.req.initiatorUin, item.req.invitorUin, item.req.actorUin);
+                        (void) EmitNtEvent<Event::Events::GroupRequest>(item.req);
+                    }
+                    for (auto& item: pendingAdmins) {
+                        if (item.ev.userUin <= 0) {
+                            item.ev.userUin = lookupUin(item.ev.userUid);
+                        }
+                        (void) EmitNtEvent<Event::Events::GroupAdminChange>(item.ev);
+                    }
+                    for (auto& item: pendingDecreases) {
+                        if (item.ev.userUin <= 0) {
+                            item.ev.userUin = lookupUin(item.ev.userUid);
+                        }
+                        if (item.ev.operatorUin <= 0) {
+                            item.ev.operatorUin = lookupUin(item.ev.operatorUid);
+                        }
+                        (void) EmitNtEvent<Event::Events::GroupMemberDecrease>(item.ev);
+                    }
+                    for (auto& item: pendingDisbands) {
+                        if (item.ev.operatorUin <= 0) {
+                            item.ev.operatorUin = lookupUin(item.operatorUid);
+                        }
+                        (void) EmitNtEvent<Event::Events::GroupDisband>(item.ev);
+                    }
+                });
     }
 }
 
-[[nodiscard]] auto parseMemberInfoObj(v8::Isolate*                 isolate,
-                                      const v8::Local<v8::Context> ctx,
-                                      const std::int64_t           groupId,
-                                      std::string                  fallbackUid,
-                                      const v8::Local<v8::Object>  o) -> std::optional<CloverNT::Nt::GroupMemberInfo> {
+[[nodiscard]] static auto parseMemberInfoObj(v8::Isolate*                 isolate,
+                                             const v8::Local<v8::Context> ctx,
+                                             const std::int64_t           groupId,
+                                             std::string                  fallbackUid,
+                                             const v8::Local<v8::Object>  o)
+        -> std::optional<CloverNT::Nt::GroupMemberInfo> {
     if (ToBool(isolate, GetProperty(ctx, o, "isDelete"), false)) {
         return std::nullopt;
     }
@@ -431,7 +580,7 @@ void OnSearchMemberChangeCallback(const v8::FunctionCallbackInfo<v8::Value>& inf
             }
         });
     }
-    NtEventRouter::instance().fulfillGroupMemberSearch(sceneId, std::move(out));
+    NtEventRouter::instance().fulfillGroupMemberSearch(sceneId, out);
 }
 
 void OnGroupFileInfoUpdateCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
@@ -689,7 +838,7 @@ void OnGetGroupBulletinListResultCallback(const v8::FunctionCallbackInfo<v8::Val
     }
     if (groupId > 0) {
         NtStore::instance().setGroupAnnouncements(groupId, out);
-        NtEventRouter::instance().fulfillGroupAnnouncements(groupId, std::move(out));
+        NtEventRouter::instance().fulfillGroupAnnouncements(groupId, out);
     }
 }
 
@@ -847,7 +996,7 @@ void OnSearchResultCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
             }
         }
     }
-    NtEventRouter::instance().fulfillStrangerSearch(context, std::move(out));
+    NtEventRouter::instance().fulfillStrangerSearch(context, out);
 }
 
 void OnSearchGroupResultCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {

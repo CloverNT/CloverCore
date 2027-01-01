@@ -162,7 +162,7 @@ void PluginRuntime::onJsPluginResult(const std::string_view name, const bool ok,
         notifyPluginUnloaded(name);
     }
     if (ok) {
-        mReporter.recordLoaded(std::string(name));
+        mReporter.recordLoaded(name);
     } else {
         mReporter.recordFailed(name, error);
     }
@@ -315,8 +315,7 @@ auto PluginRuntime::registerLoader(std::shared_ptr<ApiPlugin::PluginLoader> load
         return Unexpected(makePluginError("loader is null", CommonErrorCode::InvalidArgument));
     }
     const auto id = std::string(loader->id());
-    if (id.empty() || IsReservedLoaderId(id) || id.find(':') != std::string::npos ||
-        id.find(ApiPlugin::Detail::kSubUnitSeparator) != std::string::npos) {
+    if (id.empty() || IsReservedLoaderId(id) || id.contains(':') || id.contains(ApiPlugin::Detail::kSubUnitSeparator)) {
         return Unexpected(makePluginError("invalid loader id: '" + id + "'", CommonErrorCode::InvalidArgument));
     }
     {
@@ -395,9 +394,9 @@ auto PluginRuntime::initializeState() -> Expected<void> {
     mConfiguredPluginsLoaded = false;
     mHasFailedUnload         = false;
 
-    const auto module = Utils::System::GetCurrentModuleHandle();
-    mCoreDirectory    = CloverNT::Utils::System::GetModuleDirectory(module);
-    mPluginsDirectory = std::filesystem::path(CloverPluginsDirectory());
+    auto* const module = Utils::System::GetCurrentModuleHandle();
+    mCoreDirectory     = CloverNT::Utils::System::GetModuleDirectory(module);
+    mPluginsDirectory  = std::filesystem::path(CloverPluginsDirectory());
 
     auto coreManifest = Resolver::MakeCoreManifest();
     auto corePlugin   = std::make_shared<ApiPlugin::Plugin>(coreManifest, false, true);

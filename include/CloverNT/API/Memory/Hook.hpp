@@ -593,11 +593,11 @@ namespace Detail {
         }
 
     private:
-        FnPtr                                                             mRawDetour{};
+        FnPtr mRawDetour{};
         alignas(std::atomic_ref<void*>::required_alignment) mutable void* mOwnedOriginal{};
-        void**                                                            mOriginalSlot{};
-        Memory::Detail::CoreRelayHandle                                   mRelay{};
-        FnPtr                                                             mEntry{};
+        void**                          mOriginalSlot{};
+        Memory::Detail::CoreRelayHandle mRelay{};
+        FnPtr                           mEntry{};
     };
 
 } // namespace Detail
@@ -762,8 +762,7 @@ namespace Inline {
     [[nodiscard]] auto CreateDirect(const Address                                               target,
                                     typename Detail::FunctionTraits<Sig>::Pointer               detour,
                                     std::atomic<typename Detail::FunctionTraits<Sig>::Pointer>& originalSlot,
-                                    const Options                                               options = {})
-            -> Expected<DirectHandle<Sig>> {
+                                    const Options options = {}) -> Expected<DirectHandle<Sig>> {
         using FnPtr = Detail::FunctionTraits<Sig>::Pointer;
         static_assert(sizeof(std::atomic<FnPtr>) == sizeof(void*) && alignof(std::atomic<FnPtr>) == alignof(void*) &&
                               std::atomic<FnPtr>::is_always_lock_free,
@@ -790,8 +789,7 @@ namespace Inline {
     template <Detail::FunctionSignature Sig>
     [[nodiscard]] auto CreateDirect(const Address                                 target,
                                     typename Detail::FunctionTraits<Sig>::Pointer detour,
-                                    const Options                                 options = {})
-            -> Expected<DirectHandle<Sig>> {
+                                    const Options options = {}) -> Expected<DirectHandle<Sig>> {
         if (target == 0 || detour == nullptr) {
             return Unexpected(MakeMemoryError(ErrorCode::InvalidArgument, "Inline hook target or detour is null"));
         }
@@ -880,9 +878,8 @@ namespace Import {
                                     const std::string_view                                      functionName,
                                     typename Detail::FunctionTraits<Sig>::Pointer               detour,
                                     std::atomic<typename Detail::FunctionTraits<Sig>::Pointer>& originalSlot,
-                                    const Options                                               options = {})
-            -> Expected<DirectHandle<Sig>> {
-        using FnPtr = typename Detail::FunctionTraits<Sig>::Pointer;
+                                    const Options options = {}) -> Expected<DirectHandle<Sig>> {
+        using FnPtr = Detail::FunctionTraits<Sig>::Pointer;
         static_assert(sizeof(std::atomic<FnPtr>) == sizeof(void*) && alignof(std::atomic<FnPtr>) == alignof(void*) &&
                               std::atomic<FnPtr>::is_always_lock_free,
                       "std::atomic<FnPtr> must be lock-free and layout-compatible with void*");
@@ -913,8 +910,7 @@ namespace Import {
                                     const std::string_view                        importModule,
                                     const std::string_view                        functionName,
                                     typename Detail::FunctionTraits<Sig>::Pointer detour,
-                                    const Options                                 options = {})
-            -> Expected<DirectHandle<Sig>> {
+                                    const Options options = {}) -> Expected<DirectHandle<Sig>> {
         if (importModule.empty() || functionName.empty() || detour == nullptr) {
             return Unexpected(
                     MakeMemoryError(ErrorCode::InvalidArgument, "Import module, function, and detour are required"));

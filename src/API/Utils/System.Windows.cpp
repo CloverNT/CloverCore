@@ -24,7 +24,7 @@ extern "C" __declspec(dllimport) DWORD WINAPI K32GetMappedFileNameW(HANDLE, LPVO
 
 namespace CloverNT::Detail {
 
-void DisableThreadLibraryCalls(const ModuleHandle module) noexcept {
+void DisableThreadLibraryCalls(ModuleHandle module) noexcept {
     if (module != nullptr) {
         (void) ::DisableThreadLibraryCalls(static_cast<HMODULE>(module));
     }
@@ -41,10 +41,10 @@ namespace {
     using RtlDllShutdownInProgressFn = BOOLEAN(NTAPI*)();
 
     auto GetRtlDllShutdownInProgressFn() noexcept -> RtlDllShutdownInProgressFn {
-        static const RtlDllShutdownInProgressFn fn = []() noexcept -> RtlDllShutdownInProgressFn {
+        static RtlDllShutdownInProgressFn fn = []() noexcept -> RtlDllShutdownInProgressFn {
             if (const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll")) {
                 if (auto* const proc = ::GetProcAddress(ntdll, "RtlDllShutdownInProgress")) {
-                    return reinterpret_cast<RtlDllShutdownInProgressFn>(reinterpret_cast<void*>(proc));
+                    return reinterpret_cast<RtlDllShutdownInProgressFn>(proc);
                 }
             }
             return nullptr;
@@ -115,7 +115,7 @@ namespace {
             if (n == 0) {
                 continue;
             }
-            const std::wstring device(target.c_str());
+            const std::wstring device = target.substr(0, target.find(L'\0'));
             if (devicePath.size() > device.size() &&
                 _wcsnicmp(devicePath.c_str(), device.c_str(), device.size()) == 0 &&
                 devicePath[device.size()] == L'\\') {
@@ -166,8 +166,8 @@ auto GetModuleHandleOf(const void* address) noexcept -> ModuleHandle {
                    : nullptr;
 }
 
-auto GetModuleFilePath(const ModuleHandle module) -> std::filesystem::path {
-    const auto hMod = static_cast<HMODULE>(module);
+auto GetModuleFilePath(ModuleHandle module) -> std::filesystem::path {
+    auto* const hMod = static_cast<HMODULE>(module);
     if (auto name = GrowToFit([hMod](wchar_t* buf, const DWORD cap) { return ::GetModuleFileNameW(hMod, buf, cap); });
         !name.empty()) {
         return {std::move(name)};
@@ -186,7 +186,7 @@ auto GetModuleFilePath(const ModuleHandle module) -> std::filesystem::path {
     return {};
 }
 
-auto GetModuleDirectory(const ModuleHandle module) -> std::filesystem::path {
+auto GetModuleDirectory(ModuleHandle module) -> std::filesystem::path {
     if (const auto full = GetModuleFilePath(module); !full.empty()) {
         return full.parent_path();
     }

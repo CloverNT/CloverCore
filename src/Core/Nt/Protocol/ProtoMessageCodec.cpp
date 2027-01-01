@@ -100,7 +100,7 @@ auto DecodeProtoMsgBody(const std::span<const std::uint8_t> rawBody) -> DecodedP
             const auto md5S  = md5B ? Utils::BytesToHex(*md5B) : std::string{};
             auto       url   = ProtoReader::findString(*cf, 16).value_or("");
             if (!url.empty() && url.starts_with('/')) {
-                url = "https://gchat.qpic.cn" + url;
+                url.insert(0, "https://gchat.qpic.cn");
             }
             out.segments.push_back(CloverNT::Nt::ToSegment(CloverNT::Nt::ImageSeg{
                     .file   = !fname.empty() ? fname : md5S,
@@ -117,7 +117,7 @@ auto DecodeProtoMsgBody(const std::span<const std::uint8_t> rawBody) -> DecodedP
             const auto md5S  = md5B ? Utils::BytesToHex(*md5B) : std::string{};
             auto       url   = ProtoReader::findString(*noi, 10).value_or("");
             if (!url.empty() && url.starts_with('/')) {
-                url = "https://c2cpicdw.qpic.cn" + url;
+                url.insert(0, "https://c2cpicdw.qpic.cn");
             }
             out.segments.push_back(CloverNT::Nt::ToSegment(CloverNT::Nt::ImageSeg{
                     .file   = !fname.empty() ? fname : md5S,

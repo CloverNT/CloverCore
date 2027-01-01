@@ -54,7 +54,7 @@ struct BindReport {
 };
 
 struct BindOptions {
-    std::string_view moduleLabel{};
+    std::string_view moduleLabel;
     bool             installTripwire{true};
     bool             strict{false};
 };

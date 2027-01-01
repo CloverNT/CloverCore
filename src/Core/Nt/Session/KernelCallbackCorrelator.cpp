@@ -147,7 +147,7 @@ namespace {
         std::uint64_t                    id{};
         std::uint64_t                    timerId{};
         std::uint32_t                    idleMs{};
-        DeadlineTimer::Clock::time_point deadline{};
+        DeadlineTimer::Clock::time_point deadline;
         Async::Promise<T>                promise;
     };
 
@@ -535,17 +535,17 @@ namespace {
 
     template <class Table>
     void RejectWaiterTable(DeadlineTimer& timer, Table& table, const Error& err) {
-        if constexpr (requires(typename Table::value_type& e) { e.promise.reject(err); }) {
+        if constexpr (requires(Table::value_type& e) { e.promise.reject(err); }) {
             for (auto& entry: table) {
                 CancelEntryTimers(timer, entry);
                 entry.promise.reject(err);
             }
-        } else if constexpr (requires(typename Table::mapped_type& e) { e.promise.reject(err); }) {
+        } else if constexpr (requires(Table::mapped_type& e) { e.promise.reject(err); }) {
             for (auto& entry: table | std::views::values) {
                 CancelEntryTimers(timer, entry);
                 entry.promise.reject(err);
             }
-        } else if constexpr (requires(typename Table::mapped_type::value_type& e) { e.promise.reject(err); }) {
+        } else if constexpr (requires(Table::mapped_type::value_type& e) { e.promise.reject(err); }) {
             for (auto& list: table | std::views::values) {
                 for (auto& entry: list) {
                     CancelEntryTimers(timer, entry);
@@ -585,7 +585,7 @@ void KernelCallbackCorrelator::reset(const std::string_view reason) noexcept {
             swap(pending, mImpl->waiters);
             mImpl->cachedNumSettings.clear();
         }
-        const auto err = MakeError(ErrorCategory::System, CommonErrorCode::Cancelled, std::string{reason});
+        const auto err = MakeError(ErrorCategory::System, CommonErrorCode::Cancelled, reason);
         std::apply([&](auto&... tables) { (RejectWaiterTable(mTimer, tables, err), ...); },
                    Reflect::TieAggregate(pending));
     } catch (...) {}
@@ -1152,33 +1152,28 @@ auto KernelCallbackCorrelator::awaitLocalInfoSearch(const std::uint32_t searchId
     auto fut = next.promise.future();
 
     std::optional<LocalInfoSearchWaiter> displaced;
-    bool                                 shuttingDown{false};
     {
-        std::lock_guard lock(mImpl->mutex);
-        const auto      hardTid = mTimer.schedule(timeoutMs, [this, searchId, waitId] {
+        std::unique_lock lock(mImpl->mutex);
+        const auto       hardTid = mTimer.schedule(timeoutMs, [this, searchId, waitId] {
             FlushLocalInfoSearch(mImpl->mutex, mTimer, mImpl->waiters.localInfoSearch, searchId, waitId, std::nullopt);
         });
         if (hardTid == 0) {
-            shuttingDown = true;
+            lock.unlock();
+            next.promise.reject(MakeShutdownError());
+            return WaitHandle{.future = std::move(fut), .cancel = {}};
+        }
+        next.hardTimerId = hardTid;
+        if (const auto it = mImpl->waiters.localInfoSearch.find(searchId); it != mImpl->waiters.localInfoSearch.end()) {
+            displaced.emplace(std::move(it->second));
+            it->second = std::move(next);
         } else {
-            next.hardTimerId = hardTid;
-            if (const auto it = mImpl->waiters.localInfoSearch.find(searchId);
-                it != mImpl->waiters.localInfoSearch.end()) {
-                displaced.emplace(std::move(it->second));
-                it->second = std::move(next);
-            } else {
-                mImpl->waiters.localInfoSearch.emplace(searchId, std::move(next));
-            }
+            mImpl->waiters.localInfoSearch.emplace(searchId, std::move(next));
         }
     }
     if (displaced) {
         CancelEntryTimers(mTimer, *displaced);
         displaced->promise.reject(MakeError(
                 ErrorCategory::General, CommonErrorCode::Cancelled, "searchLocalInfo waiter superseded by same id"));
-    }
-    if (shuttingDown) {
-        next.promise.reject(MakeShutdownError());
-        return WaitHandle{.future = std::move(fut), .cancel = {}};
     }
 
     auto cancel =

@@ -173,11 +173,11 @@ auto PluginRuntime::teardownUnit(std::shared_ptr<ApiPlugin::Plugin> const& unit,
     if (native) {
         auto& lib      = PluginAccess::library(*native);
         auto& imageDir = PluginAccess::imageDirectory(*native);
-        if (mode == TeardownMode::ProcessExit) {
+        if (mode == TeardownMode::ProcessExit || (!cleanupOk && finalShutdown)) {
             DynamicLibraryAccess::releaseWithoutClose(lib);
         } else if (cleanupOk) {
             const auto* probe = reinterpret_cast<const void*>(PluginAccess::loadCallback(*native));
-            if (const auto probeMod = Utils::System::GetModuleHandleOf(probe); probeMod != nullptr && mJs) {
+            if (auto* const probeMod = Utils::System::GetModuleHandleOf(probe); probeMod != nullptr && mJs) {
                 mJs->evictNativeModule(probeMod);
             }
             if (auto closed = lib.close(); !closed) {
@@ -189,8 +189,6 @@ auto PluginRuntime::teardownUnit(std::shared_ptr<ApiPlugin::Plugin> const& unit,
                 Platform::DiscardNativeImage(imageDir);
                 imageDir.clear();
             }
-        } else if (finalShutdown) {
-            DynamicLibraryAccess::releaseWithoutClose(lib);
         } else {
             DynamicLibraryAccess::releaseWithoutClose(lib);
             AppendError(errors, ownerStr + " library close skipped because plugin cleanup was incomplete");

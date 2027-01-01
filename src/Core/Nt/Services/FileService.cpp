@@ -431,14 +431,14 @@ auto FileService::getImageUrl(std::string fileIdOrMd5, const bool isGroup) const
         if (rawUrl.starts_with('/')) {
             rawUrl = "https://multimedia.nt.qq.com.cn" + rawUrl;
         }
-        if (rawUrl.find("multimedia.nt.qq.com.cn") != std::string::npos && rawUrl.find("rkey=") == std::string::npos) {
+        if (rawUrl.contains("multimedia.nt.qq.com.cn") && !rawUrl.contains("rkey=")) {
             if (auto rkey = co_await Protocol::QueryNtv2Rkey0x9067_202(useGroupRkey); rkey && !rkey->empty()) {
                 if (rkey->starts_with('&') || rkey->starts_with('?')) {
-                    const char sep = (rawUrl.find('?') == std::string::npos) ? '?' : '&';
+                    const char sep = (!rawUrl.contains('?')) ? '?' : '&';
                     rawUrl.push_back(sep);
                     rawUrl.append(rkey->substr(1));
                 } else {
-                    const char sep = (rawUrl.find('?') == std::string::npos) ? '?' : '&';
+                    const char sep = (!rawUrl.contains('?')) ? '?' : '&';
                     rawUrl += std::format("{}rkey={}", sep, *rkey);
                 }
             }

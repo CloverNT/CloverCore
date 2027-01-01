@@ -92,7 +92,7 @@ namespace {
             }
             if (ch == '/' && i + 1 < sql.size() && sql[i + 1] == '*') {
                 i += 2;
-                while (i + 1 < sql.size() && !(sql[i] == '*' && sql[i + 1] == '/')) {
+                while (i + 1 < sql.size() && (sql[i] != '*' || sql[i + 1] != '/')) {
                     ++i;
                 }
                 i += 2;

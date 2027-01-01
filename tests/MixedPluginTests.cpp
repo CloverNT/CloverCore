@@ -643,7 +643,7 @@ void testDisabledMarkerInResolveLoadSet() {
     CHECK(selected.contains("OptionalDependent"));
     CHECK(!selected.contains("DisabledBase"));
     CHECK(!selected.contains("HardDependent"));
-    CHECK(log.find("HardDependent skipped because dependency DisabledBase is disabled") != std::string::npos);
+    CHECK(log.contains("HardDependent skipped because dependency DisabledBase is disabled"));
 
     std::filesystem::remove(disabledBaseDir / Resolver::kDisabledMarkerFile);
     CHECK(!Resolver::IsPluginDirectoryDisabled(disabledBaseDir));
@@ -810,12 +810,12 @@ void testManifestLoadOrderAdvisory() {
     // 1. Manifest parsing & validation for loadOrder
     {
         for (const std::string_view valid: {"first", "normal", "last"}) {
-            const auto name = std::string("ValidOrder_") + std::string(valid);
-            const auto dir  = writePluginManifest(temp.path,
-                                                  name,
-                                                  std::string(R"({"name":")") + name +
-                                                          R"(","type":"js","entry":"main.js","loadOrder":")" +
-                                                          std::string(valid) + R"("})");
+            const auto name   = std::string("ValidOrder_") + std::string(valid);
+            const auto dir    = writePluginManifest(temp.path,
+                                                    name,
+                                                    std::string(R"({"name":")") + name +
+                                                            R"(","type":"js","entry":"main.js","loadOrder":")" +
+                                                            std::string(valid) + R"("})");
             const auto parsed = Resolver::LoadParsedManifest(dir);
             CHECK(parsed.has_value());
             CHECK(parsed->manifest.loadOrder == std::optional<std::string>{std::string(valid)});
@@ -924,10 +924,10 @@ void testManifestLoadOrderAdvisory() {
 
     // 5. SortJsUnitOrder applies the same advisory loadOrder to preload/renderer units
     {
-        auto alphaLast  = makeManifest("AlphaSlim", "last");
-        auto midNormal  = makeManifest("MidCore");
-        auto zetaFirst  = makeManifest("ZetaEarly", "first");
-        auto childNorm  = makeManifest("BetaChild");
+        auto alphaLast = makeManifest("AlphaSlim", "last");
+        auto midNormal = makeManifest("MidCore");
+        auto zetaFirst = makeManifest("ZetaEarly", "first");
+        auto childNorm = makeManifest("BetaChild");
         childNorm.dependencies.emplace("MidCore", Version{1, 0, 0});
 
         const std::vector<Resolver::JsUnitOrderNode> units{
@@ -938,14 +938,13 @@ void testManifestLoadOrderAdvisory() {
                 {.key = "ZetaEarly", .name = "ZetaEarly", .loadSeq = 5, .manifest = zetaFirst},
         };
 
-        const auto indices = Resolver::SortJsUnitOrder(units);
+        const auto               indices = Resolver::SortJsUnitOrder(units);
         std::vector<std::string> keys;
         keys.reserve(indices.size());
         for (const auto idx: indices) {
             keys.push_back(units[idx].key);
         }
-        CHECK((keys ==
-               std::vector<std::string>{"ZetaEarly", "MidCore", "BetaChild", "AlphaSlim#u1", "AlphaSlim#u2"}));
+        CHECK((keys == std::vector<std::string>{"ZetaEarly", "MidCore", "BetaChild", "AlphaSlim#u1", "AlphaSlim#u2"}));
     }
 }
 
@@ -956,9 +955,7 @@ void TestNativeRendererEntryManifestParsing() {
     const auto curPlat = std::string(CloverNT::Utils::System::GetCurrentPlatformName());
 
     {
-        const auto dir = writePluginManifest(temp.path,
-                                             "NativeWithRenderer",
-                                             std::string(R"({
+        const auto dir    = writePluginManifest(temp.path, "NativeWithRenderer", std::string(R"({
             "name":"NativeWithRenderer",
             "type":"native",
             "version":"1.0.0",
@@ -973,15 +970,15 @@ void TestNativeRendererEntryManifestParsing() {
     }
 
     {
-        const auto dir = writePluginManifest(temp.path,
-                                             "MixedNativeRenderer",
-                                             std::string(R"({
+        const auto dir    = writePluginManifest(temp.path,
+                                                "MixedNativeRenderer",
+                                                std::string(R"({
             "name":"MixedNativeRenderer",
             "type":"mixed",
             "version":"1.0.0",
             "plugins":[
                 {"id":"core","type":"native","entry":"Main.dll","rendererEntry":"Renderer.dll","platform":")") +
-                                                     curPlat + R"("}
+                                                        curPlat + R"("}
             ]
         })");
         const auto parsed = Resolver::LoadParsedManifest(dir);

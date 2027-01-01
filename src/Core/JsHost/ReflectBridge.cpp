@@ -364,7 +364,7 @@ void DisposeReflectIsolate(v8::Isolate* isolate) noexcept {
     doomed->internalCtorSentinel.Reset();
 }
 
-void EvictReflectModule(v8::Isolate* isolate, const ModuleHandle module) noexcept {
+void EvictReflectModule(v8::Isolate* isolate, ModuleHandle module) noexcept {
     if (isolate == nullptr || module == nullptr) {
         return;
     }

@@ -341,7 +341,7 @@ auto MessageService::sendMessage(Peer peer, SendableMessage content) const -> As
                             }
                         }
                     }
-                    nativeItems.emplace_back(std::move(resolvedId), std::move(showName));
+                    nativeItems.emplace_back(resolvedId, std::move(showName));
                 }
 
                 if (allNative && srcPeer && nativeItems.size() == nodes.size()) {

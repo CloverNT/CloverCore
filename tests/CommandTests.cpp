@@ -281,7 +281,7 @@ void RunCommandRuntimeSuite() {
 
     auto subTypo = CommandRegistry::execute("/group mut", CommandOrigin::Console()).get();
     CHECK(subTypo.has_value() && subTypo->status == CommandStatus::ParseError);
-    CHECK(subTypo->plainText.find("mute") != std::string::npos);
+    CHECK(subTypo->plainText.contains("mute"));
 
     AutoReflectedParams lastAuto{};
     CommandRegistry::command("paint", "Auto-reflected params", "PluginA")
@@ -299,7 +299,7 @@ void RunCommandRuntimeSuite() {
 
     auto enumTypo = CommandRegistry::execute("/paint 7 grene", CommandOrigin::Console()).get();
     CHECK(enumTypo.has_value() && enumTypo->status == CommandStatus::ParseError);
-    CHECK(enumTypo->plainText.find("Green") != std::string::npos);
+    CHECK(enumTypo->plainText.contains("Green"));
 
     std::string fetchedImageUrl;
     CommandRegistry::command("ocr", "OCR image", "PluginA")
@@ -335,7 +335,7 @@ void RunCommandRuntimeSuite() {
 
     auto depTypo = CommandRegistry::execute("/deploy gamm", CommandOrigin::Console()).get();
     CHECK(depTypo.has_value() && depTypo->status == CommandStatus::ParseError);
-    CHECK(depTypo->plainText.find("gamma") != std::string::npos);
+    CHECK(depTypo->plainText.contains("gamma"));
 
     auto completions = CommandRegistry::complete("/deploy g", std::nullopt, CommandOrigin::Console());
     CHECK(completions.size() == 1u && completions[0].value == "gamma" && completions[0].kind == "softEnum");
@@ -346,8 +346,8 @@ void RunCommandRuntimeSuite() {
 
     auto conflict = CommandRegistry::execute("/status", CommandOrigin::Console()).get();
     CHECK(conflict.has_value() && conflict->status == CommandStatus::Conflict);
-    CHECK(conflict->plainText.find("PluginA:status") != std::string::npos);
-    CHECK(conflict->plainText.find("PluginB:status") != std::string::npos);
+    CHECK(conflict->plainText.contains("PluginA:status"));
+    CHECK(conflict->plainText.contains("PluginB:status"));
 
     auto qualA = CommandRegistry::execute("/PluginA:status", CommandOrigin::Console()).get();
     CHECK(qualA.has_value() && qualA->ok() && qualA->plainText == "status-ok-A");
@@ -390,22 +390,22 @@ void RunCommandRuntimeSuite() {
     auto                     mw1 = CommandRegistry::use(
             20,
             [&](CommandMiddlewareContext& mw, const CommandNextFn next) -> Async::Future<> {
-                mwTrace.push_back("mw1:before");
+                mwTrace.emplace_back("mw1:before");
                 if (mw.context.origin().senderUin == 999999) {
                     mw.cancel("blocked by middleware");
                     co_return {};
                 }
                 (void) co_await next();
-                mwTrace.push_back("mw1:after");
+                mwTrace.emplace_back("mw1:after");
                 co_return {};
             },
             "MwPlugin");
     auto mw2 = CommandRegistry::use(
             10,
             [&](CommandMiddlewareContext&, const CommandNextFn next) -> Async::Future<> {
-                mwTrace.push_back("mw2:before");
+                mwTrace.emplace_back("mw2:before");
                 (void) co_await next();
-                mwTrace.push_back("mw2:after");
+                mwTrace.emplace_back("mw2:after");
                 co_return {};
             },
             "MwPlugin");
@@ -584,13 +584,13 @@ void RunCommandRuntimeSuite() {
 
     auto helpMember = CommandRegistry::execute("/help", CommandOrigin::Group(888, 10001, "member")).get();
     CHECK(helpMember.has_value() && helpMember->ok());
-    CHECK(helpMember->plainText.find("/group") == std::string::npos); // Member cannot see GroupAdmin command!
-    CHECK(helpMember->plainText.find("/calc") != std::string::npos);
+    CHECK(!helpMember->plainText.contains("/group")); // Member cannot see GroupAdmin command!
+    CHECK(helpMember->plainText.contains("/calc"));
 
     auto helpAdmin = CommandRegistry::execute("/help group mute", CommandOrigin::Group(888, 20001, "admin")).get();
     CHECK(helpAdmin.has_value() && helpAdmin->ok());
-    CHECK(helpAdmin->plainText.find("<target: user>") != std::string::npos);
-    CHECK(helpAdmin->plainText.find("--silent/-s") != std::string::npos);
+    CHECK(helpAdmin->plainText.contains("<target: user>"));
+    CHECK(helpAdmin->plainText.contains("--silent/-s"));
 
     auto cfg      = CommandRegistry::config();
     cfg.chatMode  = CommandChatMode::SelfOnly;
@@ -729,8 +729,8 @@ void RunCommandRuntimeSuite() {
 
         auto boundErr = CommandRegistry::execute("/roll 0", CommandOrigin::Console()).get();
         CHECK(boundErr.has_value() && boundErr->status == CommandStatus::ParseError);
-        CHECK(boundErr->plainText.find(">= 1") != std::string::npos);
-        CHECK(boundErr->plainText.find("1.000000") == std::string::npos);
+        CHECK(boundErr->plainText.contains(">= 1"));
+        CHECK(!boundErr->plainText.contains("1.000000"));
 
         auto mentionOnly = CommandRegistry::command("pingm", "Mention required in group", "BotUtils")
                                    .requireMention()
@@ -879,7 +879,7 @@ void RunCommandRuntimeSuite() {
 
         auto helpConsole = CommandRegistry::execute("help", CommandOrigin::Console()).get();
         CHECK(helpConsole.has_value() && helpConsole->ok());
-        CHECK(helpConsole->plainText.find("  plugins - Manage plugins") != std::string::npos);
+        CHECK(helpConsole->plainText.contains("  plugins - Manage plugins"));
 
         const auto a1 = CommandRegistry::analyzeLine("plug", 4u, CommandOrigin::Console());
         CHECK(a1.spans.size() == 1u && a1.spans[0].kind == CommandHighlightKind::InvalidCommand);

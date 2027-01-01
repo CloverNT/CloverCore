@@ -125,11 +125,10 @@ namespace {
         if (!step.strArg.empty() && op.strArg != step.strArg) {
             return false;
         }
-        if (step.numArg.has_value()) {
-            if (!op.numArg.has_value() || std::abs(*op.numArg - *step.numArg) > 1e-9) {
-                return false;
-            }
+        if (step.numArg.has_value() && (!op.numArg.has_value() || std::abs(*op.numArg - *step.numArg) > 1e-9)) {
+            return false;
         }
+
         if (step.arity >= 0 && op.arity != step.arity) {
             return false;
         }
@@ -161,10 +160,8 @@ namespace {
                 if (cur == ops.size()) {
                     break;
                 }
-                if (ops[cur].kind != IrKind::Other) {
-                    if (++semanticSkipped > step.maxSkip) {
-                        break;
-                    }
+                if ((ops[cur].kind != IrKind::Other) && (++semanticSkipped > step.maxSkip)) {
+                    break;
                 }
             }
             failedMemo[memoKey] = 1;
@@ -378,7 +375,7 @@ auto IgnitionIrLifter::lift(v8::Isolate*         isolate,
             cpStr[idx] = std::move(*s);
         } else if (const auto n = abi.tryReadNumber(isolate, elem)) {
             AppendUniqueNumber(fn.numbers, *n);
-            cpNum[idx] = *n;
+            cpNum[idx] = n;
         } else if (V8AbiLayout::isHeapObject(elem)) {
             if (const auto itype = abi.readInstanceTypeFast(elem);
                 abi.instanceTypeSfi != 0 && itype == abi.instanceTypeSfi) {
@@ -434,7 +431,7 @@ auto IgnitionIrLifter::lift(v8::Isolate*         isolate,
                 op.strArg = std::string(s);
             } else if (const auto n = cpNumAt(insn.operands[0])) {
                 op.kind   = IrKind::LoadConstNumber;
-                op.numArg = *n;
+                op.numArg = n;
             } else {
                 op.kind = IrKind::LoadLiteral;
             }
@@ -677,12 +674,12 @@ auto IgnitionIrLifter::lift(v8::Isolate*         isolate,
             op.constPoolIndex = static_cast<std::int32_t>(insn.operands[0]);
             op.targetOffset   = cpTargetAt(insn.offset, insn.operands[0]);
             break;
-        case SemanticOpcode::JumpLoop:
+        case SemanticOpcode::JumpLoop: {
             op.kind         = IrKind::JumpLoop;
-            op.targetOffset = insn.offset >= static_cast<std::uint32_t>(insn.operands[0])
-                                      ? insn.offset - static_cast<std::uint32_t>(insn.operands[0])
-                                      : 0u;
+            const auto dist = static_cast<std::uint32_t>(insn.operands[0]);
+            op.targetOffset = insn.offset >= dist ? insn.offset - dist : 0u;
             break;
+        }
         case SemanticOpcode::JumpIfTrue:
         case SemanticOpcode::JumpIfToBooleanTrue:
         case SemanticOpcode::JumpIfJSReceiver:
@@ -874,8 +871,8 @@ bool SemanticMatcher::matchesGlob(const std::string_view text, const std::string
     if (pattern.empty()) {
         return true;
     }
-    if (pattern.find('*') == std::string_view::npos && pattern.find('?') == std::string_view::npos) {
-        return text.find(pattern) != std::string_view::npos;
+    if (!pattern.contains('*') && !pattern.contains('?')) {
+        return text.contains(pattern);
     }
     std::size_t ti    = 0;
     std::size_t pi    = 0;

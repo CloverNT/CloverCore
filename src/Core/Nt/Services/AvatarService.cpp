@@ -88,8 +88,8 @@ namespace {
                     V8Str(iso, !uid.empty() ? uid : uinStr),
                     v8::Integer::New(iso, szEnum),
             };
-            const auto dlMethod = !uid.empty() ? "forceDownloadAvatar" : "forceDownloadAvatarByUin";
-            const auto dlRes    = CallMethod(ctx, avSvc, dlMethod, fArgs);
+            const auto* const dlMethod = !uid.empty() ? "forceDownloadAvatar" : "forceDownloadAvatarByUin";
+            const auto        dlRes    = CallMethod(ctx, avSvc, dlMethod, fArgs);
             if (!dlRes) {
                 if (!curPath.empty() && FileExistsUtf8(curPath)) {
                     p.resolve(std::move(curPath));

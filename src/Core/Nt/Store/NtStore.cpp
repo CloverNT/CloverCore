@@ -1073,6 +1073,19 @@ void NtStore::replaceFriendRequests(std::vector<CloverNT::Nt::FriendRequestInfo>
     mPendingFriendFlags = std::move(pendingFlags);
 }
 
+bool NtStore::patchFriendRequestUin(const std::string_view flag, const std::int64_t initiatorUin) {
+    if (flag.empty() || initiatorUin <= 0) {
+        return false;
+    }
+    std::lock_guard lock(mDomainMutex);
+    const auto      it = mFriendRequests.find(std::string{flag});
+    if (it == mFriendRequests.end() || it->second.initiatorUin > 0) {
+        return false;
+    }
+    it->second.initiatorUin = initiatorUin;
+    return true;
+}
+
 void NtStore::removeFriendRequest(const std::string_view flag) {
     if (flag.empty()) {
         return;
@@ -1230,6 +1243,34 @@ void NtStore::upsertGroupRequest(CloverNT::Nt::GroupRequestInfo req) {
         mGroupRequestOrder.push_back(req.flag);
     }
     mGroupRequests[req.flag] = std::move(req);
+}
+
+bool NtStore::patchGroupRequestUins(const std::string_view flag,
+                                    const std::int64_t     initiatorUin,
+                                    const std::int64_t     invitorUin,
+                                    const std::int64_t     actorUin) {
+    if (flag.empty()) {
+        return false;
+    }
+    std::lock_guard lock(mDomainMutex);
+    const auto      it = mGroupRequests.find(std::string{flag});
+    if (it == mGroupRequests.end()) {
+        return false;
+    }
+    bool changed = false;
+    if (it->second.initiatorUin <= 0 && initiatorUin > 0) {
+        it->second.initiatorUin = initiatorUin;
+        changed                 = true;
+    }
+    if (it->second.invitorUin <= 0 && invitorUin > 0) {
+        it->second.invitorUin = invitorUin;
+        changed               = true;
+    }
+    if (it->second.actorUin <= 0 && actorUin > 0) {
+        it->second.actorUin = actorUin;
+        changed             = true;
+    }
+    return changed;
 }
 
 void NtStore::removeGroupRequest(const std::string_view flag) {

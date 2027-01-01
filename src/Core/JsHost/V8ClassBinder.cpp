@@ -344,7 +344,7 @@ auto GetOrBuildClassTemplate(v8::Isolate* isolate, const Reflect::ClassDescripto
         baseTmpl = GetOrBuildClassTemplate(isolate, desc->base);
     }
 
-    const auto ownerMod = Utils::System::GetModuleHandleOf(desc);
+    auto* const ownerMod = Utils::System::GetModuleHandleOf(desc);
 
     auto ctorSite           = std::make_unique<BoundCtorSite>();
     ctorSite->isolate       = isolate;

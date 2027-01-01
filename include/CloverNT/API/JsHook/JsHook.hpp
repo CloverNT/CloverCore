@@ -23,21 +23,21 @@ class Plugin;
 
 namespace CloverNT::JsHook {
 
-using ResourceId      = std::uint64_t;
-using CallContext     = Core::JsHook::NativeCallContext;
-using DetourFn        = Core::JsHook::NativeDetourFn;
-using CallSiteContext = Core::JsHook::CallSiteContext;
-using CallSiteDetour  = Core::JsHook::CallSiteDetourFn;
-using ProbeCallback   = Core::JsHook::ProbeCallbackFn;
-using IrKind          = Core::JsHook::IrKind;
-using IrPatternStep   = Core::JsHook::IrPatternStep;
-using MatchPolicy     = Core::JsHook::MatchPolicy;
-using TargetQuery     = Core::JsHook::TargetQuery;
-using FunctionIr      = Core::JsHook::FunctionIr;
-using InspectReport   = Core::JsHook::InspectReport;
-using PatchOpKind     = Core::JsHook::PatchOpKind;
-using PatchOp         = Core::JsHook::PatchOp;
-using PatchPlan       = Core::JsHook::PatchPlan;
+using ResourceId  = std::uint64_t;
+using CallContext = Core::JsHook::NativeCallContext;
+using DetourFn    = Core::JsHook::NativeDetourFn;
+using Core::JsHook::CallSiteContext;
+using CallSiteDetour = Core::JsHook::CallSiteDetourFn;
+using ProbeCallback  = Core::JsHook::ProbeCallbackFn;
+using Core::JsHook::FunctionIr;
+using Core::JsHook::InspectReport;
+using Core::JsHook::IrKind;
+using Core::JsHook::IrPatternStep;
+using Core::JsHook::MatchPolicy;
+using Core::JsHook::PatchOp;
+using Core::JsHook::PatchOpKind;
+using Core::JsHook::PatchPlan;
+using Core::JsHook::TargetQuery;
 
 struct Options {
     std::weak_ptr<Plugin::Plugin> owner;

@@ -238,10 +238,10 @@ void TestV8AbiProbeAndIgnitionTable(v8::Isolate* isolate) {
 
     ScriptCapture capture;
     capture.attachIsolate(isolate, &abi, {});
-    capture.trackUnboundScript(isolate, unboundV1);
-    capture.trackUnboundScript(isolate, unboundV2);
+    CloverNT::Core::JsHook::ScriptCapture::trackUnboundScript(isolate, unboundV1);
+    CloverNT::Core::JsHook::ScriptCapture::trackUnboundScript(isolate, unboundV2);
 
-    const auto allSfis = capture.collectAllSfis(isolate, abi);
+    const auto allSfis = CloverNT::Core::JsHook::ScriptCapture::collectAllSfis(isolate, abi);
     CHECK(allSfis.size() >= 6);
     std::vector<FunctionIr> corpus;
     for (const auto sfi: allSfis) {
@@ -300,7 +300,7 @@ void TestV8AbiProbeAndIgnitionTable(v8::Isolate* isolate) {
     CHECK(irV2Res.has_value());
     CHECK(SemanticMatcher::matchesQuery(*irV2Res, suggested));
     std::cout << "[INFO] Anti-rebundling semantic matching & unique signature generation PASSED!\n";
-    capture.detachIsolate(isolate);
+    CloverNT::Core::JsHook::ScriptCapture::detachIsolate(isolate);
 
     {
         ScriptCapture liveCapture;
@@ -343,7 +343,7 @@ void TestV8AbiProbeAndIgnitionTable(v8::Isolate* isolate) {
         std::cout << "[INFO] Live ScriptCapture intercepted pure .jsc BEFORE execution! (capturedCount="
                   << capturedCount << ")\n";
         liveCapture.uninstallCompilerHooks();
-        liveCapture.detachIsolate(isolate);
+        CloverNT::Core::JsHook::ScriptCapture::detachIsolate(isolate);
     }
 }
 
@@ -1474,12 +1474,12 @@ void TestRendererV8SurfaceAndNativeBridge(v8::Isolate* isolate, v8::Platform* pl
                            .ToLocalChecked();
         v8::String::Utf8Value sv(isolate, res);
         const std::string     out = *sv ? *sv : "";
-        CHECK(out.find("\"r1\":\"HOOKED_SCORE:51\"") != std::string::npos);
-        CHECK(out.find("\"r2\":\"SCORE:6\"") != std::string::npos);
-        CHECK(out.find("\"syncProd\":42") != std::string::npos);
-        CHECK(out.find("\"initialAtomic\":1337") != std::string::npos);
-        CHECK(out.find("\"hasIr\":true") != std::string::npos);
-        CHECK(out.find("\"connected\":true") != std::string::npos);
+        CHECK(out.contains("\"r1\":\"HOOKED_SCORE:51\""));
+        CHECK(out.contains("\"r2\":\"SCORE:6\""));
+        CHECK(out.contains("\"syncProd\":42"));
+        CHECK(out.contains("\"initialAtomic\":1337"));
+        CHECK(out.contains("\"hasIr\":true"));
+        CHECK(out.contains("\"connected\":true"));
 
         CHECK(std::atomic_ref<std::int32_t>(*reinterpret_cast<std::int32_t*>((*shm)->data()))
                       .load(std::memory_order_acquire) == 4242);
@@ -1543,9 +1543,9 @@ void TestRendererV8SurfaceAndNativeBridge(v8::Isolate* isolate, v8::Platform* pl
                               .ToLocalChecked();
             v8::String::Utf8Value hsv(isolate, hr);
             const std::string     hout = *hsv ? *hsv : "";
-            CHECK(hout.find("\"hookedVal\":106") != std::string::npos);
-            CHECK(hout.find("\"cycleCaught\":true") != std::string::npos);
-            CHECK(hout.find("\"badOpCaught\":true") != std::string::npos);
+            CHECK(hout.contains("\"hookedVal\":106"));
+            CHECK(hout.contains("\"cycleCaught\":true"));
+            CHECK(hout.contains("\"badOpCaught\":true"));
         }
 
         isolate->LowMemoryNotification();
@@ -1562,9 +1562,9 @@ void TestRendererV8SurfaceAndNativeBridge(v8::Isolate* isolate, v8::Platform* pl
                                    .ToLocalChecked();
             v8::String::Utf8Value asv(isolate, afterGc);
             const std::string     aout = *asv ? *asv : "";
-            CHECK(aout.find("\"shmVal\":4242") != std::string::npos);
-            CHECK(aout.find("\"removed\":true") != std::string::npos);
-            CHECK(aout.find("\"restored\":6") != std::string::npos);
+            CHECK(aout.contains("\"shmVal\":4242"));
+            CHECK(aout.contains("\"removed\":true"));
+            CHECK(aout.contains("\"restored\":6"));
         }
 
         std::cout << "[INFO] Renderer V8 Surface (__cloverntNativeJsHook__ + __cloverntNativeBridge__ + OS SHM + "
@@ -1807,8 +1807,8 @@ void TestAuditHardeningRegressions(v8::Isolate* isolate) {
                                     [](const JH::CallContext& ctx) { return ctx.callOriginal(); },
                                     {.ownerName = "audit.ambig"});
     CHECK(!ambig.has_value());
-    CHECK(ambig.error().message.find("[#1]") != std::string::npos);
-    CHECK(ambig.error().message.find("[#2]") != std::string::npos);
+    CHECK(ambig.error().message.contains("[#1]"));
+    CHECK(ambig.error().message.contains("[#2]"));
 
     std::cout << "[INFO] Audit Hardening Regressions (Reverse Composition + Typed Inline::Create + Self-Removal + "
                  "Async/Gen 10k JIT + Top-K Ambiguity) PASSED!\n";
@@ -2390,29 +2390,29 @@ void TestQqntRendererQueriesAndAsyncDetours(v8::Isolate* isolate) {
         v8::String::Utf8Value sv(isolate, resVal);
         const std::string     out = *sv ? *sv : "";
         std::cout << "[INFO] QQNT 55173 Query Matrix: " << out << "\n";
-        CHECK(out.find("\"isPositiveSticker\":1") != std::string::npos);
-        CHECK(out.find("\"getReactionById\":1") != std::string::npos);
-        CHECK(out.find("\"parse10382\":1") != std::string::npos);
-        CHECK(out.find("\"positiveFaces\":1") != std::string::npos);
-        CHECK(out.find("\"panelStickers\":1") != std::string::npos);
-        CHECK(out.find("\"panelEmojis\":1") != std::string::npos);
-        CHECK(out.find("\"recentStickers\":2") != std::string::npos);
-        CHECK(out.find("\"getStrategyProcessor\":1") != std::string::npos);
-        CHECK(out.find("\"handleArkClickOpenUrl\":1") != std::string::npos);
-        CHECK(out.find("\"handleSchemaClick\":1") != std::string::npos);
-        CHECK(out.find("\"getReplyItems\":2") != std::string::npos);
-        CHECK(out.find("\"guildReplyTo\":1") != std::string::npos);
-        CHECK(out.find("\"handleWindowShake\":1") != std::string::npos);
-        CHECK(out.find("\"recallMsg\":2") != std::string::npos);
-        CHECK(out.find("\"addEssence\":1") != std::string::npos);
-        CHECK(out.find("\"sendPoke\":1") != std::string::npos);
-        CHECK(out.find("\"menuItem\":1") != std::string::npos);
-        CHECK(out.find("\"updatePosition\":1") != std::string::npos);
-        CHECK(out.find("\"handleUpdateClick\":2") != std::string::npos);
-        CHECK(out.find("\"posOk\":true") != std::string::npos);
-        CHECK(out.find("\"facesUnlocked\":true") != std::string::npos);
-        CHECK(out.find("\"menuY\":160") != std::string::npos);
-        CHECK(out.find("\"guildFocused\":true") != std::string::npos);
+        CHECK(out.contains("\"isPositiveSticker\":1"));
+        CHECK(out.contains("\"getReactionById\":1"));
+        CHECK(out.contains("\"parse10382\":1"));
+        CHECK(out.contains("\"positiveFaces\":1"));
+        CHECK(out.contains("\"panelStickers\":1"));
+        CHECK(out.contains("\"panelEmojis\":1"));
+        CHECK(out.contains("\"recentStickers\":2"));
+        CHECK(out.contains("\"getStrategyProcessor\":1"));
+        CHECK(out.contains("\"handleArkClickOpenUrl\":1"));
+        CHECK(out.contains("\"handleSchemaClick\":1"));
+        CHECK(out.contains("\"getReplyItems\":2"));
+        CHECK(out.contains("\"guildReplyTo\":1"));
+        CHECK(out.contains("\"handleWindowShake\":1"));
+        CHECK(out.contains("\"recallMsg\":2"));
+        CHECK(out.contains("\"addEssence\":1"));
+        CHECK(out.contains("\"sendPoke\":1"));
+        CHECK(out.contains("\"menuItem\":1"));
+        CHECK(out.contains("\"updatePosition\":1"));
+        CHECK(out.contains("\"handleUpdateClick\":2"));
+        CHECK(out.contains("\"posOk\":true"));
+        CHECK(out.contains("\"facesUnlocked\":true"));
+        CHECK(out.contains("\"menuY\":160"));
+        CHECK(out.contains("\"guildFocused\":true"));
     }
 
     isolate->LowMemoryNotification();
@@ -2468,9 +2468,9 @@ void TestQqntRendererQueriesAndAsyncDetours(v8::Isolate* isolate) {
         v8::String::Utf8Value bsv(isolate, benchVal);
         const std::string     bout = *bsv ? *bsv : "";
         std::cout << "[BENCH] 100k JS Fast-Path Hook Calls: " << bout << "\n";
-        CHECK(bout.find("\"chainRes\":28") != std::string::npos);
-        CHECK(bout.find("\"backFastRes\":13") != std::string::npos);
-        CHECK(bout.find("\"restoredRes\":12") != std::string::npos);
+        CHECK(bout.contains("\"chainRes\":28"));
+        CHECK(bout.contains("\"backFastRes\":13"));
+        CHECK(bout.contains("\"restoredRes\":12"));
     }
 
     std::cout << "[INFO] QQNT 55173 19-Query Semantic Matrix + Async-Await GC-Safe Orig Bridge PASSED!\n";
@@ -3109,12 +3109,12 @@ void TestBatchInlineHookAndSimd(v8::Isolate* isolate) {
 
     v8::String::Utf8Value sv(isolate, resVal);
     const std::string     out = *sv ? *sv : "";
-    CHECK(out.find("\"count\":3") != std::string::npos);
-    CHECK(out.find("\"hotForce\":true") != std::string::npos);
-    CHECK(out.find("\"hotReal\":true") != std::string::npos);
-    CHECK(out.find("\"hotMiss\":false") != std::string::npos);
-    CHECK(out.find("\"bp\":\"BP(__CLOVER_BATCH_BP_VAL__:ok)\"") != std::string::npos);
-    CHECK(out.find("\"rollbackThrew\":true") != std::string::npos);
+    CHECK(out.contains("\"count\":3"));
+    CHECK(out.contains("\"hotForce\":true"));
+    CHECK(out.contains("\"hotReal\":true"));
+    CHECK(out.contains("\"hotMiss\":false"));
+    CHECK(out.contains("\"bp\":\"BP(__CLOVER_BATCH_BP_VAL__:ok)\""));
+    CHECK(out.contains("\"rollbackThrew\":true"));
 
     {
         v8::ScriptCompiler::Source fsrc(v8::String::NewFromUtf8Literal(
@@ -3144,8 +3144,8 @@ void TestBatchInlineHookAndSimd(v8::Isolate* isolate) {
                                .ToLocalChecked();
         v8::String::Utf8Value asv(isolate, afterRm);
         const std::string     aout = *asv ? *asv : "";
-        CHECK(aout.find("\"hotForce\":false") != std::string::npos);
-        CHECK(aout.find("\"bp\":\"__CLOVER_BATCH_BP_VAL__:ok\"") != std::string::npos);
+        CHECK(aout.contains("\"hotForce\":false"));
+        CHECK(aout.contains("\"bp\":\"__CLOVER_BATCH_BP_VAL__:ok\""));
     }
 
     std::cout << std::format(
@@ -3273,14 +3273,14 @@ void TestZeroFeedbackCallJsRuntimeAndSparkplug(v8::Isolate* isolate) {
     )JS");
     v8::String::Utf8Value vsv(isolate, verifyRes);
     const std::string     vout = *vsv ? *vsv : "";
-    CHECK(vout.find("\"a0\":1007") != std::string::npos);
-    CHECK(vout.find("\"r0\":32") != std::string::npos);
-    CHECK(vout.find("\"cv\":16") != std::string::npos);
-    CHECK(vout.find("\"ch\":true") != std::string::npos);
-    CHECK(vout.find("\"ci\":true") != std::string::npos);
-    CHECK(vout.find("\"k1\":13") != std::string::npos);
-    CHECK(vout.find("\"k2\":23") != std::string::npos);
-    CHECK(vout.find("\"spOk\":true") != std::string::npos);
+    CHECK(vout.contains("\"a0\":1007"));
+    CHECK(vout.contains("\"r0\":32"));
+    CHECK(vout.contains("\"cv\":16"));
+    CHECK(vout.contains("\"ch\":true"));
+    CHECK(vout.contains("\"ci\":true"));
+    CHECK(vout.contains("\"k1\":13"));
+    CHECK(vout.contains("\"k2\":23"));
+    CHECK(vout.contains("\"spOk\":true"));
 
     runtime.clearPluginResources(context, "zfb");
     std::cout << std::format(
@@ -4689,6 +4689,164 @@ void TestDeepAuditSweepRegressions(v8::Isolate* isolate, v8::Platform* platform,
     runtime.detachIsolate();
 }
 
+void TestContextCollectionAfterClearContext(v8::Isolate* isolate) {
+    using namespace CloverNT::Core::JsHook;
+    using namespace CloverNT::Core::Subsystems;
+    const v8::Isolate::Scope isolateScope(isolate);
+    JsHookRuntime            runtime;
+    v8::Global<v8::Context>  weakCtxA;
+    {
+        const v8::HandleScope    scope(isolate);
+        const auto               ctxA = v8::Context::New(isolate);
+        const v8::Context::Scope ctxScope(ctxA);
+        weakCtxA.Reset(isolate, ctxA);
+        weakCtxA.SetWeak();
+
+        CHECK(runtime.ensureAttached(isolate, ctxA, true).has_value());
+
+        const auto       src = v8::String::NewFromUtf8Literal(isolate,
+                                                              "(function(){"
+                                                              "  function targetA(x){ return 'RAW_A:' + x; }"
+                                                              "  function targetP(x){ return 'PATCH_BEFORE_A:' + x; }"
+                                                              "  globalThis.__fnA = targetA;"
+                                                              "  globalThis.__fnP = targetP;"
+                                                              "  targetA(1); targetP(1);"
+                                                              "})()");
+        v8::ScriptOrigin origin(v8::String::NewFromUtf8Literal(isolate, "app://./ctxA_gc_test.js"));
+        auto             script = v8::Script::Compile(ctxA, src, &origin).ToLocalChecked();
+        (void) script->Run(ctxA).ToLocalChecked();
+        ScriptCapture::trackUnboundScript(isolate, script->GetUnboundScript(), ctxA);
+
+        const auto fnA = ctxA->Global()
+                                 ->Get(ctxA, v8::String::NewFromUtf8Literal(isolate, "__fnA"))
+                                 .ToLocalChecked()
+                                 .As<v8::Function>();
+        const auto fnP = ctxA->Global()
+                                 ->Get(ctxA, v8::String::NewFromUtf8Literal(isolate, "__fnP"))
+                                 .ToLocalChecked()
+                                 .As<v8::Function>();
+
+        const auto jsDetour = v8::Script::Compile(ctxA,
+                                                  v8::String::NewFromUtf8Literal(
+                                                          isolate, "(function(orig, x){ return 'HOOK:' + orig(x); })"))
+                                      .ToLocalChecked()
+                                      ->Run(ctxA)
+                                      .ToLocalChecked()
+                                      .As<v8::Function>();
+
+        TargetQuery qA{};
+        qA.label         = "gcTest.inlineA";
+        qA.scriptPattern = "*ctxA_gc_test.js*";
+        qA.hasStrings    = {"RAW_A:"};
+        qA.policy        = MatchPolicy::All;
+
+        DetourSpec specA{};
+        specA.owner        = "gcTest";
+        specA.jsDetour     = jsDetour;
+        specA.ownerContext = ctxA;
+
+        std::vector<JsHookRuntime::BatchInlineHookRequest> batch;
+        batch.push_back(JsHookRuntime::BatchInlineHookRequest{qA, specA, true});
+        auto batchRes = runtime.createInlineHooksBatch(ctxA, batch);
+        CHECK(batchRes.has_value());
+
+        TargetQuery qP{};
+        qP.label         = "gcTest.patchP";
+        qP.scriptPattern = "*ctxA_gc_test.js*";
+        qP.hasStrings    = {"PATCH_BEFORE_A:"};
+        qP.policy        = MatchPolicy::All;
+
+        PatchPlan planP{};
+        planP.owner = "gcTest";
+        planP.ops.push_back(PatchOp{
+                .kind       = PatchOpKind::ReplaceStringConstant,
+                .matchStr   = "PATCH_BEFORE_A:",
+                .replaceStr = "PATCH_AFTER_A:",
+        });
+        auto patchRes = runtime.createBytecodePatch(ctxA, qP, planP, true);
+        CHECK(patchRes.has_value());
+
+        {
+            v8::Local<v8::Value>  arg = v8::Integer::New(isolate, 7);
+            v8::String::Utf8Value svA(isolate, fnA->Call(ctxA, v8::Undefined(isolate), 1, &arg).ToLocalChecked());
+            v8::String::Utf8Value svP(isolate, fnP->Call(ctxA, v8::Undefined(isolate), 1, &arg).ToLocalChecked());
+            CHECK(std::string_view(*svA) == "HOOK:RAW_A:7");
+            CHECK(std::string_view(*svP) == "PATCH_AFTER_A:7");
+        }
+
+        const auto stBefore = runtime.status();
+        CHECK(stBefore.activeDetours >= 1);
+        CHECK(stBefore.activePatches >= 1);
+        CHECK(stBefore.activeWatches >= 2);
+        CHECK(stBefore.hookedSfis >= 1);
+
+        runtime.clearContextResources(ctxA);
+
+        const auto stAfter = runtime.status();
+        CHECK(stAfter.activeDetours == 0);
+        CHECK(stAfter.activePatches == 0);
+        CHECK(stAfter.activeWatches == 0);
+        CHECK(stAfter.hookedSfis == 0);
+    }
+
+    for (int i = 0; i < 4; ++i) {
+        isolate->LowMemoryNotification();
+    }
+    CHECK(weakCtxA.IsEmpty());
+
+    // Verify hooking continues working cleanly in a fresh context B after ctxA has been GC'd!
+    {
+        const v8::HandleScope    scope(isolate);
+        const auto               ctxB = v8::Context::New(isolate);
+        const v8::Context::Scope ctxScope(ctxB);
+
+        const auto       srcB = v8::String::NewFromUtf8Literal(isolate,
+                                                               "(function(){"
+                                                               "  function targetB(x){ return 'RAW_B:' + x; }"
+                                                               "  globalThis.__fnB = targetB;"
+                                                               "  targetB(1);"
+                                                               "})()");
+        v8::ScriptOrigin originB(v8::String::NewFromUtf8Literal(isolate, "app://./ctxB_gc_test.js"));
+        auto             scriptB = v8::Script::Compile(ctxB, srcB, &originB).ToLocalChecked();
+        (void) scriptB->Run(ctxB).ToLocalChecked();
+        ScriptCapture::trackUnboundScript(isolate, scriptB->GetUnboundScript(), ctxB);
+
+        const auto fnB = ctxB->Global()
+                                 ->Get(ctxB, v8::String::NewFromUtf8Literal(isolate, "__fnB"))
+                                 .ToLocalChecked()
+                                 .As<v8::Function>();
+        const auto jsDetourB =
+                v8::Script::Compile(
+                        ctxB,
+                        v8::String::NewFromUtf8Literal(isolate, "(function(orig, x){ return 'HOOKB:' + orig(x); })"))
+                        .ToLocalChecked()
+                        ->Run(ctxB)
+                        .ToLocalChecked()
+                        .As<v8::Function>();
+
+        TargetQuery qB{};
+        qB.label         = "gcTest.inlineB";
+        qB.scriptPattern = "*ctxB_gc_test.js*";
+        qB.hasStrings    = {"RAW_B:"};
+        qB.policy        = MatchPolicy::All;
+
+        DetourSpec specB{};
+        specB.owner        = "gcTestB";
+        specB.jsDetour     = jsDetourB;
+        specB.ownerContext = ctxB;
+
+        CHECK(runtime.createInlineHook(ctxB, qB, specB, true).has_value());
+        v8::Local<v8::Value>  arg = v8::Integer::New(isolate, 9);
+        v8::String::Utf8Value svB(isolate, fnB->Call(ctxB, v8::Undefined(isolate), 1, &arg).ToLocalChecked());
+        CHECK(std::string_view(*svB) == "HOOKB:RAW_B:9");
+        runtime.clearContextResources(ctxB);
+        CHECK(runtime.status().hookedSfis == 0);
+    }
+
+    std::cout << "[INFO] ContextCollectionAfterClearContext (zero NativeContext leak on reload/close) PASSED!\n";
+    runtime.detachIsolate();
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -4721,5 +4879,6 @@ int main(int argc, char** argv) {
         TestDeoptAndRuntimeReoptimization(v8Env.isolate, v8Env.platform.get());
         TestZeroFlagLazyAndConcurrentSparkplug(v8Env.isolate, v8Env.platform.get());
         TestDeepAuditSweepRegressions(v8Env.isolate, v8Env.platform.get(), false);
+        TestContextCollectionAfterClearContext(v8Env.isolate);
     });
 }

@@ -286,7 +286,7 @@ namespace Detail {
     };
 
     template <class Arg>
-    [[nodiscard]] auto MakeNativeArg(Arg&& arg) noexcept -> NativeArg {
+    [[nodiscard]] auto MakeNativeArg(std::remove_reference_t<Arg>& arg) noexcept -> NativeArg {
         using Unref           = std::remove_reference_t<Arg>;
         using Clean           = std::remove_cv_t<Unref>;
         constexpr bool kConst = std::is_const_v<Unref> || !std::is_lvalue_reference_v<Arg>;
@@ -584,7 +584,7 @@ private:
 
     template <Detail::IsEventTopic Topic, class PayloadRef>
     static auto emitKernelPayload(PayloadRef&& payload, const KernelPublishToken token) -> Expected<bool> {
-        std::array<NativeArg, 1> nativeArgs{Detail::MakeNativeArg(std::forward<PayloadRef>(payload))};
+        std::array<NativeArg, 1> nativeArgs{Detail::MakeNativeArg<PayloadRef>(payload)};
 
         auto materialize = [&payload](Reflect::MarshalContext& ctx) -> Expected<std::vector<Reflect::BridgeValue>> {
             auto val = Reflect::ToBridge(payload, ctx);
@@ -632,7 +632,7 @@ private:
             return Unexpected(std::move(topic).error());
         }
 
-        std::array<NativeArg, sizeof...(Args)> nativeArgs{Detail::MakeNativeArg(std::forward<Args>(args))...};
+        std::array<NativeArg, sizeof...(Args)> nativeArgs{Detail::MakeNativeArg<Args>(args)...};
         auto                                   argRefs = std::forward_as_tuple(std::forward<Args>(args)...);
 
         auto materialize = [&argRefs](Reflect::MarshalContext& ctx) -> Expected<std::vector<Reflect::BridgeValue>> {

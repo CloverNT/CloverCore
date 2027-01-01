@@ -505,7 +505,7 @@ function createScopedJsHook(boundOwner?: string): CloverJsHook | undefined {
         inspect: target => raw.inspect(target),
         enable: id => raw.enable(id),
         disable: id => raw.disable(id),
-        remove: id => (isPageUnloading ? true : raw.remove(id)),
+        remove: id => isPageUnloading || raw.remove(id),
         isEnabled: id => raw.isEnabled(id),
     };
     return Object.freeze(scoped);
@@ -751,7 +751,7 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
         }
         pageCleaned = true;
         isPageUnloading = true;
-        const names = [...activePlugins.keys()];
+        const names = Array.from(activePlugins.keys());
         for (const name of names) {
             const existing = activePlugins.get(name);
             if (!existing) {

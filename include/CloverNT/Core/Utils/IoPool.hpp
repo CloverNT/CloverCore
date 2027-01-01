@@ -38,7 +38,7 @@ public:
     [[nodiscard]] auto submit(Fn&& fn) {
         using RawRet = std::invoke_result_t<Fn>;
         if constexpr (Detail::kIsExpected<RawRet>) {
-            using ValueT = typename RawRet::value_type;
+            using ValueT = RawRet::value_type;
             Async::Promise<ValueT> p;
             auto                   fut    = p.future();
             const bool             posted = post([p, fn = std::forward<Fn>(fn)]() mutable {

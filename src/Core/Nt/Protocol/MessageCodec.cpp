@@ -937,7 +937,7 @@ auto CompileOutboundPackets(v8::Isolate*                                        
                 }
                 std::string display = !s.name.empty() ? s.name : (s.uin > 0 ? std::to_string(s.uin) : uid);
                 if (!display.starts_with('@')) {
-                    display = "@" + display;
+                    display.insert(0, 1, '@');
                 }
                 const auto tObj = v8::Object::New(isolate);
                 SetPropertyStr(ctx, tObj, "content", display);

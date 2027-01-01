@@ -985,7 +985,7 @@ private:
         if (const auto it = mCollectionTables.find(collection); it != mCollectionTables.end()) {
             return it->second;
         }
-        const std::string tableName = MakePhysicalTableName(collection);
+        std::string       tableName = MakePhysicalTableName(collection);
         const std::string createSql =
                 "CREATE TABLE IF NOT EXISTS \"" + tableName + "\" (_id TEXT PRIMARY KEY NOT NULL, doc BLOB NOT NULL);";
         if (auto created = mDb->exec(createSql); !created) {

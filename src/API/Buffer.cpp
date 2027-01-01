@@ -159,7 +159,7 @@ namespace {
         }
 
     private:
-        std::atomic<std::byte*>                                      mData{};
+        std::atomic<std::byte*>                                      mData;
         std::size_t                                                  mSize{};
         bool                                                         mReadOnly{false};
         std::string                                                  mOwnerPlugin;
@@ -191,7 +191,7 @@ namespace {
             if (pluginName.empty()) {
                 return;
             }
-            const bool matchPrefix = pluginName.find(Plugin::Detail::kSubUnitSeparator) == std::string_view::npos;
+            const bool matchPrefix = !pluginName.contains(Plugin::Detail::kSubUnitSeparator);
             std::vector<std::weak_ptr<BufferControlBlock>> doomed;
             {
                 std::lock_guard lock(mMutex);

@@ -73,7 +73,7 @@ namespace {
                 }
                 hint += candidates[i];
             }
-            hint += ")";
+            hint += ')';
             return hint;
         }
         return {};
@@ -199,7 +199,7 @@ auto ParseDurationString(const std::string_view text) -> Expected<Duration> {
             ec != std::errc{} || ptr != sv.data() + sv.size() || secs < 0) {
             return Unexpected(ErrorCategory::Command, CommonErrorCode::ParseFailed, "duration overflow: " + trimmed);
         }
-        if (secs > (std::numeric_limits<std::int64_t>::max)() / 1000LL) {
+        if (secs > std::numeric_limits<std::int64_t>::max() / 1000LL) {
             return Unexpected(ErrorCategory::Command, CommonErrorCode::ParseFailed, "duration overflow: " + trimmed);
         }
         return Duration{std::chrono::milliseconds{secs * 1000LL}};
@@ -228,7 +228,7 @@ auto ParseDurationString(const std::string_view text) -> Expected<Duration> {
             return Unexpected(ErrorCategory::Command, CommonErrorCode::ParseFailed, "duration overflow: " + trimmed);
         }
         const std::size_t unitStart = i;
-        while (i < sv.size() && !(sv[i] >= '0' && sv[i] <= '9') && sv[i] != ' ' && sv[i] != '\t') {
+        while (i < sv.size() && (sv[i] < '0' || sv[i] > '9') && sv[i] != ' ' && sv[i] != '\t') {
             ++i;
         }
         const std::string_view unit = sv.substr(unitStart, i - unitStart);
@@ -242,7 +242,7 @@ auto ParseDurationString(const std::string_view text) -> Expected<Duration> {
                               CommonErrorCode::ParseFailed,
                               "unknown duration unit '" + std::string(unit) + "' in '" + trimmed + "'");
         }
-        if (number > ((std::numeric_limits<std::int64_t>::max)() - totalMs) / *mult) {
+        if (number > (std::numeric_limits<std::int64_t>::max() - totalMs) / *mult) {
             return Unexpected(ErrorCategory::Command, CommonErrorCode::ParseFailed, "duration overflow: " + trimmed);
         }
         totalMs += number * *mult;
@@ -591,14 +591,14 @@ auto ParseUserTargetParam(ParseContext& ctx) -> Expected<UserTarget> {
 }
 
 auto ParseImageArgParam(ParseContext& ctx) -> Expected<ImageArg> {
-    if (const auto* tok = ctx.peek(); tok != nullptr) {
-        if (tok->kind == CommandTokenKind::Segment && tok->segment.has_value()) {
-            if (const auto* img = tok->segment->asIf<Nt::ImageSeg>(); img != nullptr) {
-                (void) ctx.consume();
-                return ImageArg{.segment = *img, .fromQuote = false};
-            }
+    if (const auto* tok = ctx.peek();
+        (tok != nullptr) && (tok->kind == CommandTokenKind::Segment && tok->segment.has_value())) {
+        if (const auto* img = tok->segment->asIf<Nt::ImageSeg>(); img != nullptr) {
+            (void) ctx.consume();
+            return ImageArg{.segment = *img, .fromQuote = false};
         }
     }
+
 
     if (ctx.schema.fallbackQuote) {
         for (const auto& seg: ctx.origin.quotedSegments) {

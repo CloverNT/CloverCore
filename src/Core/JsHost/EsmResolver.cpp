@@ -329,7 +329,7 @@ namespace {
     }
 
     [[nodiscard]] auto MatchPatternMap(const nlohmann::json& mapObj, const std::string_view key) -> SelectedTarget {
-        if (const auto exact = mapObj.find(key); exact != mapObj.end() && key.find('*') == std::string_view::npos) {
+        if (const auto exact = mapObj.find(key); exact != mapObj.end() && !key.contains('*')) {
             return ResolvePackageTargetValue(*exact, std::nullopt);
         }
 
@@ -1001,25 +1001,6 @@ auto EsmResolver::resolve(const std::string_view specifier, const EsmResolveOpti
 
     return MakeResolveError("ERR_MODULE_NOT_FOUND: Cannot find package '" + parsedPkg->name + "' imported from " +
                             Utils::PathToUtf8(options.referrerPath));
-}
-
-[[nodiscard]] auto LocateFrameworkRoot(const std::filesystem::path& coreDir) -> std::filesystem::path {
-    if (coreDir.empty()) {
-        return {};
-    }
-    const std::filesystem::path candidates[] = {
-            coreDir / "framework",
-            coreDir / "framework" / "dist" / "framework",
-            coreDir.parent_path() / "framework" / "dist" / "framework",
-            coreDir.parent_path().parent_path() / "framework" / "dist" / "framework",
-            coreDir.parent_path().parent_path().parent_path() / "framework" / "dist" / "framework",
-    };
-    for (const auto& candidate: candidates) {
-        if (IsRegularFile(candidate / "electron-headless.js")) {
-            return NormalizeExistingPath(candidate);
-        }
-    }
-    return {};
 }
 
 } // namespace CloverNT::Core::JsHost

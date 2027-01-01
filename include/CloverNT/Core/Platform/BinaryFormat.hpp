@@ -542,9 +542,9 @@ struct WeakenResult {
             return res;
         }
 
-        const auto symCount = sh.sh_size / sizeof(Elf64Sym);
-        const auto strtab   = reinterpret_cast<const char*>(image.data() + strSh.sh_offset);
-        const auto strSize  = static_cast<std::size_t>(strSh.sh_size);
+        const auto        symCount = sh.sh_size / sizeof(Elf64Sym);
+        const auto* const strtab   = reinterpret_cast<const char*>(image.data() + strSh.sh_offset);
+        const auto        strSize  = static_cast<std::size_t>(strSh.sh_size);
 
         for (std::size_t i = sh.sh_info; i < symCount; ++i) {
             const std::size_t symOff = static_cast<std::size_t>(sh.sh_offset) + i * sizeof(Elf64Sym);

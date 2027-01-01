@@ -12,9 +12,9 @@ static bool parsePart(const std::string_view text, int& out) {
     if (text.empty()) {
         return false;
     }
-    int        value{};
-    const auto first = text.data();
-    const auto last  = text.data() + text.size();
+    int               value{};
+    const auto* const first = text.data();
+    const auto* const last  = text.data() + text.size();
     if (auto [ptr, ec] = std::from_chars(first, last, value); ec != std::errc{} || ptr != last || value < 0) {
         return false;
     }

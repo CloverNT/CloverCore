@@ -77,11 +77,11 @@ namespace {
                         out += " [";
                         for (std::size_t i = 0; i < p.enumValues.size(); ++i) {
                             if (i > 0) {
-                                out += "|";
+                                out += '|';
                             }
                             out += p.enumValues[i];
                         }
-                        out += "]";
+                        out += ']';
                     }
                 }
             }
@@ -127,7 +127,7 @@ void RegisterBuiltinHelp(Subsystems::CommandRuntime& runtime, Command::CommandHa
                                 Utils::StringMap<Reflect::BridgeValue>&&) -> Async::Future<> {
             std::int32_t page = 1;
             if (!values.empty()) {
-                if (const auto* opt = std::any_cast<std::optional<std::int32_t>>(&values[0]);
+                if (const auto* opt = std::any_cast<std::optional<std::int32_t>>(values.data());
                     opt != nullptr && opt->has_value()) {
                     page = **opt;
                 }

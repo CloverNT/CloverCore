@@ -1120,8 +1120,8 @@ namespace Detail {
                                 } else {
                                     const double d = slot.f64;
                                     if (!std::isfinite(d) || std::trunc(d) != d ||
-                                        d < static_cast<double>((std::numeric_limits<CleanP>::min)()) ||
-                                        d > static_cast<double>((std::numeric_limits<CleanP>::max)())) {
+                                        d < static_cast<double>(std::numeric_limits<CleanP>::min()) ||
+                                        d > static_cast<double>(std::numeric_limits<CleanP>::max())) {
                                         return BridgeUnexpected(BridgeErrorCode::IntegerOverflow,
                                                                 "fast call integer argument out of range");
                                     }
@@ -1151,15 +1151,15 @@ namespace Detail {
                                             (static_cast<const C*>(self)->*(Desc::pointer))(
                                                     *std::get<Is>(converted)...);
                                         } else {
-                                            (static_cast<C*>(self)->*(Desc::pointer))(*std::get<Is>(converted)...);
+                                            (static_cast<C*>(self)->*Desc::pointer)(*std::get<Is>(converted)...);
                                         }
                                     } else {
                                         const auto r = [&] {
                                             if constexpr (Traits::isConst) {
-                                                return (static_cast<const C*>(self)->*(Desc::pointer))(
+                                                return (static_cast<const C*>(self)->*Desc::pointer)(
                                                         *std::get<Is>(converted)...);
                                             } else {
-                                                return (static_cast<C*>(self)->*(Desc::pointer))(
+                                                return (static_cast<C*>(self)->*Desc::pointer)(
                                                         *std::get<Is>(converted)...);
                                             }
                                         }();
@@ -1219,24 +1219,21 @@ namespace Detail {
                                          BorrowLease*                       activeLease) -> Expected<BridgeValue> {
                             std::optional<Expected<BridgeValue>> matched;
                             std::optional<Error>                 lastErr;
-                            (void) (([&] {
-                                        using T = MemberFunctionPointerTraits<std::remove_cvref_t<decltype(Ptrs)>>;
-                                        using A = T::ArgsTuple;
-                                        constexpr auto minA =
-                                                CountMinArgs<A>(std::make_index_sequence<std::tuple_size_v<A>>{});
-                                        if (args.size() < minA || args.size() > std::tuple_size_v<A>) {
-                                            return false;
-                                        }
-                                        auto res = InvokeSingleMemberMethod<C, Ptrs>(
-                                                self, isConstReceiver, args, activeLease);
-                                        if (res) {
-                                            matched.emplace(std::move(res));
-                                            return true;
-                                        }
-                                        lastErr = std::move(res).error();
-                                        return false;
-                                    }()) ||
-                                    ...);
+                            (void) ([&] {
+                                using T             = MemberFunctionPointerTraits<std::remove_cvref_t<decltype(Ptrs)>>;
+                                using A             = T::ArgsTuple;
+                                constexpr auto minA = CountMinArgs<A>(std::make_index_sequence<std::tuple_size_v<A>>{});
+                                if (args.size() < minA || args.size() > std::tuple_size_v<A>) {
+                                    return false;
+                                }
+                                auto res = InvokeSingleMemberMethod<C, Ptrs>(self, isConstReceiver, args, activeLease);
+                                if (res) {
+                                    matched.emplace(std::move(res));
+                                    return true;
+                                }
+                                lastErr = std::move(res).error();
+                                return false;
+                            }() || ...);
                             if (matched) {
                                 return std::move(*matched);
                             }
@@ -1457,8 +1454,8 @@ struct MarshalTraits<Int> {
     }
 
     static auto fromBridge(const BridgeValue& v, MarshalContext&) -> Expected<Int> {
-        constexpr auto lo = (std::numeric_limits<Int>::min)();
-        constexpr auto hi = (std::numeric_limits<Int>::max)();
+        constexpr auto lo = std::numeric_limits<Int>::min();
+        constexpr auto hi = std::numeric_limits<Int>::max();
 
         if (const auto* i = std::get_if<std::int64_t>(&v.data)) {
             if constexpr (std::is_signed_v<Int>) {
@@ -1882,14 +1879,14 @@ struct MarshalTraits<std::variant<Ts...>> {
 
     static auto fromBridge(const BridgeValue& v, MarshalContext& ctx) -> Expected<std::variant<Ts...>> {
         std::optional<std::variant<Ts...>> matched;
-        (void) (([&]<class Alt>(std::type_identity<Alt>) {
-                    auto res = Reflect::FromBridge<Alt>(v, ctx);
-                    if (res) {
-                        matched.emplace(std::in_place_type<Alt>, std::move(*res));
-                        return true;
-                    }
-                    return false;
-                }(std::type_identity<Ts>{})) ||
+        (void) ([&]<class Alt>(std::type_identity<Alt>) {
+            auto res = Reflect::FromBridge<Alt>(v, ctx);
+            if (res) {
+                matched.emplace(std::in_place_type<Alt>, std::move(*res));
+                return true;
+            }
+            return false;
+        }(std::type_identity<Ts>{}) ||
                 ...);
         if (!matched) {
             return BridgeUnexpected(BridgeErrorCode::TypeMismatch,

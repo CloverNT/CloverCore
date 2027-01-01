@@ -64,7 +64,7 @@ namespace {
                     0xeb86d391u};
 
             std::array<std::uint32_t, 16> M{};
-            for (int i = 0; i < 16; ++i) {
+            for (std::size_t i = 0; i < 16; ++i) {
                 M[i] = ReadLe32(block + i * 4);
             }
             std::uint32_t A = a0, B = b0, C = c0, D = d0;
@@ -158,7 +158,7 @@ namespace {
 
         void processBlock(const std::uint8_t* block) noexcept {
             std::array<std::uint32_t, 80> w{};
-            for (int i = 0; i < 16; ++i) {
+            for (std::size_t i = 0; i < 16; ++i) {
                 w[i] = ReadBe32(block + i * 4);
             }
             for (int i = 16; i < 80; ++i) {

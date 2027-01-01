@@ -11,14 +11,14 @@ auto PluginManager::currentPlugin() -> std::shared_ptr<Plugin> {
 
 namespace CloverNT::Core::Renderer {
 
-void Load(const ModuleHandle) {
+static void Load(ModuleHandle) {
     Utils::System::InitializeProcessShutdownProbe();
     if (RendererAgent::ShouldActivateInCurrentProcess()) {
         RendererAgent::Instance().start();
     }
 }
 
-void Unload(const ModuleHandle, const UnloadReason reason) {
+static void Unload(ModuleHandle, const UnloadReason reason) {
     if (reason == UnloadReason::ProcessTerminating || reason == UnloadReason::ProcessExit) {
         Utils::System::MarkProcessTerminating();
     }

@@ -45,8 +45,8 @@ namespace {
                 static const auto hostLogWrite =
                         reinterpret_cast<LogWriteFn>(Host::ResolveHostSymbol("CloverLogWrite"));
                 if (hostLogWrite != nullptr) {
-                    const auto mapped = static_cast<CloverLogLevel>(static_cast<int>(message.level) + 1);
-                    const auto cat    = message.title.empty() ? "CloverCore" : message.title.c_str();
+                    const auto        mapped = static_cast<CloverLogLevel>(static_cast<int>(message.level) + 1);
+                    const auto* const cat    = message.title.empty() ? "CloverCore" : message.title.c_str();
                     hostLogWrite(mapped, cat, message.text.c_str());
                     return;
                 }
@@ -65,7 +65,8 @@ namespace {
                 return;
             }
             std::lock_guard lock(mMutex);
-            std::cout << coloredLine << std::endl;
+            std::cout << coloredLine << '\n';
+            std::cout.flush();
         }
 
         void flush() override {
@@ -154,21 +155,17 @@ namespace {
                 dispatchItem(item);
                 return;
             }
-            bool runInline = false;
             {
-                std::lock_guard lock(mState->mutex);
+                std::unique_lock lock(mState->mutex);
                 if (mState->stopping) {
-                    runInline = true;
-                } else {
-                    if (mState->queue.size() >= kMaxQueueCapacity) {
-                        mState->queue.pop_front();
-                    }
-                    mState->queue.emplace_back(std::move(item));
+                    lock.unlock();
+                    dispatchItem(item);
+                    return;
                 }
-            }
-            if (runInline) {
-                dispatchItem(item);
-                return;
+                if (mState->queue.size() >= kMaxQueueCapacity) {
+                    mState->queue.pop_front();
+                }
+                mState->queue.emplace_back(std::move(item));
             }
             mState->wake.notify_one();
         }

@@ -110,8 +110,8 @@ namespace {
                 }
             }
         }
-        const std::string detail = DescribeException(isolate, context, tryCatch);
-        if (!header.empty() && detail.find(header.substr(0, header.find('\n'))) == std::string::npos) {
+        std::string detail = DescribeException(isolate, context, tryCatch);
+        if (!header.empty() && !detail.contains(header.substr(0, header.find('\n')))) {
             return header + "\n" + detail;
         }
         return detail;
@@ -194,12 +194,9 @@ void EsmLoader::evictFallbackForPlugin(const std::string_view       ownerKey,
         const auto& entry = it->second;
         bool        match = false;
         if (entry) {
-            if (!ownerKey.empty() && entry->ownerKey == ownerKey) {
-                match = true;
-            } else if (!pluginDir.empty() && !entry->filePath.empty() &&
-                       Utils::System::IsPathInside(entry->filePath, pluginDir)) {
-                match = true;
-            }
+            match = (!ownerKey.empty() && entry->ownerKey == ownerKey) ||
+                    (!pluginDir.empty() && !entry->filePath.empty() &&
+                     Utils::System::IsPathInside(entry->filePath, pluginDir));
         }
         if (match) {
             unregisterEntry(*entry);

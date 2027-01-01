@@ -126,10 +126,8 @@ namespace Detail {
         for (std::size_t i = openAnglePos; i < sv.size(); ++i) {
             if (sv[i] == '<') {
                 ++depth;
-            } else if (sv[i] == '>') {
-                if (--depth == 0) {
-                    return i;
-                }
+            } else if ((sv[i] == '>') && (--depth == 0)) {
+                return i;
             }
         }
         return std::string_view::npos;
@@ -256,7 +254,7 @@ namespace Detail {
     }
 
     [[nodiscard]] consteval auto ParseMemberValueName(std::string_view payload) noexcept -> std::string_view {
-        if (payload.find("<lambda") != std::string_view::npos) {
+        if (payload.contains("<lambda")) {
             return {};
         }
         for (;;) {
@@ -397,24 +395,24 @@ struct FieldSchema {
     bool              readonly{false};
     bool              optional{false};
     bool              transient{false};
-    std::string_view  description{};
+    std::string_view  description;
 };
 
 struct CallableSchema {
     const TypeSchema*                  returnType{};
-    std::span<const TypeSchema* const> paramTypes{};
+    std::span<const TypeSchema* const> paramTypes;
     std::size_t                        minArgs{};
 };
 
 struct TypeSchema {
     SchemaKind                           kind{SchemaKind::Any};
-    std::string_view                     name{};
+    std::string_view                     name;
     TypeId                               typeId{};
     const TypeSchema*                    elementType{};
     const TypeSchema*                    valueType{};
-    std::span<const TypeSchema* const>   itemTypes{};
-    std::span<const FieldSchema>         fields{};
-    std::span<const EnumEntryDescriptor> enumEntries{};
+    std::span<const TypeSchema* const>   itemTypes;
+    std::span<const FieldSchema>         fields;
+    std::span<const EnumEntryDescriptor> enumEntries;
     const ClassDescriptor*               classDesc{};
     const CallableSchema*                callable{};
 };

@@ -40,9 +40,9 @@ namespace {
     }
 
     [[nodiscard]] auto ResolveHostSymbolUncached(const char* const name) noexcept -> void* {
-        const auto registered = GetSymbolCache().hostModule.load(std::memory_order_acquire);
+        auto* const registered = GetSymbolCache().hostModule.load(std::memory_order_acquire);
 #if defined(CloverNT_SYSTEM_WINDOWS)
-        if (const auto addrModule = static_cast<HMODULE>(registered); addrModule != nullptr) {
+        if (auto* const addrModule = static_cast<HMODULE>(registered); addrModule != nullptr) {
             auto* const fn = GetProcAddress(addrModule, name);
             return fn != nullptr ? reinterpret_cast<void*>(fn) : nullptr;
         }
@@ -91,7 +91,7 @@ namespace {
 
 } // namespace
 
-void RegisterHostModule(const ModuleHandle module) noexcept {
+void RegisterHostModule(ModuleHandle module) noexcept {
     if (module == nullptr) {
         return;
     }
@@ -281,7 +281,7 @@ auto GetPluginDataDirectory(const std::string_view pluginName) -> std::filesyste
 auto GetEnvironment(const std::string_view coreDirOverride) -> EnvironmentInfo {
     std::string coreDirStr{coreDirOverride};
     if (coreDirStr.empty()) {
-        if (const auto mod = Utils::System::GetCurrentModuleHandle(); mod != nullptr) {
+        if (auto* const mod = Utils::System::GetCurrentModuleHandle(); mod != nullptr) {
             coreDirStr = Utils::System::GetModuleDirectory(mod).string();
         }
     }

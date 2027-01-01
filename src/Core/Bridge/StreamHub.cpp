@@ -360,11 +360,10 @@ private:
         }
 
         auto self = shared_from_this();
-        if (allWantJs) {
-            if (transport->postToJsThread([self] { self->drainLoop(); })) {
-                return;
-            }
+        if (allWantJs && transport->postToJsThread([self] { self->drainLoop(); })) {
+            return;
         }
+
         if (!transport->postToWorkerPool([self] { self->drainLoop(); })) {
             drainLoop();
         }

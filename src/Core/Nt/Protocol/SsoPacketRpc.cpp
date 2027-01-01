@@ -1015,7 +1015,7 @@ namespace {
                     } else if (const auto* at = seg.asIf<CloverNT::Nt::AtSeg>()) {
                         auto atDisp = !at->name.empty() ? at->name : std::to_string(at->uin);
                         if (!atDisp.starts_with('@')) {
-                            atDisp = "@" + atDisp;
+                            atDisp.insert(0, 1, '@');
                         }
                         previewText += atDisp;
                     } else if (const auto* face = seg.asIf<CloverNT::Nt::FaceSeg>()) {
@@ -1109,11 +1109,11 @@ namespace {
             newsArr.push_back(nlohmann::json{{"text", line}});
         }
 
-        const auto     uniseq = !itemFileName.empty()
-                                        ? itemFileName
-                                        : std::to_string(1000000000000000000ULL + (rng() % 8000000000000000000ULL));
-        const auto     defaultSource = isGroup ? "群聊的聊天记录" : "聊天记录";
-        nlohmann::json ark{
+        const auto        uniseq = !itemFileName.empty()
+                                           ? itemFileName
+                                           : std::to_string(1000000000000000000ULL + (rng() % 8000000000000000000ULL));
+        const auto* const defaultSource = isGroup ? "群聊的聊天记录" : "聊天记录";
+        nlohmann::json    ark{
                 {"app", "com.tencent.multimsg"},
                 {"config",
                  {

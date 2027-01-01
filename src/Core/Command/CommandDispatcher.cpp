@@ -892,9 +892,8 @@ auto CommandRuntime::dispatchResolved(std::vector<Command::CommandToken> tokens,
         bool        failed           = false;
         std::string failureMsg;
 
-        for (std::size_t pIdx = 0; pIdx < ov.params.size(); ++pIdx) {
-            const auto& [schema, parse, makeDefault] = ov.params[pIdx];
-            const std::size_t before                 = tokCursor;
+        for (const auto& [schema, parse, makeDefault]: ov.params) {
+            const std::size_t before = tokCursor;
 
             if (tokCursor >= posSpan.size()) {
                 if (schema.fallbackQuote && (schema.kind == Command::CommandParamKind::UserTarget ||

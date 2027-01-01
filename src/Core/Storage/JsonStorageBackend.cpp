@@ -881,7 +881,7 @@ auto CreateJsonStorageBackend(std::filesystem::path filePath, std::filesystem::p
     std::filesystem::path sourcePath = filePath;
     if ((!std::filesystem::exists(filePath, ec) || ec) && !legacyFallbackPath.empty() &&
         std::filesystem::exists(legacyFallbackPath, ec) && !ec) {
-        sourcePath = legacyFallbackPath;
+        sourcePath = std::move(legacyFallbackPath);
     }
     auto loaded = JsonStorageBackend::loadFromFile(sourcePath);
     if (!loaded) {

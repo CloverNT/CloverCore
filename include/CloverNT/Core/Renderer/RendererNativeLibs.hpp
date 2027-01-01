@@ -8,7 +8,7 @@
 
 namespace CloverNT::Core::Renderer {
 
-inline constexpr std::size_t kRendererNativeLibsShmSize = 64u * 1024u;
+inline constexpr std::size_t kRendererNativeLibsShmSize = std::size_t{64} * 1024u;
 
 [[nodiscard]] auto RendererNativeLibsShmName(std::uint32_t mainPid) -> std::string;
 

@@ -142,7 +142,7 @@ auto NtSessionBridge::startHeadless() -> Expected<void> {
                 Host::SetPhase("ready");
                 return {};
             }
-            return Unexpected(MakeError(ErrorCategory::Plugin, CommonErrorCode::OperationFailed, std::string{errBuf}));
+            return Unexpected(MakeError(ErrorCategory::Plugin, CommonErrorCode::OperationFailed, errBuf));
         }
     }
 
