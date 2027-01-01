@@ -158,6 +158,27 @@ namespace {
         return prof;
     }
 
+    [[nodiscard]] auto ExtractUinFromUserDetailObj(const v8::Local<v8::Context> ctx,
+                                                   const v8::Local<v8::Object>  detailObj) -> std::int64_t {
+        auto uin = ToInt64(ctx, GetProperty(ctx, detailObj, "uin"), 0);
+        if (uin > 0) {
+            return uin;
+        }
+        if (const auto simpleVal = GetProperty(ctx, detailObj, "simpleInfo");
+            !simpleVal.IsEmpty() && simpleVal->IsObject()) {
+            const auto simpleObj = simpleVal.As<v8::Object>();
+            uin                  = ToInt64(ctx, GetProperty(ctx, simpleObj, "uin"), 0);
+            if (uin > 0) {
+                return uin;
+            }
+            if (const auto coreVal = GetProperty(ctx, simpleObj, "coreInfo");
+                !coreVal.IsEmpty() && coreVal->IsObject()) {
+                uin = ToInt64(ctx, GetProperty(ctx, coreVal.As<v8::Object>(), "uin"), 0);
+            }
+        }
+        return uin;
+    }
+
     [[nodiscard]] auto ReadUserFromDetailEnvelope(v8::Isolate*                 isolate,
                                                   const v8::Local<v8::Context> ctx,
                                                   const v8::Local<v8::Value>   envelopeVal,
@@ -490,11 +511,17 @@ auto UserService::resolveUins(std::vector<std::string> uids) const
         co_return resolved;
     }
 
-    if (auto uixHits = co_await CallKernel<std::map<std::string, std::int64_t>>(
+    auto queryUixGetUin = [&](const bool useArray) -> Async::Future<std::map<std::string, std::int64_t>> {
+        return CallKernel<std::map<std::string, std::int64_t>>(
                 "UixConvertService",
                 "getUin",
-                [missing](v8::Isolate* iso, const v8::Local<v8::Context> ctx, std::vector<v8::Local<v8::Value>>& args) {
-                    args.emplace_back(MakeV8StringSet(iso, ctx, missing));
+                [missing, useArray](
+                        v8::Isolate* iso, const v8::Local<v8::Context> ctx, std::vector<v8::Local<v8::Value>>& args) {
+                    if (useArray) {
+                        args.emplace_back(MakeV8StringArray(iso, ctx, missing));
+                    } else {
+                        args.emplace_back(MakeV8StringSet(iso, ctx, missing));
+                    }
                 },
                 [](v8::Isolate* iso, const v8::Local<v8::Context> c, const v8::Local<v8::Value> v) {
                     std::map<std::string, std::int64_t> out;
@@ -510,10 +537,21 @@ auto UserService::resolveUins(std::vector<std::string> uids) const
                                              });
                     }
                     return out;
-                });
-        uixHits) {
+                },
+                NtCallOptions{.policy = NtPolicy::ignore, .timeoutMs = 3000u});
+    };
+
+    auto uixHits = co_await queryUixGetUin(false);
+    if (uixHits && !uixHits->empty()) {
         for (const auto& [k, v]: *uixHits) {
             resolved[k] = v;
+        }
+    } else if ((!uixHits && uixHits.error().code != static_cast<std::int32_t>(CommonErrorCode::Timeout)) ||
+               (uixHits && uixHits->empty())) {
+        if (auto arrHits = co_await queryUixGetUin(true); arrHits) {
+            for (const auto& [k, v]: *arrHits) {
+                resolved[k] = v;
+            }
         }
     }
 
@@ -542,10 +580,67 @@ auto UserService::resolveUins(std::vector<std::string> uids) const
                                              });
                     }
                     return out;
-                });
+                },
+                NtCallOptions{.policy = NtPolicy::checkDefault, .timeoutMs = 3000u});
         grpHits) {
         for (const auto& [k, v]: *grpHits) {
             resolved[k] = v;
+        }
+    }
+
+    std::erase_if(missing, [&](const std::string& s) { return resolved.contains(s); });
+    if (missing.empty()) {
+        co_return resolved;
+    }
+
+    constexpr std::size_t kDetailBatchSize = 20;
+    for (std::size_t offset = 0; offset < missing.size(); offset += kDetailBatchSize) {
+        const auto               end = (std::min) (offset + kDetailBatchSize, missing.size());
+        std::vector<std::string> chunk(missing.begin() + static_cast<std::ptrdiff_t>(offset),
+                                       missing.begin() + static_cast<std::ptrdiff_t>(end));
+        if (auto detailHits = co_await CallKernel<std::map<std::string, std::int64_t>>(
+                    "ProfileService",
+                    "fetchUserDetailInfo",
+                    [chunk = std::move(chunk)](v8::Isolate*                       iso,
+                                               const v8::Local<v8::Context>       ctx,
+                                               std::vector<v8::Local<v8::Value>>& args) {
+                        const auto bizArr = v8::Array::New(iso, 1);
+                        (void) bizArr->Set(ctx, 0, v8::Integer::New(iso, 0));
+                        args.emplace_back(V8Str(iso, "CloverCore"));
+                        args.emplace_back(MakeV8StringArray(iso, ctx, chunk));
+                        args.emplace_back(v8::Integer::New(iso, 1)); // Source.kServer
+                        args.emplace_back(bizArr);
+                    },
+                    [](v8::Isolate* iso, const v8::Local<v8::Context> c, const v8::Local<v8::Value> v) {
+                        std::map<std::string, std::int64_t> out;
+                        if (!v->IsObject()) {
+                            return out;
+                        }
+                        ForEachV8MapOrObject(iso,
+                                             c,
+                                             GetProperty(c, v.As<v8::Object>(), "detail"),
+                                             [&](std::string k, const v8::Local<v8::Value> val) {
+                                                 if (!val->IsObject()) {
+                                                     return;
+                                                 }
+                                                 const auto detailObj = val.As<v8::Object>();
+                                                 const auto uin       = ExtractUinFromUserDetailObj(c, detailObj);
+                                                 auto       uidKey    = std::move(k);
+                                                 if (uidKey.empty()) {
+                                                     uidKey = ToUtf8(iso, GetProperty(c, detailObj, "uid"));
+                                                 }
+                                                 if (!uidKey.empty() && uin > 0) {
+                                                     NtStore::instance().recordUidUin(uidKey, uin);
+                                                     out[std::move(uidKey)] = uin;
+                                                 }
+                                             });
+                        return out;
+                    },
+                    NtCallOptions{.policy = NtPolicy::checkDefault, .timeoutMs = 5000u});
+            detailHits) {
+            for (const auto& [k, v]: *detailHits) {
+                resolved[k] = v;
+            }
         }
     }
 

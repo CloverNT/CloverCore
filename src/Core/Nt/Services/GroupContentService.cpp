@@ -750,18 +750,29 @@ auto GroupService::getPendingRequests() const -> Async::Future<std::vector<Group
                                     (void) std::from_chars(grpCode.data(), grpCode.data() + grpCode.size(), groupId);
                                     groupName = ToUtf8(iso, GetProperty(c, gObj, "groupName"));
                                 }
-                                std::string u1Uid, u1Nick, u2Uid, u2Nick, actUid;
-                                if (const auto u1 = GetProperty(c, n, "user1"); u1->IsObject()) {
-                                    u1Uid  = ToUtf8(iso, GetProperty(c, u1.As<v8::Object>(), "uid"));
-                                    u1Nick = ToUtf8(iso, GetProperty(c, u1.As<v8::Object>(), "nickName"));
-                                }
-                                if (const auto u2 = GetProperty(c, n, "user2"); u2->IsObject()) {
-                                    u2Uid  = ToUtf8(iso, GetProperty(c, u2.As<v8::Object>(), "uid"));
-                                    u2Nick = ToUtf8(iso, GetProperty(c, u2.As<v8::Object>(), "nickName"));
-                                }
-                                if (const auto act = GetProperty(c, n, "actionUser"); act->IsObject()) {
-                                    actUid = ToUtf8(iso, GetProperty(c, act.As<v8::Object>(), "uid"));
-                                }
+                                std::string  u1Uid, u1Nick, u2Uid, u2Nick, actUid;
+                                std::int64_t u1Uin = 0, u2Uin = 0, actUin = 0;
+                                auto         readNotifyUser = [&](const std::string_view prop,
+                                                                  std::string&           uid,
+                                                                  std::string*           nick,
+                                                                  std::int64_t&          uin) {
+                                    if (const auto userVal = GetProperty(c, n, prop); userVal->IsObject()) {
+                                        const auto uObj = userVal.As<v8::Object>();
+                                        uid             = ToUtf8(iso, GetProperty(c, uObj, "uid"));
+                                        if (nick != nullptr) {
+                                            *nick = ToUtf8(iso, GetProperty(c, uObj, "nickName"));
+                                        }
+                                        uin = ToInt64(c, GetProperty(c, uObj, "uin"), 0);
+                                        if (uin > 0 && !uid.empty()) {
+                                            NtStore::instance().recordUidUin(uid, uin);
+                                        } else if (uin <= 0 && !uid.empty()) {
+                                            uin = ResolveUinFromKernelSync(iso, c, uid);
+                                        }
+                                    }
+                                };
+                                readNotifyUser("user1", u1Uid, &u1Nick, u1Uin);
+                                readNotifyUser("user2", u2Uid, &u2Nick, u2Uin);
+                                readNotifyUser("actionUser", actUid, nullptr, actUin);
                                 auto ts = ToInt64(c, GetProperty(c, n, "actionTime"), 0);
                                 if (ts <= 0 && !seq.empty()) {
                                     if (std::int64_t seqVal = 0;
@@ -780,12 +791,12 @@ auto GroupService::getPendingRequests() const -> Async::Future<std::vector<Group
                                         .groupName     = std::move(groupName),
                                         .subType       = type == 7 || type == 17 ? "add" : "invite",
                                         .initiatorUid  = u1Uid,
-                                        .initiatorUin  = ResolveUinFromKernelSync(iso, c, u1Uid),
+                                        .initiatorUin  = u1Uin,
                                         .initiatorName = std::move(u1Nick),
                                         .invitorUid    = u2Uid,
-                                        .invitorUin    = ResolveUinFromKernelSync(iso, c, u2Uid),
+                                        .invitorUin    = u2Uin,
                                         .invitorName   = std::move(u2Nick),
-                                        .actorUin      = ResolveUinFromKernelSync(iso, c, actUid),
+                                        .actorUin      = actUin,
                                         .comment       = ToUtf8(iso, GetProperty(c, n, "postscript")),
                                         .timestamp     = ts,
                                         .state         = status,
