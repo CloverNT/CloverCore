@@ -800,6 +800,154 @@ void testSortJsUnitOrderTopological() {
     }
 }
 
+void testManifestLoadOrderAdvisory() {
+    using namespace CloverNT::Core::Plugin;
+    using CloverNT::Plugin::Manifest;
+    using CloverNT::Plugin::Version;
+
+    TempDir temp("clover-load-order");
+
+    // 1. Manifest parsing & validation for loadOrder
+    {
+        for (const std::string_view valid: {"first", "normal", "last"}) {
+            const auto name   = std::string("ValidOrder_") + std::string(valid);
+            const auto dir    = writePluginManifest(temp.path,
+                                                    name,
+                                                    std::string(R"({"name":")") + name +
+                                                            R"(","type":"js","entry":"main.js","loadOrder":")" +
+                                                            std::string(valid) + R"("})");
+            const auto parsed = Resolver::LoadParsedManifest(dir);
+            CHECK(parsed.has_value());
+            CHECK(parsed->manifest.loadOrder == std::optional<std::string>{std::string(valid)});
+        }
+
+        const auto nullDir = writePluginManifest(
+                temp.path, "NullOrder", R"({"name":"NullOrder","type":"js","entry":"main.js","loadOrder":null})");
+        const auto nullParsed = Resolver::LoadParsedManifest(nullDir);
+        CHECK(nullParsed.has_value());
+        CHECK(!nullParsed->manifest.loadOrder.has_value());
+
+        const auto badStrDir = writePluginManifest(
+                temp.path, "BadOrderStr", R"({"name":"BadOrderStr","type":"js","entry":"main.js","loadOrder":"late"})");
+        CHECK(!Resolver::LoadParsedManifest(badStrDir).has_value());
+
+        const auto badTypeDir = writePluginManifest(
+                temp.path, "BadOrderType", R"({"name":"BadOrderType","type":"js","entry":"main.js","loadOrder":1})");
+        CHECK(!Resolver::LoadParsedManifest(badTypeDir).has_value());
+    }
+
+    auto makeManifest = [](std::string name, std::optional<std::string> loadOrder = std::nullopt) -> Manifest {
+        Manifest m;
+        m.name      = std::move(name);
+        m.type      = "js";
+        m.version   = Version{1, 0, 0};
+        m.loadOrder = std::move(loadOrder);
+        return m;
+    };
+
+    auto addEntry = [](Resolver::ManifestMap& map, Resolver::NameSet& sel, Manifest m) {
+        auto name = m.name;
+        sel.emplace(name);
+        map.emplace(std::move(name),
+                    PluginRuntime::ManifestEntry{.manifest = std::move(m), .directory = {}, .subPlugins = {}});
+    };
+
+    // 2. Independent plugins group cleanly into first -> normal -> last, alphabetical within each tier
+    {
+        Resolver::ManifestMap manifests;
+        Resolver::NameSet     selected;
+        addEntry(manifests, selected, makeManifest("AlphaLast", "last"));
+        addEntry(manifests, selected, makeManifest("BetaNormal"));
+        addEntry(manifests, selected, makeManifest("DeltaLast", "last"));
+        addEntry(manifests, selected, makeManifest("GammaFirst", "first"));
+        addEntry(manifests, selected, makeManifest("MidNormal", "normal"));
+        addEntry(manifests, selected, makeManifest("ZetaFirst", "first"));
+
+        const auto order = Resolver::SortLoadOrder(manifests, selected);
+        CHECK(order.has_value());
+        CHECK((*order == std::vector<std::string>{
+                                 "GammaFirst", "ZetaFirst", "BetaNormal", "MidNormal", "AlphaLast", "DeltaLast"}));
+    }
+
+    // 3. A "first" plugin pulls its normal prerequisite ahead of unrelated normal plugins without
+    //    overtaking true dependency-free "first" plugins
+    {
+        Resolver::ManifestMap manifests;
+        Resolver::NameSet     selected;
+        addEntry(manifests, selected, makeManifest("AlphaLast", "last"));
+        addEntry(manifests, selected, makeManifest("AlphaNormal"));
+        addEntry(manifests, selected, makeManifest("RealFirst", "first"));
+        addEntry(manifests, selected, makeManifest("ZetaBase"));
+        auto earlyConsumer = makeManifest("EarlyConsumer", "first");
+        earlyConsumer.dependencies.emplace("ZetaBase", Version{1, 0, 0});
+        addEntry(manifests, selected, std::move(earlyConsumer));
+
+        const auto order = Resolver::SortLoadOrder(manifests, selected);
+        CHECK(order.has_value());
+        CHECK((*order ==
+               std::vector<std::string>{"RealFirst", "ZetaBase", "EarlyConsumer", "AlphaNormal", "AlphaLast"}));
+    }
+
+    // 4. Hard dependencies & loadBefore always win over advisory loadOrder without creating false cycles
+    {
+        Resolver::ManifestMap manifests;
+        Resolver::NameSet     selected;
+        addEntry(manifests, selected, makeManifest("AlphaNormal"));
+        addEntry(manifests, selected, makeManifest("LastBase", "last"));
+
+        auto firstDependsOnLast = makeManifest("FirstPlugin", "first");
+        firstDependsOnLast.dependencies.emplace("LastBase", Version{1, 0, 0});
+        addEntry(manifests, selected, std::move(firstDependsOnLast));
+
+        auto normalDependsOnLast = makeManifest("ChildOfLast");
+        normalDependsOnLast.dependencies.emplace("LastBase", Version{1, 0, 0});
+        addEntry(manifests, selected, std::move(normalDependsOnLast));
+
+        const auto order = Resolver::SortLoadOrder(manifests, selected);
+        CHECK(order.has_value());
+        CHECK((*order == std::vector<std::string>{"AlphaNormal", "LastBase", "FirstPlugin", "ChildOfLast"}));
+    }
+
+    {
+        Resolver::ManifestMap manifests;
+        Resolver::NameSet     selected;
+        addEntry(manifests, selected, makeManifest("OtherNormal"));
+        addEntry(manifests, selected, makeManifest("NormalTarget"));
+        auto lastBeforeTarget = makeManifest("LastPlugin", "last");
+        lastBeforeTarget.loadBefore.emplace("NormalTarget", Version{1, 0, 0});
+        addEntry(manifests, selected, std::move(lastBeforeTarget));
+
+        const auto order = Resolver::SortLoadOrder(manifests, selected);
+        CHECK(order.has_value());
+        CHECK((*order == std::vector<std::string>{"OtherNormal", "LastPlugin", "NormalTarget"}));
+    }
+
+    // 5. SortJsUnitOrder applies the same advisory loadOrder to preload/renderer units
+    {
+        auto alphaLast = makeManifest("AlphaSlim", "last");
+        auto midNormal = makeManifest("MidCore");
+        auto zetaFirst = makeManifest("ZetaEarly", "first");
+        auto childNorm = makeManifest("BetaChild");
+        childNorm.dependencies.emplace("MidCore", Version{1, 0, 0});
+
+        const std::vector<Resolver::JsUnitOrderNode> units{
+                {.key = "AlphaSlim#u1", .name = "AlphaSlim", .loadSeq = 1, .manifest = alphaLast},
+                {.key = "AlphaSlim#u2", .name = "AlphaSlim", .loadSeq = 2, .manifest = alphaLast},
+                {.key = "BetaChild", .name = "BetaChild", .loadSeq = 3, .manifest = childNorm},
+                {.key = "MidCore", .name = "MidCore", .loadSeq = 4, .manifest = midNormal},
+                {.key = "ZetaEarly", .name = "ZetaEarly", .loadSeq = 5, .manifest = zetaFirst},
+        };
+
+        const auto               indices = Resolver::SortJsUnitOrder(units);
+        std::vector<std::string> keys;
+        keys.reserve(indices.size());
+        for (const auto idx: indices) {
+            keys.push_back(units[idx].key);
+        }
+        CHECK((keys == std::vector<std::string>{"ZetaEarly", "MidCore", "BetaChild", "AlphaSlim#u1", "AlphaSlim#u2"}));
+    }
+}
+
 void TestNativeRendererEntryManifestParsing() {
     using namespace CloverNT::Core::Plugin;
 
@@ -912,6 +1060,7 @@ int main() {
         testPluginTouchesView();
         testDisabledMarkerInResolveLoadSet();
         testSortJsUnitOrderTopological();
+        testManifestLoadOrderAdvisory();
         TestNativeRendererEntryManifestParsing();
         TestPluginContextAndDecoupledPluginBase();
     });

@@ -16,6 +16,17 @@ export type ManifestModuleFormat = "esm" | "cjs";
 export type ManifestStorageBackend = "sqlite" | "json";
 
 /**
+ * Advisory load-order hint relative to other plugins (`"normal"` by default).
+ *
+ * - `"first"`: prefer loading before `"normal"` and `"last"` plugins
+ * - `"normal"`: default alphabetical topological order
+ * - `"last"`: prefer loading after `"first"` and `"normal"` plugins
+ *
+ * Explicit `dependencies`, `optionalDependencies`, and `loadBefore` edges always take precedence.
+ */
+export type ManifestLoadOrder = "first" | "normal" | "last";
+
+/**
  * Maps a plugin name to its version requirement.
  *
  * The major version must match and the actual version must not be lower.
@@ -46,6 +57,8 @@ export interface BaseManifest {
     optionalDependencies?: ManifestDependencyMap;
     conflicts?: ManifestDependencyMap;
     loadBefore?: ManifestDependencyMap;
+    /** Advisory load-order preference (`"first"`, `"normal"`, or `"last"`). Hard dependency edges always take precedence. */
+    loadOrder?: ManifestLoadOrder;
 }
 
 /** Manifest loaded by CloverLoader before CloverCore starts. */

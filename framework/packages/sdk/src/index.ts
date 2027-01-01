@@ -259,6 +259,7 @@ export type {
     JsManifest,
     ManifestDependencyMap,
     ManifestEnvironments,
+    ManifestLoadOrder,
     ManifestModuleFormat,
     ManifestPlatform,
     ManifestStorageBackend,
