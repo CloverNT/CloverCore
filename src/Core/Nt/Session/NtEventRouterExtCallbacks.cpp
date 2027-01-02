@@ -236,6 +236,9 @@ void OnGroupNotifiesUpdatedCallback(const v8::FunctionCallbackInfo<v8::Value>& i
             const auto tgtUin = tgtUid == self.uid && self.uin > 0
                                         ? self.uin
                                         : (tgtUid == u1Uid ? u1Uin : ResolveUinFromKernelSync(isolate, ctx, tgtUid));
+            if (groupId > 0 && !tgtUid.empty()) {
+                NtStore::instance().updateGroupMemberRole(groupId, tgtUid, type == 8 ? "admin" : "member");
+            }
             Event::GroupAdminChangeEvent ev{
                     .groupId   = groupId,
                     .userUin   = tgtUin,

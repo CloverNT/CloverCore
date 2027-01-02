@@ -568,10 +568,7 @@ namespace {
         Utils::StringMap<std::vector<AdapterEntry>>        adaptersByFrom;
         Utils::StringMap<CloverNT::Shim::ResolutionResult> adapterCache;
 
-        void commitExportLocked(std::string raw,
-                                std::string canonical,
-                                void* const address,
-                                const bool  synthetic) {
+        void commitExportLocked(std::string raw, std::string canonical, void* const address, const bool synthetic) {
             if (raw.empty() || address == nullptr) {
                 return;
             }
@@ -606,11 +603,11 @@ namespace {
             commitExportLocked(std::move(raw), std::move(canonical), address, synthetic);
         }
 
-        void refreshHostExports(const bool onlyIfUnindexed) {
+        auto refreshHostExports(const bool onlyIfUnindexed) -> bool {
             if (onlyIfUnindexed) {
                 std::lock_guard lock(mutex);
                 if (exportsIndexed) {
-                    return;
+                    return false;
                 }
             }
 
@@ -636,7 +633,7 @@ namespace {
             {
                 std::lock_guard lock(mutex);
                 if (onlyIfUnindexed && exportsIndexed) {
-                    return;
+                    return false;
                 }
                 for (auto& [key, mod]: candidates) {
                     const IndexedModuleStamp stamp{.base = mod.base(), .size = mod.size()};
@@ -646,7 +643,7 @@ namespace {
                 }
                 if (pending.empty()) {
                     exportsIndexed = true;
-                    return;
+                    return false;
                 }
             }
 
@@ -686,6 +683,7 @@ namespace {
             if (changed) {
                 adapterCache.clear();
             }
+            return changed;
         }
 
         [[nodiscard]] auto findDirectLocked(const std::string_view symbol, const std::string_view canonicalKey) const
@@ -1079,11 +1077,22 @@ auto Lookup(const std::string_view symbol) -> ResolutionResult {
         return {};
     }
     Initialize();
-    auto&                    st = Core::Shim::Registry();
-    std::lock_guard          lock(st.mutex);
-    std::vector<std::string> visited;
-    visited.reserve(4);
-    return st.lookupImplLocked(symbol, visited, 0);
+    auto& st = Core::Shim::Registry();
+    {
+        std::lock_guard          lock(st.mutex);
+        std::vector<std::string> visited;
+        visited.reserve(4);
+        if (auto hit = st.lookupImplLocked(symbol, visited, 0); hit) {
+            return hit;
+        }
+    }
+    if (st.refreshHostExports(false)) {
+        std::lock_guard          lock(st.mutex);
+        std::vector<std::string> visited;
+        visited.reserve(4);
+        return st.lookupImplLocked(symbol, visited, 0);
+    }
+    return {};
 }
 
 auto Resolve(const std::string_view symbol) -> void* {

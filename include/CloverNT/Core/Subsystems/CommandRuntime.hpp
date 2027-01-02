@@ -41,6 +41,8 @@ public:
             ::CloverNT::Nt::Peer, std::string)>;
     using QuotedMessageBySeqFetcherFn = std::function<Async::Future<std::optional<::CloverNT::Nt::MessageRecord>>(
             ::CloverNT::Nt::Peer, std::int64_t)>;
+    using GroupMemberRoleResolverFn =
+            std::function<Async::Future<std::optional<std::string>>(std::int64_t, std::int64_t, std::string)>;
 
     struct CommandNode;
 
@@ -59,6 +61,7 @@ public:
     void setReactionSender(ReactionSenderFn sender);
     void setQuotedMessageFetcher(QuotedMessageFetcherFn fetcher);
     void setQuotedMessageBySeqFetcher(QuotedMessageBySeqFetcherFn fetcher);
+    void setGroupMemberRoleResolver(GroupMemberRoleResolverFn resolver);
     void setConfigPathOverride(std::filesystem::path path);
 
     [[nodiscard]] auto registerCommand(std::string_view name, std::string_view description, std::string_view ownerKey)
@@ -235,6 +238,9 @@ private:
     [[nodiscard]] auto fetchQuotedForOrigin(Command::CommandOrigin origin)
             -> Async::Future<std::optional<::CloverNT::Nt::MessageRecord>>;
 
+    [[nodiscard]] auto resolveGroupRoleForOrigin(std::int64_t groupId, std::int64_t senderUin, std::string senderUid)
+            -> Async::Future<std::optional<std::string>>;
+
     void emitCommandExecutedEvent(const Command::CommandOrigin&          origin,
                                   const Command::CommandExecutionResult& result) const;
 
@@ -256,6 +262,7 @@ private:
     ReactionSenderFn            mReactionSender;
     QuotedMessageFetcherFn      mQuotedMessageFetcher;
     QuotedMessageBySeqFetcherFn mQuotedMessageBySeqFetcher;
+    GroupMemberRoleResolverFn   mGroupMemberRoleResolver;
 
     mutable std::mutex          mSelfSentMutex;
     std::deque<SentFingerprint> mSelfSentHistory;

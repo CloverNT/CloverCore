@@ -878,12 +878,13 @@ auto NtStore::upsertGroupMemberSnapshot(const std::int64_t groupId, CloverNT::Nt
     }
     member.avatarUrl.clear();
     member.avatarUrl.shrink_to_fit();
+    const auto      now = std::chrono::steady_clock::now();
     std::lock_guard lock(mDomainMutex);
     touchGroupMembersLruLocked(groupId);
     auto&                                        grpMap = mGroupMembers[groupId];
     std::optional<CloverNT::Nt::GroupMemberInfo> prev;
     if (const auto it = grpMap.find(member.uid); it != grpMap.end()) {
-        prev = it->second;
+        prev = it->second.info;
         if (prev->avatarUrl.empty() && prev->uin > 0) {
             prev->avatarUrl = FormatUserAvatarUrl(prev->uin);
         }
@@ -893,7 +894,8 @@ auto NtStore::upsertGroupMemberSnapshot(const std::int64_t groupId, CloverNT::Nt
     } else if (const auto muIt = mGroupMutedUids.find(groupId); muIt != mGroupMutedUids.end()) {
         muIt->second.erase(member.uid);
     }
-    grpMap[member.uid] = std::move(member);
+    auto uid    = member.uid;
+    grpMap[uid] = StoredGroupMember{.info = std::move(member), .updatedAt = now};
     return prev;
 }
 
@@ -908,6 +910,23 @@ void NtStore::removeGroupMemberSnapshot(const std::int64_t groupId, const std::s
     }
     if (const auto muIt = mGroupMutedUids.find(groupId); muIt != mGroupMutedUids.end()) {
         muIt->second.erase(key);
+    }
+}
+
+void NtStore::updateGroupMemberRole(const std::int64_t     groupId,
+                                    const std::string_view uid,
+                                    const std::string_view role) {
+    if (groupId <= 0 || uid.empty() || role.empty()) {
+        return;
+    }
+    const auto        now = std::chrono::steady_clock::now();
+    std::lock_guard   lock(mDomainMutex);
+    const std::string key{uid};
+    if (const auto grpIt = mGroupMembers.find(groupId); grpIt != mGroupMembers.end()) {
+        if (const auto mIt = grpIt->second.find(key); mIt != grpIt->second.end()) {
+            mIt->second.info.role = std::string{role};
+            mIt->second.updatedAt = now;
+        }
     }
 }
 
@@ -934,8 +953,8 @@ auto NtStore::syncGroupShutUpMembers(const std::int64_t                         
     for (const auto& oldUid: prevSet) {
         if (!nextSet.contains(oldUid)) {
             if (const auto it = grpMap.find(oldUid); it != grpMap.end()) {
-                it->second.shutUpTimestamp = 0;
-                auto copy                  = it->second;
+                it->second.info.shutUpTimestamp = 0;
+                auto copy                       = it->second.info;
                 if (copy.avatarUrl.empty() && copy.uin > 0) {
                     copy.avatarUrl = FormatUserAvatarUrl(copy.uin);
                 }
@@ -958,11 +977,84 @@ auto NtStore::getGroupMemberSnapshot(const std::int64_t groupId, const std::stri
     std::lock_guard lock(mDomainMutex);
     if (const auto gIt = mGroupMembers.find(groupId); gIt != mGroupMembers.end()) {
         if (const auto mIt = gIt->second.find(std::string{uid}); mIt != gIt->second.end()) {
-            auto copy = mIt->second;
+            auto copy = mIt->second.info;
             if (copy.avatarUrl.empty() && copy.uin > 0) {
                 copy.avatarUrl = FormatUserAvatarUrl(copy.uin);
             }
             return copy;
+        }
+    }
+    return std::nullopt;
+}
+
+auto NtStore::getGroupMemberSnapshotByUin(const std::int64_t groupId, const std::int64_t uin) const
+        -> std::optional<CloverNT::Nt::GroupMemberInfo> {
+    if (groupId <= 0 || uin <= 0) {
+        return std::nullopt;
+    }
+    const auto      mappedUid = getUid(uin);
+    std::lock_guard lock(mDomainMutex);
+    const auto      gIt = mGroupMembers.find(groupId);
+    if (gIt == mGroupMembers.end()) {
+        return std::nullopt;
+    }
+    if (!mappedUid.empty()) {
+        if (const auto mIt = gIt->second.find(mappedUid); mIt != gIt->second.end()) {
+            auto copy = mIt->second.info;
+            if (copy.avatarUrl.empty() && copy.uin > 0) {
+                copy.avatarUrl = FormatUserAvatarUrl(copy.uin);
+            }
+            return copy;
+        }
+    }
+    for (const auto& entry: gIt->second | std::views::values) {
+        if (entry.info.uin == uin) {
+            auto copy = entry.info;
+            if (copy.avatarUrl.empty() && copy.uin > 0) {
+                copy.avatarUrl = FormatUserAvatarUrl(copy.uin);
+            }
+            return copy;
+        }
+    }
+    return std::nullopt;
+}
+
+auto NtStore::getFreshGroupMemberRole(const std::int64_t              groupId,
+                                      const std::string_view          uid,
+                                      const std::int64_t              uin,
+                                      const std::chrono::milliseconds maxAge) const -> std::optional<std::string> {
+    if (groupId <= 0 || (uid.empty() && uin <= 0)) {
+        return std::nullopt;
+    }
+    std::string lookupUid{uid};
+    if (lookupUid.empty() && uin > 0) {
+        lookupUid = getUid(uin);
+    }
+    const auto      now = std::chrono::steady_clock::now();
+    std::lock_guard lock(mDomainMutex);
+    const auto      gIt = mGroupMembers.find(groupId);
+    if (gIt == mGroupMembers.end()) {
+        return std::nullopt;
+    }
+    auto checkEntry = [&](const StoredGroupMember& entry) -> std::optional<std::string> {
+        if (entry.info.role.empty()) {
+            return std::nullopt;
+        }
+        if (maxAge.count() > 0 && now - entry.updatedAt > maxAge) {
+            return std::nullopt;
+        }
+        return entry.info.role;
+    };
+    if (!lookupUid.empty()) {
+        if (const auto mIt = gIt->second.find(lookupUid); mIt != gIt->second.end()) {
+            return checkEntry(mIt->second);
+        }
+    }
+    if (uin > 0) {
+        for (const auto& entry: gIt->second | std::views::values) {
+            if (entry.info.uin == uin) {
+                return checkEntry(entry);
+            }
         }
     }
     return std::nullopt;

@@ -322,6 +322,14 @@ void testNtStoreMediaIndexAndSnapshots() {
                                                           });
     CHECK(prevSnap.has_value() && prevSnap->card == "OldCard" && prevSnap->role == "member");
 
+    const auto byUinSnap = store.getGroupMemberSnapshotByUin(987654, 100001);
+    CHECK(byUinSnap.has_value() && byUinSnap->uid == "u_alice" && byUinSnap->role == "admin");
+    const auto freshRole = store.getFreshGroupMemberRole(987654, "u_alice", 100001, std::chrono::seconds(60));
+    CHECK(freshRole.has_value() && *freshRole == "admin");
+    store.updateGroupMemberRole(987654, "u_alice", "member");
+    const auto updatedRole = store.getFreshGroupMemberRole(987654, "", 100001, std::chrono::seconds(60));
+    CHECK(updatedRole.has_value() && *updatedRole == "member");
+
     const std::vector<std::tuple<std::string, std::int32_t, std::int64_t>> likes1 = {{"66", 1, 1}};
     const auto firstDiffs = store.updateMessageEmojiLikes("7400000001", likes1);
     CHECK(firstDiffs.size() == 1 && firstDiffs[0].emojiId == "66" && firstDiffs[0].added && firstDiffs[0].count == 1);

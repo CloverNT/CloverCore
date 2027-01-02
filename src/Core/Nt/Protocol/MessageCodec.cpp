@@ -251,17 +251,47 @@ auto HydrateMessageRecord(v8::Isolate*           isolate,
         } else {
             (void) std::from_chars(rec.peerUid.data(), rec.peerUid.data() + rec.peerUid.size(), rec.groupId);
         }
-        if (rec.groupName.empty() && rec.groupId > 0) {
-            if (const auto grp = NtStore::instance().getGroup(rec.groupId)) {
+        std::optional<CloverNT::Nt::GroupInfo> grp;
+        if (rec.groupId > 0) {
+            grp = NtStore::instance().getGroup(rec.groupId);
+            if (rec.groupName.empty() && grp) {
                 rec.groupName = grp->groupName;
             }
         }
         const auto roleNum = ToInt32(ctx, GetProperty(ctx, rawMsg, "roleType"), 0);
         rec.senderRole     = roleNum == 4 ? "owner" : roleNum == 3 ? "admin" : "member";
-        if (rec.groupId > 0 && !rec.senderUid.empty()) {
-            if (const auto snap = NtStore::instance().getGroupMemberSnapshot(rec.groupId, rec.senderUid)) {
+        if (rec.groupId > 0) {
+            std::optional<CloverNT::Nt::GroupMemberInfo> snap;
+            if (!rec.senderUid.empty()) {
+                snap = NtStore::instance().getGroupMemberSnapshot(rec.groupId, rec.senderUid);
+            }
+            if (!snap && rec.senderUin > 0) {
+                snap = NtStore::instance().getGroupMemberSnapshotByUin(rec.groupId, rec.senderUin);
+            }
+            if (snap) {
                 rec.senderTitle = snap->specialTitle;
                 rec.senderLevel = snap->level;
+                if (!snap->role.empty()) {
+                    rec.senderRole = snap->role;
+                }
+            }
+            if (grp) {
+                const bool isGroupOwner = (!grp->ownerUid.empty() && grp->ownerUid == rec.senderUid) ||
+                                          (grp->ownerUin > 0 && grp->ownerUin == rec.senderUin);
+                if (isGroupOwner) {
+                    rec.senderRole = "owner";
+                } else if (!snap && roleNum != 4 && roleNum != 3) {
+                    const auto self   = NtStore::instance().getSelfAccount();
+                    const bool isSelf = (!self.uid.empty() && self.uid == rec.senderUid) ||
+                                        (self.uin > 0 && self.uin == rec.senderUin);
+                    if (isSelf) {
+                        if (grp->isOwner) {
+                            rec.senderRole = "owner";
+                        } else if (grp->isAdmin) {
+                            rec.senderRole = "admin";
+                        }
+                    }
+                }
             }
         }
     } else if (rec.chatType >= 99 && rec.chatType <= 119) {

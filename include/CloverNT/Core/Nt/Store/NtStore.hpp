@@ -152,8 +152,15 @@ public:
     [[nodiscard]] auto upsertGroupMemberSnapshot(std::int64_t groupId, CloverNT::Nt::GroupMemberInfo member)
             -> std::optional<CloverNT::Nt::GroupMemberInfo>;
     void               removeGroupMemberSnapshot(std::int64_t groupId, std::string_view uid);
+    void               updateGroupMemberRole(std::int64_t groupId, std::string_view uid, std::string_view role);
     [[nodiscard]] auto getGroupMemberSnapshot(std::int64_t groupId, std::string_view uid) const
             -> std::optional<CloverNT::Nt::GroupMemberInfo>;
+    [[nodiscard]] auto getGroupMemberSnapshotByUin(std::int64_t groupId, std::int64_t uin) const
+            -> std::optional<CloverNT::Nt::GroupMemberInfo>;
+    [[nodiscard]] auto getFreshGroupMemberRole(std::int64_t              groupId,
+                                               std::string_view          uid,
+                                               std::int64_t              uin,
+                                               std::chrono::milliseconds maxAge) const -> std::optional<std::string>;
     [[nodiscard]] auto syncGroupShutUpMembers(std::int64_t                                      groupId,
                                               const std::vector<CloverNT::Nt::GroupMemberInfo>& currentMuted)
             -> std::vector<CloverNT::Nt::GroupMemberInfo>;
@@ -262,17 +269,22 @@ private:
     std::deque<std::string>                                   mGroupFileModelIdOrder;
     std::unordered_map<std::string, std::string>              mGroupFileModelIds;
 
-    mutable std::mutex                                                  mDomainMutex;
-    std::unordered_map<std::int64_t, CloverNT::Nt::GroupInfo>           mGroups;
-    std::unordered_map<std::int64_t, bool>                              mGroupIsConf;
-    std::list<std::int64_t>                                             mGroupMembersLru;
-    std::unordered_map<std::int64_t, std::list<std::int64_t>::iterator> mGroupMembersLruPos;
-    std::unordered_map<std::int64_t, std::unordered_map<std::string, CloverNT::Nt::GroupMemberInfo>> mGroupMembers;
-    std::unordered_map<std::int64_t, std::unordered_set<std::string>>                                mGroupMutedUids;
-    std::list<std::int64_t>                                                                          mAnnouncementsLru;
-    std::unordered_map<std::int64_t, std::list<std::int64_t>::iterator>                mAnnouncementsLruPos;
-    std::unordered_map<std::int64_t, std::vector<CloverNT::Nt::GroupAnnouncementInfo>> mGroupAnnouncements;
-    std::deque<std::string>                                                            mEmojiLikesOrder;
+    struct StoredGroupMember {
+        CloverNT::Nt::GroupMemberInfo         info;
+        std::chrono::steady_clock::time_point updatedAt;
+    };
+
+    mutable std::mutex                                                                   mDomainMutex;
+    std::unordered_map<std::int64_t, CloverNT::Nt::GroupInfo>                            mGroups;
+    std::unordered_map<std::int64_t, bool>                                               mGroupIsConf;
+    std::list<std::int64_t>                                                              mGroupMembersLru;
+    std::unordered_map<std::int64_t, std::list<std::int64_t>::iterator>                  mGroupMembersLruPos;
+    std::unordered_map<std::int64_t, std::unordered_map<std::string, StoredGroupMember>> mGroupMembers;
+    std::unordered_map<std::int64_t, std::unordered_set<std::string>>                    mGroupMutedUids;
+    std::list<std::int64_t>                                                              mAnnouncementsLru;
+    std::unordered_map<std::int64_t, std::list<std::int64_t>::iterator>                  mAnnouncementsLruPos;
+    std::unordered_map<std::int64_t, std::vector<CloverNT::Nt::GroupAnnouncementInfo>>   mGroupAnnouncements;
+    std::deque<std::string>                                                              mEmojiLikesOrder;
     std::unordered_map<std::string, std::unordered_map<std::string, std::pair<std::int32_t, std::int64_t>>>
                                                                      mEmojiLikesByMsgId;
     std::deque<std::string>                                          mFriendRequestOrder;

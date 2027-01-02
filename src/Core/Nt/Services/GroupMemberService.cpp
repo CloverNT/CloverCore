@@ -137,11 +137,17 @@ namespace {
         if (!v->IsObject()) {
             return out;
         }
-        const auto resObj = GetProperty(ctx, v.As<v8::Object>(), "result");
-        if (resObj.IsEmpty() || !resObj->IsObject()) {
+        v8::Local<v8::Value> infos;
+        if (const auto resObj = GetProperty(ctx, v.As<v8::Object>(), "result");
+            !resObj.IsEmpty() && resObj->IsObject()) {
+            infos = GetProperty(ctx, resObj.As<v8::Object>(), "infos");
+        }
+        if (infos.IsEmpty() || infos->IsUndefined() || infos->IsNull()) {
+            infos = GetProperty(ctx, v.As<v8::Object>(), "infos");
+        }
+        if (infos.IsEmpty() || infos->IsUndefined() || infos->IsNull()) {
             return out;
         }
-        const auto infos = GetProperty(ctx, resObj.As<v8::Object>(), "infos");
         ForEachV8MapOrObject(isolate, ctx, infos, [&](const std::string&, const v8::Local<v8::Value> val) {
             if (!val->IsObject()) {
                 return;
@@ -357,7 +363,9 @@ auto GroupService::getMemberInfo(const std::int64_t groupId, const std::int64_t 
     if (groupId <= 0 || userUin <= 0) {
         co_return std::nullopt;
     }
+    std::string resolvedUid;
     if (auto uid = co_await Client().user().resolveUid(userUin); uid && !uid->empty()) {
+        resolvedUid = std::move(*uid);
         struct SingleLookup {
             std::optional<GroupMemberInfo> member;
             bool                           sawDeleted{false};
@@ -365,7 +373,7 @@ auto GroupService::getMemberInfo(const std::int64_t groupId, const std::int64_t 
         auto singleRes = co_await CallKernel<SingleLookup>(
                 "GroupService",
                 "getMemberInfoForMqq",
-                [groupId, targetUid = *uid, forceRefresh](
+                [groupId, targetUid = resolvedUid, forceRefresh](
                         v8::Isolate* iso, const v8::Local<v8::Context> ctx, std::vector<v8::Local<v8::Value>>& args) {
                     const std::array uids = {targetUid};
                     args.emplace_back(V8Str(iso, std::to_string(groupId)));
@@ -398,7 +406,7 @@ auto GroupService::getMemberInfo(const std::int64_t groupId, const std::int64_t 
         co_return Unexpected(list.error());
     }
     for (auto& m: *list) {
-        if (m.uin == userUin) {
+        if (m.uin == userUin || (!resolvedUid.empty() && m.uid == resolvedUid)) {
             co_return std::move(m);
         }
     }

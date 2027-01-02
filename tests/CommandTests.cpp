@@ -856,6 +856,111 @@ void RunCommandRuntimeSuite() {
         CHECK(sentReactions.size() == 1u && sentReactions[0].first == "resolved_by_seq_7777" &&
               sentReactions[0].second == "128077");
 
+        // Group member role resolution for incoming chat commands (QQNT rawMsg.roleType is typically 0 -> "member")
+        std::atomic<int> roleResolveCalls{0};
+        cmdRuntime->setGroupMemberRoleResolver(
+                [&](const std::int64_t groupId,
+                    const std::int64_t senderUin,
+                    const std::string& senderUid) -> Async::Future<std::optional<std::string>> {
+                    roleResolveCalls.fetch_add(1, std::memory_order_relaxed);
+                    if (groupId == 888) {
+                        if (senderUin == 20001 || senderUid == "u_admin") {
+                            return Async::Future<std::optional<std::string>>::resolved(std::string{"admin"});
+                        }
+                        if (senderUin == 20002 || senderUid == "u_owner") {
+                            return Async::Future<std::optional<std::string>>::resolved(std::string{"owner"});
+                        }
+                        return Async::Future<std::optional<std::string>>::resolved(std::string{"member"});
+                    }
+                    return Async::Future<std::optional<std::string>>::resolved(std::nullopt);
+                });
+
+        std::string observedRole;
+        std::string observedEventRole;
+        auto        adminOnlyScoped =
+                CommandRegistry::command("signadmin", "Admin-only test command", "BotUtils")
+                        .scopes(CommandScope::All)
+                        .role(CommandRole::GroupAdmin)
+                        .execute([&](CommandContext& ctx) {
+                            observedRole      = ctx.origin().senderRole;
+                            observedEventRole = ctx.origin().messageEvent ? ctx.origin().messageEvent->senderRole : "";
+                            ctx.output().success("decoded");
+                        })
+                        .scoped();
+
+        auto ownerOnlyScoped = CommandRegistry::command("signowner", "Owner-only test command", "BotUtils")
+                                       .scopes(CommandScope::All)
+                                       .role(CommandRole::GroupOwner)
+                                       .execute([](CommandContext& ctx) { ctx.output().success("owner-ok"); })
+                                       .scoped();
+
+        Event::MessageEvent roleMsg = chatMsg;
+        roleMsg.groupId             = 888;
+        roleMsg.peerUid             = "888";
+        roleMsg.peerUin             = 888;
+        roleMsg.senderRole          = "member"; // Simulates QQNT group rawMsg.roleType == 0
+        roleMsg.rawText             = "/signadmin";
+        roleMsg.segments            = {Nt::ToSegment(Nt::TextSeg{.text = "/signadmin"})};
+
+        // Real admin with stale "member" on incoming MessageEvent succeeds
+        roleMsg.msgId     = "role_admin_1";
+        roleMsg.senderUin = 20001;
+        roleMsg.senderUid = "u_admin";
+        auto adminChatRes = cmdRuntime->handleChatMessage(roleMsg, false).get();
+        CHECK(adminChatRes.has_value() && adminChatRes->ok());
+        CHECK(observedRole == "admin");
+        CHECK(observedEventRole == "admin");
+
+        // Admin cannot run GroupOwner command
+        roleMsg.msgId        = "role_admin_owner_cmd";
+        roleMsg.rawText      = "/signowner";
+        roleMsg.segments     = {Nt::ToSegment(Nt::TextSeg{.text = "/signowner"})};
+        auto adminOnOwnerRes = cmdRuntime->handleChatMessage(roleMsg, false).get();
+        CHECK(adminOnOwnerRes.has_value() && adminOnOwnerRes->status == CommandStatus::PermissionDenied);
+
+        // Real owner with stale "member" on incoming MessageEvent succeeds on both GroupAdmin and GroupOwner
+        roleMsg.msgId     = "role_owner_1";
+        roleMsg.senderUin = 20002;
+        roleMsg.senderUid = "u_owner";
+        auto ownerChatRes = cmdRuntime->handleChatMessage(roleMsg, false).get();
+        CHECK(ownerChatRes.has_value() && ownerChatRes->ok());
+
+        // Real regular member stays denied
+        roleMsg.msgId      = "role_member_1";
+        roleMsg.senderUin  = 20003;
+        roleMsg.senderUid  = "u_member";
+        roleMsg.rawText    = "/signadmin";
+        roleMsg.segments   = {Nt::ToSegment(Nt::TextSeg{.text = "/signadmin"})};
+        auto memberChatRes = cmdRuntime->handleChatMessage(roleMsg, false).get();
+        CHECK(memberChatRes.has_value() && memberChatRes->status == CommandStatus::PermissionDenied);
+
+        // /help from real admin with stale "member" sees /signadmin; real member does not
+        Event::MessageEvent helpChatMsg = roleMsg;
+        helpChatMsg.msgId               = "role_help_admin";
+        helpChatMsg.senderUin           = 20001;
+        helpChatMsg.senderUid           = "u_admin";
+        helpChatMsg.rawText             = "/help signadmin";
+        helpChatMsg.segments            = {Nt::ToSegment(Nt::TextSeg{.text = "/help signadmin"})};
+        auto helpAdminChatRes           = cmdRuntime->handleChatMessage(helpChatMsg, false).get();
+        CHECK(helpAdminChatRes.has_value() && helpAdminChatRes->ok());
+        CHECK(helpAdminChatRes->plainText.contains("/signadmin"));
+
+        helpChatMsg.msgId      = "role_help_member";
+        helpChatMsg.senderUin  = 20003;
+        helpChatMsg.senderUid  = "u_member";
+        auto helpMemberChatRes = cmdRuntime->handleChatMessage(helpChatMsg, false).get();
+        CHECK(helpMemberChatRes.has_value() && !helpMemberChatRes->plainText.contains("BotUtils:signadmin"));
+
+        // Programmatic Group origin with empty senderRole invokes resolver; explicit "member" does not override
+        auto progEmpty = CommandRegistry::execute("/signadmin", CommandOrigin::Group(888, 20001, "")).get();
+        CHECK(progEmpty.has_value() && progEmpty->ok());
+        const int callsBeforeExplicit = roleResolveCalls.load();
+        auto progExplicit = CommandRegistry::execute("/signadmin", CommandOrigin::Group(888, 20001, "member")).get();
+        CHECK(progExplicit.has_value() && progExplicit->status == CommandStatus::PermissionDenied);
+        CHECK(roleResolveCalls.load() == callsBeforeExplicit);
+
+        cmdRuntime->setGroupMemberRoleResolver({});
+
         auto sysPlugins = CommandRegistry::command("plugins", "Manage plugins", "CloverCore")
                                   .scopes(CommandScope::System)
                                   .role(CommandRole::System)

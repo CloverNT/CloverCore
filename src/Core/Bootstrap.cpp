@@ -4,6 +4,7 @@
 #include <CloverNT/Core/JsHost/JsRuntime.hpp>
 #include <CloverNT/Core/JsHost/ReflectBridge.hpp>
 #include <CloverNT/Core/Nt/NtSubsystem.hpp>
+#include <CloverNT/Core/Nt/Store/NtStore.hpp>
 #include <CloverNT/Core/Platform/DllEventSource.hpp>
 #include <CloverNT/Core/Plugin/PluginRuntime.hpp>
 #include <CloverNT/Core/Subsystems/BridgeRuntime.hpp>
@@ -19,6 +20,10 @@ namespace CloverNT::Memory {
 void FlushAndReleaseScanCache() noexcept;
 }
 #include <CloverNT/Nt/Services.hpp>
+
+#include <chrono>
+#include <optional>
+#include <string>
 
 namespace CloverNT::Core::Bootstrap {
 namespace {
@@ -118,6 +123,65 @@ namespace {
             cmdRuntime->setQuotedMessageBySeqFetcher([](CloverNT::Nt::Peer peer, const std::int64_t msgSeq) {
                 return CloverNT::Nt::Client().message().getSingleMessageBySeq(std::move(peer), msgSeq);
             });
+            cmdRuntime->setGroupMemberRoleResolver(
+                    [](const std::int64_t groupId,
+                       std::int64_t       senderUin,
+                       std::string        senderUid) -> CloverNT::Async::Future<std::optional<std::string>> {
+                        constexpr auto kRoleCacheTtl = std::chrono::seconds(60);
+                        auto&          store         = CloverNT::Core::Nt::NtStore::instance();
+
+                        if (senderUin <= 0 && !senderUid.empty()) {
+                            senderUin = store.getUin(senderUid);
+                        }
+                        if (senderUid.empty() && senderUin > 0) {
+                            senderUid = store.getUid(senderUin);
+                        }
+
+                        if (auto cached = store.getFreshGroupMemberRole(groupId, senderUid, senderUin, kRoleCacheTtl);
+                            cached && !cached->empty()) {
+                            co_return cached;
+                        }
+
+                        auto groupSvc = CloverNT::Nt::Client().group();
+                        if (senderUin <= 0 && !senderUid.empty()) {
+                            if (auto uinRes = co_await CloverNT::Nt::Client().user().resolveUin(senderUid);
+                                uinRes && *uinRes > 0) {
+                                senderUin = *uinRes;
+                            }
+                        }
+
+                        if (senderUin > 0) {
+                            if (auto fresh = co_await groupSvc.getMemberInfo(groupId, senderUin, true);
+                                fresh && fresh->has_value() && !(*fresh)->role.empty()) {
+                                co_return (*fresh)->role;
+                            }
+                            if (auto local = co_await groupSvc.getMemberInfo(groupId, senderUin, false);
+                                local && local->has_value() && !(*local)->role.empty()) {
+                                co_return (*local)->role;
+                            }
+                        } else if (!senderUid.empty()) {
+                            if (auto list = co_await groupSvc.getMemberList(groupId, true); list) {
+                                for (const auto& m: *list) {
+                                    if (m.uid == senderUid && !m.role.empty()) {
+                                        co_return m.role;
+                                    }
+                                }
+                            }
+                        }
+
+                        if (auto stale = store.getFreshGroupMemberRole(
+                                    groupId, senderUid, senderUin, std::chrono::milliseconds::zero());
+                            stale && !stale->empty()) {
+                            co_return stale;
+                        }
+                        if (const auto grp = store.getGroup(groupId)) {
+                            if ((!grp->ownerUid.empty() && grp->ownerUid == senderUid) ||
+                                (grp->ownerUin > 0 && grp->ownerUin == senderUin)) {
+                                co_return std::optional<std::string>{"owner"};
+                            }
+                        }
+                        co_return std::nullopt;
+                    });
         }
         return {};
     }

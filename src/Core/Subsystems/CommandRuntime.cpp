@@ -63,6 +63,7 @@ auto CommandRuntime::onUnload() -> Expected<void> {
         mReactionSender            = {};
         mQuotedMessageFetcher      = {};
         mQuotedMessageBySeqFetcher = {};
+        mGroupMemberRoleResolver   = {};
     }
     return {};
 }
@@ -178,6 +179,11 @@ void CommandRuntime::setQuotedMessageFetcher(QuotedMessageFetcherFn fetcher) {
 void CommandRuntime::setQuotedMessageBySeqFetcher(QuotedMessageBySeqFetcherFn fetcher) {
     std::lock_guard lock(mHookMutex);
     mQuotedMessageBySeqFetcher = std::move(fetcher);
+}
+
+void CommandRuntime::setGroupMemberRoleResolver(GroupMemberRoleResolverFn resolver) {
+    std::lock_guard lock(mHookMutex);
+    mGroupMemberRoleResolver = std::move(resolver);
 }
 
 void CommandRuntime::registerBuiltinHelpCommand() {

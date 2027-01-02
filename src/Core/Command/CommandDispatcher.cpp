@@ -792,6 +792,17 @@ auto CommandRuntime::dispatchResolved(std::vector<Command::CommandToken> tokens,
     };
     const bool isBareNoPrefix = fromChat && !hadPrefix && selectedRoot->prefixMode == Command::CommandPrefixMode::None;
 
+    if (Command::HasScope(currentNode->scopes, origin.scope()) && origin.isGroup() && origin.groupId > 0 &&
+        (origin.senderUin > 0 || !origin.senderUid.empty()) && (fromChat || origin.senderRole.empty())) {
+        if (auto resolvedRole = co_await resolveGroupRoleForOrigin(origin.groupId, origin.senderUin, origin.senderUid);
+            resolvedRole && resolvedRole->has_value() && !(*resolvedRole)->empty()) {
+            origin.senderRole = **resolvedRole;
+            if (origin.messageEvent.has_value()) {
+                origin.messageEvent->senderRole = origin.senderRole;
+            }
+        }
+    }
+
     auto        accessFailure = Command::CommandStatus::PermissionDenied;
     std::string accessReason;
     if (!checkOriginAccess(*currentNode, origin, cfg, true, true, &accessFailure, &accessReason)) {
@@ -1265,6 +1276,27 @@ auto CommandRuntime::fetchQuotedForOrigin(Command::CommandOrigin origin)
         }
     }
     co_return std::nullopt;
+}
+
+auto CommandRuntime::resolveGroupRoleForOrigin(const std::int64_t groupId,
+                                               const std::int64_t senderUin,
+                                               std::string senderUid) -> Async::Future<std::optional<std::string>> {
+    if (groupId <= 0 || (senderUin <= 0 && senderUid.empty())) {
+        co_return std::nullopt;
+    }
+    GroupMemberRoleResolverFn resolver;
+    {
+        std::lock_guard lock(mHookMutex);
+        resolver = mGroupMemberRoleResolver;
+    }
+    if (!resolver) {
+        co_return std::nullopt;
+    }
+    auto resolved = co_await resolver(groupId, senderUin, std::move(senderUid));
+    if (!resolved || !resolved->has_value() || (*resolved)->empty()) {
+        co_return std::nullopt;
+    }
+    co_return std::move(*resolved);
 }
 
 void CommandRuntime::emitCommandExecutedEvent(const Command::CommandOrigin&          origin,
